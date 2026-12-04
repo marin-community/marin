@@ -5,11 +5,11 @@
 
 import json
 
+from rltypes.grading import GradeResult, Outcome
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
 from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
 
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     ANSWER_FIELD,

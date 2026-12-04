@@ -7,8 +7,8 @@ See ``local_grader`` for building the image these tests run.
 """
 
 import pytest
+from rltypes.grading import Outcome
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply

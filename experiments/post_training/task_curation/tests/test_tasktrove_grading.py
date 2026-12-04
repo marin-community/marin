@@ -10,7 +10,7 @@ path. See ``local_grader`` for building the image these tests run.
 from typing import cast
 
 import pytest
-from taskcompendium.grading_result import GradingFailure, Outcome
+from rltypes.grading import GradingFailure, Outcome
 from taskcompendium.models import ScriptGrader, TaskSpec
 from taskcompendium.pipeline.controls import answer_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus, WorkspaceFiles

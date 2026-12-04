@@ -22,7 +22,7 @@ from loguru import logger
 from marinskyrl.resource_locator import join_resource_path
 from rolloutengine.models import RolloutOperation
 from skyrl_gym.verification import VerificationStatus
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE
+from rltypes.grading import GRADING_DURATION_SECONDS, GRADING_FAILURE
 
 from skyrl_train.io import io
 from skyrl_train.task_inputs import TrajectoryMetadata

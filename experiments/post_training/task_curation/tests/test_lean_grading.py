@@ -10,7 +10,7 @@ import json
 from dataclasses import replace
 
 import pytest
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply

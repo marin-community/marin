@@ -13,10 +13,10 @@ from typing import override
 import httpx
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import NumericSpec

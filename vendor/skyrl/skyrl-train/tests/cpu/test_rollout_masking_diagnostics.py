@@ -20,7 +20,7 @@ from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 

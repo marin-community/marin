@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import reasoning_gym
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply

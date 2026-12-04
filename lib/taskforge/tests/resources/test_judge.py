@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import pytest
 from lib.taskforge.tests.fake_resources import resources
+from rltypes.grading import Outcome
 from rolloutengine.models import TraceMode
 from rolloutengine.test_support import arithmetic_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import GraderMachine, ScriptGrader
 from verifyit.spec import JudgeSpec
 

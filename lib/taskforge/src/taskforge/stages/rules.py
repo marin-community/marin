@@ -7,7 +7,7 @@
 import math
 from collections import Counter
 
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 
 from taskforge.model.review import (
     Accept,

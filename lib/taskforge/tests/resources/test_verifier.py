@@ -9,6 +9,7 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.machine import (
@@ -21,7 +22,6 @@ from shellbox.machine import (
     MachineTerminated,
     Result,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 

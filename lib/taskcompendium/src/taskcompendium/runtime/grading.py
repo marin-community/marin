@@ -27,13 +27,13 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ActionSubmission,

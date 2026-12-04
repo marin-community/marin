@@ -1,78 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Canonical conversation, generation, and grading models shared across RL and evaluation."""
-
-from enum import StrEnum
-from typing import Literal
+"""Canonical conversation and generation models shared across RL and evaluation."""
 
 from pydantic import BaseModel, Field
 
-
-class GradeStatus(StrEnum):
-    GRADED = "graded"
-    SUBMISSION_FAILURE = "submission_failure"
-    INVALID_TASK = "invalid_task"
-    INFRA_ERROR = "infra_error"
-    UNAVAILABLE = "unavailable"
-
-
-class GradeFailure(StrEnum):
-    TIMEOUT = "timeout"
-    MISSING_REWARD = "missing_reward"
-    EMPTY_REWARD = "empty_reward"
-    INVALID_REWARD = "invalid_reward"
-    EXECUTION = "execution"
-    GRADER_EXIT = "grader_exit"
-    GRADER_TIMEOUT = "grader_timeout"
-
-
-class GradeVerdict(StrEnum):
-    PASS = "pass"
-    FAIL = "fail"
-    NOT_REPORTED = "not_reported"
-
-
-class CapturedStream(BaseModel):
-    text: str
-    truncated: bool
-
-
-class GraderProcess(BaseModel):
-    """The grader process outcome and the bounded evidence from each stream."""
-
-    exit_reason: Literal["exited", "timed_out"] | None = None
-    exit_code: int | None = None
-    stdout: CapturedStream | None = None
-    stderr: CapturedStream | None = None
-
-
-class GraderSource(StrEnum):
-    """The stage that produced a grading result or prevented grading."""
-
-    OUTPUT_CAPTURE = "output_capture"
-    SUBMISSION_VALIDATION = "submission_validation"
-    TASK_GRADING = "task_grading"
-    HARNESS = "harness"
-    EPISODE = "episode"
-    GROUP_GRADER = "group_grader"
-
-
-class RolloutGrade(BaseModel):
-    """One grader's outputs for a rollout or a specific model response."""
-
-    source: GraderSource
-    status: GradeStatus
-    score: float | None
-    verdict: GradeVerdict
-    score_min: float | None = None
-    score_max: float | None = None
-    failure: GradeFailure | None = None
-    reason: str | None = None
-    detail_json: str | None = None
-    diagnostics_json: str | None = None
-    duration_seconds: float | None = None
-    process: GraderProcess | None = None
+from rltypes.grading import RolloutGrade
 
 
 class RolloutTokenUsage(BaseModel):

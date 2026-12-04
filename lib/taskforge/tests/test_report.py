@@ -6,9 +6,9 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import pytest
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rolloutengine.test_support import arithmetic_task
-from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted
 from taskforge.effects.log import JsonlSink, Record

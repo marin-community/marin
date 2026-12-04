@@ -4,8 +4,8 @@
 from dataclasses import replace
 
 import pytest
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.test_support import arithmetic_task
-from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Message, Role, ToolCall, ToolSchema

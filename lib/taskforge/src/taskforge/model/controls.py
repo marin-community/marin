@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import TypeAdapter
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import TaskResource
 
 

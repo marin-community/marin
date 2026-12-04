@@ -12,6 +12,7 @@ import json
 import math
 
 from openai import APIError
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from verifyit.candidate import Candidate, grade_candidate, grade_ejection_candidate
 from verifyit.grade import GradingInfraError, InvalidTask, Reward, Status, empty_output_policy
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
@@ -29,7 +30,6 @@ from verifyit.spec import (
 )
 from verifyit.spec import FunctionCall as CandidateCall
 
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ActionSubmission,

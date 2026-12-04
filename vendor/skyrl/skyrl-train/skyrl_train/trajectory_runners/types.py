@@ -6,7 +6,7 @@ import numpy as np
 from rltypes.task_errors import ErrorIdentity
 
 from skyrl_gym.verification import VerificationResult
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from skyrl_train.distillation import PreparedTeacherInput, TeacherEvidenceBatch
 from skyrl_train.inference_engines.base import ConversationType
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages

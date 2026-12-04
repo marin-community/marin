@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import override
 
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import (
     GradedRollout,
     Model,
@@ -16,7 +17,6 @@ from rolloutengine.models import (
     RolloutOperation,
     TaskRolloutSpec,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge.effects.context import Context

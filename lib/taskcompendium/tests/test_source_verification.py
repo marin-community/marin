@@ -12,12 +12,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from verifyit.spec import SchemaFormat
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 
 from taskcompendium.convert.answers import json_schema_task
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
 from taskcompendium.pipeline.controls import control_suite

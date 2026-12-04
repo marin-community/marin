@@ -9,7 +9,7 @@ from pathlib import Path
 from examples.cat_count.cpu_canary import HELD_OUT_N, PROMPT, TRAIN_N
 from omegaconf import DictConfig, OmegaConf
 from rolloutengine.models import ModelTurn
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from skyrl_gym.answer_tasks import grade_cat_count
 from skyrl_gym.task_records import TaskTransition
 from skyrl_gym.task_sessions import AnswerTaskSession

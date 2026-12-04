@@ -6,9 +6,9 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import twelve
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
-from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.effects.events import Event, Retrying
 from taskforge.effects.issues import Restart, Transient

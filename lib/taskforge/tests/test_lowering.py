@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import override
 
 import pytest
+from rltypes.grading import Outcome
 from rolloutengine.machines import _machine_spec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     CommandSemantics,
     EnvironmentRequirements,

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
@@ -28,7 +29,6 @@ from shellbox.machine import (
     Result,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
     AssistantToolCalls,
     ConversationInput,

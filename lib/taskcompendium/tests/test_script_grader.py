@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
+from rltypes.grading import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from rltypes.task_errors import VERIFIER_RUNTIME_ERROR
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -33,7 +34,6 @@ from verifyit.spec import NumericSpec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,

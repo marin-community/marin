@@ -10,7 +10,7 @@ locally built grader image. See ``local_grader`` for building the image these te
 import json
 
 import pytest
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus

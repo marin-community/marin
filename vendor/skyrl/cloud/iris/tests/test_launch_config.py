@@ -40,7 +40,7 @@ from skyrl_train.distributed.step_policy import NonfiniteStepPolicy, nonfinite_s
 from skyrl_train.dataset.tasks import source_row_task
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.inference_placement import validate_expert_block_transport
 from skyrl_train.config.utils import get_default_config

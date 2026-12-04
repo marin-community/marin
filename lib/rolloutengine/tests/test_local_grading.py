@@ -9,10 +9,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from rltypes.grading import Outcome
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
 from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.models import (
     CommandSemantics,

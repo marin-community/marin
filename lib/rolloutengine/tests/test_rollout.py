@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
+from rltypes.grading import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -34,7 +35,6 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
 from taskcompendium.models import (
     AgentMachine,
     AnswerCall,

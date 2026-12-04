@@ -19,10 +19,10 @@ from iris.cluster.client import get_job_info
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
+from rltypes.grading import GradeResult
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
-from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge.arms import transitions

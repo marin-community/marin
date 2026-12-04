@@ -9,7 +9,7 @@ from rltypes.task_errors import ErrorIdentity, ErrorCategory
 from rolloutengine.models import RolloutOperation
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements
 
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts

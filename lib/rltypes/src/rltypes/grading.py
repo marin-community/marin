@@ -1,12 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Structured TaskCompendium grading outcomes."""
+"""Shared grading outcomes, failures, and serialized grade models."""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel
 
 from rltypes.task_errors import (
     REWARD_FILE_EMPTY_ERROR,
@@ -39,6 +41,54 @@ class GradingFailure(StrEnum):
     GRADER_TIMEOUT = "grader_timeout"
     VERIFIER_DEADLINE = "verifier_deadline"
     """Grading, from output capture through the verifier, outlasted the engine's verifier deadline."""
+
+
+class GradeVerdict(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    NOT_REPORTED = "not_reported"
+
+
+class CapturedStream(BaseModel):
+    text: str
+    truncated: bool
+
+
+class GraderProcess(BaseModel):
+    """The grader process outcome and the bounded evidence from each stream."""
+
+    exit_reason: Literal["exited", "timed_out"] | None = None
+    exit_code: int | None = None
+    stdout: CapturedStream | None = None
+    stderr: CapturedStream | None = None
+
+
+class GraderSource(StrEnum):
+    """The stage that produced a grading result or prevented grading."""
+
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
+    HARNESS = "harness"
+    EPISODE = "episode"
+    GROUP_GRADER = "group_grader"
+
+
+class RolloutGrade(BaseModel):
+    """One grader's outputs for a rollout or a specific model response."""
+
+    source: GraderSource
+    status: Outcome
+    score: float | None
+    verdict: GradeVerdict
+    score_min: float | None = None
+    score_max: float | None = None
+    failure: GradingFailure | None = None
+    reason: str | None = None
+    detail_json: str | None = None
+    diagnostics_json: str | None = None
+    duration_seconds: float | None = None
+    process: GraderProcess | None = None
 
 
 @dataclass(frozen=True)

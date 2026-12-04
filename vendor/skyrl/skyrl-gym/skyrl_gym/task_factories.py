@@ -11,7 +11,7 @@ from rolloutengine.harness.step import StepHarness
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits, TaskRolloutSpec, Transition
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
-from taskcompendium.grading_result import GradeResult
+from rltypes.grading import GradeResult
 
 from skyrl_gym.answer_tasks import (
     grade_aime,

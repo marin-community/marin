@@ -16,25 +16,26 @@ from finestore.rl.rollouts import (
     RolloutRecord,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
-from rltypes.task_errors import ErrorIdentity
-from rltypes.conversations import (
+from rltypes.conversations import RolloutConversation
+from rltypes.grading import (
+    GRADING_DURATION_SECONDS,
+    GRADING_FAILURE,
     CapturedStream,
-    GradeFailure,
     GraderProcess,
     GraderSource,
-    GradeStatus,
+    GradeResult,
     GradeVerdict,
-    RolloutConversation,
+    GradingFailure,
     RolloutGrade,
 )
+from rltypes.task_errors import ErrorIdentity
 from rltypes.wire import rollout_json, rollout_message_from_dict
 from rolloutengine.models import ConversationRecord, RolloutStep
 from rolloutengine.records import (
     rollout_conversation,
     unanswered_request_record,
 )
-from skyrl_gym.task_records import StepReward, step_reward
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
+from skyrl_gym.task_records import step_reward
 from taskcompendium.runtime.grading import ProcessDiagnostics
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
@@ -143,7 +144,7 @@ class RolloutArchive:
             grades=grades,
             group_grader=None if group_grader is None else group_grader.name,
             outcome=RolloutOutcome(
-                status=GradeStatus(rollout.grade.status.value),
+                status=rollout.grade.status,
                 reward=rollout.grade.reward,
                 reason=rollout.grade.error,
             ),
@@ -193,15 +194,15 @@ def _verdict(grade: GradeResult) -> GradeVerdict:
 
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
     diagnostics = grade.diagnostics
-    failure = None if grade.failure is None else GradeFailure(grade.failure.value)
+    failure = grade.failure
     if failure is None:
         code = diagnostics.get(GRADING_FAILURE)
-        if code in GradeFailure:
-            failure = GradeFailure(code)
+        if code in GradingFailure:
+            failure = GradingFailure(code)
     extra = {key: value for key, value in diagnostics.items() if key not in _GRADE_FIELDS}
     return RolloutGrade(
         source=source,
-        status=GradeStatus(grade.status.value),
+        status=grade.status,
         score=grade.reward,
         verdict=_verdict(grade),
         score_min=None if grade.reward is None else grade.score_min,

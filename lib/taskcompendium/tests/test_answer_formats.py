@@ -4,6 +4,7 @@
 """Answer formats extract submissions and shape model-visible requests without revealing the answer."""
 
 import pytest
+from rltypes.grading import Outcome
 from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
@@ -16,7 +17,6 @@ from verifyit.spec import (
 from taskcompendium.ejection import enable_ejection, mark_unsolvable
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import answer_submission, grade_answer
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ActionSubmission,
     AnswerCall,

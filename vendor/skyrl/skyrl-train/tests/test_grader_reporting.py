@@ -9,7 +9,7 @@ from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorIdentity
 from rolloutengine.models import RolloutOperation
 from skyrl_gym.verification import VerificationResult
-from taskcompendium.grading_result import (
+from rltypes.grading import (
     GRADING_DURATION_SECONDS,
     GRADING_FAILURE,
     GradeResult,

@@ -36,10 +36,10 @@ from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import MachineRuntimeSpec
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import HostImage, MachineFactory, MachineSpec, NetworkPolicy
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, grader_environment
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 

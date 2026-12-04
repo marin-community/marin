@@ -6,6 +6,7 @@
 import json
 
 import pytest
+from rltypes.grading import Outcome
 from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
@@ -23,7 +24,6 @@ from verifyit.spec import (
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,

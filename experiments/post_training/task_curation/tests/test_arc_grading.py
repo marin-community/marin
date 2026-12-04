@@ -7,7 +7,7 @@ See ``local_grader`` for building the image these tests run.
 """
 
 import pytest
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, ImportRejection, WorkspaceFiles

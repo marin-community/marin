@@ -18,7 +18,7 @@ from finestore.rl.rollouts import (
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rltypes.task_errors import RetrySettings
-from rltypes.conversations import GradeFailure, GraderSource, GradeStatus, GradeVerdict
+from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
 from rolloutengine.models import (
     ConversationRecord,
     ModelRequest,
@@ -51,7 +51,7 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -163,7 +163,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
     assert (grade.status, grade.failure, grade.verdict) == (
-        GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
+        Outcome.INFRA_ERROR, GradingFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
     assert grade.score is None
     assert grade.process.exit_code == 1
@@ -310,7 +310,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
     [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.score) == (
-        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, 0.0
+        GraderSource.SUBMISSION_VALIDATION, Outcome.SUBMISSION_FAILURE, 0.0
     )
 
 
@@ -341,7 +341,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.attempt.grades
     assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)
-    assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
+    assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 def test_archive_round_trips_generations_and_captured_file(tmp_path):

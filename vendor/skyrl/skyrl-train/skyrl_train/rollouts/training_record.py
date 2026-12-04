@@ -6,7 +6,7 @@ from typing import Any
 from rltypes.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
-from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
+from rltypes.grading import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 

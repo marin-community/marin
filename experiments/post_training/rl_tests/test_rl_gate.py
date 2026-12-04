@@ -33,9 +33,9 @@ from finestore.schema import arrow_schema
 from marin.execution.lazy import ArtifactStep, materialized_config, run
 from marin.rl.skyrl import SkyRLRun, run_skyrl_cpu
 from marin.rl.skyrl_records import RecordedLaunch
+from rltypes.grading import Outcome
 from scipy.stats import t
 from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, model_metadata_relative_path
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training import rl as snowball

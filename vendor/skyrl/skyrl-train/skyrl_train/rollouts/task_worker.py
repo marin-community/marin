@@ -38,7 +38,7 @@ from rltypes.task_errors import (
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
 from shellbox.machine import MachineFactory
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError

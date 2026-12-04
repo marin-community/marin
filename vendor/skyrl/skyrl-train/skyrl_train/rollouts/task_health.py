@@ -10,7 +10,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.redaction import redact_string
 from rolloutengine.models import SETUP_COMPLETED_METRIC, RolloutOperation, TaskRolloutSpec
 from shellbox.machine import ExitReason
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.runtime.environment import environment_identity
 

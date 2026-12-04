@@ -26,7 +26,7 @@ from skyrl_train.trajectory_runners.model_clients import (
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TokenProvenance, TrajectoryID
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 from taskcompendium.models import (
     AnswerType,

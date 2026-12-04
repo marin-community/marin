@@ -13,7 +13,7 @@ from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import TaskTransition, episode_prompt
 from skyrl_gym.source_task import session_parameters
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import TaskRolloutSpec
 from verifyit.adapters.skyrl import grade_grid_candidate
 

@@ -19,7 +19,7 @@ from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededEr
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 

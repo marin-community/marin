@@ -10,9 +10,9 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 from rltypes.task_errors import ErrorIdentity
 from shellbox.machine import NetworkPolicy
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.reasoning_markup import ReasoningViolation

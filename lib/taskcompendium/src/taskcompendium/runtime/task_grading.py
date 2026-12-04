@@ -5,11 +5,11 @@
 
 import asyncio
 
+from rltypes.grading import GradeResult, Outcome
 from shellbox.machine import MachineFactory, MachineSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     GradingAttempt,

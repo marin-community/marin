@@ -9,11 +9,11 @@ from collections.abc import Callable
 from rltypes.conversations import (
     ModelGeneration,
     RolloutConversation,
-    RolloutGrade,
     RolloutMessage,
     RolloutTokenUsage,
     UnansweredRequest,
 )
+from rltypes.grading import RolloutGrade
 from rltypes.wire import rollout_json, rollout_message_from_dict, rollout_message_to_dict
 
 from rolloutengine.models import ConversationRecord, ModelRequest, ModelTurn, RolloutStep, TokenUsage

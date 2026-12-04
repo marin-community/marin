@@ -15,7 +15,7 @@ from skyrl_gym.verification import (
     TrainingDisposition,
     VerificationResult,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
 from skyrl_train.rollouts.training_record import (

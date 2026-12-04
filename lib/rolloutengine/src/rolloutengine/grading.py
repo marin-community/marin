@@ -11,10 +11,10 @@ from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
+from rltypes.grading import GradeResult, Outcome
 from shellbox.machine import Machine, MachineFactory, MachineSpec
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     AssistantToolCalls,

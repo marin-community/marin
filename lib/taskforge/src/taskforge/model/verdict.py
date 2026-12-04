@@ -7,7 +7,7 @@
 
 from dataclasses import dataclass
 
-from taskcompendium.grading_result import GradeResult
+from rltypes.grading import GradeResult
 
 
 @dataclass(frozen=True, slots=True)

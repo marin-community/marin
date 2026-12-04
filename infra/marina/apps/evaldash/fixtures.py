@@ -62,9 +62,9 @@ from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from rigging.filesystem.storage_path import prefix_join
 from rltypes.conversations import ChatMessage, ModelGeneration, RolloutConversation, RolloutMessage, RolloutTokenUsage
+from rltypes.grading import Outcome
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
-from taskcompendium.grading_result import Outcome
 
 # The one model with a run in every suite, so a view that compares models has a complete series.
 REFERENCE_MODEL = "snowball"

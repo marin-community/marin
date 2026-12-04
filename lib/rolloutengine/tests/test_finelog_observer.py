@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 import pytest
 from finelog.client import FlushResult, LogClient
 from finelog.embedded import require_embedded_server
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 
 import rolloutengine.finelog_observer as finelog_observer
 from rolloutengine.engine import RolloutEngine

@@ -17,7 +17,7 @@ from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
 from rolloutengine.models import ModelTurn
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 

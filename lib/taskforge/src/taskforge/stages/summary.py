@@ -6,7 +6,7 @@
 import json
 from pathlib import PurePosixPath
 
-from taskcompendium.grading_result import GradeResult
+from rltypes.grading import GradeResult
 from taskcompendium.models import TaskSpec
 
 from taskforge.model.review import ValidationResult

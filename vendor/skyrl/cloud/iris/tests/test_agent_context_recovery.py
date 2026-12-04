@@ -19,7 +19,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     GenerationBudgetExceededError,
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
 from verifyit.spec import NumericSpec

@@ -11,11 +11,8 @@ from operator import itemgetter
 from typing import Literal
 
 from pydantic import BaseModel, Field, FiniteFloat
-from rltypes.conversations import (
-    GradeStatus,
-    RolloutConversation,
-    RolloutGrade,
-)
+from rltypes.conversations import RolloutConversation
+from rltypes.grading import Outcome, RolloutGrade
 from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -59,7 +56,7 @@ class TaskInputRow(BaseModel):
 class RolloutOutcome(BaseModel):
     """The worker's assessment after applying rollout validity rules and group grading."""
 
-    status: GradeStatus
+    status: Outcome
     reward: float | None
     reason: str | None = None
 

@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 
 from skyrl_train.inference_engines.base import InferenceEngineInput

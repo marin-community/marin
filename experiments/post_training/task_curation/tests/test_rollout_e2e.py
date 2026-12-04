@@ -23,10 +23,10 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import Backend, HostImage, MachineSpec
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     CommandSemantics,
     EnvironmentRequirements,
