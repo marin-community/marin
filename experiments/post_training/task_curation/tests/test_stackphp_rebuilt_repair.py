@@ -52,6 +52,7 @@ def populations() -> dict[str, dict[str, dict]]:
     return {"declared": declared, "republished": republished}
 
 
+@pytest.mark.data_integration
 def test_conversion_reproduces_the_republished_rows(populations) -> None:
     """The converter's rows equal the republished rows outside the retargeted identity fields."""
     for row_id in sorted(populations["declared"])[:8]:
@@ -64,6 +65,7 @@ def test_conversion_reproduces_the_republished_rows(populations) -> None:
             assert produced[key] == expected[key], f"{row_id}: {key} differs"
 
 
+@pytest.mark.data_integration
 def test_the_repair_pins_both_environments(populations) -> None:
     """Every converted row pins actor and grader onto the rebuilt image with no build context."""
     for row_id in sorted(populations["declared"])[:8]:
@@ -76,6 +78,7 @@ def test_the_repair_pins_both_environments(populations) -> None:
         assert grader.docker_build is None and grader.docker_image == REBUILT_IMAGE
 
 
+@pytest.mark.data_integration
 def test_a_row_with_a_tampered_hash_refuses(populations) -> None:
     record = dict(populations["declared"][sorted(populations["declared"])[0]])
     record["task_sha256"] = "0" * 64

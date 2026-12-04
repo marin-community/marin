@@ -4696,6 +4696,7 @@ dev = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "dirhash" },
     { name = "marin-marina" },
+    { name = "marin-rigging", extra = ["secrets"] },
     { name = "marin-shellbox", extra = ["daytona"] },
     { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
@@ -4723,6 +4724,7 @@ dev = [
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
+    { name = "xmltodict" },
 ]
 docs = [
     { name = "mkdocs" },
@@ -4747,6 +4749,7 @@ test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "dirhash" },
     { name = "marin-marina" },
+    { name = "marin-rigging", extra = ["secrets"] },
     { name = "marin-shellbox", extra = ["daytona"] },
     { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
@@ -4760,6 +4763,7 @@ test = [
     { name = "scikit-learn" },
     { name = "shortuuid" },
     { name = "universal-pathlib" },
+    { name = "xmltodict" },
 ]
 
 [package.metadata]
@@ -4850,6 +4854,7 @@ dev = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
+    { name = "marin-rigging", extras = ["secrets"], editable = "lib/rigging" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
     { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
@@ -4877,6 +4882,7 @@ dev = [
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
+    { name = "xmltodict", specifier = "==0.14.2" },
 ]
 docs = [
     { name = "mkdocs", specifier = ">=1.5.0" },
@@ -4901,6 +4907,7 @@ test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
+    { name = "marin-rigging", extras = ["secrets"], editable = "lib/rigging" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
     { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
@@ -4914,6 +4921,7 @@ test = [
     { name = "scikit-learn" },
     { name = "shortuuid" },
     { name = "universal-pathlib" },
+    { name = "xmltodict", specifier = "==0.14.2" },
 ]
 
 [[package]]

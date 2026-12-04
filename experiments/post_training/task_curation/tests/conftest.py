@@ -66,6 +66,7 @@ def offline_registry(request, monkeypatch):
 
     request.getfixturevalue("isolated_admission_census")
     monkeypatch.setattr(driver, "all_sources", lambda: {})
+    monkeypatch.setattr(driver, "pending_measurement_sources", lambda: ())
     # The defining module's binding is what a local import reads at call time:
     # the declaration audit's replacement-link check imports all_sources inside
     # the function, so patching only the driver's import-time binding left the

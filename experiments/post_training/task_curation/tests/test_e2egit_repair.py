@@ -57,6 +57,7 @@ def test_binding_declares_the_campaign_controls():
     )
 
 
+@pytest.mark.data_integration
 def test_convert_unwraps_the_envelope_and_rebinds_the_grader(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -72,6 +73,7 @@ def test_convert_unwraps_the_envelope_and_rebinds_the_grader(first_row):
     assert fields == {"id", "source", "grader.environment"}
 
 
+@pytest.mark.data_integration
 def test_no_oracle_population_runs_the_documented_no_oracle_control(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)

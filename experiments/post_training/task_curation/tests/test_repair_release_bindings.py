@@ -129,6 +129,7 @@ def test_pinned_bindings_carry_the_verified_values():
     assert any(pin["uri"] == oversight.receipt_uri for pin in pins.values())
 
 
+@pytest.mark.data_integration
 def test_receipt_bind_serves_available_at_the_admitted_pin():
     """The receipt-binding admission's end state: the oracle-admitted release
     receipt's own bind drives the source's population to the admitted release,

@@ -312,7 +312,14 @@ def oci_from_filesystem(root: Path, runtime: OciRuntime, output: Path, tools: Oc
     )
     unpacked = output / "verification"
     subprocess.run(
-        [str(tools.umoci), "unpack", "--image", f"{layout}:{OCI_TAG}", str(unpacked)],
+        [
+            str(tools.umoci),
+            "unpack",
+            *([] if os.geteuid() == 0 else ["--rootless"]),
+            "--image",
+            f"{layout}:{OCI_TAG}",
+            str(unpacked),
+        ],
         check=True,
         capture_output=True,
     )

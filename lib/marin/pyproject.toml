@@ -83,6 +83,8 @@ test = [
     "marin-taskforge",
     "shortuuid",
     "dirhash>=0.5.0",
+    "marin-rigging[secrets]",
+    "xmltodict==0.14.2",
     # for scaling law plotting tests
     "plotly",
     # SOTOPIA length-control regression tests fit a logistic model.

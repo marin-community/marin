@@ -37,6 +37,8 @@ def checkout(tmp_path: Path, monkeypatch) -> Path:
     repo = tmp_path / "checkout"
     repo.mkdir()
     git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
     (repo / "seed.txt").write_text("seed\n")
     git(repo, "add", "seed.txt")
     git(repo, "commit", "-m", "base")
@@ -196,6 +198,8 @@ def test_a_landing_rebase_that_drops_the_retirement_is_re_derived(checkout: Path
     (landed_tree / "claims.json").write_text(claims_path.read_text())
     (landed_tree / "claims.json").write_text(json.dumps({"version": 1, "claims": {source_id: [claim_row]}}))
     git(landed_tree, "add", "claims.json")
+    git(landed_tree, "config", "user.name", "Test Fixture")
+    git(landed_tree, "config", "user.email", "fixture@example.test")
     git(landed_tree, "commit", "-m", "the concurrent lane restores the row")
     landed_revision = git(landed_tree, "rev-parse", "HEAD")
 

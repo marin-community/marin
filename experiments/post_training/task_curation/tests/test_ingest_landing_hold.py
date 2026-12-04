@@ -39,6 +39,8 @@ def checkout(tmp_path: Path, monkeypatch) -> Path:
     repo = tmp_path / "checkout"
     repo.mkdir()
     git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
     (repo / "seed.txt").write_text("seed\n")
     stub = repo / "infra" / "pre-commit.py"
     stub.parent.mkdir(parents=True)

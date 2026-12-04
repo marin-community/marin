@@ -388,7 +388,7 @@ def test_answer_grader_refuses_the_grader_base_image_which_has_no_verifyit():
         answer_grader(PytestSpec(paths=("test_answer.py",)), environment=grader_environment(None))
 
 
-@pytest.mark.parametrize("backend", [Backend.DOCKER, Backend.DOCKER_GVISOR])
+@pytest.mark.parametrize("backend", [Backend.DOCKER, Backend.IRIS])
 def test_docker_task_lowers_both_machines_onto_the_selected_container_backend(backend):
     grader = docker_grader(
         collect=(VerifierCommand(argv=("cp", "-r", "/app", "/tmp/app")),),
@@ -594,7 +594,7 @@ def test_lower_propagates_rolloutengines_rejections():
     "factories",
     [
         {"shellsim": ShellSimMachineFactory()},
-        {"docker": RecordingFactory(Backend.DOCKER), "gvisor": RecordingFactory(Backend.DOCKER_GVISOR)},
+        {"docker": RecordingFactory(Backend.DOCKER), "iris": RecordingFactory(Backend.IRIS)},
     ],
     ids=["none", "both"],
 )
@@ -609,11 +609,11 @@ def test_lower_puts_a_shellsim_task_on_shellsim_and_its_grader_on_the_selected_c
         task_machine=SHELLSIM,
         verifier_machine=VERIFIER,
         limits=LIMITS,
-        factories={"shellsim": ShellSimMachineFactory(), "gvisor": RecordingFactory(Backend.DOCKER_GVISOR)},
+        factories={"shellsim": ShellSimMachineFactory(), "iris": RecordingFactory(Backend.IRIS)},
     )
 
     assert lowered.task_machine is not None and lowered.verifier_machine is not None
-    assert (lowered.task_machine.backend, lowered.verifier_machine.backend) == ("shellsim", "gvisor")
+    assert (lowered.task_machine.backend, lowered.verifier_machine.backend) == ("shellsim", "iris")
 
 
 def test_a_shellsim_task_machine_asks_for_the_catalogs_cpython():
@@ -690,24 +690,24 @@ def machine_sources(lowered: TaskRolloutSpec) -> tuple[tuple[str, object], tuple
 
 
 def test_grader_base_machines_run_a_local_cpython_when_the_host_has_the_local_backend():
-    lowered = lower_on_iris(cpython_task(), (Backend.DOCKER_GVISOR, Backend.LOCAL))
+    lowered = lower_on_iris(cpython_task(), (Backend.IRIS, Backend.LOCAL))
 
     assert machine_sources(lowered) == (("local", LOCAL_CPYTHON), ("local", LOCAL_CPYTHON))
     assert TaskRolloutSpec.model_validate_json(lowered.model_dump_json()) == lowered
 
 
 def test_grader_base_machines_stay_on_the_container_backend_without_the_local_backend():
-    lowered = lower_on_iris(cpython_task(), (Backend.DOCKER_GVISOR,))
+    lowered = lower_on_iris(cpython_task(), (Backend.IRIS,))
 
     image = RegistryImage(GRADER_BASE_IMAGE)
-    assert machine_sources(lowered) == (("gvisor", image), ("gvisor", image))
+    assert machine_sources(lowered) == (("iris", image), ("iris", image))
     assert lowered.task == cpython_task()
 
 
 def test_a_task_image_stays_on_the_container_backend_beside_the_local_backend():
-    lowered = lower_on_iris(docker_task(docker_grader()), (Backend.DOCKER_GVISOR, Backend.LOCAL))
+    lowered = lower_on_iris(docker_task(docker_grader()), (Backend.IRIS, Backend.LOCAL))
 
-    assert machine_sources(lowered) == (("gvisor", RegistryImage(IMAGE)), ("gvisor", RegistryImage(IMAGE)))
+    assert machine_sources(lowered) == (("iris", RegistryImage(IMAGE)), ("iris", RegistryImage(IMAGE)))
 
 
 def package_task() -> TaskSpec:
@@ -717,7 +717,7 @@ def package_task() -> TaskSpec:
 
 
 def test_a_package_machine_installs_its_packages_on_the_local_backend():
-    lowered = lower_on_iris(package_task(), (Backend.DOCKER_GVISOR, Backend.LOCAL))
+    lowered = lower_on_iris(package_task(), (Backend.IRIS, Backend.LOCAL))
 
     packages = PackageSpec(pypi_packages=("numpy", "pandas"))
     assert machine_sources(lowered) == (("local", packages), ("local", LOCAL_CPYTHON))
@@ -726,7 +726,7 @@ def test_a_package_machine_installs_its_packages_on_the_local_backend():
 
 def test_a_package_machine_is_refused_on_a_host_without_the_local_backend():
     with pytest.raises(ValueError, match="Unknown Shellbox factory: 'local'"):
-        lower_on_iris(package_task(), (Backend.DOCKER_GVISOR,))
+        lower_on_iris(package_task(), (Backend.IRIS,))
 
 
 def test_a_package_machine_takes_no_image_and_one_requirement_per_package():
@@ -761,7 +761,7 @@ def lower_beside_local(task: TaskSpec, local: RecordingFactory) -> TaskRolloutSp
         task_machine=SHELLSIM,
         verifier_machine=VERIFIER,
         limits=LIMITS,
-        factories={Backend.DOCKER_GVISOR.value: RecordingFactory(Backend.DOCKER_GVISOR), Backend.LOCAL.value: local},
+        factories={Backend.IRIS.value: RecordingFactory(Backend.IRIS), Backend.LOCAL.value: local},
     )
 
 
@@ -783,7 +783,7 @@ def test_a_read_only_local_factory_moves_a_task_writing_under_usr_to_the_contain
     plain = lower_beside_local(cpython_task(), local)
 
     image = RegistryImage(GRADER_BASE_IMAGE)
-    assert machine_sources(lowered) == (("gvisor", image), ("gvisor", image))
+    assert machine_sources(lowered) == (("iris", image), ("iris", image))
     assert machine_sources(plain) == (("local", LOCAL_CPYTHON), ("local", LOCAL_CPYTHON))
 
 
@@ -792,14 +792,14 @@ def test_a_grader_base_task_whose_output_lies_under_a_read_only_root_keeps_its_i
     lowered = lower_beside_local(task, LocalRecordingFactory(Backend.LOCAL, LOCAL_READ_ONLY))
 
     image = RegistryImage(GRADER_BASE_IMAGE)
-    assert machine_sources(lowered) == (("gvisor", image), ("gvisor", image))
+    assert machine_sources(lowered) == (("iris", image), ("iris", image))
 
 
-@pytest.mark.parametrize("answer_path,backend", [("/usr/answer.txt", "gvisor"), (ANSWER_PATH, "local")])
+@pytest.mark.parametrize("answer_path,backend", [("/usr/answer.txt", "iris"), (ANSWER_PATH, "local")])
 def test_a_grader_base_verifier_staging_its_answer_under_a_read_only_root_keeps_its_image(answer_path, backend):
     grader = python_grader(TEXT_GRADER, {}, environment=BASE, answer_path=answer_path, timeout=20)
     factories = {
-        Backend.DOCKER_GVISOR.value: RecordingFactory(Backend.DOCKER_GVISOR),
+        Backend.IRIS.value: RecordingFactory(Backend.IRIS),
         Backend.LOCAL.value: LocalRecordingFactory(Backend.LOCAL, LOCAL_READ_ONLY),
     }
     lowered = lower(

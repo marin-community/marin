@@ -44,6 +44,7 @@ def staged_row(doc_id: str, spec: str, *, task_sha256: str | None = None) -> Raw
     )
 
 
+@pytest.mark.data_integration
 def test_claims_match_the_pinned_candidate_release() -> None:
     """The measured partition is a whole-population grader repair: the claims cover every
     candidate release row (the constants are the release's stable TaskSpec identities) and
@@ -71,6 +72,7 @@ def test_converter_selects_every_staged_row() -> None:
     assert INGEST_CONVERTER.select(row, context) is True
 
 
+@pytest.mark.data_integration
 def test_converter_binds_the_staged_identity() -> None:
     """One real candidate row converts verbatim at the pipeline's identity."""
     local = hf_hub_download(REPOSITORY, "tasks.parquet", repo_type="dataset", revision=REVISION)
@@ -84,6 +86,7 @@ def test_converter_binds_the_staged_identity() -> None:
     assert normalized.task.grader.parameters["context_char_limit"] == CANDIDATE_CONTEXT_CHAR_LIMIT
 
 
+@pytest.mark.data_integration
 def test_converter_refuses_a_mismatched_hash() -> None:
     """A staged row whose bytes differ from its recorded hash refuses."""
     local = hf_hub_download(REPOSITORY, "tasks.parquet", repo_type="dataset", revision=REVISION)
@@ -94,6 +97,7 @@ def test_converter_refuses_a_mismatched_hash() -> None:
         INGEST_CONVERTER.convert(staged_row(record["id"], tampered, task_sha256=record["task_sha256"]), context)
 
 
+@pytest.mark.data_integration
 def test_converter_refuses_a_mismatched_staged_identity() -> None:
     local = hf_hub_download(REPOSITORY, "tasks.parquet", repo_type="dataset", revision=REVISION)
     records = pq.read_table(local).slice(0, 2).to_pylist()
@@ -103,6 +107,7 @@ def test_converter_refuses_a_mismatched_staged_identity() -> None:
         INGEST_CONVERTER.convert(staged_row(records[0]["id"], other.model_dump_json()), context)
 
 
+@pytest.mark.data_integration
 def test_measured_changed_paths_stay_inside_the_grader_surface() -> None:
     """The measured partition against the real pins (2026-12-01): every candidate row
     changes exactly the judge context limit, nothing else; the 125 ruled rows drop and no
@@ -153,6 +158,7 @@ def ruled_locators() -> set[str]:
     }
 
 
+@pytest.mark.data_integration
 def test_the_dropped_rows_are_exactly_the_ruled_document_rows() -> None:
     """The candidate drops exactly the 125 ruled document rows: the served-minus-candidate
     identities translate through the served pin's own positional order to the ruled

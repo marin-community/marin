@@ -661,6 +661,7 @@ def test_conversion_parity_reads_the_real_shard_schema(tmp_path) -> None:
     assert [row["row_locator"] for row in diff["rows"] if row["change"] == "improved"] == ["rst-validated-b"]
 
 
+@pytest.mark.data_integration
 def test_served_release_document_builds_from_the_real_served_pin() -> None:
     """The host's served-release staging against the real served RST pin: 623 rows keyed by
     the release's stable ids, with the positional locators the ruled document binds."""
