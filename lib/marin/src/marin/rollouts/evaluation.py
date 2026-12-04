@@ -23,7 +23,8 @@ from evalrecords.records import (
     TaskImageBuild,
     scoring_settings,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, AttemptPhase, attempt_from_row
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
+from evalrecords.rollout_results import terminal_rollout_attempts
 from finestore.layout import BlobTables, build_uri
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
@@ -557,7 +558,7 @@ class _StoredResponses:
         for benchmark in sorted(set(benchmarks) - set(datasets.values())):
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
         self._rollout_attempts: dict[tuple[str, str, int], list[RolloutAttempt]] = {}
-        self._legacy_attempts: dict[tuple[str, str, int], list[Any]] = {}
+        self._legacy_attempts: dict[tuple[str, str, int], list[Attempt]] = {}
         tables = set(self._reader.table_names())
         if ROLLOUT_ATTEMPTS_TABLE in tables:
             for attempt in read_rollout_attempts(self._reader):
@@ -1185,17 +1186,9 @@ def _grading_outage(grade: GradeResult) -> bool:
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
-    latest: dict[tuple[str, str, int], RolloutAttempt] = {}
     if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
-        return latest
-    for attempt in read_rollout_attempts(reader):
-        if attempt.input_row is None or attempt.input_row.identity is None:
-            continue
-        key = _attempt_key(attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index)
-        old = latest.get(key)
-        if old is None or attempt.retry_index > old.retry_index:
-            latest[key] = attempt
-    return latest
+        return {}
+    return terminal_rollout_attempts(reader)
 
 
 def _episode_harness(

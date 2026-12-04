@@ -675,7 +675,10 @@ def test_legacy_eval_archive_and_parquet_migration_via_zephyr_readable_by_evalda
 
     with EvaluationStore.open(str(src_archive), writer_id="legacy-writer") as store:
         traj_uri = store.add_artifact(f"{trial_id}/trajectory.json", json.dumps(atif_trajectory).encode())
-        for flt, extracted, score, passed in (("strict-match", "41", 0.0, False), ("flexible-extract", "42", 1.0, True)):
+        for filter_name, extracted, score, passed in (
+            ("strict-match", "41", 0.0, False),
+            ("flexible-extract", "42", 1.0, True),
+        ):
             store.add_sample(
                 EvalSample(
                     task="gsm8k",
@@ -686,12 +689,16 @@ def test_legacy_eval_archive_and_parquet_migration_via_zephyr_readable_by_evalda
                     extracted=extracted,
                     target_text="42",
                     grading=Grading(
-                        method="lm-eval:exact_match", metric=f"exact_match,{flt}", filter=flt, score=score, passed=passed
+                        method="lm-eval:exact_match",
+                        metric=f"exact_match,{filter_name}",
+                        filter=filter_name,
+                        score=score,
+                        passed=passed,
                     ),
-                    metrics={f"exact_match,{flt}": score},
+                    metrics={f"exact_match,{filter_name}": score},
                     correct=passed,
                 ),
-                extraction_filter=flt,
+                extraction_filter=filter_name,
             )
         store.add_sample(
             EvalSample(

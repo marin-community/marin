@@ -48,21 +48,29 @@ def conversations_trajectory(conversations: Sequence[RolloutConversation]) -> di
     other message is its own step.
     """
     steps: list[dict[str, Any]] = []
+    agent_step_by_call_id: dict[str, dict[str, Any]] = {}
     prompt_tokens = completion_tokens = 0
     for conversation in conversations:
         for entry in conversation.messages:
             message = rollout_message_to_chat(entry)
             role = message.role or "user"
             content = message.content
-            if role == "tool" and steps and steps[-1]["source"] == "agent":
-                results = steps[-1].setdefault("observation", {"results": []})["results"]
-                results.append({"source_call_id": message.tool_call_id, "content": content})
-                continue
+            if role == "tool" and steps:
+                target = agent_step_by_call_id.get(message.tool_call_id) if message.tool_call_id is not None else None
+                if target is None and steps[-1]["source"] == "agent":
+                    target = steps[-1]
+                if target is not None:
+                    results = target.setdefault("observation", {"results": []})["results"]
+                    results.append({"source_call_id": message.tool_call_id, "content": content})
+                    continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
                 "source": "agent" if role == "assistant" else role,
                 "message": content,
             }
+            if message.tool_calls:
+                for call in message.tool_calls:
+                    agent_step_by_call_id[call.id] = step
             if role == "assistant":
                 generation = entry.generation
                 usage = generation.usage if generation is not None else None

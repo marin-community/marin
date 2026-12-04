@@ -22,6 +22,7 @@ from finestore.rl.rollouts import (
     read_rollout_attempts,
 )
 from harbor.models.benchmark import SOTOPIA_PRIMARY_METRIC
+from harbor.archive import SOTOPIA_SUMMARY_ARTIFACT_PATH
 from harbor.models.trial.result import TrialResult
 from harbor_config.models.job.config import SotopiaCohort
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -33,7 +34,7 @@ from sklearn.model_selection import GroupKFold
 from upath import UPath
 
 SUMMARY = re.compile(r"/([^/]+)/attempts/(\d+)/agent/sotopia-summary\.json$")
-_SOTOPIA_SUMMARY_RELPATH = "agent/sotopia-summary.json"
+_SOTOPIA_SUMMARY_RELPATH = SOTOPIA_SUMMARY_ARTIFACT_PATH
 DIMENSIONS = (
     "sotopia_believability",
     "sotopia_relationship",
