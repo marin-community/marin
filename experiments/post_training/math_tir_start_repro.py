@@ -28,6 +28,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import get_secret
 from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
 from shellbox.image import ImageCache, RegistryImage
@@ -89,6 +91,11 @@ async def main() -> int:
         default=PULL_TOKEN_ENV,
         help=f"Environment variable holding the ghcr.io pull credential (default {PULL_TOKEN_ENV})",
     )
+    parser.add_argument(
+        "--s3-output",
+        default=None,
+        help="Optional s3:// URL prefix; the report is also written to <prefix>/start-latency.json",
+    )
     args = parser.parse_args()
 
     output = (
@@ -105,7 +112,9 @@ async def main() -> int:
         "starts": {},
     }
 
-    token = os.environ.get(args.pull_token_env, "")
+    # The pull credential arrives through the standard secret forwarding: a
+    # read-only file when the task carries --secret, the environment otherwise.
+    token = get_secret(args.pull_token_env) or ""
     authfile = None
     if token:
         # The same skopeo authfile shape the task factory writes for a private pull.
@@ -218,6 +227,10 @@ async def main() -> int:
     }
 
     output.write_text(json.dumps(report, indent=2))
+    if args.s3_output:
+        destination = StoragePath(args.s3_output) / "start-latency.json"
+        destination.write_text(json.dumps(report, indent=2))
+        print(f"report written to {destination}")
     if authfile is not None:
         authfile.unlink(missing_ok=True)
     print(json.dumps(report, indent=2))
