@@ -177,14 +177,14 @@ def _active_log_file(log_dir_glob: str) -> str | None:
     return None
 
 
-def _after_last_carriage_return(text: str) -> str:
-    """Return the part of ``text`` a terminal would still show after its ``\r`` redraws.
+def _latest_redraw_start(text: str) -> int:
+    """Return the index of the text after the last carriage return, the latest redraw.
 
-    Progress bars redraw a line by writing ``\r`` and the new text, so only the text
-    after the last ``\r`` is current. Trailing ``\r`` characters (a ``\r\n`` line
-    ending) end the line rather than start a new redraw, so they are dropped first.
+    Progress bars redraw a line by writing ``\r`` and the new text. Trailing ``\r``
+    characters (a ``\r\n`` line ending) end the line rather than start a new redraw,
+    so they are not counted.
     """
-    return text.rstrip("\r").rpartition("\r")[2]
+    return text.rstrip("\r").rfind("\r") + 1
 
 
 @dataclass
@@ -195,8 +195,8 @@ class _LineBuffer:
     buffer boundary; fragments accumulate until an ``F`` line closes them. The
     closing line's timestamp and stream are used for the reassembled entry.
 
-    A line keeps only the text after its last ``\r``, as a terminal shows it. The
-    text before a ``\r`` is dropped as each fragment arrives, so a long run of
+    A line keeps only the text after the last carriage return, the latest redraw.
+    The text before a ``\r`` is dropped as each fragment arrives, so a long run of
     progress-bar redraws holds at most one redraw in memory.
     """
 
@@ -210,14 +210,13 @@ class _LineBuffer:
         text = self.pending + parsed.message
         if not parsed.is_full:
             # Keep a trailing "\r": it may be the first half of a "\r\n" ending.
-            redraw_start = text.rstrip("\r").rfind("\r")
-            self.pending = text[redraw_start + 1 :]
+            self.pending = text[_latest_redraw_start(text) :]
             return None
         self.pending = ""
         return CriLogLine(
             epoch_ms=parsed.epoch_ms,
             stream=parsed.stream,
-            message=_after_last_carriage_return(text),
+            message=text[_latest_redraw_start(text) :].rstrip("\r"),
         )
 
 
@@ -250,8 +249,9 @@ class LogShipper:
         if path is None:
             return
         while path is not None:
-            # newline="": the CRI format ends records with "\n" only; universal
-            # newlines would also split a record at each "\r" a program writes.
+            # newline="": read() returns "\r" untranslated, so the split on "\n" in
+            # _drain is the only record boundary; the default would turn each "\r"
+            # a program writes into "\n".
             with open(path, encoding="utf-8", errors="replace", newline="") as handle:
                 inode = os.fstat(handle.fileno()).st_ino
                 path = self._tail(handle, inode)
