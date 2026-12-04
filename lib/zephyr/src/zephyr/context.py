@@ -77,13 +77,12 @@ def _generate_execution_id(name: str | None = None) -> str:
     return f"{prefix}-{suffix}" if prefix else suffix
 
 
-# Application errors that should never be retried by the execute() retry loop.
-# These are deterministic errors (bad plan, invalid config, programming bugs)
-# that would fail identically on every attempt. Infrastructure errors (OSError,
-# RuntimeError from dead actors, backend actor errors) are NOT listed here so they
-# remain retryable. TransferBudgetExceeded is deterministic: the cross-region
-# budget is global and persists for the life of the process, so every retry hits
-# the same wall while re-transferring data across regions.
+class _PoolCancellationError(RuntimeError):
+    """The backend did not acknowledge cancellation of the old pool."""
+
+
+# Deterministic errors and unconfirmed pool cancellations must stop the retry loop.
+# The cross-region transfer budget also persists across attempts.
 _NON_RETRYABLE_ERRORS = (
     ZephyrWorkerError,
     ValueError,
@@ -92,6 +91,7 @@ _NON_RETRYABLE_ERRORS = (
     AttributeError,
     MemoryError,
     TransferBudgetExceeded,
+    _PoolCancellationError,
 )
 
 
@@ -199,8 +199,14 @@ class _OwnedPool:
             self.coordinator.stop_workers.remote().result(timeout=30.0)
         with suppress(Exception):
             self.coordinator.shutdown.remote().result(timeout=10.0)
-        with suppress(Exception):
-            self.coordinator_group.shutdown()
+        _cancel_coordinator_group(self.coordinator_group)
+
+
+def _cancel_coordinator_group(group: ActorGroup) -> None:
+    try:
+        group.shutdown()
+    except Exception as exc:
+        raise _PoolCancellationError("Could not cancel the previous Zephyr pool") from exc
 
 
 def _distributed_worker_limit(configured: int | None) -> int:
@@ -230,7 +236,9 @@ class ZephyrContext:
             Parquet ranges target four tasks per worker; overlapping row groups
             are reread.
         resources: CPU, memory, and device resources for each worker.
-        coordinator_resources: Resources for the coordinator actor.
+        coordinator_resources: Resources for the coordinator actor. On Iris
+            Kubernetes clusters, preemption is governed by the job's priority
+            even if these resources specify `preemptible=False`.
         chunk_storage_prefix: Storage prefix for shared data, chunks, and results.
         name: Name prefix for actor groups.
         no_workers_timeout: Maximum wait for a live worker during one stage.
@@ -390,13 +398,13 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            actor_config=ActorConfig(max_concurrency=100),
+            # Only the driver can initialise the worker pool on a fresh coordinator.
+            actor_config=ActorConfig(max_concurrency=100, max_restarts=0),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]
         except Exception:
-            with suppress(Exception):
-                coordinator_group.shutdown()
+            _cancel_coordinator_group(coordinator_group)
             raise
 
         pool = _OwnedPool(coordinator_group, coordinator, worker_count)
@@ -589,11 +597,11 @@ class ZephyrContext:
                     delay,
                     error,
                 )
-                time.sleep(delay)
             finally:
                 if pool is not None:
                     pool.shutdown()
                 _cleanup_execution(self.chunk_storage_prefix, execution_id)
+            time.sleep(delay)
 
         raise last_exception  # type: ignore[misc]
 

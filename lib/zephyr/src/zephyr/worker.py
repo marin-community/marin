@@ -490,12 +490,20 @@ class ZephyrWorker:
         while not self._shutdown_event.is_set():
             try:
                 snapshots = self._heartbeat_counter_snapshots()
-                coordinator.heartbeat.remote(self._worker_id, snapshots).result()
+                coordinator.heartbeat.remote(self._worker_id, snapshots).result(
+                    timeout=interval * max_consecutive_failures
+                )
                 heartbeat_count += 1
                 consecutive_failures = 0
                 if heartbeat_count % 10 == 1:
                     logger.debug("[%s] Sent heartbeat #%d", self._worker_id, heartbeat_count)
                 self._report_worker_iris_status()
+            except TimeoutError as exc:
+                # A stalled RPC consumes the heartbeat budget on its own.
+                logger.warning("[%s] Heartbeat timed out, shutting down: %s", self._worker_id, exc)
+                self._actor_ctx.fail(CoordinatorUnreachable("Coordinator heartbeat timed out"))
+                self._shutdown_event.set()
+                break
             except Exception as e:
                 consecutive_failures += 1
                 logger.warning(
