@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import duckdb
 import fleet_allocated_observability
-import iris_attempts
 import pytest
 from config import ClusterTarget
 from conftest import bridge_config, install_finelog_dialect_macros
@@ -126,7 +125,7 @@ def _database() -> duckdb.DuckDBPyConnection:
     _job(database, GPU_CLUSTER, "/user-b/cpu", "user-b", "PRIORITY_BAND_BATCH", None, None, 0, submitted)
     _attempt(database, GPU_CLUSTER, "/user-b/cpu/0", submitted)
     # A job submitted before the lookback, and one with no config row at all: both unknown.
-    old = START - iris_attempts.ATTEMPT_LOOKBACK_MS - DAY
+    old = START - fleet_allocated_observability.FLEET_ALLOCATED_LOOKBACK_MS - DAY
     _job(database, GPU_CLUSTER, "/user-d/old", "user-d", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, old)
     _attempt(database, GPU_CLUSTER, "/user-d/old/0", old)
     _attempt(database, GPU_CLUSTER, "/user-e/none/0", submitted, minutes=4)

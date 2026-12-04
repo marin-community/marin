@@ -140,8 +140,10 @@ def _accelerators_sql(jobs: tuple[str, ...], start_ms: int, end_ms: int) -> str:
     """
     job_filter = f"job_id IN ({sql_values(jobs)})"
     task_filter = " OR ".join(f"starts_with(task_id, {sql_string(job + '/')})" for job in jobs)
-    rows = f"{lookback_sql(start_ms, end_ms)} AND {job_filter}"
-    held = held_attempts_sql(job_filter, f"({task_filter})", start_ms, end_ms)
+    # Standing serves are submitted once and run for weeks, so rows are read back to the first one;
+    # the job filter keeps the scan small.
+    rows = f"{lookback_sql(start_ms, end_ms, None)} AND {job_filter}"
+    held = held_attempts_sql(job_filter, f"({task_filter})", start_ms, end_ms, None)
     config = newest_rows_sql("iris.controller_db__job_config", JOB_KEY, "accelerator_type, accelerators_per_task", rows)
     submissions = newest_rows_sql("iris.controller_db__jobs", JOB_KEY, "num_tasks", rows)
     return f"""

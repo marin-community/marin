@@ -771,6 +771,53 @@ def test_serving_coverage_counts_sequential_attempts_and_concurrent_engines_once
     assert summary["observed_hours"] == pytest.approx(10 / 60)
 
 
+def test_serving_reads_a_standing_serve_submitted_weeks_before_the_range() -> None:
+    database = duckdb.connect()
+    database.execute(
+        """CREATE TABLE "telemetry_v1.vllm"(
+               service VARCHAR, job_id VARCHAR, execution_uid VARCHAR, name VARCHAR,
+               attributes_json VARCHAR, timestamp_ms BIGINT, value DOUBLE)"""
+    )
+    _create_iris_mirror(database)
+    minute = 60_000
+    day = 24 * 60 * minute
+    start, end = 30 * day, 30 * day + 10 * minute
+
+    def at(ms):
+        return f"TIMESTAMP '1970-01-01 00:00:00' + INTERVAL ({ms // 1000}) SECOND"
+
+    # Submitted, and its only attempt row written, 20 days before the range; it still samples.
+    submitted = start - 20 * day
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__job_config" VALUES
+            ('marin', '/u/old', {submitted}, 'v4-32', 4, {at(submitted)}, 1)"""
+    )
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__jobs" VALUES ('marin', '/u/old', {submitted}, 4, {at(submitted)}, 1)"""
+    )
+    attempts = [
+        f"('marin', '/u/old', {submitted}, '/u/old/{task}', 0, 'TASK_STATE_RUNNING', {at(submitted)}, NULL, "
+        f"{at(submitted)}, 1)"
+        for task in range(4)
+    ]
+    database.execute(f'INSERT INTO "iris.controller_db__task_attempts" VALUES {", ".join(attempts)}')
+    samples = [f"('', '/u/old/{task}', 0, {at(end - minute)})" for task in range(4)]
+    database.execute(f'INSERT INTO "iris.task" VALUES {", ".join(samples)}')
+    rows = [
+        ("vllm", "/u/old", "exec", "num_requests_running", json.dumps({"engine": "0"}), start + i * minute, 0.0)
+        for i in range(10)
+    ]
+    database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
+    source, _, _ = _source_and_queries(database)
+    params = {"jobs": "/u/old", "from": start, "to": end, "bucket_ms": 10 * minute, "view": "summary"}
+
+    with TestClient(_app(source)) as client:
+        (summary,) = client.get("/finelog/marin/v1/serving/overview", params=params).json()
+
+    assert summary["accelerators"] == 16
+    assert summary["held_hours"] == pytest.approx(10 / 60)
+
+
 def test_serving_job_picker_offers_no_more_jobs_than_the_endpoint_accepts() -> None:
     dashboard = stitch_all(ROOT / "dashboards", ROOT / "dashboards" / "panels")["serving.json"]
     (picker,) = [variable for variable in dashboard["templating"]["list"] if variable["name"] == "job"]

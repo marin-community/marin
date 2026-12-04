@@ -36,6 +36,9 @@ from vllm_observability import sql_string, sql_values
 # 20 s query timeout.
 _MS_PER_HOUR = 3_600_000
 FLEET_ALLOCATED_MAX_WINDOW_MS = 14 * 24 * _MS_PER_HOUR
+# A job's config is written once, at submit, and an attempt's row when it changes; a job submitted, or
+# an attempt last changed, earlier than this before the range is not seen.
+FLEET_ALLOCATED_LOOKBACK_MS = 14 * 24 * _MS_PER_HOUR
 # Controllers forward attempt rows to the hub within about a minute.
 FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
 FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
@@ -126,9 +129,11 @@ ORDER BY 1, 2, 3, 4 NULLS FIRST"""
 
 def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
     """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
-    lookback = lookback_sql(start_ms, end_ms)
+    lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
     in_clusters = f"IN ({sql_values(clusters)})"
-    held = held_attempts_sql(f'"cluster" {in_clusters}', f"{ROW_CLUSTER} {in_clusters}", start_ms, end_ms)
+    held = held_attempts_sql(
+        f'"cluster" {in_clusters}', f"{ROW_CLUSTER} {in_clusters}", start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS
+    )
     return f"""
 WITH cfg AS ({
         newest_rows_sql(

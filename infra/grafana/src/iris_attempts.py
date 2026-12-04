@@ -11,17 +11,14 @@ including during gaps in cluster sample forwarding. Samples carry no submission,
 ``(task_id, attempt_id)`` repeats when a job name is reused, so an unfinished attempt claims a
 sample only if no later-started attempt of the lookback has the same ``(cluster, task_id, attempt_id)``.
 
-Each controller row's newest copy by ``(ts, seq)`` within ``ATTEMPT_LOOKBACK_MS`` of the range counts,
-so an attempt or job unchanged for longer than that before the range is missed.
+Each controller row's newest copy by ``(ts, seq)`` counts. A caller may bound how far before the range
+rows are read; Iris writes a job's config once, at submit, and an attempt's row only when it changes, so
+a job submitted or an attempt last changed before that bound is missed.
 """
 
 from config import FINELOG_HUB_CLUSTER
 from vllm_observability import sql_string, sql_values
 
-_MS_PER_HOUR = 3_600_000
-# A job's config is written once, at submit, and an attempt's row when it changes; a job submitted, or
-# an attempt last changed, earlier than this before the range is not seen.
-ATTEMPT_LOOKBACK_MS = 14 * 24 * _MS_PER_HOUR
 # The CoreWeave node agent samples about every 60.7 s and GCP workers every 5 s.
 ATTEMPT_LIVE_SAMPLE_MS = 10 * 60 * 1000
 
@@ -35,9 +32,12 @@ _RUNNING_STATES = ("TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUN
 ROW_CLUSTER = f"COALESCE(NULLIF(\"cluster\", ''), {sql_string(FINELOG_HUB_CLUSTER)})"
 
 
-def lookback_sql(start_ms: int, end_ms: int) -> str:
-    """Controller rows written within the lookback before the range, up to its end."""
-    return f"ts >= to_timestamp_millis({start_ms - ATTEMPT_LOOKBACK_MS}) AND ts < to_timestamp_millis({end_ms})"
+def lookback_sql(start_ms: int, end_ms: int, lookback_ms: int | None) -> str:
+    """Controller rows written before the range end, and within ``lookback_ms`` before its start if given."""
+    upper = f"ts < to_timestamp_millis({end_ms})"
+    if lookback_ms is None:
+        return upper
+    return f"ts >= to_timestamp_millis({start_ms - lookback_ms}) AND {upper}"
 
 
 def newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
@@ -49,11 +49,12 @@ def newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
         FROM "{table}" WHERE {where}) WHERE rn = 1"""
 
 
-def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_ms: int) -> str:
+def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_ms: int, lookback_ms: int | None) -> str:
     """Return SQL giving each attempt's ``(cluster, job_id, submitted_at_ms, started, ended)``, clipped to the range.
 
     ``attempt_where`` narrows the attempt rows and ``sample_where`` the ``iris.task`` samples, both on
-    top of the lookback and live-sample windows. Attempts that held nothing in the range are left out.
+    top of the lookback (see ``lookback_sql``) and live-sample windows. Attempts that held nothing in
+    the range are left out.
     """
     return f"""
     SELECT "cluster", job_id, submitted_at_ms, started, ended FROM (
@@ -69,7 +70,7 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
             "iris.controller_db__task_attempts",
             _ATTEMPT_KEY,
             "job_id, started_at, finished_at, state",
-            f"{lookback_sql(start_ms, end_ms)} AND {attempt_where}",
+            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where}",
         )
     })
         ) a
