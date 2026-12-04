@@ -1291,3 +1291,13 @@ def test_resolved_nccl_buffers_override_inherited_small_buffer(
         nccl_buffer_size_bytes=resolved.trainer.policy.nccl_buffer_size_bytes
     )
     assert runtime_env["env_vars"]["NCCL_BUFFSIZE"] == "8388608"
+
+
+def test_launch_document_without_trace_jobs_root_still_loads(tmp_path: Path) -> None:
+    """Documents written before judge traces existed must keep loading."""
+    raw = raw_launch_config()
+    del raw["artifacts"]["trace_jobs_root"]
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    resolved = load_launch_config(path)
+    assert resolved.artifacts.trace_jobs_root is None
