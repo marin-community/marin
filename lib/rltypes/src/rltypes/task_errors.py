@@ -8,10 +8,10 @@ map. No framework exception classes are imported here; transport and provider
 causes are classified through exception MRO names and status protocols.
 """
 
-from collections.abc import Mapping
-from enum import StrEnum
 import math
 import random
+from collections.abc import Mapping
+from enum import StrEnum
 from ssl import SSLCertVerificationError
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
