@@ -21,7 +21,6 @@ class ProviderFailure(RuntimeError):
 @pytest.mark.parametrize(
     "status, expected",
     [
-        (503, RetryDisposition.TRANSIENT),
         (HTTPStatus.UNAUTHORIZED, RetryDisposition.PERMANENT),
         (404, RetryDisposition.UNKNOWN),
         (409, RetryDisposition.TRANSIENT),

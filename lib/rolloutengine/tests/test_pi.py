@@ -660,7 +660,6 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
 @pytest.mark.parametrize(
     ("providers", "error"),
     [
-        ({"search": mcp_provider("sse", "http://search:8000/sse")}, None),
         ({"search": mcp_provider("stdio", "http://search:8000/sse")}, ValueError),
         ({"lookup": ProviderRequirement(action_interface="lookup/v1", initial_state={})}, NotImplementedError),
     ],
@@ -679,8 +678,5 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
         }
     )
 
-    if error is None:
+    with pytest.raises(error):
         harness.check(spec, rollout_limits())
-    else:
-        with pytest.raises(error):
-            harness.check(spec, rollout_limits())

@@ -307,7 +307,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     [chat] = record.conversations
     message = chat.messages[-1]
     assert message.message is None
-    assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
+    assert json.loads(message.invalid_message_json) == {"content": "sample response\ufffd"}
     [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.score) == (
         GraderSource.SUBMISSION_VALIDATION, Outcome.SUBMISSION_FAILURE, 0.0
@@ -459,8 +459,8 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     system, call, tool, reply, pending = chat.messages
     [turn_grade] = call.generation.grades
     assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
-    assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
-    assert json.loads(pending.invalid_message_json) == followup.to_wire()
+    assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
+    assert pending.message.content == "Explain the result\ufffd"
     assert call.generation.prompt_token_ids == [1]
     assert call.generation.usage is not None
     assert (call.generation.usage.prompt_tokens, call.generation.usage.completion_tokens) == (10, 3)

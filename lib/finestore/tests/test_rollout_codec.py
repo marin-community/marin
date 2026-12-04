@@ -37,14 +37,14 @@ def test_openai_message_round_trips_tool_calls_reasoning_attributes_and_structur
     assert rollout_message_to_dict(encoded) == assistant
 
 
-def test_rollout_json_encodes_non_finite_floats_as_null_and_preserves_lone_surrogates() -> None:
+def test_rollout_json_encodes_non_finite_floats_as_null_and_replaces_lone_surrogates() -> None:
     assert json.loads(rollout_json({"score": math.nan, "inf": math.inf})) == {"score": None, "inf": None}
     malformed = {"role": "assistant", "content": "bad \ud800 text", "score": math.nan}
     encoded = rollout_message_from_dict(malformed)
 
-    assert encoded.message is None
-    assert encoded.invalid_message_json is not None
-    assert rollout_message_to_dict(encoded) == {"role": "assistant", "content": "bad \ud800 text", "score": None}
+    assert encoded.message is not None
+    assert encoded.invalid_message_json is None
+    assert rollout_message_to_dict(encoded) == {"role": "assistant", "content": "bad \ufffd text", "score": None}
 
 
 def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separate() -> None:

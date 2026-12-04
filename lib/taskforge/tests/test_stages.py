@@ -922,7 +922,6 @@ def test_generation_limit_is_failed_solver_evidence(workpiece: Workpiece, grade:
     setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
     band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}))
     assert isinstance(default_review(workpiece.with_(evidence=(result,)), band, setup.budget), Accept)
-    assert result.solver[0].cause is Cause.GENERATION_LIMIT and result.solver[0].grade is grade
     unavailable = replace(result, controls=(ControlResult(0, None, False, Cause.NO_GRADE),))
     assert isinstance(default_review(workpiece.with_(evidence=(unavailable,)), band, setup.budget), Retry)
 

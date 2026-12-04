@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
+from rltypes.rollouts import ChatMessage, ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rolloutengine.test_support import arithmetic_task
 
 from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted
@@ -52,7 +52,12 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
     inference = InferenceRequest((), (), LLMPolicy())
     completion = Completion("ok", usage=Usage(prompt_tokens=100, cached_tokens=20, completion_tokens=10))
     turn = ModelTurn(
-        {}, (), (), None, "stop", metadata={"usage": {"prompt_tokens": 40, "cached_tokens": 15, "completion_tokens": 7}}
+        ChatMessage(role="assistant"),
+        (),
+        (),
+        None,
+        "stop",
+        metadata={"usage": {"prompt_tokens": 40, "cached_tokens": 15, "completion_tokens": 7}},
     )
     conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, 0),))
     result = GradedRollout(Rollout("r", (conversation,), "stop"), GradeResult(Outcome.GRADED, 1.0))

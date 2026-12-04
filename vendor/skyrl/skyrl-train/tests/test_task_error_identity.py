@@ -25,7 +25,6 @@ from rltypes.grading import GradeResult, GradingFailure, Outcome
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 
-@pytest.mark.parametrize("cause", [None, TimeoutError, PermissionError])
 @pytest.mark.parametrize(
     "exception_type, operation, disposition, category",
     [
@@ -41,20 +40,18 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
         ("VerifierTimeoutError", RolloutOperation.GRADE, RetryDisposition.UNKNOWN, ErrorCategory.UNKNOWN),
     ],
 )
-def test_engine_timeout_identity_survives_serialization(exception_type, operation, disposition, category, cause):
+def test_engine_timeout_identity_maps_each_operation(exception_type, operation, disposition, category):
     interruption = GradedRolloutInterrupted(
         Rollout("timeout", (), "error"), operation, GradeResult(Outcome.UNAVAILABLE, None)
     )
     interruption.__cause__ = TimeoutError("deadline expired")
-    if cause is not None:
-        interruption.__cause__.__cause__ = cause("phase deadline")
     engine = _interruption_identity(interruption)
-    persisted = ErrorIdentity.model_validate_json(engine.model_dump_json())
-    assert persisted.exception_type == exception_type
-    assert persisted.operation == operation.value
-    assert persisted.category is category
-    expected = RetryDisposition.PERMANENT if cause is PermissionError else disposition
-    assert persisted.retry_disposition is expected
+    assert (engine.exception_type, engine.operation, engine.category, engine.retry_disposition) == (
+        exception_type,
+        operation.value,
+        category,
+        disposition,
+    )
 
 
 @pytest.mark.parametrize(

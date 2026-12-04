@@ -5,6 +5,7 @@
 
 import json
 import math
+import re
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -209,34 +210,40 @@ class RolloutRecord:
     conversations: tuple[RolloutConversation, ...]
 
 
-def _sanitize_non_finite(value: object) -> object:
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _utf8(text: str) -> str:
+    return _LONE_SURROGATE.sub("\ufffd", text)
+
+
+def _sanitize_json_value(value: object) -> object:
+    if isinstance(value, str):
+        return _utf8(value)
     if isinstance(value, float) and not math.isfinite(value):
         return None
     if isinstance(value, dict):
-        return {k: _sanitize_non_finite(v) for k, v in value.items()}
+        return {_utf8(k) if isinstance(k, str) else k: _sanitize_json_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitize_non_finite(v) for v in value]
+        return [_sanitize_json_value(v) for v in value]
     return value
 
 
 def rollout_json(value: object) -> str:
-    """Encode a JSON payload for Arrow storage with non-finite floats as null and surrogates escaped."""
+    """Encode a JSON payload for Arrow storage with non-finite floats as null and invalid UTF-8 replaced."""
     try:
         return to_json(value, inf_nan_mode="null", fallback=None).decode("utf-8")
     except PydanticSerializationError:
-        # Preserve malformed provider text such as lone UTF-16 surrogates as JSON-escaped ASCII.
-        return json.dumps(_sanitize_non_finite(value), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        return to_json(_sanitize_json_value(value), inf_nan_mode="null", fallback=None).decode("utf-8")
 
 
 def _rollout_tool_call(call: ToolCall) -> RolloutToolCall:
-    call.id.encode("utf-8")
-    call.name.encode("utf-8")
     attributes = dict(call.extra)
     if call.type is not None:
         attributes["type"] = call.type
     return RolloutToolCall(
-        id=call.id,
-        name=call.name,
+        id=_utf8(call.id),
+        name=_utf8(call.name),
         arguments_json=rollout_json(call.arguments),
         attributes_json=rollout_json(attributes) if attributes else None,
         function_attributes_json=rollout_json(call.function_extra) if call.function_extra else None,
@@ -247,36 +254,26 @@ def rollout_message(
     message: RolloutChatMessage,
     generation: ModelGeneration | None = None,
 ) -> RolloutMessage:
-    """Convert a typed ChatMessage into a FineStore RolloutMessage, keeping non-UTF-8/invalid payloads raw."""
+    """Convert a typed ChatMessage into a FineStore RolloutMessage, keeping schema-invalid payloads raw."""
     try:
-        # Arrow strings require UTF-8; validate up front so malformed provider text stays in invalid_message_json.
-        message.role.encode("utf-8")
         extra = dict(message.extra)
         content = content_json = None
         if isinstance(message.content, str):
-            message.content.encode("utf-8")
-            content = message.content
+            content = _utf8(message.content)
         elif message.content is not None:
             content_json = rollout_json(message.content)
         elif "content" in extra:
             content_json = rollout_json(extra.pop("content"))
-        reasoning_content = message.reasoning_content
-        if reasoning_content is not None:
-            reasoning_content.encode("utf-8")
-        tool_call_id = message.tool_call_id
-        if tool_call_id is not None:
-            tool_call_id.encode("utf-8")
-        tool_calls = None if message.tool_calls is None else [_rollout_tool_call(call) for call in message.tool_calls]
         chat = ChatMessage(
-            role=message.role,
+            role=_utf8(message.role),
             content=content,
             content_json=content_json,
-            reasoning_content=reasoning_content,
-            tool_calls=tool_calls,
-            tool_call_id=tool_call_id,
+            reasoning_content=_utf8(message.reasoning_content) if message.reasoning_content is not None else None,
+            tool_calls=None if message.tool_calls is None else [_rollout_tool_call(call) for call in message.tool_calls],
+            tool_call_id=_utf8(message.tool_call_id) if message.tool_call_id is not None else None,
             attributes_json=rollout_json(extra) if extra else None,
         )
-    except (UnicodeEncodeError, ValidationError):
+    except ValidationError:
         return RolloutMessage(invalid_message_json=rollout_json(message.to_wire()), generation=generation)
     return RolloutMessage(message=chat, generation=generation)
 
@@ -284,7 +281,12 @@ def rollout_message(
 def rollout_message_to_chat(entry: RolloutMessage) -> RolloutChatMessage:
     """Reconstruct a typed ChatMessage from a stored RolloutMessage."""
     if entry.invalid_message_json is not None:
-        return RolloutChatMessage.from_wire(json.loads(entry.invalid_message_json))
+        raw = json.loads(entry.invalid_message_json)
+        return (
+            RolloutChatMessage.from_wire_or_raw(raw)
+            if isinstance(raw, Mapping)
+            else RolloutChatMessage(role="", content=raw)
+        )
     assert entry.message is not None
     chat = entry.message
     extra = json.loads(chat.attributes_json) if chat.attributes_json else {}

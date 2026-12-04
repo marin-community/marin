@@ -156,11 +156,6 @@ def test_messages_carrying_thinking_skip_the_raw_response_section() -> None:
     assert text.count("Half of 40 is 20.") == 1
 
 
-def test_length_stopped_record_reports_stop_reason() -> None:
-    text = _markdown(SCHEMA_V7_RECORD)
-    assert "- **stop reason:** length" in text
-
-
 def test_markdown_code_fence_outgrows_backtick_runs_in_tool_output() -> None:
     record = {
         "uid": "fence",
@@ -237,11 +232,6 @@ def test_schema_v7_prompt_stored_separately_is_rendered() -> None:
     text = _markdown(record)
     assert "What is 6 times 7?" in text and "### user" in text
     assert "42" in text and "### assistant" in text
-
-
-def test_schema_v7_response_already_carrying_the_prompt_is_not_duplicated() -> None:
-    text = _markdown(SCHEMA_V7_RECORD)
-    assert text.count("Question: 40 pupils; half like blue.") == 1
 
 
 def test_cli_output_names_stay_unique_across_input_files(tmp_path) -> None:

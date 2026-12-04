@@ -12,7 +12,8 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_dict
+from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_chat
+from rltypes.rollouts import ToolCall
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 
@@ -28,18 +29,15 @@ def _parse_arguments(arguments: Any) -> dict[str, Any]:
     return arguments if isinstance(arguments, dict) else {"arguments": arguments}
 
 
-def _tool_calls(calls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    result = []
-    for call in calls:
-        function = call.get("function") or {}
-        result.append(
-            {
-                "tool_call_id": call.get("id"),
-                "function_name": function.get("name") or "",
-                "arguments": _parse_arguments(function.get("arguments") or {}),
-            }
-        )
-    return result
+def _tool_calls(calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
+    return [
+        {
+            "tool_call_id": call.id,
+            "function_name": call.name,
+            "arguments": _parse_arguments(call.arguments or {}),
+        }
+        for call in calls
+    ]
 
 
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -54,15 +52,12 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     for raw_conversation in evidence.get("conversations") or ():
         conversation = conversation_from_evidence(raw_conversation)
         for entry in conversation.messages:
-            raw_message = rollout_message_to_dict(entry)
-            if not isinstance(raw_message, Mapping):
-                steps.append({"step_id": len(steps) + 1, "source": "user", "message": raw_message})
-                continue
-            role = raw_message.get("role") or "user"
-            content = raw_message.get("content")
+            message = rollout_message_to_chat(entry)
+            role = message.role or "user"
+            content = message.content
             if role == "tool" and steps and steps[-1]["source"] == "agent":
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
-                results.append({"source_call_id": raw_message.get("tool_call_id"), "content": content})
+                results.append({"source_call_id": message.tool_call_id, "content": content})
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
@@ -77,11 +72,11 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                     prompt_tokens += usage.prompt_tokens
                     completion_tokens += usage.completion_tokens
                     metrics = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
-                reasoning = raw_message.get("reasoning_content")
+                reasoning = message.reasoning_content
                 if reasoning is None and generation is not None:
                     reasoning = generation.reasoning
                 step["reasoning_content"] = reasoning
-                step["tool_calls"] = _tool_calls(raw_message.get("tool_calls") or ())
+                step["tool_calls"] = _tool_calls(message.tool_calls or ())
                 step["metrics"] = metrics
                 if generation is not None and generation.stop_reason:
                     step["annotations"] = {"stop_reason": generation.stop_reason}

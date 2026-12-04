@@ -84,7 +84,7 @@ class CandidateEngine(Engine):
         turn = await model(ModelRequest((), {}))
         return GradedRollout(
             Rollout(rollout_id or "grade", (), "stop"),
-            self.result or GradeResult(Outcome.GRADED, float(turn.message["content"] == "12")),
+            self.result or GradeResult(Outcome.GRADED, float(turn.message.content == "12")),
         )
 
 

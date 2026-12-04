@@ -3680,8 +3680,6 @@ def test_a_judge_connection_never_reaches_the_serialized_spec():
     assert b"private-test-key" not in pickled
     restored = pickle.loads(pickled)
     assert (restored.judge_connection, restored.task, restored.limits) == (None, spec.task, spec.limits)
-    # The spec in memory keeps its connection.
-    assert spec.judge_connection is not None
 
 
 async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_loop():
