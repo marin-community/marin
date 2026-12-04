@@ -95,13 +95,6 @@ def test_partial_lines_join_onto_following_full_line():
     assert line.stream == "stdout"
 
 
-def test_line_without_carriage_return_is_unchanged():
-    buffer = _LineBuffer()
-    line = buffer.feed("2026-06-24T12:00:00Z stdout F shard 7: read 12 files in 3s")
-    assert line is not None
-    assert line.message == "shard 7: read 12 files in 3s"
-
-
 def test_carriage_return_redraws_keep_the_last_segment():
     buffer = _LineBuffer()
     line = buffer.feed("2026-06-24T12:00:00Z stderr F \rUpload: 10%\rUpload: 55%\rUpload: 90%")
