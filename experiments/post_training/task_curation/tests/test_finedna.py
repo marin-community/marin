@@ -76,11 +76,15 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     expected = json.loads((tmp_path / "config.json").read_text())["answer_text"]
     assert binding.controls.golden
     assert score(binding.controls.golden(task).event.content, expected) == 1
+    for reply in ("B", " b\n", "ANSWER: B", "Answer: b.", "   \nANSWER: B"):
+        assert score(reply, expected) == 1
     assert score("First guess.\nANSWER: A\nCorrection.\nanswer: b.\n", expected) == 1
     incorrect = (
-        "B",
-        "ANSWER: B",
-        "   \nANSWER: B",
+        "A",
+        "",
+        "I select B",
+        "B or C",
+        "Choice.\nB",
         "Choice.\nANSWER: **B**",
         "Choice.\nANSWER: B\nMore.",
         "Choice.\nANSWER: A",

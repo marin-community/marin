@@ -68,7 +68,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
 def golden(task: TaskSpec) -> Reply:
     config = next(resource for resource in task.resources.verifier if resource.path == "config.json")
     letter = json.loads(resource_bytes(config))["answer_text"].strip()
-    return answer_reply(task, f"I select option {letter}.\nANSWER: {letter}")
+    return answer_reply(task, letter)
 
 
 INGEST_CONVERTER = RowConverterBinding(

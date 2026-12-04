@@ -2,7 +2,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""FineDNA MCQ reward, adapted from huggingface/carbon at 4ca3ce3e5c55e5821d6068bac5c6e3806027a26f."""
+"""Marin's GenomeQA reward, adapted from huggingface/carbon at 4ca3ce3e5c55e5821d6068bac5c6e3806027a26f."""
 
 import json
 import re
@@ -12,11 +12,10 @@ FINAL_ANSWER = re.compile(r"(?im)^answer[ \t]*:[ \t]*([a-z])[ \t]*\.?\s*\Z")
 
 
 def score(reply: str, expected: str) -> float:
-    """Score the final answer line only when the reply contains preceding text."""
+    """Accept the keyed letter alone or on a final Answer: line, with optional preceding text."""
     match = FINAL_ANSWER.search(reply)
-    if match is None or not reply[: match.start()].strip():
-        return 0.0
-    return float(match[1].upper() == expected.strip().upper())
+    candidate = match[1] if match else reply.strip()
+    return float(candidate.upper() == expected.strip().upper())
 
 
 if __name__ == "__main__":
