@@ -38,7 +38,19 @@ LEAKED_REFERENCE = re.compile(
     r"|提供的(?:优秀|良好|好的|参考)?(?:回答|回复|答案)",
     re.I,
 )
-PHANTOM_SYSTEM = re.compile(r"\bsystem (?:prompt|message|instruction)s?\b", re.I)
+PHANTOM_SYSTEM = re.compile(
+    r"\bsystem (?:prompt|message|instruction|note)s?\b"
+    r"|\b(?:the )?system (?:says|said|asks|asked|wants|requires|required|instructs|instructed"
+    r"|tells|told|states|stated|mentions)\b"
+    r"|\bdeveloper (?:message|instruction|prompt)s?\b",
+    re.I,
+)
+# Relay-side hidden settings that some open-weight serving stacks put in a system prompt (#694 review: DeepSeek
+# reasoning cited "oververbosity" in 25% of kept turns). The conversation never contains them, so citing them is a
+# phantom instruction even when the model does not say "system".
+HIDDEN_SETTING = re.compile(
+    r"\boververbosity\b|\bjuice\b|\breasoning effort\b|\bknowledge cutoff\b|\bvalid channels\b", re.I
+)
 IDENTITY = re.compile(
     r"\b(?:i am|i'm|as) (?:an? )?(?:chatgpt|gpt-\d|claude|deepseek|glm|chatglm|qwen|llama|gemini|kimi)\b"
     r"|\b(?:created|developed|trained|made) by (?:openai|anthropic|deepseek|zhipu|z\.ai|alibaba|google|meta|moonshot)\b",
@@ -92,6 +104,8 @@ def reasoning_problems(reasoning: str, *, has_system_message: bool) -> list[str]
         out.append("leaked_reference")
     if not has_system_message and PHANTOM_SYSTEM.search(reasoning):
         out.append("phantom_system_prompt")
+    if HIDDEN_SETTING.search(reasoning):
+        out.append("phantom_hidden_setting")
     if repeated_chunks(reasoning):
         out.append("reasoning_loop")
     if IDENTITY.search(reasoning):

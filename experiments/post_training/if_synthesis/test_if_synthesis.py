@@ -341,3 +341,21 @@ def test_relay_http_path_and_truncation(monkeypatch):
     assert all(auth == "Bearer tok" for auth, _ in seen) and {m for _, m in seen} <= {"deepseek-v4.1-flash", "glm-5.3"}
     with pytest.raises(ValueError):
         relay.chat("gpt-5", [])
+
+
+@pytest.mark.parametrize(
+    "reasoning,reason",
+    [
+        ("Wait: the system says to keep the final answer short, so trim it.", "phantom_system_prompt"),
+        ("Per the developer message I should use a table here.", "phantom_system_prompt"),
+        ("Desired oververbosity is low, so keep the answer to one table.", "phantom_hidden_setting"),
+        ("Juice budget is small; finish quickly with the list.", "phantom_hidden_setting"),
+    ],
+)
+def test_phantom_variants(reasoning, reason):
+    assert reason in reasoning_problems(reasoning, has_system_message=False)
+
+
+def test_phantom_rules_spare_ordinary_reasoning():
+    ok = "The user wants a solar system summary in three bullets; check that each bullet is short."
+    assert reasoning_problems(ok, has_system_message=False) == []
