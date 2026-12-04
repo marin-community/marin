@@ -1646,6 +1646,27 @@ def test_shared_pool_start_does_not_retry_when_cancellation_fails(local_client, 
     assert len(submissions) == 1
 
 
+def test_completed_pipeline_keeps_its_result_when_cancellation_fails(local_client, tmp_path, monkeypatch):
+    create_actor_group = local_client.create_actor_group
+
+    def create_group(actor_class, *args, **kwargs):
+        group = create_actor_group(actor_class, *args, **kwargs)
+        if actor_class is ZephyrCoordinator:
+            shutdown = group.shutdown
+
+            def shutdown_then_lose_acknowledgement():
+                shutdown()
+                raise ConnectionError("cancel request was not acknowledged")
+
+            monkeypatch.setattr(group, "shutdown", shutdown_then_lose_acknowledgement)
+        return group
+
+    monkeypatch.setattr(local_client, "create_actor_group", create_group)
+    context = ZephyrContext(client=local_client, max_workers=1, chunk_storage_prefix=str(tmp_path))
+    result = context.execute(Dataset.from_list([7]).map(lambda n: n + 1))
+    assert result.results == [8]
+
+
 def test_stage_index_correct_with_join(local_client, tmp_path):
     """current_stage_index is set correctly for main and join-right stages.
 
@@ -1733,7 +1754,12 @@ def test_heartbeat_failures_fail_actor_context(stalled):
 
     thread = threading.Thread(
         target=worker._heartbeat_loop,
-        kwargs={"coordinator": MagicMock(heartbeat=Heartbeat()), "interval": 0.01, "max_consecutive_failures": 3},
+        kwargs={
+            "coordinator": MagicMock(heartbeat=Heartbeat()),
+            "interval": 0.01,
+            "max_consecutive_failures": 3,
+            "heartbeat_timeout": 0.05,
+        },
     )
     thread.start()
     try:
