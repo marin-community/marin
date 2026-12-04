@@ -173,7 +173,8 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     )
     interruption.__cause__ = RuntimeError("grader crashed")
 
-    recovered = _failed_rollout(interruption, lowered_task(text_task()), rollout)
+    # Shell harnesses keep the incomplete turn, so the task needs a native harness.
+    recovered = _failed_rollout(interruption, lowered_task(text_task(), "cat_count"), rollout)
 
     assert recovered.messages == (prompt, reply1)
     assert recovered.response_token_ids == (2, 3)

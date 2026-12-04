@@ -72,6 +72,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempts,
 )
 from pydantic import BaseModel, TypeAdapter
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
 from skyrlrecipe.documents import MISSING, get_path
@@ -200,8 +201,12 @@ def _with_run_options(
     export: presets.CheckpointPolicy | None,
     priority: str | None,
 ) -> presets.Preset:
-    if preset.gated and any(value is not None for value in (checkpoints, checkpoint_every, export)):
-        raise click.BadParameter("gated presets do not accept --checkpoints, --checkpoint-every, or --export")
+    owns_retention = preset.gated or preset.training_holdout is not None
+    if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
+        raise click.BadParameter(
+            f"{preset.name} owns its checkpoint policy and does not accept "
+            "--checkpoints, --checkpoint-every, or --export"
+        )
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
@@ -279,10 +284,12 @@ def build_experiment(
     spec = recipe.run_spec(
         preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
     )
+    # A training holdout is the evaluated selection; the spec carries the derived step.
+    evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)
         for evaluation in preset.evaluations
-        for source in (recipe.evaluation_source(evaluation, selection, default, preset.held_out_tasks),)
+        for source in (recipe.evaluation_source(evaluation, evaluated, default, preset.held_out_tasks),)
     ]
     changes = {
         "tasks": (selection.name, selection.version),
@@ -1222,6 +1229,7 @@ def _preset_config_command(table: presets.ModelPresets) -> click.Command:
     @click.argument("preset")
     def describe(preset: str) -> None:
         selected = table.by_name.get(preset)
+        configure_coreweave_s3()
         with redirect_stdout(sys.stderr):
             config = rl_gate.compose_preset(selected) if selected is not None else None
         click.echo(json.dumps(config))
