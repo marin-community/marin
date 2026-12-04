@@ -66,7 +66,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # parsing, tools or options change, so its runs get new identities instead of resuming older episodes.
 # tests/evaluation/test_harness_revisions.py pins each revision to a digest of its harness's sources.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.11.23.1", "terminus-2": "2026.11.23.1", PI_HARNESS: "2026.11.24.1", "mini-swe-agent": "2026.11.23.1"}
+    {"shell": "2026.11.23.1", "terminus-2": "2026.11.23.1", PI_HARNESS: "2026.12.03.1", "mini-swe-agent": "2026.11.23.1"}
 )
 
 logger = logging.getLogger(__name__)
@@ -74,17 +74,6 @@ logger = logging.getLogger(__name__)
 
 def _shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
     return ShellHarness(command_timeout=None)
-
-
-def _terminus(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
-    return terminus_harness(
-        TerminusOptions(
-            parser=TerminusParser.JSON,
-            max_input_tokens=budget.max_input_tokens,
-            max_output_tokens=budget.max_output_tokens,
-            served_max_model_len=budget.context_window,
-        )
-    )
 
 
 def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mapping[str, HarnessFactory]:
@@ -110,6 +99,16 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         )
         return pi_harness(options, tokenizer)
 
+    def terminus(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
+        options = TerminusOptions(
+            parser=TerminusParser.JSON,
+            max_input_tokens=budget.max_input_tokens,
+            max_output_tokens=budget.max_output_tokens,
+            served_max_model_len=budget.context_window,
+            interleaved_thinking=config.terminus_interleaved_thinking,
+        )
+        return terminus_harness(options)
+
     def mini_swe(_agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
         options = MiniSweOptions(
             max_input_tokens=budget.max_input_tokens,
@@ -118,7 +117,7 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
         )
         return mini_swe_harness(options, tokenizer)
 
-    factories = {"shell": _shell, "terminus-2": _terminus, PI_HARNESS: pi, "mini-swe-agent": mini_swe}
+    factories = {"shell": _shell, "terminus-2": terminus, PI_HARNESS: pi, "mini-swe-agent": mini_swe}
     # Planning records a revision for each kind it accepts; the worker must build every one of them.
     assert factories.keys() == EPISODE_HARNESS_REVISIONS.keys(), sorted(
         factories.keys() ^ EPISODE_HARNESS_REVISIONS.keys()

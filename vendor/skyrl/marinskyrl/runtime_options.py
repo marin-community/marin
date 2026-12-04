@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from skyrlrecipe.rules import static_preference_pairs_requested
+
 
 class BatchBuilder(StrEnum):
     DRIVER = "driver"
@@ -19,6 +21,13 @@ class R3Transport(StrEnum):
 class WeightSyncTransport(StrEnum):
     BROADCAST = "broadcast"
     EXPERT_BLOCK = "expert_block"
+
+
+class RayTeardownOwner(StrEnum):
+    """Choose who reclaims model workers and their weight-sync groups."""
+
+    TRAINER = "trainer"
+    CLUSTER_RUNTIME = "cluster_runtime"
 
 
 TRAJECTORY_SELECTOR_TYPE_PATH = "trainer.trajectory_selector.type"
@@ -58,9 +67,6 @@ class PolicyLossType(StrEnum):
     IMPORTANCE_SAMPLING = "importance_sampling"
 
 
-PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
-
-
 class EvaluationRunner(StrEnum):
     TRAINING = "training"
     TASK = "task"
@@ -82,14 +88,6 @@ def reference_model_required(algorithm: Mapping[str, Any]) -> bool:
         or ftpo_requested(algorithm)
         or algorithm.get("policy_loss_type") == PolicyLossType.DPO
     )
-
-
-def static_preference_pairs_requested(config: Mapping[str, Any]) -> bool:
-    """Return whether training reads static chosen/rejected completions instead of generating rollouts."""
-    environment = config.get("environment") if isinstance(config, Mapping) else None
-    if environment is None:
-        return False
-    return environment.get("env_class") == PREFERENCE_PAIR_ENV_CLASS
 
 
 def inference_engines_required(config: Mapping[str, Any]) -> bool:

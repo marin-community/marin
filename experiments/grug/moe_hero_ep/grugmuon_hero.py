@@ -385,9 +385,8 @@ def _newtonschulz_padded_stack_sharded(
     pad = (-layers) % batch_shards
 
     Xp = jnp.pad(X, ((0, pad), (0, 0), (0, 0))) if pad else X
-    Xd = reshard(Xp, P(batch_axis[0], None, None))
-    if len(batch_axis) > 1:
-        Xd = reshard(Xd, P(batch_axis, None, None))
+    batch_spec = P(batch_axis[0], None, None) if len(batch_axis) == 1 else P(batch_axis, None, None)
+    Xd = reshard(Xp, batch_spec)
     updated = jax.vmap(local)(Xd)
     if target_sharding is not None:
         target_spec = target_sharding.spec
