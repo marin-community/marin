@@ -15,7 +15,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
+from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 
@@ -25,6 +26,9 @@ from marin.inference.vllm_release_schema import CUDA_TOOLCHAIN_VERSION_BY_BACKEN
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
 WORKER_PYTHON_VERSION = "3.12"
+# Iris job tags of every job the inference launcher submits: servers, broker
+# workers, the broker and weight preparation.
+INFERENCE_JOB_TAGS = JobTags(category=JobCategory.INFERENCE)
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
 DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
