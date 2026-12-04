@@ -218,6 +218,7 @@ class EvaluationIdentity:
 class LaunchProvenance:
     git_sha: str
     launch_host: str
+    git_dirty: bool = False
 
 
 @dataclass(frozen=True)
@@ -373,6 +374,7 @@ def _record(
         coverage=coverage or {},
         provenance=Provenance(
             git_sha=batch.provenance.git_sha,
+            git_dirty=batch.provenance.git_dirty,
             eval_runtime=identity.eval_runtime,
             launch_host=batch.provenance.launch_host,
         ),
