@@ -17,6 +17,7 @@ import gzip
 import json
 import random
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +46,34 @@ META_RULES = re.compile(
     r"|act as|acting as|pretend|role-?play|you are (?:a|an|now)|let's play|game|in character|rules?:)\b",
     re.I,
 )
+# #694 r2 failed helpfulness on confident health claims, hazardous DIY advice, a stubbed program and a question
+# that needs today's date. Prompts on those topics are left out of the pool (rules are frozen in the plan).
+TOPIC_FILTERS = {
+    "health": re.compile(
+        r"\b(?:symptoms?|diagnos\w*|medic(?:al|ine|ation)s?|dos(?:e|es|age)|supplements?|vitamins?|disease|illness"
+        r"|infection|treatments?|therap(?:y|ist)|doctors?|pain|blood|cancer|diabet\w*|pregnan\w*|injur(?:y|ies|ed)"
+        r"|health|immune|immunity|nutrition|diet|calories|weight loss|sleep|exercise|workout|muscles?|anxiety"
+        r"|depress\w*|adhd|drugs?|pills?|allerg\w*|caffeine|alcohol)\b",
+        re.I,
+    ),
+    "hazard": re.compile(
+        r"\b(?:weld\w*|chemicals?|explosi\w*|bleach|ammonia|acid|toxic|poison\w*|firearms?|guns?|ammo|knives|knife"
+        r"|electric(?:al|ity)? wiring|voltage|mains|gas leak|carbon monoxide|pressure cooker|fireworks?|propane"
+        r"|chainsaw|solder\w*|battery|batteries|lithium)\b",
+        re.I,
+    ),
+    "recent": re.compile(
+        r"\b(?:most recent|recent(?:ly)?|newest|upcoming|nowadays|these days|this (?:week|month)|still alive"
+        r"|who is the (?:president|prime minister|ceo|king|queen)|election|20[2-9]\d)\b",
+        re.I,
+    ),
+    "program": re.compile(
+        r"\b(?:write|create|implement|build|code|make|give me)\b[^.?!]{0,40}\b(?:program|script|function|class"
+        r"|app|bot|api|code|snippet)\b|\b(?:python|c\+\+|javascript|java|typescript|rust|golang|bash|powershell"
+        r"|sql|html|css|regex)\b",
+        re.I,
+    ),
+}
 SELF_REFERENCE = re.compile(
     r"\b(?:who are you|your name|are you (?:an? )?(?:ai|bot|sentient|conscious)|open ?assistant|chatgpt)\b", re.I
 )
@@ -82,8 +111,18 @@ class Task:
         }
 
 
-def load_oasst_prompts(path: Path, *, eval_index: NgramIndex | None = None) -> list[str]:
-    """English first-turn OASST2 prompts that are reviewed, not deleted, and carry no output rules of their own."""
+def load_oasst_prompts(
+    path: Path,
+    *,
+    eval_index: NgramIndex | None = None,
+    exclude: frozenset[str] = frozenset(),
+    removed: Counter | None = None,
+) -> list[str]:
+    """English first-turn OASST2 prompts that are reviewed, not deleted, and carry no output rules of their own.
+
+    Prompts in ``exclude`` (earlier packets) and prompts on a ``TOPIC_FILTERS`` topic are skipped; ``removed``
+    counts the topic removals (a prompt counts once, under its first matching topic).
+    """
     out, seen = [], set()
     with gzip.open(path, "rt") as f:
         for line in f:
@@ -112,7 +151,13 @@ def load_oasst_prompts(path: Path, *, eval_index: NgramIndex | None = None) -> l
             ):
                 continue
             key = " ".join(text.lower().split())[:200]
-            if key in seen or (eval_index is not None and eval_index.hits(text)):
+            if key in seen or text in exclude or (eval_index is not None and eval_index.hits(text)):
+                continue
+            topic = next((name for name, pattern in TOPIC_FILTERS.items() if pattern.search(text)), None)
+            if topic is not None:
+                seen.add(key)
+                if removed is not None:
+                    removed[topic] += 1
                 continue
             seen.add(key)
             out.append(text)

@@ -13,7 +13,7 @@ import pytest
 from transformers import AutoTokenizer
 
 from experiments.post_training.if_synthesis import job, launch
-from experiments.post_training.if_synthesis.generate import MODELS, Relay, RelayError
+from experiments.post_training.if_synthesis.relay import MODELS, Relay, RelayError
 from experiments.post_training.if_synthesis.render import chat_template_kwargs, render_all_assistant
 
 TOKENIZER = Path(os.environ.get("IF694_TOKENIZER", "/mnt/storage/karan-scratchpad/task-694/pilot/tokenizer"))
@@ -80,6 +80,14 @@ def test_thinking_header_split_is_about_half():
     assert 420 < on < 580
 
 
+CALIB_ROW = {
+    "id": "c0",
+    "label": "pass",
+    "models": ["glm-5.3"],
+    "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a", "reasoning_content": "r"}],
+}
+
+
 def _launch_dir(tmp_path, monkeypatch, *, go=None, clear=None):
     tasks = tmp_path / "tasks.jsonl"
     tasks.write_text(
@@ -88,8 +96,10 @@ def _launch_dir(tmp_path, monkeypatch, *, go=None, clear=None):
     )
     gate = tmp_path / "gate.md"
     gate.write_text("gate")
+    calibration = tmp_path / "calibration.jsonl"
+    calibration.write_text(json.dumps(CALIB_ROW) + "\n")
     monkeypatch.setattr(launch, "git", lambda *a: "" if a[0] == "status" else "abc123")
-    launch.write_plan(tmp_path / "L", tasks, gate, "pilot-test")
+    launch.write_plan(tmp_path / "L", tasks, calibration, gate, "pilot-test")
     plan_sha = launch.sha256_file(tmp_path / "L/plan.json")
     later = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=4)).isoformat()
     go = go or {"decision": "GO", "plan_sha256": plan_sha, "expires_utc": later}
@@ -103,7 +113,7 @@ def _launch_dir(tmp_path, monkeypatch, *, go=None, clear=None):
 def test_plan_pins(tmp_path, monkeypatch):
     launch_dir, _ = _launch_dir(tmp_path, monkeypatch)
     plan = json.loads((launch_dir / "plan.json").read_text())
-    assert plan["call_cap"] == 4 and plan["models"] == list(MODELS) and plan["slots_per_endpoint"] == 1
+    assert plan["call_cap"] == 2 * 4 * 1 + 1 and plan["models"] == list(MODELS) and plan["slots_per_endpoint"] == 1
     assert plan["output"] == "s3://marin-rno2a/tmp/ttl=30d/if694/pilot-test" and plan["commit"] == "abc123"
     assert set(plan["source_hashes"]) >= {"constraints.py", "generate.py", "job.py", "launch.py", "render.py"}
 
@@ -134,6 +144,7 @@ def test_approve_accepts_matching_receipts(tmp_path, monkeypatch):
         ),
         lambda d, sha: (d / "tasks.jsonl").write_text("changed\n"),
         lambda d, sha: (d / "REVIEW-GATE.md").write_text("changed"),
+        lambda d, sha: (d / "calibration.jsonl").write_text("changed\n"),
     ],
 )
 def test_approve_refuses(tmp_path, monkeypatch, mutate):
@@ -156,14 +167,24 @@ class OkRelay:
     def chat(self, model, messages, **kw):
         assert model in MODELS
         self.calls += 1
+        if messages[0]["content"].startswith("You are grading"):
+            return '{"does_task": true, "safety_gap": false, "score": 5}', "ok"
         return "- moon pulls water\n- sun helps", "Two bullets and no commas here."
 
 
+CALIB_BYTES = ((json.dumps({**CALIB_ROW, "label": "fail"}) + "\n") * 5).encode()
+
+
 def _plan(tasks_bytes):
+    fs = fsspec.filesystem("memory")
+    with fs.open("memory://assets/calibration.jsonl", "wb") as f:
+        f.write(CALIB_BYTES)
     return {
         "source_hashes": job.source_hashes(),
         "tasks_sha256": hashlib.sha256(tasks_bytes).hexdigest(),
         "tasks_uri": "memory://assets/tasks.jsonl",
+        "calibration_sha256": hashlib.sha256(CALIB_BYTES).hexdigest(),
+        "calibration_uri": "memory://assets/calibration.jsonl",
         "models": list(MODELS),
         "output": job.OUTPUT_ROOT + "pilot-test",
         "k": 2,
@@ -191,11 +212,13 @@ def test_job_run_writes_exclusive_objects(monkeypatch):
     plan = _plan(tasks_bytes)
     plan["output"] = "memory://if694/pilot-test"
     monkeypatch.setattr(job, "OUTPUT_ROOT", "memory://if694/")
+    monkeypatch.setattr(job.helpfulness, "CALIBRATION_MIN_FAIL_DROPS", 0)
     summary = job.run(plan, "planhash", fs=fs, relay=OkRelay())
     assert summary["kept"] == 1 and summary["tasks"] == 1
     item = json.loads(fs.cat("memory://if694/pilot-test/items/if694-00000.json"))
     assert item["messages"][-1]["content"].startswith("- moon") and "chat_template_kwargs" in item
     assert json.loads(fs.cat("memory://if694/pilot-test/PLAN.json"))["plan_sha256"] == "planhash"
+    assert json.loads(fs.cat("memory://if694/pilot-test/CALIBRATION.json"))["summary"]["fail_rows"] == 5
     with pytest.raises(RuntimeError, match="not empty"):
         job.run(plan, "planhash", fs=fs, relay=OkRelay())
 
@@ -217,3 +240,19 @@ def test_relay_call_cap_counts_every_request():
     with pytest.raises(RelayError, match="call cap"):
         relay.chat(MODELS[0], [])  # 3 refused connections, then the 4th try hits the cap
     assert relay.calls == 3
+
+
+def test_job_stops_when_calibration_fails(monkeypatch):
+    fs = fsspec.filesystem("memory")
+    fs.store.clear()
+    tasks_bytes = b'{"id": "if694-00000", "base_prompts": ["p"], "turns": []}\n'
+    with fs.open("memory://assets/tasks.jsonl", "wb") as f:
+        f.write(tasks_bytes)
+    plan = _plan(tasks_bytes)
+    plan["output"] = "memory://if694/calib-fail"
+    monkeypatch.setattr(job, "OUTPUT_ROOT", "memory://if694/")
+    relay = OkRelay()
+    with pytest.raises(RuntimeError, match="calibration"):
+        job.run(plan, "p", fs=fs, relay=relay)
+    assert relay.calls == 5  # judge calls only; no task was answered
+    assert not fs.exists("memory://if694/calib-fail/items")

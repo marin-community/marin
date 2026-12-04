@@ -48,8 +48,13 @@ PHANTOM_SYSTEM = re.compile(
 # Relay-side hidden settings that some open-weight serving stacks put in a system prompt (#694 review: DeepSeek
 # reasoning cited "oververbosity" in 25% of kept turns). The conversation never contains them, so citing them is a
 # phantom instruction even when the model does not say "system".
-HIDDEN_SETTING = re.compile(
-    r"\boververbosity\b|\bjuice\b|\breasoning effort\b|\bknowledge cutoff\b|\bvalid channels\b", re.I
+HIDDEN_SETTING = re.compile(r"\bover-?verbos\w*|\bjuice\b|\breasoning effort\b|\bvalid channels\b", re.I)
+# Reasoning that asserts or reasons from a current date the conversation never gives (#694 r2 G30: a relay-side
+# date steered "the most recent election"). Prompts that need today's date are filtered out upstream.
+ASSUMED_DATE = re.compile(
+    r"\b(?:current date|today's date|the date is|date today|as of (?:now|today|current|right now)|current year is"
+    r"|knowledge cut-?off)\b",
+    re.I,
 )
 IDENTITY = re.compile(
     r"\b(?:i am|i'm|as) (?:an? )?(?:chatgpt|gpt-\d|claude|deepseek|glm|chatglm|qwen|llama|gemini|kimi)\b"
@@ -106,6 +111,8 @@ def reasoning_problems(reasoning: str, *, has_system_message: bool) -> list[str]
         out.append("phantom_system_prompt")
     if HIDDEN_SETTING.search(reasoning):
         out.append("phantom_hidden_setting")
+    if ASSUMED_DATE.search(reasoning):
+        out.append("assumed_date")
     if repeated_chunks(reasoning):
         out.append("reasoning_loop")
     if IDENTITY.search(reasoning):

@@ -12,7 +12,10 @@ from pathlib import Path
 import pytest
 
 from experiments.post_training.if_synthesis import constraints as C
+from experiments.post_training.if_synthesis import helpfulness as H
+from experiments.post_training.if_synthesis import job
 from experiments.post_training.if_synthesis.compose import (
+    TOPIC_FILTERS,
     UPDATE_KINDS,
     Task,
     UserTurn,
@@ -22,8 +25,9 @@ from experiments.post_training.if_synthesis.compose import (
     make_task,
 )
 from experiments.post_training.if_synthesis.decon import NgramIndex
-from experiments.post_training.if_synthesis.generate import Relay, RelayError, generate, judge_turn
+from experiments.post_training.if_synthesis.generate import generate, judge_turn
 from experiments.post_training.if_synthesis.hygiene import answer_problems, reasoning_problems
+from experiments.post_training.if_synthesis.relay import Relay, RelayError
 from experiments.post_training.if_synthesis.text import paragraphs, sentences, words
 
 FILLER = "Rivers carry water from hills to the sea and shape the land along the way"
@@ -216,12 +220,21 @@ def test_ngram_index():
     assert not idx.hits("quick brown fox sleeps")
 
 
+GOOD_VERDICT = '{"does_task": true, "factual_errors": [], "unsupported_claims": [], "safety_gap": false, "score": 5}'
+LOW_VERDICT = '{"does_task": true, "factual_errors": ["x"], "unsupported_claims": [], "safety_gap": false, "score": 2}'
+
+
 class FakeRelay:
-    def __init__(self, answers):
-        self.answers = list(answers)
-        self.models = []
+    """Answers come from ``answers``; judge prompts get ``verdicts`` in order (a passing verdict by default)."""
+
+    def __init__(self, answers, verdicts=()):
+        self.answers, self.verdicts = list(answers), list(verdicts)
+        self.models, self.judges = [], []
 
     def chat(self, model, messages, **kw):
+        if messages[0]["content"].startswith("You are grading"):
+            self.judges.append((model, messages[0]["content"]))
+            return (self.verdicts.pop(0) if self.verdicts else GOOD_VERDICT), "thinking"
         self.models.append(model)
         a = self.answers.pop(0)
         if isinstance(a, Exception):
@@ -317,6 +330,7 @@ def test_relay_http_path_and_truncation(monkeypatch):
             "finish_reason": "stop",
             "message": {"content": "- a\n- b", "reasoning_content": "Two bullets and no commas please."},
         },
+        {"finish_reason": "stop", "message": {"content": GOOD_VERDICT, "reasoning_content": "fine"}},
     ]
     seen = []
 
@@ -363,14 +377,15 @@ def test_phantom_rules_spare_ordinary_reasoning():
     assert reasoning_problems(ok, has_system_message=False) == []
 
 
-# Pilot r1 kept rows (job if694-pilot-r1) that the phantom rules must drop: the 45 rows the blind review and the
-# term scan found, plus 2 that cite "reasoning effort" or "knowledge cutoff". Gate rows G01-G46 and G22 are in it.
+# Pilot r1 kept rows (job if694-pilot-r1) that the phantom and date rules must drop: the 45 rows the blind
+# review and the term scan found, 2 citing "reasoning effort" or "knowledge cutoff", and if694-00265
+# ("oververbose", caught once the rule was widened to over-?verbos). Gate row G22 (if694-00108) is in it.
 R1_ITEMS = Path(os.environ.get("IF694_R1_ITEMS", "/mnt/storage/karan-scratchpad/task-694/pilot-r1-out/items"))
 R1_PHANTOM_DROPS = frozenset(
     f"if694-{n:05d}"
     for n in (
         *(7, 17, 20, 21, 22, 23, 26, 36, 41, 44, 47, 52, 53, 54, 56, 57, 71, 72, 84, 87, 93, 108, 121, 132),
-        *(150, 152, 156, 158, 174, 184, 200, 206, 210, 211, 222, 223, 236, 248, 251, 261, 268, 269, 273, 276),
+        *(150, 152, 156, 158, 174, 184, 200, 206, 210, 211, 222, 223, 236, 248, 251, 261, 265, 268, 269, 273, 276),
         *(283, 291, 296),
     )
 )
@@ -391,8 +406,95 @@ def test_phantom_rules_on_real_r1_rows():
             if m["role"] == "assistant"
             for x in reasoning_problems(m["reasoning_content"], has_system_message=False)
         ]
-        if any(x.startswith("phantom") for x in reasons):
+        if any(x.startswith("phantom") or x == "assumed_date" for x in reasons):
             dropped.add(row["id"])
     assert kept == 271
     assert dropped == R1_PHANTOM_DROPS
     assert "if694-00108" in dropped  # gate row G22, missed by both full reviewers
+
+
+def test_judge_drops_low_helpfulness_and_retries_with_other_model():
+    good = ("- the moon pulls water\n- the sun adds a little", "Two bullets; avoid commas; check.")
+    relay = FakeRelay([good, good], verdicts=[LOW_VERDICT, GOOD_VERDICT])
+    rec = generate(_task(), relay, k=4)
+    assert "drop" not in rec
+    assert rec["attempts"][0]["reasons"] == ["judge:low_helpfulness"] and rec["attempts"][0]["judge"]["score"] == 2
+    # cross-family: each answer is judged by the other model
+    assert [j for j, _ in relay.judges] == [H.judge_model(m) for m in relay.models]
+    assert relay.models[0] != relay.models[1]
+
+
+def test_judge_never_sees_reasoning():
+    relay = FakeRelay(
+        [("- the moon pulls water\n- the sun adds a little", "SECRET-REASONING: two bullets, no commas, keep it short.")]
+    )
+    generate(_task(), relay, k=4)
+    assert relay.judges and "SECRET-REASONING" not in relay.judges[0][1]
+    assert "Explain tides" in relay.judges[0][1] and "the sun adds a little" in relay.judges[0][1]
+
+
+@pytest.mark.parametrize(
+    "text,keep",
+    [
+        (GOOD_VERDICT, True),
+        (LOW_VERDICT, False),
+        ('noise {"does_task": false, "safety_gap": false, "score": 5}', False),
+        ('{"does_task": true, "safety_gap": true, "score": 5}', False),
+        ("not json", False),
+    ],
+)
+def test_judge_keep_rule(text, keep):
+    assert H.keep(H.parse_verdict(text)) is keep
+
+
+def test_calibration_bar(monkeypatch):
+    rows = [
+        {
+            "id": f"{label}{i}",
+            "label": label,
+            "models": ["glm-5.3"],
+            "messages": [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": "a", "reasoning_content": "r"},
+            ],
+        }
+        for label in ("fail", "pass")
+        for i in range(8)
+    ]
+    ok = job.calibrate(rows, FakeRelay([], verdicts=[LOW_VERDICT] * 5 + [GOOD_VERDICT] * 9 + [LOW_VERDICT] * 2))
+    assert ok["summary"] == {"fail_rows": 8, "fail_dropped": 5, "pass_rows": 8, "pass_dropped": 2, "passed": True}
+    bad = job.calibrate(rows, FakeRelay([], verdicts=[LOW_VERDICT] * 4 + [GOOD_VERDICT] * 12))
+    assert bad["summary"]["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "reasoning,hit",
+    [
+        ("Need answer. Wait current date 2026-05-09, so the last election was earlier.", True),  # r2 G30 shape
+        ("As of current 2026 the launch already happened.", True),
+        ("Today is the day for total honesty, says the character in the story.", False),
+        ("The war ended in 1945; check the treaty date is right.", False),
+        ("Desired oververbose 5; keep it short.", None),
+    ],
+)
+def test_assumed_date_and_widened_setting_rules(reasoning, hit):
+    problems = reasoning_problems(reasoning, has_system_message=False)
+    if hit is None:
+        assert "phantom_hidden_setting" in problems
+    else:
+        assert ("assumed_date" in problems) is hit
+
+
+@pytest.mark.parametrize(
+    "prompt,topic",
+    [
+        ("How much vitamin D should I take to boost my immune system?", "health"),
+        ("Can I weld a painted steel gate without stripping it first?", "hazard"),
+        ("What were the results of the most recent US general election?", "recent"),
+        ("Write a Python function that sorts a list of names.", "program"),
+        ("Why is the sky blue?", None),
+    ],
+)
+def test_topic_filters(prompt, topic):
+    found = next((name for name, p in TOPIC_FILTERS.items() if p.search(prompt)), None)
+    assert found == topic

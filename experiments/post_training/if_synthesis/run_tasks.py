@@ -20,7 +20,8 @@ from pathlib import Path
 
 from experiments.post_training.if_synthesis.compose import Task, UserTurn
 from experiments.post_training.if_synthesis.constraints import Constraint
-from experiments.post_training.if_synthesis.generate import Relay, generate, summarize
+from experiments.post_training.if_synthesis.generate import generate, summarize
+from experiments.post_training.if_synthesis.relay import Relay
 
 
 def load_task(row: dict) -> Task:
