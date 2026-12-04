@@ -75,7 +75,7 @@ V10_1 = PreparedData(
     apply(
         "documents/sft-mixes/exp3-v10-1-packed",
         _write_packed_manifest,
-        version="2026.12.03",
+        version="2026.12.04",
         output=OUT,
         release=_V10_1_RELEASE,
         pack=256,
