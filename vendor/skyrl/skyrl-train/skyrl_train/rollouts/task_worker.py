@@ -643,9 +643,7 @@ class TaskRolloutWorker:
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
                     finished = completed.pop(index)
-                    await asyncio.to_thread(
-                        self.archive.write_group, (finished,), group.metadata, sampling
-                    )
+                    await self.archive.write_group((finished,), group.metadata, sampling)
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -708,12 +706,7 @@ class TaskRolloutWorker:
 
     async def _write_group(self, group: _CompletedGroup) -> None:
         if self.archive is not None:
-            await asyncio.to_thread(
-                self.archive.write_group,
-                group.finished(),
-                group.metadata,
-                group.sampling,
-            )
+            await self.archive.write_group(group.finished(), group.metadata, group.sampling)
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
@@ -761,7 +754,7 @@ class TaskRolloutWorker:
                 self.verifier_executor.shutdown(wait=False, cancel_futures=True)
             if self.archive is not None:
                 try:
-                    await asyncio.to_thread(self.archive.close)
+                    await self.archive.close()
                 except Exception as error:
                     failures.append(error)
         if failures:

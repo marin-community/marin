@@ -32,7 +32,7 @@ from finestore.rl.strata import (
 from finestore.schema import arrow_schema
 from marin.execution.lazy import ArtifactStep, materialized_config, run
 from marin.rl.skyrl import SkyRLRun, run_skyrl_cpu
-from marin.rl.skyrl_records import RecordedLaunch
+from marin.rl.skyrl_records import RecordedLaunch, read_stored_skyrl_attempts
 from scipy.stats import t
 from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, model_metadata_relative_path
 from taskcompendium.grading_result import Outcome
@@ -93,6 +93,29 @@ def test_compare_validates_staged_model_and_tokenizer_bindings(recorded_runs):
     assert compare(preset, "--candidate", "users/test/staged-metadata")["verdict"] == "pass"
     invalid = compare(preset, "--candidate", "users/test/wrong-staged-tokenizer")
     assert invalid["verdict"] == "invalid" and "skyrl.trainer.policy.model.tokenizer_path" in invalid["reason"]
+
+
+def test_control_measurements_accept_runtime_archive_provenance(recorded_runs):
+    preset = snowball_model.SNOWBALL.by_name["speed-short"]
+    root = recorded_runs(preset.name, "controls/archived-rollouts", control=True)
+    _, records = read_stored_skyrl_attempts(str(root))
+    [original] = records.values()
+    baseline = gate.read_control_measurements(str(root), preset, original)
+
+    with edit_receipt(root) as receipt:
+        config = receipt["config"]
+        model = config["inputs"]["model"]
+        data = config["inputs"]["validation_data"][0]
+        config["skyrl"].setdefault("runtime", {}).update(
+            input_artifacts={f"/tmp/data/{data['relative_path']}": [data["uri"], data["identity"]]},
+            tokenizer_source={"uri": model["tokenizer_uri"], "revision": model["tokenizer_revision"]},
+        )
+
+    _, records = read_stored_skyrl_attempts(str(root))
+    [with_provenance] = records.values()
+    measured = gate.read_control_measurements(str(root), preset, with_provenance)
+    assert measured.values == baseline.values
+    assert measured.invariants == baseline.invariants
 
 
 def test_compare_checks_hf_draft_mirror_against_the_requested_revision(recorded_runs):

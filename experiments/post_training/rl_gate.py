@@ -655,7 +655,17 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
         "<run-identity>",
     )
     runtime = config["skyrl"].get("runtime", {})
-    for field in ("run_id", "model", "attempt_id", "coordinator_iris_job_id", "iris_job_id", "run_index"):
+    # The worker records archive provenance for the tokenizer and data bindings already checked above.
+    for field in (
+        "run_id",
+        "model",
+        "attempt_id",
+        "coordinator_iris_job_id",
+        "iris_job_id",
+        "run_index",
+        "input_artifacts",
+        "tokenizer_source",
+    ):
         runtime.pop(field, None)
     if checkpoint := inputs.get("starting_checkpoint"):
         for field, identity in (

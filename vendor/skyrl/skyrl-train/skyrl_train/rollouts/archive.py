@@ -1,8 +1,10 @@
 """Project native rollout evidence into the FineStore exchange format."""
 
+import asyncio
+import json
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
-import json
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError, to_json
@@ -47,6 +49,8 @@ _PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
 _GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
 _OBJECT = TypeAdapter(dict[str, object])
 _TOOL_CALLS = TypeAdapter(list[dict[str, object]])
+_ARCHIVE_BATCH_DELAY = 0.01
+_MAX_GROUPS_PER_COMMIT = 16
 
 
 @dataclass(frozen=True)
@@ -59,35 +63,84 @@ class CompletedRollout:
     finished_at_ms: int
 
 
+@dataclass(frozen=True)
+class _PendingGroup:
+    completed: tuple[CompletedRollout, ...]
+    metadata: BatchMetadata
+    sampling: Mapping[str, object]
+    committed: asyncio.Future[None]
+
+
 class RolloutArchive:
     def __init__(self, export_path: str, attempt_id: str, run_id: str | None):
         self.attempt_id = attempt_id
         self.run_id = run_id
         self._log = RolloutLog(run_records_root(export_path))
+        self._pending: deque[_PendingGroup] = deque()
+        self._flush_task: asyncio.Task[None] | None = None
+        self._closing = False
+        self._abandoned_write_error: Exception | None = None
 
-    def close(self) -> None:
-        self._log.close()
+    async def close(self) -> None:
+        """Drain submitted groups and surface write errors that had no remaining waiter."""
+        self._closing = True
+        if self._flush_task is not None:
+            await asyncio.shield(self._flush_task)
+        await asyncio.to_thread(self._log.close)
+        if self._abandoned_write_error is not None:
+            raise self._abandoned_write_error
 
-    def write_group(
+    async def write_group(
         self,
         completed: tuple[CompletedRollout, ...],
         metadata: BatchMetadata,
         sampling: Mapping[str, object],
     ) -> None:
-        sampling_json = _json(sampling)
+        """Wait for the archive commit for a nonempty group."""
+        if not completed:
+            return
+        if self._closing:
+            raise RuntimeError("Rollout archive is closing")
+        committed = asyncio.get_running_loop().create_future()
+        self._pending.append(_PendingGroup(completed, metadata, sampling, committed))
+        if self._flush_task is None:
+            self._flush_task = asyncio.create_task(self._flush())
+        await committed
+
+    async def _flush(self) -> None:
+        await asyncio.sleep(_ARCHIVE_BATCH_DELAY)
+        while self._pending:
+            groups = [self._pending.popleft() for _ in range(min(len(self._pending), _MAX_GROUPS_PER_COMMIT))]
+            try:
+                await asyncio.to_thread(self._write_groups, groups)
+            except Exception as error:
+                if all(group.committed.cancelled() for group in groups):
+                    self._abandoned_write_error = error
+                for group in groups:
+                    if not group.committed.cancelled():
+                        group.committed.set_exception(error)
+            else:
+                for group in groups:
+                    if not group.committed.cancelled():
+                        group.committed.set_result(None)
+        self._flush_task = None
+
+    def _write_groups(self, groups: list[_PendingGroup]) -> None:
         records = []
         blobs = {}
-        for finished in completed:
-            rollout = finished.rollout
-            assert rollout.rollout_id is not None
-            artifacts = []
-            for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
-                name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
-                blobs[name] = content
-                artifacts.append(
-                    RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
-                )
-            records.append(self._record(finished, metadata, sampling_json, artifacts))
+        for group in groups:
+            sampling_json = _json(group.sampling)
+            for finished in group.completed:
+                rollout = finished.rollout
+                assert rollout.rollout_id is not None
+                artifacts = []
+                for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
+                    name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
+                    blobs[name] = content
+                    artifacts.append(
+                        RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
+                    )
+                records.append(self._record(finished, group.metadata, sampling_json, artifacts))
         self._log.write(records, blobs)
 
     def _record(
