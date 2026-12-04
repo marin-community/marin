@@ -166,10 +166,7 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
 
 
 def convert_job_tags(tags: JobTags | None) -> job_pb2.JobTags | None:
-    """Iris job tags for Fray's; None when no tag is set.
-
-    Both are passed as given: ``IrisClient.submit`` checks them and sends the issue as its lowercase URL.
-    """
+    """Iris job tags for Fray's, both passed as given; None when no tag is set."""
     if tags is None or (tags.category is None and tags.gh_issue is None):
         return None
     return job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue)

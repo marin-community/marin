@@ -329,16 +329,31 @@ def _write_trajectory(fs, results_path: str, task: str, doc_id: str, *, reward: 
     steps = [
         {
             "step_id": 0,
+            "timestamp": "2026-07-20T12:00:00Z",
             "source": "user",
             "message": f"[{task}] Task {doc_id}: compute the requested value in the sandbox.",
         },
         {
             "step_id": 1,
             "source": "agent",
+            "timestamp": "2026-07-20T12:00:42Z",
             "model_name": "snowball",
+            "reasoning_content": "The task needs one multiplication; record the result before checking it.",
             "message": "I'll compute it step by step and run the check.",
-            "tool_calls": [{"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}}],
-            "observation": {"results": [{"source_call_id": "c1", "content": "42\n"}]},
+            "tool_calls": [
+                {"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}},
+                {
+                    "tool_call_id": "c1b",
+                    "function_name": "edit_file",
+                    "arguments": {"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
+                },
+            ],
+            "observation": {
+                "results": [
+                    {"source_call_id": "c1", "content": "42\n"},
+                    {"source_call_id": "c1b", "content": "edited answer.txt"},
+                ]
+            },
             "metrics": {"prompt_tokens": 120.0, "completion_tokens": 44.0},
         },
         {
@@ -394,6 +409,27 @@ def _write_samples(fs, results_path: str, task: str, samples: list[EvalSample]) 
     fs.makedirs(results_path, exist_ok=True)
     dest = f"{results_path}/{SAMPLES_PREFIX}{task}_20260720{SAMPLES_SUFFIX}"
     write_sample_parquet(fs, dest, samples)
+
+
+def _write_harbor_trials(fs, results_path: str, samples: list[EvalSample]) -> None:
+    """Archive agentic samples as Harbor trials, each with the verifier output of its selected attempt."""
+    with EvaluationStore.open(results_path, writer_id="harbor") as store:
+        for sample in samples:
+            trial_id = f"{sample.task}-{sample.doc_id}__fixture"
+            store.add_sample(sample, trial_id=trial_id)
+            trial_dir = f"{results_path}/harbor_jobs/harbor_{sample.task}_fixture/{trial_id}"
+            verifier_dir = f"{trial_dir}/attempts/000/verifier"
+            fs.makedirs(verifier_dir, exist_ok=True)
+            with fs.open(f"{trial_dir}/result.json", "w") as handle:
+                handle.write(json.dumps({"trial_relpath": f"{trial_id}/attempts/000"}))
+            outcome = "PASSED" if sample.correct else "FAILED"
+            with fs.open(f"{verifier_dir}/test-stdout.txt", "w") as handle:
+                handle.write(
+                    "tests/test_outputs.py::test_answer_file_exists PASSED\n"
+                    f"tests/test_outputs.py::test_answer_matches {outcome}\n"
+                    f"reward: {sample.metrics['reward']}\n"
+                )
+        store.seal()
 
 
 def _write_broken_record(fs, dest: str) -> str:
@@ -643,10 +679,9 @@ def build_fixtures(dest: str) -> list[str]:
             ),
         )
     )
-    _write_samples(
+    _write_harbor_trials(
         fs,
         results_of(r),
-        "aime",
         [
             _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
             _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),

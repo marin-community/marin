@@ -740,7 +740,10 @@ A growing `segment_count` in `finelog namespaces <name>`, with `maintenance cycl
 waited for a slot` reporting waits of many minutes, means compaction is falling
 behind flushes. Reads then open every L0 because an L0
 spans the whole key range. `segment_count_by_level` in the same output lists the
-count at each compaction level, L0 first, so the first number is the backlog.
+count at each compaction level, L0 first, so the first number is the backlog. On the
+marin hub the Grafana rule `FinelogSegmentBacklog` fires on the L0 count, and the
+Clusters dashboard lists it per table; see
+[`infra/grafana/README.md`](../../infra/grafana/README.md#alerting).
 
 `slow batch stage breakdown` reports `read_ms`, `chunk_encode_ms`, and `push_ms`
 for one turn, with its source cursor range, row count, chunk count, and encoded

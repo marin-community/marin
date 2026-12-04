@@ -50,6 +50,7 @@ from marin.rl.cli import (
     CACHED_ATTEMPTS_ENV,
     CONTROL_COHORT_ENV,
     RUN_INDEX_ENV,
+    submission_route,
     submit_or_run,
     validate_coordinator_graph,
 )
@@ -967,6 +968,21 @@ def _run_command(
     )(build_options_with_runner(checked, runner, tag_options=tracking_category_option))
 
 
+def _micro210_steps(runs: Sequence[ArtifactStep]) -> tuple[ArtifactStep, ...]:
+    """Score each run's export with Micro210, refusing a route that one coordinator cannot submit."""
+    from experiments.evaluation.micro210 import micro210_policy_step  # noqa: PLC0415 - load only for --micro210
+
+    steps = tuple(micro210_policy_step(run) for run in runs)
+    executions = tuple(execution for step in (*runs, *steps) if (execution := skyrl_execution(step)) is not None)
+    try:
+        submission_route(executions)
+    except ValueError as error:
+        raise click.BadParameter(
+            f"{error}. Micro210's frozen policy fixes its cluster and priority.", param_hint="--micro210"
+        ) from error
+    return steps
+
+
 def command(
     table: presets.ModelPresets,
     *,
@@ -994,6 +1010,7 @@ def command(
         "--checkpoint-every", type=click.IntRange(min=0), help="Save every N updates. Use 0 for no periodic saves."
     )
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
+    @click.option("--micro210", is_flag=True, help="Score the selected export with Micro210 after RL. Needs an export.")
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
@@ -1083,6 +1100,7 @@ def command(
         checkpoint_every: int | None,
         export: presets.CheckpointPolicy | None,
         priority: str | None,
+        micro210: bool,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1091,7 +1109,9 @@ def command(
             raise click.UsageError("Choose either --plan or --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
-        if control and any(value is not None for value in (checkpoints, checkpoint_every, export, priority)):
+        if control and (
+            micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority))
+        ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
             table.by_name[preset_name],
@@ -1100,6 +1120,11 @@ def command(
             export=export,
             priority=priority,
         )
+        if micro210 and preset.export == "none":
+            raise click.BadParameter(
+                f"{preset.name} selects no export for Micro210 to score; add --export latest or best",
+                param_hint="--micro210",
+            )
         if init is not None and init_name is not None:
             raise click.UsageError("Python init and --init cannot be used together")
         initializer = init
@@ -1162,6 +1187,7 @@ def command(
             provenance=provenance,
         )
         assert run.inputs is not None
+        scored = _micro210_steps(run.runs) if micro210 else ()
         preset_version = None
         config = run.nominal_config
         if config is not None and (do_run or plan):
@@ -1215,7 +1241,7 @@ def command(
         following = tuple(after_run(step) for step in run.runs) if after_run is not None else ()
         rl_handles = (*run.runs, *((run.gate,) if run.gate else ()))
         click.get_current_context().meta["rl_handle_count"] = len(rl_handles)
-        return (*rl_handles, *following)
+        return (*rl_handles, *following, *scored)
 
     if sft_presets is not None:
         run_command.params.append(
