@@ -234,14 +234,13 @@ WITH engine_rows AS (
 ), per_series_bucket AS (
     SELECT service, run_id, execution_uid, node_name, process_index, name,
            resource_attributes_json, attributes_json, {bucket} AS t,
-           MIN(value) AS first_value, MAX(value) AS last_value,
-           SUM(value) AS sum_value, COUNT(value) AS sample_count
+           MAX(value) AS last_value, SUM(value) AS sum_value, COUNT(value) AS sample_count
     FROM engine_rows
     GROUP BY service, run_id, execution_uid, node_name, process_index, name,
              resource_attributes_json, attributes_json, {bucket}
 ), lagged AS (
     SELECT t, name, json_get(attributes_json, 'finished_reason') AS finished_reason,
-           first_value, last_value, sum_value, sample_count,
+           last_value, sum_value, sample_count,
            LAG(last_value) OVER (
                PARTITION BY service, run_id, execution_uid, node_name, process_index,
                             name, resource_attributes_json, attributes_json
@@ -252,7 +251,7 @@ WITH engine_rows AS (
 SELECT t, name, finished_reason,
        SUM(sum_value) AS sum_value,
        SUM(sample_count) AS sample_count,
-       SUM(GREATEST(last_value - COALESCE(previous_value, first_value), 0))
+       SUM(GREATEST(last_value - previous_value, 0))
            FILTER (WHERE previous_value IS NOT NULL) AS delta_sum
 FROM lagged
 GROUP BY 1, 2, 3
