@@ -8,7 +8,8 @@ from typing import Any
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
 from rigging.filesystem.storage_path import StoragePath
 from rigging.redaction import redact_string
-from rolloutengine.models import SETUP_COMPLETED_METRIC, RolloutOperation, TaskRolloutSpec
+from rltypes.rollouts import RolloutOperation
+from rolloutengine.models import SETUP_COMPLETED_METRIC, TaskRolloutSpec
 from shellbox.machine import ExitReason
 from rltypes.grading import Outcome
 from taskcompendium.identity import canonical_sha256

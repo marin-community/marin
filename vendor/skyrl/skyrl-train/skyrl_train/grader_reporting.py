@@ -20,7 +20,7 @@ from finestore.rl.rl_progress import (
 )
 from loguru import logger
 from marinskyrl.resource_locator import join_resource_path
-from rolloutengine.models import RolloutOperation
+from rltypes.rollouts import RolloutOperation
 from skyrl_gym.verification import VerificationStatus
 
 from skyrl_train.io import io

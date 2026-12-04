@@ -10,6 +10,7 @@ import httpx
 import openai
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import Continuation, ModelRequest, TokenUsage
 from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
@@ -24,14 +25,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import AssistantPrefixHarness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
-from rolloutengine.models import (
-    ContextRejected,
-    Continuation,
-    GradedRolloutInterrupted,
-    ModelRequest,
-    TokenUsage,
-    TraceMode,
-)
+from rolloutengine.models import ContextRejected, GradedRolloutInterrupted, TraceMode
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 
 LOOKUP = FunctionDefinition(

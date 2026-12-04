@@ -25,13 +25,14 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from rltypes.rollouts import ModelTurn
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
 from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 logger = logging.getLogger(__name__)
 

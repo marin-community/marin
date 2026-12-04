@@ -8,16 +8,11 @@ from pathlib import PurePosixPath
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
 from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.rollouts import GradedRollout, Rollout, RolloutOperation
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.models import (
-    GradedRollout,
-    Rollout,
-    RolloutInterrupted,
-    RolloutOperation,
-    TraceMode,
-)
+from rolloutengine.models import RolloutInterrupted, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
 from shellbox.machine import (
     ExecSetupFailed,

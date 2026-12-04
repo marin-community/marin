@@ -7,8 +7,9 @@ import asyncio
 import logging
 from dataclasses import dataclass, replace
 
+from rltypes.rollouts import GradedRollout
 from rolloutengine.engine import RolloutEngine
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from rolloutengine.models import Model, TaskRolloutSpec
 from shellbox.machine import Machine, MachineSpec, MachineTerminated, ResettableMachine
 
 from taskforge.resources.execution import Notify, close_resource

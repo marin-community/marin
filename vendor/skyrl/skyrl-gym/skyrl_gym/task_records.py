@@ -2,9 +2,10 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
-from rolloutengine.models import ModelTurn, Prompt, Transition
+from rltypes.rollouts import ModelTurn, Transition
+from rolloutengine.models import Prompt
 from taskcompendium.models import TaskSpec
 from taskcompendium.submission import conversation_messages
 from rltypes.grading import GradeResult, Outcome
@@ -25,23 +26,6 @@ def episode_prompt(task: TaskSpec) -> Prompt:
         tuple(conversation_messages(task.context.events)),
         {"tools": tools} if tools else {},
     )
-
-
-@dataclass(frozen=True)
-class StepReward:
-    """SkyRL training signals attached to one harness step."""
-
-    reward: float | None = None
-    grade: GradeResult | None = None
-    task_grade: GradeResult | None = None
-    token_rewards: tuple[float, ...] | None = None
-    token_credit: tuple[float, ...] | None = None
-    reward_components: dict[str, float] = field(default_factory=dict)
-
-
-def step_reward(transition: Transition) -> StepReward:
-    """Read the reward payload written by a native SkyRL episode harness."""
-    return cast(StepReward | None, transition.data) or StepReward()
 
 
 @dataclass(frozen=True)
@@ -66,14 +50,12 @@ class TaskTransition:
             observations=self.observations,
             token_ids=self.token_ids,
             metrics=self.metrics,
-            data=StepReward(
-                reward=self.reward,
-                grade=self.grade,
-                task_grade=self.task_grade,
-                token_rewards=self.token_rewards,
-                token_credit=self.token_credit,
-                reward_components=self.reward_components,
-            ),
+            reward=self.reward,
+            grade=self.grade,
+            task_grade=self.task_grade,
+            token_rewards=self.token_rewards,
+            token_credit=self.token_credit,
+            reward_components=self.reward_components,
         )
 
 

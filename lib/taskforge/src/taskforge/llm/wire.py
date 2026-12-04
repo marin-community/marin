@@ -15,7 +15,8 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
-from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, TokenUsage
+from rltypes.rollouts import ModelTurn, TokenUsage
+from rolloutengine.models import LENGTH_STOP_REASON
 
 from taskforge.llm.client import Attempt, Completion, FinishReason, ToolCall
 

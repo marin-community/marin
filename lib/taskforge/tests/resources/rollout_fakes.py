@@ -6,7 +6,8 @@
 from collections.abc import Sequence
 from typing import override
 
-from rolloutengine.models import GradedRollout, Model, ModelRequest, ModelTurn, RolloutInterrupted, TaskRolloutSpec
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 
 from taskforge.resources.rollouts import Engine
 

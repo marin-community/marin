@@ -7,7 +7,8 @@ from contextlib import contextmanager
 from typing import Any, Protocol
 from uuid import uuid4
 
-from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, Prompt
 
 
 TRIAL_HEADER = "x-ot-trial-id"

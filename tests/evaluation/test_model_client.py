@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from marin.evaluation.task_worker import model_client
+from rltypes.rollouts import ModelRequest
 from rolloutengine.chat import ChatModel
-from rolloutengine.models import ModelRequest
 
 COMPLETION = {
     "id": "served",

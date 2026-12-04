@@ -5,7 +5,9 @@
 
 from typing import Protocol
 
-from rolloutengine.models import ModelTurn, RolloutContractError, TraceMode
+from rltypes.rollouts import ModelTurn
+
+from rolloutengine.models import RolloutContractError, TraceMode
 
 
 class _TokenTrace(Protocol):

@@ -10,7 +10,8 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from rltypes.grading import GradeResult, GradingFailure
-from rolloutengine.models import ModelRequest, ModelTurn, RolloutInterrupted, TaskRolloutSpec, TraceMode
+from rltypes.rollouts import ModelRequest, ModelTurn
+from rolloutengine.models import RolloutInterrupted, TaskRolloutSpec, TraceMode
 from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_digest

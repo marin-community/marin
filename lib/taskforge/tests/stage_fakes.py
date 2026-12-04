@@ -7,16 +7,8 @@ from dataclasses import dataclass
 from typing import override
 
 from rltypes.grading import GradeResult, Outcome
-from rolloutengine.models import (
-    GradedRollout,
-    Model,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutInterrupted,
-    RolloutOperation,
-    TaskRolloutSpec,
-)
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge.effects.context import Context

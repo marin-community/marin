@@ -4,7 +4,7 @@
 import asyncio
 
 import pytest
-from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
+from rltypes.rollouts import ConversationRecord, ModelTurn, RolloutStep, Transition
 from rltypes.grading import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -12,8 +12,6 @@ from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.rollouts.task_projections import _attach_reasoning_violations, _step_rollouts
 from skyrl_train.rollouts.training_record import (
     TrainingRollout,
-    TrainingStep,
-    TrainingTransition,
     reject_malformed_reasoning,
 )
 from skyrl_train.trajectory_runners.model_clients import (
@@ -105,7 +103,7 @@ def _rollout(*violations, step_reward=None):
         logprobs=None,
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
-        steps=(TrainingStep(last.turn, TrainingTransition(done=True, reward=step_reward), 0, 0),),
+        steps=(RolloutStep(last.turn, Transition(done=True, reward=step_reward), 0, 0),),
         conversations=conversations,
     )
 
@@ -233,7 +231,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
         steps=tuple(
-            TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)
+            RolloutStep(t, Transition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)
         ),
         conversations=(conversation(turn(earlier_violation)), conversation(*optimized)),
     )

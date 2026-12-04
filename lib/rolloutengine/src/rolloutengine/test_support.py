@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import openai
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -29,17 +30,7 @@ from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.models import (
-    GradedRollout,
-    MachineRuntimeSpec,
-    Model,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutLimits,
-    TaskRolloutSpec,
-    TraceMode,
-)
+from rolloutengine.models import MachineRuntimeSpec, Model, RolloutLimits, TaskRolloutSpec, TraceMode
 from rolloutengine.recorder import harness_rollout
 
 TWELVE = NumericSpec("12", tolerance_abs=0, tolerance_rel=0)

@@ -9,8 +9,9 @@ from typing import Any
 
 import openai
 from openai.types.chat import ChatCompletion
+from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
 
-from rolloutengine.models import ContextRejected, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.models import ContextRejected, ModelResponseError
 
 RESERVED_OPTIONS = frozenset({"model", "messages", "stream", "n"})
 """Request fields that the adapter sets itself. A prompt option or ``extra_body`` key with one of these names fails."""

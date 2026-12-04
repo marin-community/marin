@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from rltypes.rollouts import ModelTurn
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -16,7 +17,7 @@ from verifyit.spec import StructureClosureSpec
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import AssistantPrefixHarness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.models import GradedRolloutInterrupted, ModelTurn
+from rolloutengine.models import GradedRolloutInterrupted
 from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spec
 
 

@@ -12,7 +12,8 @@ from verifyit.closure_scoring import (
     score_closure,
     score_closure_region,
 )
-from rolloutengine.models import ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import Prompt
 from rolloutengine.models import TaskRolloutSpec
 from verifyit.structure_closure import PrefixStatus
 from shellbox.machine import Machine

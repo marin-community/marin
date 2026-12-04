@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 from omegaconf import OmegaConf
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn
 from skyrl_gym.nemotron_tasks import NemotronTaskSession
 from skyrl_gym.task_records import grade_skipped
 from skyrl_train.dataset.tasks import source_row_task

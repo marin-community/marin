@@ -4,7 +4,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn
 from rltypes.grading import GradeResult, Outcome
 from verifyit.adapters.open_instruct_ifeval import compute_score as instruction_score
 from verifyit.modes.grade_mcq import grade_mcq_candidate

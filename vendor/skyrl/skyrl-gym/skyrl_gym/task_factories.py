@@ -8,7 +8,8 @@ from typing import Protocol
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits, TaskRolloutSpec, Transition
+from rltypes.rollouts import ModelTurn, Transition
+from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits, TaskRolloutSpec
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
 from rltypes.grading import GradeResult

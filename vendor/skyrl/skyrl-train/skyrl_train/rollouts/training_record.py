@@ -4,11 +4,11 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from rltypes.grading import GraderSource, GradeResult, Outcome, grading_failure_identity
+from rltypes.rollouts import ConversationRecord, GradedRollout, ModelRequest, RolloutStep
 from rltypes.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskRolloutSpec
-from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
+from rolloutengine.models import TaskRolloutSpec
+from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades
 from taskcompendium.models import NoGrader
-from verifyit.reasoning_markup import ReasoningViolation
 
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 
@@ -17,28 +17,7 @@ REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 class TurnReasoningViolation:
     conversation: int
     turn: int
-    violation: ReasoningViolation
-
-
-@dataclass(frozen=True)
-class TrainingTransition:
-    done: bool
-    observations: tuple[dict[str, Any], ...] = ()
-    reward: float | None = None
-    token_rewards: tuple[float, ...] | None = None
-    token_credit: tuple[float, ...] | None = None
-    reward_components: dict[str, float] = field(default_factory=dict)
-    grade: GradeResult | None = None
-    task_grade: GradeResult | None = None
-    metrics: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class TrainingStep:
-    turn: ModelTurn
-    transition: TrainingTransition
-    response_end: int
-    message_index: int
+    violation: str
 
 
 @dataclass(frozen=True)
@@ -53,7 +32,7 @@ class TrainingRollout:
     logprobs: tuple[float, ...] | None
     grade: GradeResult
     stop_reason: str
-    steps: tuple[TrainingStep, ...] = ()
+    steps: tuple[RolloutStep, ...] = ()
     metrics: dict[str, Any] = field(default_factory=dict)
     outputs: dict[str, bytes] = field(default_factory=dict)
     failure: ErrorIdentity | None = None
@@ -69,28 +48,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
     """Select the last conversation for optimization and keep the full attempt for audit."""
     rollout = result.rollout
     conversation = rollout.conversations[-1] if rollout.conversations else None
-    steps: tuple[TrainingStep, ...] = ()
-    if conversation is not None:
-        steps = tuple(
-            TrainingStep(
-                step.turn,
-                TrainingTransition(
-                    done=step.transition.done,
-                    observations=step.transition.observations,
-                    reward=data.reward,
-                    token_rewards=data.token_rewards,
-                    token_credit=data.token_credit,
-                    reward_components=data.reward_components,
-                    grade=data.grade,
-                    task_grade=data.task_grade,
-                    metrics=step.transition.metrics,
-                ),
-                step.response_end,
-                step.message_index,
-            )
-            for step in conversation.steps
-            for data in [step_reward(step.transition)]
-        )
+    steps = () if conversation is None else conversation.steps
     grade = result.grade
     if isinstance(spec.task.grader, NoGrader) and steps:
         grades = [step.transition.grade for step in steps if step.transition.grade is not None]

@@ -14,8 +14,9 @@ from jsonschema import Draft202012Validator, ValidationError
 from lib.taskforge.tests.fake_resources import resources
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
 from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
+from rltypes.rollouts import GradedRollout, Rollout, RolloutOperation
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason, Result
 from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec

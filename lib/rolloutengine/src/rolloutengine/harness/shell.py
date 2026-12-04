@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from pydantic import JsonValue
+from rltypes.rollouts import ModelTurn, Transition
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
 from taskcompendium.models import (
@@ -43,11 +44,9 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
     EventSink,
-    ModelTurn,
     Prompt,
     RolloutLimits,
     ToolCallCompleted,
-    Transition,
 )
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"

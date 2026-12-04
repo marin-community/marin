@@ -9,11 +9,12 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
-from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from rltypes.rollouts import ModelTurn, Rollout, RolloutOperation, RolloutStep, Transition
+from rolloutengine.models import GradedRolloutInterrupted
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
@@ -143,15 +144,15 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     reply1 = {"role": "assistant", "content": "Step 1."}
     observation = {"role": "user", "content": "Continue."}
     reply2 = {"role": "assistant", "content": "Step 2."}
-    step1 = TrainingStep(
+    step1 = RolloutStep(
         ModelTurn(reply1, (1,), (2, 3), (-0.1, -0.2), "stop"),
-        TrainingTransition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
+        Transition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
         response_end=1,
         message_index=1,
     )
-    step2 = TrainingStep(
+    step2 = RolloutStep(
         ModelTurn(reply2, (1, 2, 3, 4), (5, 6), (-0.3, -0.4), "stop"),
-        TrainingTransition(done=True, metrics={"advance_incomplete": 1}),
+        Transition(done=True, metrics={"advance_incomplete": 1}),
         response_end=4,
         message_index=3,
     )

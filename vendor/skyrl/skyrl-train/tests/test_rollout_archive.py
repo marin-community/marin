@@ -19,19 +19,11 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, rea
 from omegaconf import OmegaConf
 from rltypes.task_errors import RetrySettings
 from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
-from rolloutengine.models import (
-    ConversationRecord,
-    ModelRequest,
-    ModelTurn,
-    Prompt,
-    RolloutContractError,
-    RolloutStep,
-    TokenUsage,
-    Transition,
-)
+from rltypes.rollouts import ConversationRecord, ModelRequest, ModelTurn, RolloutStep, TokenUsage, Transition
+from rolloutengine.models import Prompt, RolloutContractError
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import PackageSpec
-from skyrl_gym.task_records import StepReward, TaskTransition
+from skyrl_gym.task_records import TaskTransition
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
 from skyrl_train.evaluation_pool import EvaluationPool
@@ -365,7 +357,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
             usage=TokenUsage(prompt_tokens=10, completion_tokens=3),
         ),
         Transition(
-            done=False, observations=(observation,), data=StepReward(grade=episode_grade, task_grade=episode_grade)
+            done=False, observations=(observation,), grade=episode_grade, task_grade=episode_grade
         ),
         0,
         1,

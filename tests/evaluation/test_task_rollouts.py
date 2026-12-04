@@ -53,6 +53,7 @@ from marin.rollouts.evaluation import (
     run_evaluation,
     run_identity,
 )
+from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
@@ -62,7 +63,7 @@ from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
+from rolloutengine.models import Prompt, RolloutLimits
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import (

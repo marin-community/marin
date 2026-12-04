@@ -17,7 +17,8 @@ from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
-from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
+from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
+from rolloutengine.models import RolloutLimits
 from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, select_cases

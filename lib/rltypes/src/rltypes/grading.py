@@ -71,23 +71,6 @@ class GraderSource(StrEnum):
     GROUP_GRADER = "group_grader"
 
 
-class RolloutGrade(BaseModel):
-    """One grader's outputs for a rollout or a specific model response."""
-
-    source: GraderSource
-    status: Outcome
-    score: float | None
-    verdict: GradeVerdict
-    score_min: float | None = None
-    score_max: float | None = None
-    failure: GradingFailure | None = None
-    reason: str | None = None
-    detail_json: str | None = None
-    diagnostics_json: str | None = None
-    duration_seconds: float | None = None
-    process: GraderProcess | None = None
-
-
 @dataclass(frozen=True)
 class GradeResult:
     status: Outcome

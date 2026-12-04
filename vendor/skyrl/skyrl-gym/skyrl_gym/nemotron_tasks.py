@@ -9,7 +9,8 @@ from typing import Any
 
 import reasoning_gym
 import requests
-from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import LENGTH_STOP_REASON, Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import TaskTransition, episode_prompt
 from skyrl_gym.source_task import session_parameters

@@ -16,8 +16,9 @@ import pytest
 from lib.taskforge.tests.resources.iris_fakes import SITES, Fault, Injection, LocalController, local_iris_machine
 from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solver_model
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import GradedRollout, Rollout
 from rolloutengine.engine import RolloutEngine
-from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
+from rolloutengine.models import Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.models import EnvironmentRequirements, TaskResource

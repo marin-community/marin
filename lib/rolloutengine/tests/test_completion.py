@@ -8,10 +8,11 @@ import json
 import httpx
 import openai
 import pytest
+from rltypes.rollouts import ModelRequest, TokenUsage
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
-from rolloutengine.models import ModelRequest, ModelResponseError, TokenUsage
+from rolloutengine.models import ModelResponseError
 
 
 @pytest.mark.asyncio

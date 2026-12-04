@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Command, ExitReason, Result
 from shellbox.process_session import SubprocessSession
@@ -41,12 +42,9 @@ from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, Reply
 from rolloutengine.models import (
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     ContextWindowExceeded,
-    ModelRequest,
-    ModelTurn,
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
-    TokenUsage,
     TraceMode,
 )
 from rolloutengine.recorder import harness_rollout

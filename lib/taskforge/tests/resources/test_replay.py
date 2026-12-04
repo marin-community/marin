@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from rltypes.grading import GradeResult, Outcome
-from rolloutengine.models import GradedRollout, Rollout
+from rltypes.rollouts import GradedRollout, Rollout
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from taskcompendium.runtime.resources import inline_resource
 

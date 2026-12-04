@@ -57,11 +57,17 @@ from finestore.eval import (
     sample_to_archive_row,
     write_sample_parquet,
 )
+from finestore.rl.rollouts import (
+    ChatMessage,
+    ModelGeneration,
+    RolloutConversation,
+    RolloutMessage,
+    RolloutTokenUsage,
+)
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from rigging.filesystem.storage_path import prefix_join
-from rltypes.conversations import ChatMessage, ModelGeneration, RolloutConversation, RolloutMessage, RolloutTokenUsage
 from rltypes.grading import Outcome
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy

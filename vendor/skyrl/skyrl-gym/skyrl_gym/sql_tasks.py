@@ -13,7 +13,8 @@ from typing import Any
 from uuid import uuid4
 
 import pandas as pd
-from rolloutengine.models import ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import Prompt
 from shellbox.machine import Command, ExitReason, Machine
 from skyrl_gym.task_records import TaskTransition, episode_prompt
 from skyrl_gym.source_task import session_parameters

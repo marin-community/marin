@@ -10,7 +10,8 @@ from typing import override
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
 from rltypes.grading import GradeResult, Outcome
-from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout
+from rolloutengine.models import TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.machine import (
     Backend,

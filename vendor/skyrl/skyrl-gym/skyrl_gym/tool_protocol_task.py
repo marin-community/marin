@@ -4,7 +4,8 @@ from dataclasses import replace
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from rolloutengine.models import ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import Prompt
 from rolloutengine.models import TaskRolloutSpec
 from verifyit.tool_call_markup import TOOL_CLOSE, ToolCallStatus, classify_tool_call_continuation
 from shellbox.machine import Machine

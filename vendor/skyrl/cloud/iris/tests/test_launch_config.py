@@ -18,7 +18,7 @@ from omegaconf import OmegaConf, open_dict
 from skyrlrecipe import SkyRLRecipe
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn
 from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 

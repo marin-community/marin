@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
+from rltypes.rollouts import GradedRollout, RolloutOperation
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
 from shellbox.transfer import DownloadRejected
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
@@ -30,13 +31,11 @@ from rolloutengine.models import (
     AttemptEnded,
     AttemptStarted,
     Graded,
-    GradedRollout,
     GradedRolloutInterrupted,
     MachineReady,
     Model,
     RolloutContractError,
     RolloutObserver,
-    RolloutOperation,
     TaskRolloutSpec,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness

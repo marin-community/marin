@@ -8,12 +8,8 @@ import math
 from types import MappingProxyType
 
 from rltypes.grading import GradeResult, GradingFailure, Outcome
-from rolloutengine.models import (
-    LENGTH_STOP_REASON,
-    MAX_TURNS_STOP_REASON,
-    TOTAL_TURN_TIMEOUT_STOP_REASON,
-    GradedRollout,
-)
+from rltypes.rollouts import GradedRollout
+from rolloutengine.models import LENGTH_STOP_REASON, MAX_TURNS_STOP_REASON, TOTAL_TURN_TIMEOUT_STOP_REASON
 from taskcompendium.models import NoGrader, TaskSpec
 
 from taskforge.effects.events import Resolved

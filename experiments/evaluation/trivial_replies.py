@@ -25,7 +25,7 @@ from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationR
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import retry_with_backoff
-from rolloutengine.models import ModelRequest, ModelTurn
+from rltypes.rollouts import ModelRequest, ModelTurn
 from shellbox.machine import Backend
 from taskcompendium.runtime.local import local_factory
 

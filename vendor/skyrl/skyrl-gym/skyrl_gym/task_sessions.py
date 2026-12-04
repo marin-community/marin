@@ -9,7 +9,8 @@ from concurrent.futures import Executor
 from functools import partial
 from typing import Any
 
-from rolloutengine.models import ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn
+from rolloutengine.models import Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import TaskTransition, episode_prompt
 from skyrl_gym.source_task import session_parameters

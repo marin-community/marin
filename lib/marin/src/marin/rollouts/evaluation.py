@@ -36,13 +36,14 @@ from finestore.eval import (
 )
 from finestore.eval_rollouts import rollout_records_from_sample
 from finestore.reader import ReadView
+from finestore.rl.rollouts import conversation_from_evidence, model_turn_from_message, rollout_conversation
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.rollouts import ModelRequest, ModelTurn, Rollout, RolloutOperation
 from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
-from rltypes.wire import conversation_from_evidence
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
@@ -54,16 +55,11 @@ from rolloutengine.models import (
     GradedRolloutInterrupted,
     MachineRuntimeSpec,
     Model,
-    ModelRequest,
     ModelResponseError,
-    ModelTurn,
-    Rollout,
     RolloutLimits,
-    RolloutOperation,
     TaskRolloutSpec,
     TraceMode,
 )
-from rolloutengine.records import model_turn_from_message, rollout_conversation
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt

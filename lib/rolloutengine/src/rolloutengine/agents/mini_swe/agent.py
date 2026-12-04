@@ -27,6 +27,7 @@ from typing import Any
 
 import jinja2
 import yaml
+from rltypes.rollouts import ModelTurn
 from shellbox.machine import Command, ExitReason, Machine
 from taskcompendium.models import TextMessage
 
@@ -34,7 +35,7 @@ from rolloutengine.agents.environment import EXEC_OUTPUT_LIMIT_BYTES
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt
+from rolloutengine.models import ContextWindowExceeded, Prompt
 
 logger = logging.getLogger(__name__)
 

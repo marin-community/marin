@@ -10,12 +10,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from rltypes.rollouts import ModelTurn
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
-from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
+from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, Prompt, RolloutEnded, RolloutLimits
 
 
 class AgentCompletion(Protocol):

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorIdentity
-from rolloutengine.models import RolloutOperation
+from rltypes.rollouts import RolloutOperation
 from skyrl_gym.verification import VerificationResult
 from rltypes.grading import GradeResult, Outcome
 

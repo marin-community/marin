@@ -11,6 +11,7 @@ import pytest
 from finelog.client import FlushResult, LogClient
 from finelog.embedded import require_embedded_server
 from rltypes.grading import Outcome
+from rltypes.rollouts import TokenUsage
 
 import rolloutengine.finelog_observer as finelog_observer
 from rolloutengine.engine import RolloutEngine
@@ -30,7 +31,6 @@ from rolloutengine.models import (
     Prompt,
     RolloutEvent,
     RolloutInterrupted,
-    TokenUsage,
     ToolCallCompleted,
 )
 from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spec

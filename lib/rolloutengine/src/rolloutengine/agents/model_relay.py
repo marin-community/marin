@@ -25,12 +25,13 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+from rltypes.rollouts import ModelTurn
 from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
 from shellbox.machine import Machine
 
 from rolloutengine.chat import CONTEXT_LENGTH_CODE, CONTEXT_LENGTH_PHRASES
 from rolloutengine.harness.external import AgentCompletion
-from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt, RolloutEnded
+from rolloutengine.models import ContextWindowExceeded, Prompt, RolloutEnded
 
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 TOKENIZE_PATH = "/tokenize"

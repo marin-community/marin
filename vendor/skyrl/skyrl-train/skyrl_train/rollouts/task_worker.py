@@ -43,17 +43,14 @@ from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, RolloutOperation
 from rolloutengine.models import (
     GenerationLimitReached,
     ContextRejected,
     ContextWindowExceeded,
-    GradedRollout,
     GradedRolloutInterrupted,
-    ModelRequest,
-    ModelTurn,
     RolloutContractError,
     CLEANUP_ERRORS_DIAGNOSTIC,
-    RolloutOperation,
     TaskRolloutSpec,
 )
 from rolloutengine.engine import RolloutEngine

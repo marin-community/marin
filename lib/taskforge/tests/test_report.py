@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from rltypes.grading import GradeResult, Outcome
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
+from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rolloutengine.test_support import arithmetic_task
 
 from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted

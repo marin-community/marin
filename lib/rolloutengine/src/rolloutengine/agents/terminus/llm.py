@@ -18,8 +18,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from rltypes.rollouts import ModelTurn, TokenUsage
+
 from rolloutengine.harness.external import AgentCompletion
-from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, ModelTurn, Prompt, TokenUsage
+from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, Prompt
 
 logger = logging.getLogger(__name__)
 

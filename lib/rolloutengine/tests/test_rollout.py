@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
 from rltypes.grading import GraderSource, GradingFailure, Outcome
+from rltypes.rollouts import ModelTurn, RolloutOperation, TokenUsage, Transition
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -96,7 +97,6 @@ from rolloutengine.models import (
     GradedRolloutInterrupted,
     LimitReached,
     MachineReady,
-    ModelTurn,
     ModelTurnCompleted,
     Prompt,
     RolloutContractError,
@@ -105,12 +105,9 @@ from rolloutengine.models import (
     RolloutEventPayload,
     RolloutEventType,
     RolloutInterrupted,
-    RolloutOperation,
     TaskRolloutSpec,
-    TokenUsage,
     ToolCallCompleted,
     TraceMode,
-    Transition,
     TransitionCompleted,
 )
 from rolloutengine.recorder import harness_rollout

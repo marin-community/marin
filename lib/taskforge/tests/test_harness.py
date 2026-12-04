@@ -14,7 +14,8 @@ import httpx
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from rltypes.grading import GradeResult, Outcome
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from rltypes.rollouts import GradedRollout
+from rolloutengine.models import Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements

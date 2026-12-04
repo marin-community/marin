@@ -9,28 +9,22 @@ from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
     RolloutArtifact,
     RolloutAttempt,
+    RolloutConversation,
     RolloutFailure,
+    RolloutGrade,
     RolloutLog,
     RolloutMetric,
     RolloutOutcome,
     RolloutRecord,
-)
-from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
-from rltypes.conversations import RolloutConversation
-from rltypes.grading import (
-    GraderSource,
-    GradeResult,
-    GradeVerdict,
-    RolloutGrade,
-)
-from rltypes.task_errors import ErrorIdentity
-from rltypes.wire import rollout_json, rollout_message_from_dict
-from rolloutengine.models import ConversationRecord, RolloutStep
-from rolloutengine.records import (
     rollout_conversation,
+    rollout_json,
+    rollout_message_from_dict,
     unanswered_request_record,
 )
-from skyrl_gym.task_records import step_reward
+from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
+from rltypes.grading import GraderSource, GradeResult, GradeVerdict
+from rltypes.rollouts import ConversationRecord, RolloutStep
+from rltypes.task_errors import ErrorIdentity
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.json_serialization import to_jsonable
@@ -199,12 +193,12 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
 
 
 def _turn_grades(step: RolloutStep) -> list[RolloutGrade]:
-    reward = step_reward(step.transition)
+    transition = step.transition
     return [
         _grade(grade, source)
         for source, grade in (
-            (GraderSource.HARNESS, reward.grade if reward.grade is not reward.task_grade else None),
-            (GraderSource.EPISODE, reward.task_grade),
+            (GraderSource.HARNESS, transition.grade if transition.grade is not transition.task_grade else None),
+            (GraderSource.EPISODE, transition.task_grade),
         )
         if grade is not None
     ]

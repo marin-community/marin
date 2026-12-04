@@ -16,7 +16,7 @@ from omegaconf import OmegaConf
 from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn, RolloutStep, Transition
 from rltypes.grading import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
@@ -29,7 +29,7 @@ from skyrl_train.evaluate import evaluate
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
     get_metrics_from_trajectory_batch,
@@ -281,9 +281,9 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                 grade=GradeResult(Outcome.GRADED, 1.0),
                 stop_reason="stop",
                 steps=tuple(
-                    TrainingStep(
+                    RolloutStep(
                         turn,
-                        TrainingTransition(done=last, reward=float(last)),
+                        Transition(done=last, reward=float(last)),
                         i,
                         i,
                     )

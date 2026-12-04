@@ -12,7 +12,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from rltypes.wire import conversation_from_evidence, rollout_message_to_dict
+from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_dict
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 

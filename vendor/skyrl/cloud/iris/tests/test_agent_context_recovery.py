@@ -9,7 +9,8 @@ from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextWindowExceeded, Prompt, Transition
+from rltypes.rollouts import Transition
+from rolloutengine.models import ContextWindowExceeded, Prompt
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Command
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
