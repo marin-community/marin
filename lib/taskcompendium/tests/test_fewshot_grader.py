@@ -20,6 +20,12 @@ from taskcompendium.runtime.resources import resource_bytes
     [
         ("gsm8k_cot", {"document": {"answer": "Two.\n#### 2"}}, "The answer is 2.", "The answer is 3."),
         (
+            "gsm8k_cot_llama",
+            {"document": {"answer": "Two.\n#### 2"}},
+            "Two is even. The final answer is 2",
+            "Two is even. The final answer is 3",
+        ),
+        (
             "minerva_math",
             {"document": {"solution": r"\boxed{2}"}},
             "Final Answer: The final answer is 2. I hope it is correct.",

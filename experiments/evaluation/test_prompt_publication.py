@@ -15,9 +15,11 @@ from fray.local_backend import LocalClient
 from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import select_cases
+from taskcompendium.importers.evalchemy.scorers.fewshot import score
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
+from taskcompendium.runtime.resources import resource_bytes
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.catalog import evaluation_benchmarks
@@ -132,6 +134,76 @@ def test_publication_compiles_selected_fewshots_and_retains_duplicate_rows(tmp_p
     # curation summary while the published measured count stays empty.
     assert published.measured_task_count is None
     assert published.declaration.type == "eval"
+
+
+def test_gsm8k_cot_llama_sends_lm_eval_chat_turns_and_grades_strict_match(tmp_path):
+    selection = tmp_path / "eval.yaml"
+    selection.write_text(
+        "evaluations:\n  selected:\n    benchmark: gsm8k\n    protocol: cot-llama\n    num_fewshot: 8\n"
+    )
+    (selected,) = load_evaluations(selection)
+    (source,) = evaluation_benchmarks()[selected.benchmark].resolve(
+        selected.protocol, selected.num_fewshot, model_format=PromptFormat.CHAT
+    )
+    dataset = source.config
+    assert dataset is not None
+    source_root = tmp_path / "source"
+    primary = source_root / dataset.recipe.files[0]
+    primary.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{"question": "Which integer is even?", "answer": "Two.\n#### 2"}]), primary)
+    recipe = source_recipe(
+        dataset.recipe,
+        {},
+        EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            package_spec=PackageSpec(pypi_packages=dataset.recipe.grader.requirements),
+        ),
+    )
+    output = str(tmp_path / "output")
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe,
+                dataset.protocol,
+                dataset.item_builder,
+                context,
+                str(source_root),
+                output,
+                protocol_name="cot-llama",
+            )
+    finally:
+        client.shutdown()
+    (case,) = evaluation_cases(output)
+    published, _ = evaluation_protocol(output)
+    assert published.operation.value == "chat_generation"
+    assert published.sampling is not None and published.sampling.stop == ()
+    assert published.sampling.temperature == 0.0
+    assert published.sampling.chat_template_kwargs == {}
+    assert case.item.operation.response_selection == "final_only"
+    assert [event.role for event in case.task.context.events] == ["user", "assistant"] * 8 + ["user"]
+    (config,) = [json.loads(resource_bytes(item)) for item in case.task.resources.verifier if item.path == "config.json"]
+    events = case.task.context.events
+    # lm-eval gsm8k-cot-llama.yaml doc_to_text and the first fewshot target, rendered without a target delimiter.
+    assert events[0].content == (
+        "Given the following problem, reason and give a final answer to the problem.\n"
+        "Problem: There are 15 trees in the grove. Grove workers will plant trees in the grove today. "
+        "After they are done, there will be 21 trees. How many trees did the grove workers plant today?\n"
+        'Your response should end with "The final answer is [answer]" where [answer] is the response to the problem.\n'
+    )
+    assert events[1].content == (
+        "There are 15 trees originally. Then there were 21 trees after some more were planted. "
+        "So there must have been 21 - 15 = 6. The final answer is 6"
+    )
+    assert events[15].content.endswith("23 - 15 is 8. The final answer is 8")
+    assert events[-1].content.startswith(
+        "Given the following problem, reason and give a final answer to the problem.\nProblem: Which integer is even?\n"
+    )
+    assert published.primary_metric == "exact_match,strict-match"
+    assert score("gsm8k_cot_llama", config, "Two is even. The final answer is 2").detail["metrics"] == {
+        "exact_match,strict-match": 1.0,
+        "exact_match,flexible-extract": 1.0,
+    }
 
 
 @pytest.mark.parametrize("benchmark", ["humanevalplus", "mbppplus", "ifbench"])
