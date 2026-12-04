@@ -1,8 +1,8 @@
 """Project native rollout evidence into the FineStore exchange format."""
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-import json
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError, to_json
@@ -34,7 +34,13 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, ModelRequest
 from skyrl_gym.task_records import StepReward, step_reward
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
+from taskcompendium.grading_result import (
+    GRADING_DURATION_SECONDS,
+    GRADING_FAILURE,
+    GradeResult,
+    Outcome,
+    scored_passed,
+)
 from taskcompendium.runtime.grading import ProcessDiagnostics
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
@@ -60,9 +66,16 @@ class CompletedRollout:
 
 
 class RolloutArchive:
-    def __init__(self, export_path: str, attempt_id: str, run_id: str | None):
+    def __init__(
+        self,
+        export_path: str,
+        attempt_id: str,
+        run_id: str | None,
+        chat_template_kwargs: Mapping[str, object] | None = None,
+    ):
         self.attempt_id = attempt_id
         self.run_id = run_id
+        self.chat_template_kwargs = None if chat_template_kwargs is None else dict(chat_template_kwargs)
         self._log = RolloutLog(run_records_root(export_path))
 
     def close(self) -> None:
@@ -141,6 +154,9 @@ class RolloutArchive:
             harness=task.spec.harness,
             input_row=task.input_row,
             sampling_json=sampling_json,
+            chat_template_kwargs_json=None
+            if self.chat_template_kwargs is None
+            else _json(self.chat_template_kwargs),
             stop_reason=rollout.stop_reason,
             grades=grades,
             group_grader=None if group_grader is None else group_grader.name,
@@ -193,9 +209,14 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
 
 
 def _verdict(grade: GradeResult) -> GradeVerdict:
-    if grade.passed is None:
+    """Use the full-credit rule for scored grades without an explicit verdict."""
+    if grade.passed is not None:
+        return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
+    if grade.status is Outcome.SUBMISSION_FAILURE:
+        return GradeVerdict.FAIL
+    if grade.status is not Outcome.GRADED or grade.reward is None:
         return GradeVerdict.NOT_REPORTED
-    return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
+    return GradeVerdict.PASS if scored_passed(grade) else GradeVerdict.FAIL
 
 
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
@@ -320,6 +341,7 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
     for step in item.steps:
         turn = step.turn
         policy_steps = turn.metadata.get(RESPONSE_POLICY_STEPS_KEY)
+        reward = step_reward(step.transition)
         generation = ModelGeneration(
             prompt_token_ids=list(turn.prompt_token_ids),
             response_token_ids=list(turn.response_token_ids),
@@ -332,7 +354,9 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
             ),
             stop_reason=turn.stop_reason,
             response_text=None if turn.text == turn.message.get("content") else turn.text,
-            grades=_turn_grades(step_reward(step.transition)),
+            grades=_turn_grades(reward),
+            reward=reward.reward,
+            reward_components_json=_json(reward.reward_components) if reward.reward_components else None,
         )
         messages.append(_message(turn.message, generation))
         messages.extend(_message(message) for message in step.transition.observations)

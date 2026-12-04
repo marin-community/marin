@@ -6,11 +6,10 @@
 import json
 from pathlib import PurePosixPath
 
-from taskcompendium.grading_result import GradeResult
+from taskcompendium.grading_result import GradeResult, scored_passed
 from taskcompendium.models import TaskSpec
 
 from taskforge.model.review import ValidationResult
-from taskforge.stages.rules import passed
 
 
 def manifest(value: object, role: str = "") -> object:
@@ -46,7 +45,7 @@ def grade_summary(grade: GradeResult | None) -> dict[str, object]:
         return {"status": "ungraded"}
     return {
         "status": grade.status,
-        "passed": passed(grade),
+        "passed": scored_passed(grade),
         "reward": grade.reward,
         "error": excerpt(grade.error),
         "stdout": excerpt(grade.diagnostics.get("stdout")),

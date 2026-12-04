@@ -23,7 +23,7 @@ from verifyit.spec import (
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import GradeResult, Outcome, scored_passed
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
@@ -424,3 +424,10 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
         grade_answer(task, attempt)
     result = grade_task(task, attempt)
     assert (result.status, result.reward, result.error) == (Outcome.UNAVAILABLE, None, "Source evaluator is unavailable")
+
+
+def test_scored_passed_derives_acceptance_from_score_bounds():
+    assert scored_passed(GradeResult(Outcome.GRADED, 1.0))
+    assert not scored_passed(GradeResult(Outcome.GRADED, 0.5, score_min=0.5))
+    assert scored_passed(GradeResult(Outcome.GRADED, 3.0, passed=True, score_min=1.0, score_max=5.0))
+    assert not scored_passed(GradeResult(Outcome.GRADED, None))

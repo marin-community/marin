@@ -829,5 +829,10 @@ class TaskRolloutWorkerSpec:
             agents=agents,
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
-            archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
+            archive=RolloutArchive(
+                export_path,
+                str(runtime.attempt_id),
+                runtime.get("run_id"),
+                OmegaConf.to_container(runner_config.get("chat_template_kwargs", {}), resolve=True),
+            ),
         )
