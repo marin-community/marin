@@ -947,7 +947,9 @@ class LmDataConfig:
     dataset ordering for the split. Only relevant when num_validation_sequences
     is set.
     """
-    validation_document_fraction: dict[str, float] | None = None
+    validation_document_fraction: dict[str, float] | None = field(
+        default=None, metadata={"fingerprint_omit_value": None}
+    )
     """Per-component fraction of training-cache documents to hold out for validation, chosen by content.
 
     A document is held out when a keyed hash of its tokens falls below the fraction, so its side does not change
