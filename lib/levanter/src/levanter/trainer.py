@@ -244,11 +244,13 @@ class WrappedLossFunction:
         self._compute_axis_mapping = compute_axis_mapping
 
     def __call__(self, model, *batch, **batch_kwargs) -> Tuple[Scalar, Dict[str, Metric]]:
-        """Return the loss and wrapped metrics for evaluation."""
+        """Return the scalar loss and wrapped metrics."""
         loss, aux = self.with_aux(model, *batch, **batch_kwargs)
         return loss, aux.metrics if isinstance(aux, WeightedLossAux) else aux
 
-    def with_aux(self, model, *batch, **batch_kwargs) -> tuple[Scalar, dict[str, Metric] | WeightedLossAux]:
+    def with_aux(
+        self, model, *batch, **batch_kwargs
+    ) -> tuple[Scalar, dict[str, Metric] | WeightedLossAux[dict[str, Metric]]]:
         """Return the loss, wrapped metrics, and any accumulation weight."""
         with hax.axis_mapping(self._compute_axis_mapping):
             model = self._mp.cast_to_compute(model)
@@ -261,8 +263,8 @@ class WrappedLossFunction:
             aux = {}
 
         metrics = aux.metrics if isinstance(aux, WeightedLossAux) else aux
-        if not isinstance(metrics, dict):
-            raise ValueError(f"Expected metrics to be dict, got {type(metrics)}")
+        if not isinstance(metrics, Mapping):
+            raise ValueError(f"Expected a metrics mapping, got {type(metrics)}")
 
         # Auto-wrap plain values into Metric objects
         wrapped_metrics = {}
@@ -301,7 +303,7 @@ class Trainer:
             config:  the trainer config
             optimizer: the optimizer, e.g. `optax.adam(1e-3)` or produced by [levanter.optim.OptimizerConfig][]
             loss_fn: a JIT-compatible, side-effect-free function of the model and batch inputs that returns a scalar
-                loss or ``(loss, aux)``. Use a metrics dict for ``aux``, or ``WeightedLossAux`` with the metrics and the
+                loss or ``(loss, aux)``. Use a metrics mapping for ``aux``, or ``WeightedLossAux`` with the metrics and the
                 denominator of a weighted mean loss. Metrics are logged with train and evaluation prefixes.
         """
         self.hooks = TrainerHooks()

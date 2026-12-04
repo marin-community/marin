@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import functools
-from typing import Any, Callable, Optional, ParamSpec, TypeVar, cast
+from typing import Callable, Optional, ParamSpec, TypeVar, cast
 
 import equinox as eqx
 import haliax as hax
@@ -11,9 +11,11 @@ import jax
 import jax.numpy as jnp
 from haliax import Axis
 from haliax.partitioning import ResourceAxis
+from haliax.types import Scalar
 from haliax.util import is_named_array
 from jax.lax import with_sharding_constraint
 from jax.sharding import PartitionSpec
+from jaxtyping import PyTree
 
 from levanter.metrics import Metric
 from levanter.metrics import fold as fold_metric
@@ -50,7 +52,8 @@ def microbatched(
     ``aux`` can be a metrics dict or ``WeightedLossAux``. With ``WeightedLossAux``, each
     microbatch reports its mean loss and the denominator used to compute it. The wrapper
     scales the loss and ordinary gradients by that weight, divides their sums by the total
-    weight, and returns that total in ``aux``.
+    weight, and returns that total in ``aux``. Zero-weight microbatches must report finite
+    loss and ordinary gradients. A zero total weight yields zero loss and ordinary gradients.
 
     Args:
         fn: the value-and-grad function to wrap.
@@ -95,7 +98,10 @@ def microbatched(
         )
 
     def weighted_value_and_grad(*args, **kwargs):
-        (loss, aux), grads = cast(tuple[tuple[Any, Any], Any], fn(*args, **kwargs))
+        (loss, aux), grads = cast(
+            tuple[tuple[Scalar, dict[str, Metric] | WeightedLossAux[dict[str, Metric]]], PyTree],
+            fn(*args, **kwargs),
+        )
         if isinstance(aux, WeightedLossAux):
             weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
             loss = loss * weight

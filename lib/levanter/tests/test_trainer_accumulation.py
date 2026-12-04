@@ -106,7 +106,7 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
 
     config = TrainerConfig(
         id="weighted-microbatches",
-        train_batch_size=4,
+        train_batch_size=Batch.size,
         per_device_parallelism=1,
         mesh=MeshConfig(axes={"data": 1, "model": 1, "replica": 1, "context": 1}),
         tracker=JsonFileTrackerConfig(output_path=str(tmp_path)),
@@ -114,11 +114,12 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
         log_jaxprs=False,
         log_xla_hlo=False,
     )
-    optimizer = optax.sgd(0.1)
+    learning_rate = 0.1
+    optimizer = optax.sgd(learning_rate)
     initial = jnp.asarray(2.0)
     squared_error = (initial - values) ** 2
     reference_loss = jnp.sum(squared_error * weights) / weights.sum()
-    reference_update = initial - 0.1 * jnp.sum(2 * (initial - values) * weights) / weights.sum()
+    reference_update = initial - learning_rate * jnp.sum(2 * (initial - values) * weights) / weights.sum()
     with Trainer(config, optimizer, loss, add_default_hooks=False) as trainer:
         state = TrainerState.init(optimizer, initial, key=jax.random.key(0), mp=config.mp)
         info = trainer.train_step(state, batch)

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import tempfile
+from dataclasses import replace
 
 import equinox as eqx
 import jax
@@ -110,35 +111,6 @@ def test_train_lm_fp8():
                 require_accelerator=False,
                 distributed=DistributedConfig(initialize_jax_distributed=False),
             ),
-        )
-        train_lm.main(config)
-        _assert_training_recorded(tmpdir)
-
-
-def test_train_lm_token_weighted_accumulation(local_gpt2_tokenizer_path):
-    with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
-        config = train_lm.TrainLmConfig(
-            data=data_config,
-            model=train_lm.LlamaConfig(
-                num_layers=2,
-                num_heads=2,
-                num_kv_heads=2,
-                max_seq_len=64,
-                hidden_dim=32,
-                attn_backend=None,  # use default for platform
-            ),
-            trainer=train_lm.TrainerConfig(
-                num_train_steps=2,
-                train_batch_size=2 * len(jax.devices()),
-                per_device_parallelism=1,
-                max_eval_batches=1,
-                tracker=JsonFileTrackerConfig(output_path=tmpdir),
-                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
-                require_accelerator=False,
-                distributed=DistributedConfig(initialize_jax_distributed=False),
-            ),
-            token_weighted_accumulation=True,
         )
         train_lm.main(config)
         _assert_training_recorded(tmpdir)
@@ -279,6 +251,27 @@ def _frozen_lm_config(tmpdir, data_config, *, out, seed, init_from=None, ckpt_ba
 def _logged_loss(output_path: str) -> float:
     with open(os.path.join(output_path, "eval_results.json")) as f:
         return json.load(f)["train/loss"]
+
+
+def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
+    device_count = jax.device_count()
+    tokens = jnp.arange(64, dtype=jnp.int32)
+    # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
+    last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
+    masked = GrugLmExample(tokens, last_position_only)
+    supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
+    dataset = ListAsyncDataset([masked] * device_count + [supervised] * device_count)
+    component = DirectDatasetComponent(datasets={"train": dataset})
+    data = LmDataConfig(components={"direct": component}, vocab_size=128, tokenizer="passthrough", shuffle=False)
+
+    full_batch = str(tmp_path / "full_batch")
+    microbatched = str(tmp_path / "microbatched")
+    for output, parallelism, weighted in [(full_batch, 2, False), (microbatched, 1, True)]:
+        config = _frozen_lm_config(str(tmp_path), data, out=output, seed=0)
+        trainer = replace(config.trainer, train_batch_size=2 * device_count, per_device_parallelism=parallelism)
+        train_lm.main(replace(config, trainer=trainer, token_weighted_accumulation=weighted))
+
+    assert _logged_loss(microbatched) == pytest.approx(_logged_loss(full_batch), abs=1e-4)
 
 
 def test_train_lm_initialize_model_from_checkpoint():

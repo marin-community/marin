@@ -251,7 +251,7 @@ def varied_metrics_loss_fn(model, batch, key=None):
 
 
 def test_wrapped_loss_function_invalid_metrics():
-    """WrappedLossFunction validates metrics must be a dict."""
+    """WrappedLossFunction rejects a non-mapping metrics value."""
     Batch = hax.Axis("batch", size=4 * max(1, jax.device_count()))
     model = hax.random.normal(jax.random.PRNGKey(0), (Embed,))
     batch = hax.random.normal(jax.random.PRNGKey(1), (Batch, Embed))
@@ -261,7 +261,7 @@ def test_wrapped_loss_function_invalid_metrics():
 
     wrapped = WrappedLossFunction(bad_loss, jmp.get_policy("f32"), {})
 
-    with pytest.raises(ValueError, match="Expected metrics to be dict"):
+    with pytest.raises(ValueError, match="Expected a metrics mapping"):
         wrapped(model, batch)
 
 
