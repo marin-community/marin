@@ -1,0 +1,12 @@
+id: X0292
+slug: random-0-4-8-active-experts
+name: Random 0/4/8 active experts study
+category: MoE and routing
+summary: 'Track: Custom'
+source: intake
+status: approved
+track: custom
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7421837965
+  author: ClassicLarry
+  approved_by: ClassicLarry
