@@ -128,6 +128,8 @@ REUSED_FROM_RUN = "reused_response_from_run"
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
 EVALUATION_EXECUTION_REVISION = "2026.12.01"
+# Artifact path under which the serialized TaskSpec is stored when TaskEvidence.EMBEDDED is active.
+TASK_EVIDENCE_ARTIFACT_PATH = "task.json"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -390,11 +392,36 @@ def _eval_metrics(protocol: EvaluationProtocol, grade: GradeResult) -> dict[str,
     return dict(metrics)
 
 
-def _primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
+def primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
+    """Resolve the binary pass verdict for a curated evaluation protocol's primary metric."""
     primary_kind = next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
     if primary_kind is MetricKind.BINARY and score is not None:
         return score == 1
     return grade_passed
+
+
+def _embed_task_artifact(
+    task: TaskSpec,
+    task_evidence: TaskEvidenceSetting,
+    *,
+    attempt_id: str,
+    rollout_id: str,
+    artifacts: list[RolloutArtifact],
+    blobs: dict[str, bytes],
+) -> None:
+    """Attach the serialized TaskSpec as a FineStore blob artifact when EMBEDDED."""
+    if task_evidence is not TaskEvidence.EMBEDDED:
+        return
+    raw = task.model_dump_json().encode()
+    name = f"rollout-artifacts/{attempt_id}/{rollout_id}/{TASK_EVIDENCE_ARTIFACT_PATH}"
+    blobs[name] = raw
+    artifacts.append(
+        RolloutArtifact(
+            path=TASK_EVIDENCE_ARTIFACT_PATH,
+            uri=build_uri(BlobTables.DESCRIPTORS, name),
+            size_bytes=len(raw),
+        )
+    )
 
 
 def _rollout_grade(
@@ -406,6 +433,10 @@ def _rollout_grade(
 ) -> RolloutGrade:
     detail = grade.detail or {}
     extracted = detail.get("extracted")
+    raw_weights = detail.get("metric_weights")
+    metric_weights = (
+        {str(key): float(value) for key, value in raw_weights.items()} if isinstance(raw_weights, Mapping) else None
+    )
     verdict = (
         GradeVerdict.NOT_REPORTED if grade.passed is None else (GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL)
     )
@@ -426,6 +457,7 @@ def _rollout_grade(
         extracted=(
             extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)
         ),
+        metric_weights=metric_weights,
         detail_json=None if grade.detail is None else rollout_json(grade.detail),
         diagnostics_json=rollout_json(diagnostics) if diagnostics else None,
         duration_seconds=grade.duration_seconds,
@@ -831,6 +863,7 @@ async def _score_likelihood(
     retry: int,
     seed: int | None,
     timeout: float | None,
+    task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED,
 ) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
@@ -904,8 +937,18 @@ async def _score_likelihood(
         else None
     )
     rid = _rollout_id(dataset_id, case.item.source_row, trial, retry)
-    passed = _primary_passed(protocol, primary)
+    passed = primary_passed(protocol, primary)
     verdict = GradeVerdict.NOT_REPORTED if passed is None else (GradeVerdict.PASS if passed else GradeVerdict.FAIL)
+    artifacts: list[RolloutArtifact] = []
+    blobs: dict[str, bytes] = {}
+    _embed_task_artifact(
+        case.task,
+        task_evidence,
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        artifacts=artifacts,
+        blobs=blobs,
+    )
     attempt = RolloutAttempt(
         attempt_id=attempt_id,
         rollout_id=rid,
@@ -940,6 +983,7 @@ async def _score_likelihood(
         target_text=operation.request.continuation if isinstance(operation, ContinuationLikelihood) else None,
         choices=choices,
         failure=_rollout_failure(failure_identity, failure_evidence),
+        artifacts=artifacts,
         metrics=[RolloutMetric(name=name, value=value) for name, value in metrics.items()],
     )
     conversation = RolloutConversation(
@@ -948,7 +992,7 @@ async def _score_likelihood(
         conversation_index=0,
         messages=[rollout_message(ChatMessage(role="user", content=requests[0].context))],
     )
-    await _save_rollout(writer, attempt, (conversation,))
+    await _save_rollout(writer, attempt, (conversation,), blobs)
     if permanent_error is not None:
         raise permanent_error
     return _Scored(outcome, transient)
@@ -1112,6 +1156,14 @@ async def _score_rollout(
     ]
     artifacts: list[RolloutArtifact] = []
     blobs: dict[str, bytes] = {}
+    _embed_task_artifact(
+        task,
+        config.task_evidence,
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        artifacts=artifacts,
+        blobs=blobs,
+    )
     for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
         name = f"rollout-artifacts/{attempt_id}/{rid}/{index}"
         blobs[name] = content
@@ -1150,7 +1202,7 @@ async def _score_rollout(
         usage=token_usage,
         grades=[_rollout_grade(task, protocol, grade, reuse_diagnostics=reuse_diagnostics)],
         outcome=RolloutOutcome(status=outcome, reward=primary, reason=grade.error),
-        passed=_primary_passed(protocol, primary, grade.passed),
+        passed=primary_passed(protocol, primary, grade.passed),
         failure=_rollout_failure(rollout.failure, failure_evidence),
         reused_from=rollout_json(reused_from_run) if reused_from_run is not None else None,
         artifacts=artifacts,
@@ -1429,6 +1481,7 @@ async def run_evaluation(
                             retry=retry,
                             seed=seed,
                             timeout=config.limits.attempt_timeout,
+                            task_evidence=config.task_evidence,
                         )
                     )
                     continue

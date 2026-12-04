@@ -12,7 +12,7 @@ from typing import Any
 
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
-from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt, read_rollout_attempts
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt, latest_rollout_attempts
 from rltypes.grading import SCORED_OUTCOMES as _SCORED_OUTCOMES
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
@@ -56,15 +56,12 @@ def upgraded_protocol(payload: Any) -> Any:
 
 
 def terminal_rollout_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
-    """Choose the latest finished RolloutAttempt for each logical trial."""
-    latest: dict[tuple[str, str, int], RolloutAttempt] = {}
-    for attempt in read_rollout_attempts(reader):
-        if attempt.input_row is None or attempt.input_row.identity is None:
-            continue
-        key = (attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index)
-        if key not in latest or attempt.retry_index > latest[key].retry_index:
-            latest[key] = attempt
-    return latest
+    """Choose the latest finished RolloutAttempt for each curated logical trial."""
+    return {
+        (attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index): attempt
+        for attempt in latest_rollout_attempts(reader)
+        if attempt.input_row is not None and attempt.input_row.identity is not None
+    }
 
 
 def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
@@ -118,7 +115,11 @@ class _TrialOutcome:
 
 
 def _rollout_metric_weights(attempt: RolloutAttempt) -> dict[str, float]:
-    if not attempt.grades or not attempt.grades[0].detail_json:
+    if not attempt.grades:
+        return {}
+    if attempt.grades[0].metric_weights is not None:
+        return dict(attempt.grades[0].metric_weights)
+    if not attempt.grades[0].detail_json:
         return {}
     detail = json.loads(attempt.grades[0].detail_json)
     return dict(detail.get("metric_weights", {})) if isinstance(detail, dict) else {}
@@ -126,23 +127,21 @@ def _rollout_metric_weights(attempt: RolloutAttempt) -> dict[str, float]:
 
 def _terminal_trial_outcomes(reader: ReadView) -> dict[tuple[str, str, int], _TrialOutcome]:
     if ROLLOUT_ATTEMPTS_TABLE in reader.table_names():
-        outcomes: dict[tuple[str, str, int], _TrialOutcome] = {}
-        for key, attempt in terminal_rollout_attempts(reader).items():
-            primary_score = attempt.outcome.reward
-            if primary_score is None and attempt.grades:
-                primary_score = attempt.grades[0].score
-            outcomes[key] = _TrialOutcome(
+        return {
+            key: _TrialOutcome(
                 dataset=key[0],
                 source_row=key[1],
                 trial=key[2],
                 outcome=attempt.outcome.status.value,
                 stop_reason=attempt.stop_reason,
                 metrics={metric.name: metric.value for metric in attempt.metrics},
-                primary_score=primary_score,
+                primary_score=attempt.outcome.reward,
                 metric_weights=_rollout_metric_weights(attempt),
                 groups=dict(attempt.groups or {}),
             )
-        return outcomes
+            for key, attempt in terminal_rollout_attempts(reader).items()
+        }
+    # Legacy fallback for unmigrated archives; removed after zephyr_migrate_rollouts completes across all prefixes.
     attempts = terminal_attempts(reader)
     samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
     outcomes = {}

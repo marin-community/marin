@@ -11,10 +11,10 @@ from collections.abc import Sequence
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from finestore.rl.rollouts import RolloutAttempt
+from finestore.rl.rollouts import RolloutAttempt, rollout_trial_key
 from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow
 from finestore.rl.strata import TaskStrata
-from rltypes.grading import SCORED_OUTCOMES
+from rltypes.grading import SCORED_OUTCOMES, GraderSource
 
 SLICE_COLUMNS = ("family", "aai_category", "source", "topic", "difficulty", "agentic")
 AAII_WEIGHTS = {"scientific_reasoning": 0.2, "coding": 0.2, "general": 0.3, "agents": 0.3}
@@ -42,21 +42,21 @@ def _scored_answer(answer: EvaluationAnswerRow) -> bool:
 
 
 def _rollout_score(attempt: RolloutAttempt) -> float | None:
-    if attempt.grades:
-        grade = attempt.grades[-1]
-        if grade.score is not None:
-            if grade.score_min is not None and grade.score_max is not None and grade.score_max > grade.score_min:
-                return (grade.score - grade.score_min) / (grade.score_max - grade.score_min)
-            return grade.score
+    grade = next((g for g in attempt.grades if g.source is GraderSource.TASK_GRADING), None)
+    if grade is None and attempt.grades:
+        grade = attempt.grades[0]
+    if grade is not None and grade.score is not None:
+        if grade.score_min is not None and grade.score_max is not None and grade.score_max > grade.score_min:
+            return max(0.0, min(1.0, (grade.score - grade.score_min) / (grade.score_max - grade.score_min)))
+        return grade.score
     return attempt.outcome.reward
 
 
 def answer_table_from_rollouts(evaluation_name: str, attempts: Sequence[RolloutAttempt]) -> pa.Table:
     """Arrange recorded RolloutAttempt evaluation rows into a table for scoring."""
-    latest: dict[tuple[int, str, int], RolloutAttempt] = {}
+    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
     for attempt in attempts:
-        step = attempt.evaluation_step if attempt.evaluation_step is not None else -1
-        key = (step, attempt.group_id, attempt.repetition_index)
+        key = rollout_trial_key(attempt)
         if key not in latest or attempt.retry_index > latest[key].retry_index:
             latest[key] = attempt
     rows = []

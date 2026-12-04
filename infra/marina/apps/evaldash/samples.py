@@ -50,13 +50,14 @@ from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
     RolloutAttempt,
     RolloutGrade,
-    read_rollout_attempts,
+    latest_rollout_attempts,
     read_rollout_conversations,
     rollout_message_to_chat,
 )
 from fsspec.core import url_to_fs
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import GradeVerdict
 
 from .attempt_transcript import attempt_trajectory, conversations_trajectory
 
@@ -269,18 +270,7 @@ def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt
         return cached
     reader = _archive_view(results_path)
     assert isinstance(reader, ReadView)
-    latest: dict[tuple[str, str, int], RolloutAttempt] = {}
-    for attempt in read_rollout_attempts(reader, evaluation=task):
-        uri = attempt.input_row.uri if attempt.input_row is not None else ""
-        identity = (
-            attempt.input_row.identity
-            if attempt.input_row is not None and attempt.input_row.identity is not None
-            else attempt.native_uid
-        )
-        trial_key = (uri, identity, attempt.repetition_index)
-        if trial_key not in latest or attempt.retry_index > latest[trial_key].retry_index:
-            latest[trial_key] = attempt
-    result = tuple(latest.values())
+    result = tuple(latest_rollout_attempts(reader, evaluation=task))
     _rollout_task_cache.put(key, result)
     return result
 
@@ -369,6 +359,8 @@ def _sample_row_from_rollout(
 
     metrics = {metric.name: metric.value for metric in attempt.metrics}
     grade = _rollout_sample_grade(attempt, selected_filter)
+    if selected_filter is not None and grade is not None and grade.metric and grade.score is not None:
+        metrics[grade.metric] = grade.score
     grading: Grading | None = None
     if grade is not None:
         grading = Grading(
@@ -379,7 +371,7 @@ def _sample_row_from_rollout(
             passed=(
                 resolved_correct
                 if primary_metric_name is not None
-                else (None if grade.verdict.value == "not_reported" else grade.verdict.value == "pass")
+                else (None if grade.verdict is GradeVerdict.NOT_REPORTED else grade.verdict is GradeVerdict.PASS)
             ),
             detail=_rollout_grade_detail(grade),
         )
@@ -441,7 +433,14 @@ def _fetch_rollout_samples(
         selected_filter = (
             extraction_filter if extraction_filter in available_filters else primary_filter(available_filters)
         )
-    metric_maps = [{metric.name: metric.value for metric in attempt.metrics} for attempt in attempts]
+    multi_filter = len(available_filters) > 1 and selected_filter is not None
+    selected_grades = [_rollout_sample_grade(attempt, selected_filter) for attempt in attempts]
+    metric_maps: list[dict[str, float]] = []
+    for attempt, grade in zip(attempts, selected_grades, strict=True):
+        row_metrics = {metric.name: metric.value for metric in attempt.metrics}
+        if multi_filter and grade is not None and grade.metric and grade.score is not None:
+            row_metrics[grade.metric] = grade.score
+        metric_maps.append(row_metrics)
     metric_columns = tuple(sorted({name for row in metric_maps for name in row}))
     primary = _sample_primary_metric(metric_columns, primary_metric_name)
     selected_scores = [row.get(primary) if primary is not None else None for row in metric_maps]
@@ -459,6 +458,18 @@ def _fetch_rollout_samples(
             for score in selected_scores
         ]
         ungraded = [score is None for score in selected_scores]
+    elif multi_filter:
+        correct_values = []
+        for grade, score in zip(selected_grades, selected_scores, strict=True):
+            if grade is not None and grade.verdict is not GradeVerdict.NOT_REPORTED:
+                correct_values.append(grade.verdict is GradeVerdict.PASS)
+            elif grade is not None and grade.score is not None:
+                correct_values.append(grade.score >= 1.0)
+            elif score is not None:
+                correct_values.append(score >= 1.0)
+            else:
+                correct_values.append(None)
+        ungraded = [value is None for value in correct_values]
     else:
         correct_values = [
             attempt.passed if attempt.passed is not None or score is None else score >= 1.0

@@ -126,6 +126,7 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     Source,
+    TaskSpec,
     TextMessage,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
@@ -761,6 +762,14 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     assert attempt.metrics == []
     assert attempt.grades[0].score == 0
     assert rollout_message_to_chat(records[0].conversations[0].generated_messages()[0]).content == "Paris"
+    task_artifacts = [artifact for artifact in attempt.artifacts if artifact.path == "task.json"]
+    if task_evidence is TaskEvidence.EMBEDDED:
+        assert len(task_artifacts) == 1
+        embedded = ReadView(output).resolve(task_artifacts[0].uri)
+        assert embedded is not None
+        assert TaskSpec.model_validate_json(embedded) == case.task
+    else:
+        assert task_artifacts == []
     await run_evaluation((corpus,), output, config, model, machine_factories=machines)
     assert len(requests) == 1
 

@@ -933,11 +933,17 @@ def test_rl_scoring_reads_canonical_rollout_attempts():
                 RolloutGrade(
                     source=GraderSource.TASK_GRADING,
                     status=Outcome.GRADED,
-                    score=1.0,
+                    score=1.5,
                     verdict=GradeVerdict.PASS,
                     score_min=0.0,
                     score_max=1.0,
-                )
+                ),
+                RolloutGrade(
+                    source=GraderSource.GROUP_GRADER,
+                    status=Outcome.GRADED,
+                    score=-0.5,
+                    verdict=GradeVerdict.FAIL,
+                ),
             ],
             outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
             passed=True,

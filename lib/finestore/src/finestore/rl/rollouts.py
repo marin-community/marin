@@ -68,10 +68,19 @@ class RolloutGrade(BaseModel):
     metric: str | None = None
     filter: str | None = None
     extracted: str | None = None
+    metric_weights: dict[str, float] | None = None
+    """Per-metric weights for ``SummaryKind.WEIGHTED_MEAN`` reductions."""
     detail_json: str | None = None
     diagnostics_json: str | None = None
     duration_seconds: float | None = None
     process: GraderProcess | None = None
+
+    @field_validator("metric_weights", mode="before")
+    @classmethod
+    def _coerce_metric_weights(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return {k: v for k, v in value if v is not None}
+        return value
 
 
 class RolloutTokenUsage(BaseModel):
@@ -222,7 +231,9 @@ class RolloutAttempt(BaseModel):
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
     outcome: RolloutOutcome
+    """Settled rollout status and primary scalar score (``outcome.reward``) written by every producer."""
     passed: bool | None = None
+    """Settled binary pass verdict for binary primary metrics; ``None`` for continuous or ungraded rollouts."""
     target_text: str | None = None
     choices: list[ScoredChoice] | None = None
     failure: RolloutFailure | None = None
@@ -615,6 +626,45 @@ def read_rollout_attempts(
     )
     for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where):
         yield RolloutAttempt.model_validate(row)
+
+
+def rollout_trial_key(attempt: RolloutAttempt) -> tuple[str, int, str, int]:
+    """Canonical logical-trial key shared across curated, Harbor, legacy-eval, and RL readers."""
+    return (
+        attempt.evaluation or "",
+        attempt.evaluation_step if attempt.evaluation_step is not None else -1,
+        attempt.group_id,
+        attempt.repetition_index,
+    )
+
+
+def latest_rollout_attempts(
+    view: ReadView,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> list[RolloutAttempt]:
+    """Return the latest retry per logical trial from ``rollout_attempts``."""
+    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
+    for attempt in read_rollout_attempts(
+        view,
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    ):
+        key = rollout_trial_key(attempt)
+        if key not in latest or attempt.retry_index > latest[key].retry_index:
+            latest[key] = attempt
+    return list(latest.values())
 
 
 def iter_rollout_attempts(
