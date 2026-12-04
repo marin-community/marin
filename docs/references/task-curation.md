@@ -2177,20 +2177,14 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-### Committed data files and the large-data guard
+### Committed data files
 
-Curation data belongs in pinned object storage and private `open-athena`
-datasets, not in the checkout. Pre-commit fails any committed data file over
-100 KB and any directory whose committed data files together exceed 250 KB
-(`infra/pre-commit.py` counts every data file — JSON, Parquet, archives, or any
-binary — against its own limit, so sharding or compressing no longer evades
-it). Existing files over the limit are grandfathered in the shrink-only
-allowlist `infra/large-data-allowlist.json`: a recorded size may only shrink,
-and a new entry must reference data `origin/main` already has, so a fresh dump
-cannot be allowlisted in the same change that adds it. New data goes to a
-private `open-athena` Hugging Face dataset, and the commit carries a reference
-`{"repo": ..., "revision": ..., "path": ..., "sha256": ...}` that readers
-resolve through the existing HF and regional helpers.
+Curation datasets, run outputs and result dumps belong in pinned object storage
+or private Hugging Face datasets. Commit a reference that readers resolve
+through the existing HF and regional helpers. Follow the shared
+[large-data policy](../dev-guide/large-data.md): advisory lint flags committed
+data, small test fixtures and configuration are allowed, and pre-commit retains
+the 500 KB per-file backstop.
 
 Measurement runs that production path rather than reimplementing it
 (`experiments/post_training/task_curation/daytona_identity.py`): each pinned
