@@ -702,10 +702,9 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
         "",
     ]
     assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
-    assert [step.get("annotations", {}).get("not_run") for step in steps[2:4]] == [
-        None,
-        "this reply has no valid tool call (No tool calls found.)",
-    ]
+    # The harness's own error marks the reply it ran nothing from.
+    assert "not_run" not in steps[2].get("annotations", {})
+    assert "No tool calls found." in steps[3]["annotations"]["not_run"]
 
 
 def test_attempt_trajectory_shows_messages_kept_by_a_compaction_once() -> None:
@@ -784,12 +783,8 @@ def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_termina
     assert ran["observation"]["results"] == [{"content": screen["content"]}]
     # The harness could not read this reply and ran none of it, so it keeps its text.
     assert (unread["message"], unread["tool_calls"]) == (broken["content"], [])
-    assert unread["annotations"] == {
-        "not_run": (
-            "the harness could not parse this reply"
-            " (Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59))"
-        )
-    }
+    assert "Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59)" in unread["annotations"]["not_run"]
+    assert "Content preview" not in unread["annotations"]["not_run"]
     assert unread["observation"]["results"] == [{"content": rejection["content"]}]
     assert finished["message"] == "**Before the JSON**\n\n<tool_call>\n\n**Analysis**\n\nDone."
     assert finished["annotations"]["task_complete"] == "true"

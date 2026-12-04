@@ -37,8 +37,7 @@ export type Block =
 
 const HEADING = /^(#{1,6})\s+(.*)$/
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/
-const NUMBER = /^\s{0,3}\d+[.)]\s+(.*)$/
-const NUMBERED = /^\s{0,3}(\d+)[.)]\s/
+const NUMBER = /^\s{0,3}(\d+)[.)]\s+(.*)$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*(\S*)/
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
@@ -106,9 +105,10 @@ export function blocks(source: string): Block[] {
       const ordered = !BULLET.test(line)
       const pattern = ordered ? NUMBER : BULLET
       const first = at
-      const items = run(pattern, (each) => pattern.exec(each)![1])
+      const text = ordered ? 2 : 1
+      const items = run(pattern, (each) => pattern.exec(each)![text])
       const list: Block = { kind: 'list', ordered, items: items.map(spans) }
-      if (ordered) list.numbers = lines.slice(first, at).map((each) => Number(NUMBERED.exec(each)![1]))
+      if (ordered) list.numbers = lines.slice(first, at).map((each) => Number(NUMBER.exec(each)![1]))
       out.push(list)
       continue
     }

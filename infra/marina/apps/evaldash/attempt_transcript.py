@@ -12,30 +12,48 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 TERMINUS_HARNESS = "terminus-2"
 TERMINUS_COMMAND_TOOL = "bash_command"
 MINI_SWE_HARNESS = "mini-swe-agent"
-# How each harness opens its next prompt when it ran nothing from a reply, the reason shown for it,
-# and where that prompt states the harness's own error.
+
+
+@dataclass(frozen=True)
+class NotRunRule:
+    """How a harness tells the model that it ran nothing from the reply before."""
+
+    opening: str
+    """How the harness's next prompt starts."""
+    reason: str
+    """What the transcript says about the reply."""
+    stated_error: re.Pattern[str]
+    """Finds the harness's own error in that prompt, as the first group."""
+
+
+# EvalDash's image does not carry the rollout engine, so these restate the prompts its harnesses send.
 REPLY_NOT_RUN = {
     TERMINUS_HARNESS: (
-        (
-            "Previous response had parsing errors:",
-            "the harness could not parse this reply",
+        NotRunRule(
+            opening="Previous response had parsing errors:",
+            reason="the harness could not parse this reply",
             # The parser's error, without the preview of the reply it appends.
-            re.compile(r"^ERROR: (.*?)(?: \| Content(?: preview)?: .*)?$", re.MULTILINE),
+            stated_error=re.compile(r"^ERROR: (.*?)(?: \| Content(?: preview)?: .*)?$", re.MULTILINE),
         ),
-        (
-            "ERROR!! NONE of the actions you just requested were performed",
-            "this reply ran past the output limit",
-            re.compile(r"because you (exceeded [^.]*)\."),
+        NotRunRule(
+            opening="ERROR!! NONE of the actions you just requested were performed",
+            reason="this reply ran past the output limit",
+            stated_error=re.compile(r"because you (exceeded [^.]*)\."),
         ),
     ),
     MINI_SWE_HARNESS: (
-        ("Tool call error:", "this reply has no valid tool call", re.compile(r"<error>\s*(.*?)\s*</error>", re.DOTALL)),
+        NotRunRule(
+            opening="Tool call error:",
+            reason="this reply has no valid tool call",
+            stated_error=re.compile(r"<error>\s*(.*?)\s*</error>", re.DOTALL),
+        ),
     ),
 }
 
@@ -59,14 +77,14 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
-def _not_run(harness: object, answer: object) -> str | None:
+def _not_run_reason(harness: object, answer: object) -> str | None:
     """Why the harness ran nothing from a reply, read from the prompt it sent next, or None if it ran."""
     if not isinstance(answer, str):
         return None
-    for opening, reason, stated in REPLY_NOT_RUN.get(harness, ()):
-        if answer.startswith(opening):
-            error = stated.search(answer)
-            return f"{reason} ({error.group(1)})" if error else reason
+    for rule in REPLY_NOT_RUN.get(harness, ()):
+        if answer.startswith(rule.opening):
+            error = rule.stated_error.search(answer)
+            return f"{rule.reason} ({error.group(1)})" if error else rule.reason
     return None
 
 
@@ -161,7 +179,6 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     appear once too, and the summary says which steps follow it.
     """
     steps: list[dict[str, Any]] = []
-    prompt_tokens = completion_tokens = 0
     harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
     # The step that shows the last message of each leading run of messages seen so far.
     shown: dict[bytes, int] = {}
@@ -193,14 +210,9 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 kept.append(before)
                 steps[-1].setdefault("annotations", {})["then_sent_again"] = _step_ranges(kept)
                 continue
-            not_run = _not_run(harness, message.get("content")) if role == "user" else None
+            not_run = _not_run_reason(harness, message.get("content")) if role == "user" else None
             if not_run and steps and steps[-1]["source"] == "agent":
-                # The reply keeps its text: nothing read out of it reached the terminal.
-                refused = steps[-1]
-                if "extra" in refused:
-                    refused.update(message=refused.pop("extra")["raw_message"], tool_calls=[])
-                    refused.get("annotations", {}).pop("task_complete", None)
-                refused.setdefault("annotations", {})["not_run"] = not_run
+                steps[-1].setdefault("annotations", {})["not_run"] = not_run
             # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
             if role == "tool" and before and steps[before - 1]["source"] == "agent":
                 results = steps[before - 1].setdefault("observation", {"results": []})["results"]
@@ -233,22 +245,26 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 if index not in turns:
                     step.setdefault("annotations", {})["origin"] = "prompt, not a model turn"
                 turn = turns.get(index, {})
-                usage = turn.get("usage") or {}
-                prompt_tokens += usage.get("prompt_tokens") or 0
-                completion_tokens += usage.get("completion_tokens") or 0
                 step["reasoning_content"] = (turn.get("metadata") or {}).get("reasoning")
                 step["tool_calls"] = _tool_calls(message)
-                step["metrics"] = dict(usage)
+                step["metrics"] = dict(turn.get("usage") or {})
                 if turn.get("stop_reason"):
                     step.setdefault("annotations", {})["stop_reason"] = turn["stop_reason"]
-                if harness == TERMINUS_HARNESS:
-                    reply = _terminus_reply(message.get("content")) or {}
-                    step.setdefault("annotations", {}).update(reply.pop("annotations", {}))
-                    step.update(reply)
             steps.append(step)
+    if harness == TERMINUS_HARNESS:
+        for step in steps:
+            # A reply the harness ran nothing from keeps its text: no command in it reached the terminal.
+            if step["source"] == "agent" and "not_run" not in step.get("annotations", {}):
+                reply = _terminus_reply(step["message"]) or {}
+                step.setdefault("annotations", {}).update(reply.pop("annotations", {}))
+                step.update(reply)
+    usage = [step.get("metrics") or {} for step in steps]
     return {
         "schema_version": ATIF_SCHEMA_VERSION,
         **({"agent": {"name": harness}} if harness else {}),
         "steps": steps,
-        "final_metrics": {"total_prompt_tokens": prompt_tokens, "total_completion_tokens": completion_tokens},
+        "final_metrics": {
+            "total_prompt_tokens": sum(used.get("prompt_tokens") or 0 for used in usage),
+            "total_completion_tokens": sum(used.get("completion_tokens") or 0 for used in usage),
+        },
     }
