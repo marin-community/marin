@@ -217,7 +217,7 @@ The cache skips conversations that exceed `max_length` after image tokens are ex
 
 Set `pixel_cache_dtype` on a single dataset or a mixture. The default, `uint8`, stores RGB pixels as bytes and restores normalized pixel tensors when the dataset is read. A 384×384 RGB image takes about 0.44 MB for byte pixels or 1.77 MB for float32 pixels before compression, excluding padding metadata. Set `pixel_cache_dtype: float32` to keep the processor's native outputs, including layouts that cannot round-trip through uint8. The two formats use separate cache paths.
 
-Image read and decode errors fail the cache build. For web-sourced datasets, stage the images as local or object-store files before building the cache.
+The cache skips a row if any of its HTTP image downloads fails or returns unreadable image data. The build logs the total number of rows skipped across newly processed shards as `levanter/rows_skipped_failed_image_download`. Errors reading or decoding images from local files, object stores, or embedded bytes fail the build.
 
 # API
 

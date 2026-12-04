@@ -20,6 +20,7 @@ from jaxtyping import PRNGKeyArray
 from PIL import Image
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from typing_extensions import TypedDict
+from zephyr import counters as zephyr_counters
 
 from levanter.compat.hf_checkpoints import load_processor
 from levanter.data._preprocessor import BatchProcessor
@@ -78,13 +79,21 @@ def image_source_urls(urls: Sequence[str]) -> list[str]:
 ImageTextDict = dict[str, np.ndarray]
 
 
+class _ImageDownloadError(OSError):
+    """An HTTP image could not be fetched or decoded."""
+
+
 def load_image_from_path_or_url(path_or_url: str) -> Image.Image:
     """Read an RGB image from a local path, HTTP URL, or storage URL."""
     if path_or_url.startswith(("http://", "https://")):
-        response = requests.get(path_or_url, timeout=30)
-        response.raise_for_status()
-        image = Image.open(BytesIO(response.content))
-    elif path_or_url.startswith(("gs://", "s3://", "hf://")):
+        try:
+            with requests.get(path_or_url, timeout=30) as response:
+                response.raise_for_status()
+                with Image.open(BytesIO(response.content)) as image:
+                    return image.convert("RGB")
+        except OSError as error:
+            raise _ImageDownloadError("Could not fetch or decode an HTTP image") from error
+    if path_or_url.startswith(("gs://", "s3://", "hf://")):
         with StoragePath(path_or_url).open("rb") as f:
             image = Image.open(f)
             image.load()
@@ -110,6 +119,14 @@ def load_image(image_data: Any) -> Image.Image:
             return load_image_from_path_or_url(path)
         case _:
             raise ValueError(f"Unsupported image data: {type(image_data)}")
+
+
+def _load_images_for_cache(references: Sequence[Any]) -> list[Image.Image] | None:
+    try:
+        return [load_image(reference) for reference in references]
+    except _ImageDownloadError:
+        zephyr_counters.pipeline.update_counter("levanter/rows_skipped_failed_image_download", 1)
+        return None
 
 
 def _processor_fields(processor: ProcessorMixin, encoded: Mapping[str, Any]) -> ImageTextDict:
@@ -230,7 +247,12 @@ class ImageCaptionProcessor(BatchProcessor[ImageCaptionDict, ImageTextDict]):
         return self._process("caption", Image.new("RGB", (32, 32)), truncate=False)
 
     def __call__(self, batch: Sequence[ImageCaptionDict]) -> Sequence[ImageTextDict]:
-        return [self._process(item["text"], load_image(item["image"]), truncate=True) for item in batch]
+        results = []
+        for item in batch:
+            images = _load_images_for_cache([item["image"]])
+            if images is not None:
+                results.append(self._process(item["text"], images[0], truncate=True))
+        return results
 
     @property
     def metadata(self) -> dict[str, Any]:
@@ -325,12 +347,16 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
 
     def __call__(self, batch: Sequence[ConversationDict]) -> Sequence[ImageTextDict]:
         results = []
+        too_long = 0
         for item in batch:
             if item.get("audio") or item.get("videos"):
                 raise ValueError("Image preprocessing accepts image and text content")
-            images = [load_image(image) for image in item.get("images", [])]
+            images = _load_images_for_cache(item.get("images", []))
+            if images is None:
+                continue
             fields = self._process(item["messages"], images, max_length=self.max_length)
             if fields is None:
+                too_long += 1
                 continue
             if not images:
                 # TreeCache requires the same fields and ranks for text-only rows.
@@ -338,9 +364,9 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
                     if key not in fields:
                         fields[key] = exemplar[:0]
             results.append(fields)
-        if dropped := len(batch) - len(results):
+        if too_long:
             logger.warning(
-                "Dropped %d conversations longer than %d tokens after image expansion", dropped, self.max_length
+                "Dropped %d conversations longer than %d tokens after image expansion", too_long, self.max_length
             )
         return results
 

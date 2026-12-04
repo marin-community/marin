@@ -3,7 +3,10 @@
 
 import asyncio
 import json
+import threading
 from dataclasses import replace
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 
@@ -421,3 +424,54 @@ def test_image_cache_dtype_controls_storage_without_changing_dataset_rows(tmp_pa
         assert row.keys() == native.keys()
         for key in native:
             np.testing.assert_array_equal(row[key], native[key])
+
+
+@pytest.mark.parametrize("source_kind", ["caption", "conversation"])
+def test_cache_skips_and_counts_rows_with_failed_http_images(
+    tmp_path, caption_processor, monkeypatch, caplog, source_kind
+):
+    Image.new("RGB", (4, 4), "red").save(tmp_path / "red.png")
+    (tmp_path / "invalid.html").write_text("This response is not an image.")
+    caplog.set_level("INFO", logger="levanter.store.cache")
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
+    handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        good = {"image": f"{base}/red.png", "text": "red"}
+        missing = {"image": f"{base}/missing.png", "text": "square"}
+        invalid = {"image": f"{base}/invalid.html", "text": "square"}
+        first = tmp_path / "first.jsonl"
+        second = tmp_path / "second.jsonl"
+        urls = [str(first), str(second)]
+        if source_kind == "conversation":
+            missing, invalid, good = [image_caption_to_conversation(row) for row in (missing, invalid, good)]
+            invalid["images"].insert(0, f"{base}/red.png")
+            invalid["messages"][0]["content"].append({"type": "image"})
+            source = ImageTextConversationSourceConfig(train_urls=urls)
+        else:
+            source = ImageCaptionDatasetSourceConfig(train_urls=urls)
+        first.write_text(json.dumps(missing) + "\n")
+        second.write_text("".join(json.dumps(row) + "\n" for row in (invalid, good)))
+        config = ImageTextIODatasetConfig(
+            processor="local-test-processor", source=source, cache_dir=str(tmp_path / "cache"), max_length=12
+        )
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with set_current_client(LocalClient()):
+                dataset = config.train_set()
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert asyncio.run(dataset.async_len()) == 1
+    (row,) = asyncio.run(dataset.get_batch([0]))
+    expected_pixels = caption_processor.image_processor(images=Image.new("RGB", (4, 4), "red"), return_tensors="np")
+    np.testing.assert_array_equal(row["pixel_values"], expected_pixels["pixel_values"])
+    counter_name = "levanter/rows_skipped_failed_image_download"
+    counts = [
+        counters[counter_name]
+        for record in caplog.records
+        if counter_name in (counters := getattr(record, "cache_preprocessing_counters", {}))
+    ]
+    assert counts == [2]
