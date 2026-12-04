@@ -532,8 +532,7 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
 
     def value_of(target, gold):
-        # A reply that names its result ("epsilon = ...") states the value on the right, as
-        # math-verify reads it in the comparison without assumptions.
+        # A single equation can label the scalar result with a symbol absent from the reference.
         if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
             return target.rhs
         return target
