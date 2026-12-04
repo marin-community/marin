@@ -141,6 +141,44 @@ def effective_context_window(
     return served_window
 
 
+def reply_token_budget(
+    context_window: int,
+    *,
+    settings_max_tokens: int | None,
+    model_max_gen_tokens: int | None,
+) -> int:
+    """Return the run's reply token cap under a served context window."""
+    return min(settings_max_tokens or context_window, model_max_gen_tokens or context_window, context_window - 1)
+
+
+def agent_token_budgets(
+    context_window: int,
+    *,
+    protocol_max_input_tokens: int | None,
+    protocol_max_output_tokens: int | None,
+    settings_max_tokens: int | None,
+    model_max_gen_tokens: int | None,
+) -> tuple[int, int]:
+    """Return ``(max_input_tokens, max_output_tokens)`` for an agent benchmark at ``context_window``."""
+    run_budget = reply_token_budget(
+        context_window,
+        settings_max_tokens=settings_max_tokens,
+        model_max_gen_tokens=model_max_gen_tokens,
+    )
+    return (
+        min(protocol_max_input_tokens or context_window, context_window),
+        min(run_budget, protocol_max_output_tokens or run_budget),
+    )
+
+
+def effective_served_window(record: EvalRunRecord) -> int | None:
+    """Return the effective served context window recorded on ``record.serving``, if any."""
+    if record.serving is None or not record.serving.effective:
+        return None
+    window = record.serving.max_model_len
+    return window if window is not None and window > 0 else None
+
+
 def curated_archive_problems(
     record: EvalRunRecord,
     *,
@@ -164,11 +202,10 @@ def curated_archive_problems(
         return problems
     if step_succeeded is False:
         problems.append("record succeeded but its step did not finish successfully")
-    curated = record.evaluation.curated
-    if curated is None or curated.served_context_window is None:
-        problems.append("archive has no run descriptor")
+    served = effective_served_window(record)
+    if record.evaluation.curated is None or served is None:
+        problems.append("record has no effective served context window")
         return problems
-    served = curated.served_context_window
     if expected_model_window is not None and served != expected_model_window:
         problems.append(f"server window {served}, model config gives {expected_model_window}")
     if protocol_context_window is not None and served < protocol_context_window:

@@ -4,6 +4,7 @@
 """Plan policy evaluations, discover existing runs, and construct launch batches."""
 
 import os
+import socket
 from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -23,9 +24,10 @@ from evalrecords.records import (
 from iris.rpc import job_pb2
 from marin.evaluation.hardware import default_platform
 from marin.evaluation.model_config import ModelConfig, prompt_format
-from marin.evaluation.runner import EvaluationBatch
+from marin.evaluation.runner import EvaluationBatch, LaunchProvenance
 from marin.evaluation.serving_config import checkpoint_digest, inference_build_spec, resolved_serve_config
-from marin.execution.step_runner import check_cache
+from marin.execution.step_status import StatusFile
+from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.evaluation.curated import (
@@ -54,7 +56,6 @@ from experiments.evaluation.policy.identity import (
 from experiments.evaluation.policy.schema import Policy
 from experiments.evaluation.policy.verify import RunCheck, check_record, newest_compliant
 
-EVALUATIONS_PER_SERVER = 4
 _MAX_DISCOVERY_WORKERS = 16
 
 
@@ -76,6 +77,13 @@ class SkipCompliant:
 
 
 @dataclass(frozen=True)
+class SkipRunning:
+    """Evaluation already has an active in-flight attempt at this checkout."""
+
+    run: FoundRun
+
+
+@dataclass(frozen=True)
 class BlockedInvalid:
     """Evaluation finished at this checkout without complying; requires --rerun."""
 
@@ -91,7 +99,7 @@ class SubmitRun:
     replaces: str | None = None
 
 
-type LaunchDecision = SkipCompliant | BlockedInvalid | SubmitRun
+type LaunchDecision = SkipCompliant | SkipRunning | BlockedInvalid | SubmitRun
 
 
 @dataclass(frozen=True)
@@ -244,10 +252,13 @@ def discover_runs(records_prefix: str, bases: Collection[str]) -> dict[str, tupl
             record = read_record(record_path(records_prefix, run_id))
         except FileNotFoundError:
             record = None
+        step = StatusFile(prefix_join(records_prefix, run_id), "policy-discover")
+        step_status = step.status
         return FoundRun(
             parsed=parsed,
             record=record,
-            step_succeeded=check_cache(prefix_join(records_prefix, run_id)),
+            step_succeeded=(step_status == STATUS_SUCCESS),
+            step_running=(step_status == STATUS_RUNNING and step.active_lock_holder() is not None),
         )
 
     by_base: dict[str, list[FoundRun]] = {base: [] for base in base_set}
@@ -289,6 +300,8 @@ def decide(
     if not here:
         return SubmitRun(attempt=1)
     newest = here[-1]
+    if newest.step_running:
+        return SkipRunning(run=newest)
     if newest.record is not None and newest.record.status is RunStatus.SUCCEEDED:
         check = check_record(newest.record, planned, policy, step_succeeded=newest.step_succeeded)
         return BlockedInvalid(run=newest, check=check)
@@ -348,6 +361,11 @@ def plan_launch(
     batches: list[EvaluationBatch] = []
     if to_submit:
         platform = default_platform(model)
+        provenance = LaunchProvenance(
+            git_sha=checkout.commit,
+            git_dirty=checkout.dirty,
+            launch_host=socket.gethostname(),
+        )
         for group in server_groups([selection for selection, _ in to_submit.values()]):
             spec = LaunchSpec(
                 model=model,
@@ -360,9 +378,10 @@ def plan_launch(
                 federated_cluster=federated_cluster,
                 priority_band=priority_band,
                 default_seed=None,
-                max_concurrent=EVALUATIONS_PER_SERVER,
+                max_concurrent=policy.evaluations_per_server,
                 version=policy.version,
                 run_ids={selection.name: to_submit[selection.name][1] for selection in group},
+                provenance=provenance,
                 description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
             )
             batches.append(prepare_evaluation_batch(spec))

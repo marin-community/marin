@@ -11,7 +11,6 @@ import logging
 import os
 import re
 import socket
-import subprocess
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -78,6 +77,7 @@ from marin.inference.types import InferenceBackendState
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.provenance import Provenance, git_output
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
@@ -169,6 +169,7 @@ class LaunchSpec:
     """Reuse evaluation records for this key and the same resolved configuration."""
     run_id: str | None = None
     run_ids: Mapping[str, str] = field(default_factory=dict)
+    provenance: LaunchProvenance | None = None
     policy_finalization: PolicyFinalization | None = None
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: Backend | None = None
@@ -180,28 +181,18 @@ POLICY_RECORDS_PREFIXES = (DEFAULT_RECORDS_PREFIX, CW_RECORDS_PREFIX)
 POLICY_RECORD_ROOTS = tuple(StoragePath(prefix) for prefix in POLICY_RECORDS_PREFIXES)
 
 
-def _git_sha() -> str:
+def _launch_provenance() -> LaunchProvenance:
     for key in ("MARIN_GIT_SHA", "GIT_COMMIT"):
         value = os.environ.get(key)
         if value:
-            return value
-    try:
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    except (subprocess.SubprocessError, OSError):
-        return "unknown"
-
-
-def _git_dirty() -> bool:
-    try:
-        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
-    except OSError:
-        return False
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return False
-    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
-    if status.returncode != 0:
-        return True
-    return bool(status.stdout.strip())
+            return LaunchProvenance(git_sha=value, git_dirty=False, launch_host=socket.gethostname())
+    captured = Provenance.capture()
+    git_sha = git_output(["rev-parse", "HEAD"], None, check=False) if captured.base_commit else ""
+    return LaunchProvenance(
+        git_sha=git_sha or captured.base_commit or "unknown",
+        git_dirty=captured.dirty,
+        launch_host=socket.gethostname(),
+    )
 
 
 def _launch_user() -> str:
@@ -632,11 +623,7 @@ def batch_model_ref(batch: EvaluationBatch) -> ModelRef:
 
 def prepare_evaluation_batch(spec: LaunchSpec) -> EvaluationBatch:
     """Resolve one launch before an Iris client is opened."""
-    provenance = LaunchProvenance(
-        git_sha=_git_sha(),
-        git_dirty=_git_dirty(),
-        launch_host=socket.gethostname(),
-    )
+    provenance = spec.provenance or _launch_provenance()
     batch = build_evaluation_batch(spec, provenance, _launch_user())
     if spec.run_id is None:
         return batch

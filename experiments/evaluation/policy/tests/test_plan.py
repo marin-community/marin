@@ -11,13 +11,15 @@ import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import RunStatus, read_record
 from marin.evaluation.runner import _record
+from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
+from rigging.filesystem.step_status import STATUS_RUNNING
 
-import experiments.evaluation.launch as launch_module
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
     SkipCompliant,
+    SkipRunning,
     SubmitRun,
     discover_runs,
     plan_launch,
@@ -240,7 +242,7 @@ def test_in_progress_attempt_supersedes_earlier_valid_attempt_at_same_checkout(q
     planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
     valid_a1 = write_policy_record(planned, checkout=HEAD_CHECKOUT, attempt=1)
     write_archive(valid_a1.results_path, EVALUATIONS["math500"], context_window=qwen.serve.max_model_len)
-    # Attempt 2 directory exists without record.json (in-progress run).
+    # Attempt 2 holds a live step lease -> supersedes a1 and is skipped without resubmitting a duplicate server.
     in_progress_id = PolicyRunId.make(
         version=POLICY.version,
         model=qwen.name,
@@ -249,11 +251,15 @@ def test_in_progress_attempt_supersedes_earlier_valid_attempt_at_same_checkout(q
         commit=HEAD_CHECKOUT.commit,
         attempt=2,
     ).format()
-    (tmp_path / "records" / in_progress_id).mkdir(parents=True)
+    run_dir = tmp_path / "records" / in_progress_id
+    run_dir.mkdir(parents=True)
+    step = StatusFile(str(run_dir), "worker-live")
+    assert step.try_acquire_lock()
+    step.write_status(STATUS_RUNNING)
 
     discovered = discover_runs(records, [planned.base])[planned.base]
     assert newest_compliant(discovered, planned, POLICY) is None
-    launch_plan = plan_launch(
+    live_plan = plan_launch(
         POLICY,
         qwen,
         baseline=True,
@@ -261,12 +267,24 @@ def test_in_progress_attempt_supersedes_earlier_valid_attempt_at_same_checkout(q
         evaluations={"math500"},
         records_prefix=records,
     )
-    assert launch_plan.decisions["math500"] == SubmitRun(attempt=2)
+    assert isinstance(live_plan.decisions["math500"], SkipRunning)
+    assert live_plan.decisions["math500"].run.run_id == in_progress_id
+    assert live_plan.batches == ()
+
+    # Once the lease is released with no record, launch resumes attempt 2.
+    step.release_lock()
+    resumed_plan = plan_launch(
+        POLICY,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500"},
+        records_prefix=records,
+    )
+    assert resumed_plan.decisions["math500"] == SubmitRun(attempt=2)
 
 
-def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_path, monkeypatch):
-    monkeypatch.setattr(launch_module, "_git_sha", lambda: HEAD_CHECKOUT.commit)
-    monkeypatch.setattr(launch_module, "_git_dirty", lambda: False)
+def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_path):
     records = str(tmp_path / "records")
     launch_plan = plan_launch(
         POLICY,
@@ -277,6 +295,7 @@ def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_pa
         records_prefix=records,
     )
     (batch,) = launch_plan.batches
+    assert batch.max_concurrent == POLICY.evaluations_per_server
     (evaluation,) = batch.evaluations
     record = read_record(_record(batch, evaluation.identity, RunStatus.SUCCEEDED, None, {}, {}, {}))
     write_archive(record.results_path, EVALUATIONS["math500"], context_window=qwen.serve.max_model_len)

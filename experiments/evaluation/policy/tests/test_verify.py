@@ -72,7 +72,7 @@ def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
     [
         pytest.param("failed_status", "infra_failed", id="failed-status"),
         pytest.param("missing_step_marker", "step did not finish", id="missing-step-marker"),
-        pytest.param("missing_archive", "run descriptor", id="missing-archive"),
+        pytest.param("missing_archive", "effective served context window", id="missing-archive"),
         pytest.param("wrong_window", "server window", id="wrong-server-window"),
         pytest.param("wrong_results_path", "archive path", id="foreign-results-path"),
         pytest.param("dirty_checkout", "uncommitted changes", id="dirty-checkout"),

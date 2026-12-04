@@ -108,6 +108,7 @@ class FoundRun:
     parsed: PolicyRunId
     record: EvalRunRecord | None
     step_succeeded: bool
+    step_running: bool = False
 
     @property
     def run_id(self) -> str:

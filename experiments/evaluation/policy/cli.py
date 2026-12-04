@@ -34,6 +34,7 @@ from experiments.evaluation.policy.plan import (
     BlockedInvalid,
     ModelLaunchPlan,
     SkipCompliant,
+    SkipRunning,
     SubmitRun,
     discover_runs,
     evaluation_context_window,
@@ -235,6 +236,8 @@ def _print_launch_plan(policy: Policy, plan: ModelLaunchPlan, checkout: Checkout
         match decision:
             case SkipCompliant(run=run):
                 click.echo(f"  skip {name}: compliant run {run.run_id}")
+            case SkipRunning(run=run):
+                click.echo(f"  running {name}: {run.run_id}")
             case BlockedInvalid(run=run):
                 click.echo(f"  invalid {name}: {run.run_id}; run it again with --rerun")
             case SubmitRun():
@@ -264,15 +267,9 @@ def _print_launch_plan(policy: Policy, plan: ModelLaunchPlan, checkout: Checkout
             )
 
 
-def _check_submission_checkout(batches: list[EvaluationBatch], checkout: CheckoutState, limit: int | None) -> None:
+def _check_submission_checkout(checkout: CheckoutState, limit: int | None) -> None:
     if limit is None and checkout.dirty:
         raise click.ClickException("commit or remove uncommitted changes before launching a full run")
-    recorded_sha = batches[0].provenance.git_sha
-    if recorded_sha != checkout.commit:
-        raise click.ClickException(
-            f"records would name commit {recorded_sha}, not HEAD {checkout.commit}; "
-            "unset MARIN_GIT_SHA and GIT_COMMIT"
-        )
 
 
 def _submit_batches(batches: list[EvaluationBatch]) -> None:
@@ -291,7 +288,8 @@ def _status_cell(runs: tuple[FoundRun, ...], planned: PlannedEvaluation, policy:
         return "not run"
     latest_per_checkout = latest_attempts_by_checkout(runs, include_dirty=True)
     if (here := latest_per_checkout.get(checkout.label)) is not None and here.record is None:
-        return f"running @{here.parsed.commit[:7]}"
+        state = "running" if here.step_running else "interrupted"
+        return f"{state} @{here.parsed.commit[:7]}"
     finished = [run for run in latest_per_checkout.values() if run.record is not None]
     if finished:
         newest = max(
@@ -300,7 +298,8 @@ def _status_cell(runs: tuple[FoundRun, ...], planned: PlannedEvaluation, policy:
         assert newest.record is not None
         return _run_summary(check_record(newest.record, planned, policy, step_succeeded=newest.step_succeeded))
     newest_active = max(latest_per_checkout.values(), key=lambda run: (run.parsed.checkout, run.parsed.attempt))
-    return f"running @{newest_active.parsed.commit[:7]}"
+    state = "running" if newest_active.step_running else "interrupted"
+    return f"{state} @{newest_active.parsed.commit[:7]}"
 
 
 def _verify_record(policy: Policy, record: EvalRunRecord, records_prefix: str, checkout: CheckoutState) -> RunCheck:
@@ -412,7 +411,7 @@ def launch(
         raise click.UsageError(f"--rerun names runs this launch does not replace: {sorted(unknown)}")
     batches = [batch for plan in plans for batch in plan.batches]
     if not dry_run and batches:
-        _check_submission_checkout(batches, checkout, limit)
+        _check_submission_checkout(checkout, limit)
     for plan in plans:
         _print_launch_plan(policy, plan, checkout)
     if dry_run or not batches:
@@ -423,12 +422,18 @@ def launch(
 @cli.command()
 @click.option("--policy", "version", required=True, type=click.Choice(sorted(POLICIES)), help="Policy version.")
 @_target_options
-@click.option("--limit", type=click.IntRange(min=1), default=20, show_default=True, help="Item limit of smoke runs.")
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Item limit of smoke runs; defaults to the policy's smoke_limit.",
+)
 def status(
-    version: str, model_names: tuple[str, ...], all_baselines: bool, model_config: Path | None, limit: int
+    version: str, model_names: tuple[str, ...], all_baselines: bool, model_config: Path | None, limit: int | None
 ) -> None:
     """Print each evaluation's full and smoke run status."""
     policy = _load_policy(version)
+    smoke_limit = limit if limit is not None else policy.smoke_limit
     configure_coreweave_s3()
     targets = _prepare_targets(_select_targets(policy, model_names, all_baselines, model_config))
     checkout = current_checkout(find_project_root())
@@ -436,7 +441,7 @@ def status(
         try:
             selected = select_evaluations(policy, target.model, baseline=target.baseline)
             full = plan_evaluations(policy, selected, limit=None)
-            smoke = {item.name: item for item in plan_evaluations(policy, selected, limit=limit)}
+            smoke = {item.name: item for item in plan_evaluations(policy, selected, limit=smoke_limit)}
         except ValueError as error:
             raise click.ClickException(f"{target.model.name}: {error}") from error
         all_planned = (*full, *smoke.values())
@@ -452,7 +457,7 @@ def status(
             for item in full
         )
         click.echo(f"\n{policy.version}  model {target.model.name}")
-        _print_table(("evaluation", "full run", f"smoke run (limit {limit})"), rows)
+        _print_table(("evaluation", "full run", f"smoke run (limit {smoke_limit})"), rows)
         for name, reason in sorted(selected.excluded.items()):
             click.echo(f"excluded: {name} ({reason})")
 

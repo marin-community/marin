@@ -43,10 +43,16 @@ class Policy:
     evaluations: tuple[EvaluationSelection, ...]
     exclusions: Mapping[tuple[str, str], str] = field(default_factory=lambda: MappingProxyType({}))
     thresholds: ComplianceThresholds = ComplianceThresholds()
+    evaluations_per_server: int = 4
+    smoke_limit: int = 20
 
     def __post_init__(self) -> None:
         if self.version.startswith(RELEASE_TAG_PREFIX):
             raise ValueError(f"{self.version}: {RELEASE_TAG_PREFIX!r} is reserved for policy release tags")
+        if self.evaluations_per_server < 1:
+            raise ValueError(f"evaluations_per_server must be at least 1, got {self.evaluations_per_server}")
+        if self.smoke_limit < 1:
+            raise ValueError(f"smoke_limit must be at least 1, got {self.smoke_limit}")
         _require_unique("baseline", list(self.baselines))
         _require_unique("evaluation", [evaluation.name for evaluation in self.evaluations])
         evaluation_names = {evaluation.name for evaluation in self.evaluations}
