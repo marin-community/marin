@@ -9,9 +9,7 @@ copy."""
 
 import json
 import subprocess
-import sys
 
-import pytest
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -184,30 +182,35 @@ def test_collect_kills_leftovers_before_the_verifier_and_the_copies():
     assert OPENSWE_RECOMPUTE_SCRIPT not in " ".join(plain.task.grader.argv)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="the kill sweep walks /proc; Linux guests only")
-def test_kill_sweep_terminates_a_background_writer_and_spares_services(tmp_path):
-    """On a Linux guest the sweep kills a planted background process that is not
-    in the sweep's ancestry and not a sandbox service, while its own ancestry
-    and service-named processes survive."""
-    planted = subprocess.Popen(
-        ["bash", "-c", "exec -a planted-agent-writer sleep 300"],
-        start_new_session=True,
+def test_kill_sweep_targets_background_writers_and_spares_ancestors_and_services(tmp_path):
+    """Exercise guest process selection without exposing the host's processes."""
+    processes = {
+        1: (0, b"init\0"),
+        41: (1, b"parent\0"),
+        42: (1, b"planted-agent-writer\0"),
+        43: (1, b"daytona-toolbox\0"),
+        44: (1, b""),
+    }
+    for pid, (parent, cmdline) in processes.items():
+        entry = tmp_path / "proc" / str(pid)
+        entry.mkdir(parents=True)
+        (entry / "status").write_text(f"PPid:\t{parent}\n")
+        (entry / "cmdline").write_bytes(cmdline)
+
+    # Both destructive I/O boundaries are isolated: procfs is synthetic and
+    # kill records signals. The guest-wide sweep must never run on host /proc.
+    setup = r"""
+mkdir -p "proc/$$"
+printf 'PPid:\t41\n' > "proc/$$/status"
+printf 'sweep\0' > "proc/$$/cmdline"
+kill() { printf '%s\n' "$*"; }
+"""
+    sweep = subprocess.run(
+        ["bash", "-c", setup + KILL_AGENT_LEFTOVERS_SCRIPT.replace("/proc/", "./proc/")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
-    service = subprocess.Popen(
-        ["bash", "-c", "exec -a daytona-toolbox-fake sleep 300"],
-        start_new_session=True,
-    )
-    try:
-        sweep = subprocess.run(
-            ["bash", "-c", KILL_AGENT_LEFTOVERS_SCRIPT],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert sweep.returncode == 0, sweep.stderr
-        assert planted.poll() is not None, "the planted background writer survived the sweep"
-        assert service.poll() is None, "the service-named process was killed"
-    finally:
-        for process in (planted, service):
-            process.kill()
-            process.wait()
+    assert sweep.returncode == 0, sweep.stderr
+    assert sweep.stdout.splitlines() == ["-KILL 42"]
