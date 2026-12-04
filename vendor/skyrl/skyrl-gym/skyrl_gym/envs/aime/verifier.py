@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ModelTurn
+
 from skyrl_gym.envs.aime.utils import compute_length_penalty, verify
-from skyrl_gym.verification import RewardResult, RolloutEvidence, VerificationResult
+from skyrl_gym.verification import RewardResult
 
 
 @dataclass(frozen=True)
@@ -18,13 +21,14 @@ class AIMEVerifier:
         if self.evaluation_token_budget <= 0:
             raise ValueError("evaluation_token_budget must be positive")
 
-    def verify(self, evidence: RolloutEvidence) -> VerificationResult:
-        response = evidence.response or ""
+    def verify(self, turn: ModelTurn) -> GradeResult:
+        response = turn.text or ""
         correct, prediction = verify(response[-300:], self.ground_truth, self.strict_box_verify)
-        generated_tokens = evidence.generated_token_count
+        generated_tokens = len(turn.response_token_ids) if turn.response_token_ids else None
         over_budget = generated_tokens is not None and generated_tokens > self.evaluation_token_budget
         parseable_answer = prediction is not None and str(prediction).strip() not in {"", "[INVALID]"}
-        return VerificationResult.verified(
+        return GradeResult(
+            Outcome.GRADED,
             1.0 if correct else -1.0,
             passed=bool(correct),
             diagnostics={
@@ -50,16 +54,16 @@ class AIMERewardPolicy:
 
     def evaluate(
         self,
-        evidence: RolloutEvidence,
-        verification: VerificationResult,
+        turn: ModelTurn,
+        grade: GradeResult,
     ) -> tuple[RewardResult, dict[str, object]]:
-        if verification.score is None or verification.passed is None:
+        if grade.reward is None or grade.passed is None:
             raise ValueError("AIME reward policy requires a verified correctness verdict")
-        generation_budget = self.max_generation_tokens or evidence.generation_token_budget or 0
+        generation_budget = self.max_generation_tokens or turn.generation_token_budget or 0
         reward, diagnostics = compute_length_penalty(
-            correct=verification.passed,
-            response_length=evidence.generated_token_count,
-            truncated=evidence.stop_reason == "length",
+            correct=grade.passed,
+            response_length=len(turn.response_token_ids),
+            truncated=turn.stop_reason == "length",
             length_penalty_weight=self.length_penalty_weight,
             target_length=self.target_length,
             max_gen_length=generation_budget,
@@ -68,9 +72,9 @@ class AIMERewardPolicy:
         )
         return (
             RewardResult(
-                unshaped_reward=verification.score,
+                unshaped_reward=grade.reward,
                 optimization_reward=reward,
-                components={} if reward == verification.score else {"length": reward - verification.score},
+                components={} if reward == grade.reward else {"length": reward - grade.reward},
             ),
             diagnostics,
         )

@@ -21,7 +21,6 @@ from finestore.rl.rl_progress import (
 from loguru import logger
 from marinskyrl.resource_locator import join_resource_path
 from rltypes.rollouts import RolloutOperation
-from skyrl_gym.verification import VerificationStatus
 
 from skyrl_train.io import io
 from skyrl_train.task_inputs import TrajectoryMetadata
@@ -96,7 +95,7 @@ class GraderStats:
                 continue
             subset_id = row.subset_id
             assert subset_id is not None, "Reporting metadata must include a resolved subset"
-            verified = result is not None and result.status is VerificationStatus.VERIFIED
+            verified = result is not None and result.is_scored
             passed = passed and verified
             stats = self._subsets.setdefault(subset_id, _SubsetStats())
             stats.counts.record(verified, passed)
@@ -112,8 +111,8 @@ class GraderStats:
             stats.statuses[result.status.value] += 1
             if result.duration_seconds is not None:
                 stats.durations.append(result.duration_seconds)
-            if result.failure:
-                stats.grading_failures[result.failure] += 1
+            if result.failure is not None:
+                stats.grading_failures[result.failure.value] += 1
             elif identity is not None and identity.operation == RolloutOperation.GRADE:
                 stats.grading_failures["execution"] += 1
             elif identity is not None and identity.operation:

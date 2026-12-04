@@ -12,7 +12,7 @@ import yaml
 from omegaconf import OmegaConf
 from rltypes.rollouts import ModelTurn
 from skyrl_gym.nemotron_tasks import NemotronTaskSession
-from skyrl_gym.task_records import grade_skipped
+from rltypes.grading import Outcome
 from skyrl_train.dataset.tasks import source_row_task
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -93,7 +93,7 @@ async def test_pure_distillation_session_omits_verifier_credit(tmp_path):
             ModelTurn({"role": "assistant", "content": r"\boxed{A}"}, (1,), (2,), (-0.1,), "stop")
         )
         assert result.done
-        assert result.grade is not None and grade_skipped(result.grade)
+        assert result.grade is not None and result.grade.status is Outcome.SKIPPED
     finally:
         await session.close()
 

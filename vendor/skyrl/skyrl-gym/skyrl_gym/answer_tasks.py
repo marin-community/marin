@@ -19,8 +19,7 @@ from skyrl_gym.envs.mcq.utils import extract_mcq_answer
 from skyrl_gym.envs.nupa.answers import parse_ground_truth
 from skyrl_gym.envs.nupa.verifier import NUPAVerifier
 from skyrl_gym.envs.reasoning_gym.scoring import normalize_ground_truth, score_response
-from skyrl_gym.task_records import grade_result, graded_transition, rollout_evidence
-from skyrl_gym.verification import VerificationResult, VerificationStatus
+from skyrl_gym.task_records import graded_transition
 
 logger = logging.getLogger(__name__)
 NUPA_METRICS = ("exact_match", "digit_match", "dlength", "format_valid", "no_answer")
@@ -57,16 +56,15 @@ def grade_aime(turn: ModelTurn, config: dict, extras: dict) -> Transition:
         truncated_penalty=float(config.get("truncated_penalty", -2.0)),
         min_response_length=int(config.get("min_response_length", 16)),
     )
-    evidence = rollout_evidence(turn)
-    verification = verifier.verify(evidence)
-    reward, diagnostics = policy.evaluate(evidence, verification)
+    grade = verifier.verify(turn)
+    reward, diagnostics = policy.evaluate(turn, grade)
     metrics = {
-        "acc": verification.passed is True,
-        "pred": verification.diagnostics["prediction"],
-        **verification.diagnostics,
+        "acc": grade.passed is True,
+        "pred": grade.diagnostics["prediction"],
+        **grade.diagnostics,
         **diagnostics,
     }
-    return graded_transition(turn, verification, reward, metrics)
+    return graded_transition(turn, grade, reward, metrics)
 
 
 def grade_cat_count(turn: ModelTurn, config: dict, extras: dict) -> Transition:
@@ -121,12 +119,12 @@ def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     )
     reward = result["score"]
     metrics = {key: value for key, value in result.items() if key != "score"}
-    verification = (
-        VerificationResult.error("Instruction verifier failed", diagnostics=metrics)
+    grade = (
+        GradeResult(Outcome.INFRA_ERROR, None, "Instruction verifier failed", diagnostics=metrics)
         if result.get("error_type")
-        else VerificationResult.verified(reward, passed=result["acc"] if use_verifyit else None, diagnostics=metrics)
+        else GradeResult(Outcome.GRADED, reward, passed=result["acc"] if use_verifyit else None, diagnostics=metrics)
     )
-    return Transition(done=True, reward=reward, grade=grade_result(verification), metrics=metrics)
+    return Transition(done=True, reward=reward, grade=grade, metrics=metrics)
 
 
 def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> Transition:
@@ -136,23 +134,23 @@ def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     except ValueError:
         logger.exception("Invalid NUPA ground truth")
         return Transition(done=True, reward=0.0, grade=GradeResult(Outcome.INFRA_ERROR, None, "Invalid NUPA task"))
-    verification = NUPAVerifier(ground_truth=expected).verify(rollout_evidence(turn))
-    if verification.status != VerificationStatus.VERIFIED:
+    grade = NUPAVerifier(ground_truth=expected).verify(turn)
+    if not grade.is_scored:
         return Transition(
             done=True,
             reward=0.0,
-            grade=grade_result(verification),
-            metrics={"verifier_error": verification.reason},
+            grade=grade,
+            metrics={"verifier_error": grade.error},
         )
-    assert verification.score is not None
+    assert grade.reward is not None
     return Transition(
         done=True,
-        reward=verification.score,
-        grade=grade_result(verification),
+        reward=grade.reward,
+        grade=grade,
         metrics={
-            "acc": verification.passed is True,
-            "pred": verification.diagnostics.get("prediction"),
-            **{key: verification.diagnostics[key] for key in NUPA_METRICS},
+            "acc": grade.passed is True,
+            "pred": grade.diagnostics.get("prediction"),
+            **{key: grade.diagnostics[key] for key in NUPA_METRICS},
         },
     )
 

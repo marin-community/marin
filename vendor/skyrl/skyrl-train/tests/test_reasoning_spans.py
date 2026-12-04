@@ -4,7 +4,7 @@
 import asyncio
 
 import pytest
-from rltypes.rollouts import ConversationRecord, ModelTurn, RolloutStep, Transition
+from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rltypes.grading import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -94,17 +94,15 @@ def _step(violation):
 def _rollout(*violations, step_reward=None):
     conversations = tuple(ConversationRecord((), (3,), (4,), (1,), None, (_step(violation),)) for violation in violations)
     last = conversations[-1].steps[0]
+    active = ConversationRecord(
+        (), (3,), (4,), (1,), None, (RolloutStep(last.turn, Transition(done=True, reward=step_reward), 0, 0),)
+    )
+    grade = GradeResult(Outcome.GRADED, 1.0, passed=True)
     return TrainingRollout(
         task_id="task",
-        messages=(),
-        prompt_token_ids=(3,),
-        response_token_ids=(4,),
-        loss_mask=(1,),
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
-        stop_reason="stop",
-        steps=(RolloutStep(last.turn, Transition(done=True, reward=step_reward), 0, 0),),
-        conversations=conversations,
+        graded=GradedRollout(Rollout("task", conversations, "stop"), grade),
+        conversation=active,
+        grade=grade,
     )
 
 
@@ -115,7 +113,7 @@ def test_an_earlier_malformed_turn_zeroes_a_correct_final_answer():
     assert rejected.grade.diagnostics["reasoning_violations"] == [
         {"conversation": 0, "turn": 0, "violation": ReasoningViolation.SECOND_SPAN}
     ]
-    assert rejected.steps[0].transition.reward is None
+    assert rejected.conversation.steps[0].transition.reward is None
 
 
 @pytest.mark.parametrize(
@@ -221,19 +219,23 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         return ConversationRecord((), (3,), (4,) * 2 * len(turns), (1,) * 2 * len(turns), None, steps)
 
     optimized = (turn(None), turn(ReasoningViolation.SECOND_SPAN, token=1))
+    active = ConversationRecord(
+        (),
+        (3,),
+        (4, 4, 4, 4),
+        (1, 1, 1, 1),
+        None,
+        tuple(RolloutStep(t, Transition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)),
+    )
+    grade = GradeResult(Outcome.GRADED, 1.0, passed=True)
     rollout = TrainingRollout(
         task_id="task",
-        messages=(),
-        prompt_token_ids=(3,),
-        response_token_ids=(4, 4, 4, 4),
-        loss_mask=(1, 1, 1, 1),
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
-        stop_reason="stop",
-        steps=tuple(
-            RolloutStep(t, Transition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)
+        graded=GradedRollout(
+            Rollout("task", (conversation(turn(earlier_violation)), conversation(*optimized)), "stop"),
+            grade,
         ),
-        conversations=(conversation(turn(earlier_violation)), conversation(*optimized)),
+        conversation=active,
+        grade=grade,
     )
     output = {
         "response_ids": [[4, 4], [4, 4]],

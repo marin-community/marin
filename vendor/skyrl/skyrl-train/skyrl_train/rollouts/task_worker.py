@@ -43,7 +43,8 @@ from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
-from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, RolloutOperation
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.recorder import ADVANCE_INCOMPLETE
 from rolloutengine.models import (
     GenerationLimitReached,
     ContextRejected,
@@ -60,7 +61,7 @@ from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.task_machine_factories import task_machine_factories
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
-from skyrl_gym.task_records import fold_grades, skipped_grade
+from skyrl_gym.task_records import fold_grades
 
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
@@ -89,6 +90,7 @@ from skyrl_train.rollouts.task_projections import (
     logprobs_requested,
 )
 from skyrl_train.rollouts.training_record import (
+    EMPTY_CONVERSATION,
     TrainingRollout,
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
@@ -299,26 +301,27 @@ def _failed_rollout(
     error = interruption.__cause__
     failure = _interruption_identity(interruption)
     exception_type = failure.exception_type
+    conversation = rollout.conversation
     if (
         interruption.operation == RolloutOperation.ADVANCE
         and not is_shell_harness(lowered.harness)
-        and rollout.steps
-        and rollout.steps[-1].transition.metrics.get("advance_incomplete")
+        and conversation.steps
+        and conversation.steps[-1].transition.metrics.get(ADVANCE_INCOMPLETE)
     ):
         # A native grader failure cannot supply credit for its incomplete turn.
-        steps = rollout.steps[:-1]
+        steps = conversation.steps[:-1]
         end = steps[-1].response_end + 1 if steps else 0
-        rollout = replace(
-            rollout,
-            response_token_ids=rollout.response_token_ids[:end],
-            loss_mask=rollout.loss_mask[:end],
-            logprobs=None if rollout.logprobs is None else rollout.logprobs[:end],
-            messages=rollout.messages[: steps[-1].message_index + 1] if steps else (),
+        conversation = replace(
+            conversation,
+            response_token_ids=conversation.response_token_ids[:end],
+            loss_mask=conversation.loss_mask[:end],
+            logprobs=None if conversation.logprobs is None else conversation.logprobs[:end],
+            messages=conversation.messages[: steps[-1].message_index + 1] if steps else (),
             steps=steps,
         )
     grade = rollout.grade
-    if grade.status == Outcome.UNAVAILABLE and interruption.operation != RolloutOperation.GRADE and rollout.steps:
-        grade = fold_grades([step.transition.grade for step in rollout.steps if step.transition.grade is not None])
+    if grade.status == Outcome.UNAVAILABLE and interruption.operation != RolloutOperation.GRADE and conversation.steps:
+        grade = fold_grades([step.transition.grade for step in conversation.steps if step.transition.grade is not None])
     grade = replace(grade, diagnostics={**interruption.grade.diagnostics, **grade.diagnostics})
     detail = exception_type
     if isinstance(error, TaskMachineError) and error.__cause__ is not None:
@@ -327,8 +330,9 @@ def _failed_rollout(
     logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
     return replace(
         rollout,
+        graded=replace(rollout.graded, rollout=replace(rollout.rollout, failure=failure)),
+        conversation=conversation,
         grade=grade,
-        failure=failure,
     )
 
 
@@ -340,11 +344,14 @@ def _finish_task_attempt(result: TrainingRollout, spec: TaskRolloutSpec) -> Trai
     if (
         isinstance(task.grader, NoGrader)
         and result.grade.status == Outcome.UNAVAILABLE
-        and result.failure is None
-        and result.steps
-        and not any(step.transition.grade is not None for step in result.steps)
+        and result.rollout.failure is None
+        and result.conversation.steps
+        and not any(step.transition.grade is not None for step in result.conversation.steps)
     ):
-        return replace(result, grade=skipped_grade(task.grader.reason, diagnostics=result.grade.diagnostics))
+        return replace(
+            result,
+            grade=GradeResult(Outcome.SKIPPED, None, task.grader.reason, diagnostics=result.grade.diagnostics),
+        )
     return result
 
 
@@ -359,13 +366,17 @@ def _reject_unconfirmed_cleanup(result: TrainingRollout) -> TrainingRollout:
         error="Could not confirm agent task cleanup",
         failure=GradingFailure.EXECUTION,
     )
-    failure = result.failure or ErrorIdentity(
+    failure = result.rollout.failure or ErrorIdentity(
         exception_type=TASK_MACHINE_ERROR,
         category=ErrorCategory.INFRASTRUCTURE,
         operation="close",
         retry_disposition=RetryDisposition.PERMANENT,
     )
-    return replace(result, grade=grade, failure=failure)
+    return replace(
+        result,
+        graded=replace(result.graded, rollout=replace(result.rollout, failure=failure)),
+        grade=grade,
+    )
 
 
 @dataclass(frozen=True)
@@ -380,17 +391,13 @@ class RemoteJudgeSettings:
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
+    grade = GradeResult(Outcome.UNAVAILABLE, None)
+    rollout = Rollout(rollout_id=rollout_id, conversations=(), stop_reason=_ERROR_STOP_REASON, failure=failure)
     return TrainingRollout(
         task_id=task_id,
-        messages=(),
-        prompt_token_ids=(),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
-        grade=GradeResult(Outcome.UNAVAILABLE, None),
-        stop_reason=_ERROR_STOP_REASON,
-        failure=failure,
-        rollout_id=rollout_id,
+        graded=GradedRollout(rollout, grade),
+        conversation=EMPTY_CONVERSATION,
+        grade=grade,
     )
 
 
@@ -409,8 +416,8 @@ class _CompletedGroup:
         completed = self.finished()
         row_ids = batch.get("trajectory_ids")
         if row_ids is None:
-            return [item.rollout.rollout_id for item in completed]
-        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in completed}
+            return [item.rollout.rollout.rollout_id for item in completed]
+        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout.rollout_id for item in completed}
         return [by_trajectory[item.to_string()] for item in row_ids]
 
 
@@ -571,16 +578,20 @@ class TaskRolloutWorker:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
                             if error.partial_rollout is not None:
-                                result = replace(
-                                    training_rollout(error.partial_rollout, lowered), stop_reason=_ERROR_STOP_REASON
+                                partial = replace(
+                                    error.partial_rollout,
+                                    rollout=replace(error.partial_rollout.rollout, stop_reason=_ERROR_STOP_REASON),
                                 )
+                                result = training_rollout(partial, lowered)
                             raise
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
-                                interruption.rollout, interruption.grade, interruption.grade_source
+                                replace(interruption.rollout, stop_reason=_ERROR_STOP_REASON),
+                                interruption.grade,
+                                interruption.grade_source,
                             )
                             # Preserve the partial attempt if failure classification raises.
-                            result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
+                            result = training_rollout(graded, lowered)
                             result = _failed_rollout(interruption, lowered, result)
                         else:
                             result = training_rollout(graded, lowered)
@@ -611,16 +622,29 @@ class TaskRolloutWorker:
                         attempt_id, lowered, result, task_digest=None if identity is None else identity.task_digest
                     ):
                         evidence.append(receipt)
-                replayable = not result.steps
+                replayable = not result.conversation.steps
                 cleanup_confirmed = not result.grade.diagnostics.get(CLEANUP_ERRORS_DIAGNOSTIC)
-                delay = retry_delay(result.failure, self.retry, retries) if replayable and cleanup_confirmed else None
+                delay = (
+                    retry_delay(result.rollout.failure, self.retry, retries)
+                    if replayable and cleanup_confirmed
+                    else None
+                )
                 if (
                     delay is not None
-                    and classify_failure(result.failure, self.error_handling) is ErrorTreatment.PASSTHROUGH
+                    and classify_failure(result.rollout.failure, self.error_handling) is ErrorTreatment.PASSTHROUGH
                 ):
                     delay = None
                 if delay is None:
-                    return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
+                    return replace(
+                        result,
+                        graded=replace(
+                            result.graded,
+                            rollout=replace(
+                                result.rollout,
+                                metrics={**result.rollout.metrics, "rollout_retries": float(retries)},
+                            ),
+                        ),
+                    )
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
                     finished = completed.pop(index)

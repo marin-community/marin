@@ -62,8 +62,7 @@ class RolloutArchive:
         records = []
         blobs = {}
         for finished in completed:
-            rollout = finished.rollout
-            assert rollout.rollout_id is not None
+            rollout = finished.rollout.rollout
             artifacts = []
             for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
                 name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
@@ -81,19 +80,19 @@ class RolloutArchive:
         sampling_json: str,
         artifacts: list[RolloutArtifact],
     ) -> RolloutRecord:
-        rollout = finished.rollout
-        assert rollout.rollout_id is not None
+        training = finished.rollout
+        graded = training.graded
+        rollout = graded.rollout
         task = finished.task
         group_grader = task.group_grader
         evaluation_step = None
         if metadata.training_phase == "eval":
             evaluation_step = EVAL_ONLY_STEP if metadata.global_step is None else metadata.global_step
         grades = []
-        if rollout.task_grade is not None:
-            grade_source, result = rollout.task_grade
-            grades.append(_grade(result, grade_source))
-        if rollout.grade_from_group:
-            grades.append(_grade(rollout.grade, GraderSource.GROUP_GRADER))
+        if graded.grade_source is not None:
+            grades.append(_grade(graded.grade, graded.grade_source))
+        if training.grade_from_group:
+            grades.append(_grade(training.grade, GraderSource.GROUP_GRADER))
         conversations = [
             _conversation(item, self.attempt_id, rollout.rollout_id, index)
             for index, item in enumerate(rollout.conversations)
@@ -120,7 +119,7 @@ class RolloutArchive:
             repetition_index=finished.trajectory_id.repetition_id,
             retry_index=finished.retry_index,
             finished_at_ms=finished.finished_at_ms,
-            task_id=rollout.task_id,
+            task_id=training.task_id,
             native_uid=task.metadata.uid,
             harness=task.spec.harness,
             input_row=task.input_row,
@@ -129,9 +128,9 @@ class RolloutArchive:
             grades=grades,
             group_grader=None if group_grader is None else group_grader.name,
             outcome=RolloutOutcome(
-                status=rollout.grade.status,
-                reward=rollout.grade.reward,
-                reason=rollout.grade.error,
+                status=training.grade.status,
+                reward=training.grade.reward,
+                reason=training.grade.error,
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,

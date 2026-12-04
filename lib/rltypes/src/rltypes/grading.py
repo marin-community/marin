@@ -26,6 +26,7 @@ class Outcome(StrEnum):
     INVALID_TASK = "invalid_task"
     INFRA_ERROR = "infra_error"
     UNAVAILABLE = "unavailable"
+    SKIPPED = "skipped"
 
 
 class GradingFailure(StrEnum):
@@ -85,6 +86,11 @@ class GradeResult:
     verifier_setup_seconds: float = 0.0
     duration_seconds: float | None = None
     process: GraderProcess | None = None
+
+    @property
+    def is_scored(self) -> bool:
+        """Whether grading produced a usable score (either GRADED or SUBMISSION_FAILURE)."""
+        return self.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(

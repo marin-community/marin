@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from skyrl_gym.verification import VerificationResult
+from rltypes.grading import GradeResult, Outcome
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
 from skyrl_train.rollouts.buffer import (
@@ -75,11 +75,11 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
         task_ids=["contrastive-task", "contrastive-task"],
         exception_types=["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None],
         verification_results=[
-            VerificationResult.error(grade_reason),
+            GradeResult(Outcome.INFRA_ERROR, None, grade_reason),
             (
-                VerificationResult.error("Environment startup timed out")
+                GradeResult(Outcome.INFRA_ERROR, None, "Environment startup timed out")
                 if fully_masked
-                else VerificationResult.verified(0)
+                else GradeResult(Outcome.GRADED, 0.0)
             ),
         ],
         task_outcomes=[Outcome.INFRA_ERROR, Outcome.INFRA_ERROR if fully_masked else Outcome.SUBMISSION_FAILURE],
@@ -186,7 +186,10 @@ async def test_rejected_trajectory_event_survives_empty_string_fields(delivered_
         is_last_step=[True, True],
         task_ids=["", ""],
         exception_types=["", ""],
-        verification_results=[VerificationResult.error("grader unavailable"), VerificationResult.error("ditto")],
+        verification_results=[
+            GradeResult(Outcome.INFRA_ERROR, None, "grader unavailable"),
+            GradeResult(Outcome.INFRA_ERROR, None, "ditto"),
+        ],
         task_outcomes=[Outcome.INFRA_ERROR, Outcome.INFRA_ERROR],
         stop_reasons=["", ""],
     )

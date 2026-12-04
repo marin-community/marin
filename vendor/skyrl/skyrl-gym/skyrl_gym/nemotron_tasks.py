@@ -54,9 +54,8 @@ from skyrl_gym.envs.instruction_verifyit import grade_nemotron_instructions
 from skyrl_gym.envs.verifyit_clients import grade_reasoning_entry
 from skyrl_gym.python_execution import PythonKernel
 from skyrl_gym.lean_execution import compile_lean
-from skyrl_gym.task_records import fold_grades, grade_result, skipped_grade
+from skyrl_gym.task_records import fold_grades
 from skyrl_gym.task_sessions import BlockingOperations
-from skyrl_gym.verification import VerificationResult
 from rltypes.task_errors import VERIFIER_RUNTIME_ERROR
 
 NS_TOOLS_AGENT = "ns_tools_simple_agent"
@@ -209,7 +208,7 @@ class NemotronTaskSession:
             return Transition(
                 done=True,
                 reward=0.0,
-                grade=skipped_grade("Grading is skipped", diagnostics=diagnostics),
+                grade=GradeResult(Outcome.SKIPPED, None, "Grading is skipped", diagnostics=diagnostics),
                 metrics=diagnostics,
             )
         if self.agent == IPI_AGENT:
@@ -252,10 +251,10 @@ class NemotronTaskSession:
                 metrics=diagnostics,
             )
         diagnostics["graded"] = 1.0
-        verification = VerificationResult.verified(
-            reward, passed=reward >= 1.0, diagnostics={**diagnostics, "grading_action": action}
+        grade = GradeResult(
+            Outcome.GRADED, reward, passed=reward >= 1.0, diagnostics={**diagnostics, "grading_action": action}
         )
-        return Transition(done=True, reward=reward, grade=grade_result(verification), metrics=diagnostics)
+        return Transition(done=True, reward=reward, grade=grade, metrics=diagnostics)
 
     async def _python_calls(self, message):
         calls = message.get("tool_calls") or []

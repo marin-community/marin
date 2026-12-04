@@ -13,7 +13,7 @@ from skyrl_train.closure_repair import (
 )
 from verifyit.closure_scoring import closure_state, score_closure
 from skyrl_gym.closure_task import SNOWBALL_TURN_END_MARKERS, ClosurePrompt
-from skyrl_gym.verification import VerificationResult, VerificationStatus
+from rltypes.grading import GradeResult
 
 from skyrl_train.ftpo import VerifiedFTPOBoundary, repeated_tool_opener_boundary
 from skyrl_train.config.ftpo import FTPOBoundary
@@ -29,7 +29,7 @@ def mixed_boundary_modes(
     prompts: Sequence[Sequence[int]],
     responses: Sequence[Sequence[int]],
     masks: Sequence[Sequence[int]],
-    verifications: Sequence[VerificationResult | None],
+    verifications: Sequence[GradeResult | None],
     decode: Callable[[list[int]], str],
 ) -> list[FTPOBoundary]:
     """Honor closure contracts before detecting repeated openers or tail loops."""
@@ -74,7 +74,7 @@ def boundary_route_metrics(
 
 
 def closure_target_metrics(
-    verifications: Sequence[VerificationResult | None],
+    verifications: Sequence[GradeResult | None],
     targets: ClosureTrainingTargets,
     chosen: torch.Tensor,
     loss_mask: torch.Tensor,
@@ -86,7 +86,7 @@ def closure_target_metrics(
         selected = selected & ~repair_mask
     metrics: dict[str, float] = {}
     for row, (verification, boundary) in enumerate(zip(verifications, targets.boundaries, strict=True)):
-        if verification is None or verification.status != VerificationStatus.VERIFIED:
+        if verification is None or not verification.is_scored:
             continue
         if "closure" not in verification.diagnostics:
             continue
@@ -110,7 +110,7 @@ def closure_training_targets(
     response_ids: Sequence[Sequence[int]],
     loss_masks: Sequence[Sequence[int]],
     candidates: torch.Tensor,
-    verifications: Sequence[VerificationResult | None],
+    verifications: Sequence[GradeResult | None],
     *,
     boundary: FTPOBoundary,
     eligible: Sequence[bool],
@@ -134,7 +134,7 @@ def closure_training_targets(
     ):
         boundaries.append(None)
         repairs.append(None)
-        if not allowed or verification is None or verification.status != VerificationStatus.VERIFIED:
+        if not allowed or verification is None or not verification.is_scored:
             continue
         if boundary == FTPOBoundary.MIXED and "closure" not in verification.diagnostics:
             continue

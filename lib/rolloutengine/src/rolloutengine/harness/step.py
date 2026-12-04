@@ -51,4 +51,7 @@ class StepHarness:
             session.record(observations=final, data=transition.data, metrics=transition.metrics, transition=transition)
             if transition.done:
                 return
-            turn = await session.reply(transition.observations, token_ids=transition.token_ids)
+            if transition.reset_conversation is not None:
+                turn = await session.start(Prompt(transition.reset_conversation, {}))
+            else:
+                turn = await session.reply(transition.observations, token_ids=transition.token_ids)

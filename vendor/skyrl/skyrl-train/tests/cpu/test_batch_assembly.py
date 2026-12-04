@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_dir
-from skyrl_gym.verification import VerificationResult
+from rltypes.grading import GradeResult, Outcome
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.config.driver_validation import validate_cfg
@@ -103,8 +103,9 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
     responses = [tokenizer.encode(text, add_special_tokens=False) for text in (" ]", " ", " ]", " ]")]
     original_responses = deepcopy(responses)
     candidates = [tokenizer.encode(text, add_special_tokens=False)[0] for text in ("]", "}", "x", "\n")]
-    verification = VerificationResult.verified(
-        0,
+    verification = GradeResult(
+        Outcome.GRADED,
+        0.0,
         diagnostics={
             "stop_reason": "length",
             "closure": {
@@ -134,7 +135,7 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
         "verification_results": [
             verification,
             verification,
-            VerificationResult.unavailable("transport failed"),
+            GradeResult(Outcome.UNAVAILABLE, None, "transport failed"),
             verification,
         ],
         "is_last_step": [True] * 4,

@@ -6,14 +6,14 @@ import json
 import pytest
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, Phase
 from rltypes.task_errors import ErrorIdentity, ErrorCategory
-from rltypes.rollouts import RolloutOperation
+from rltypes.rollouts import GradedRollout, Rollout, RolloutOperation
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason
 from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements
 
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
-from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.rollouts.training_record import EMPTY_CONVERSATION, TrainingRollout
 
 
 @pytest.mark.parametrize(
@@ -25,21 +25,18 @@ def test_health_receipt_preserves_setup_exit_evidence(tmp_path, reason, exit_cod
         tags=("agentic",), environment_requirements=EnvironmentRequirements(setup_commands=("./setup",))
     )
     message = "Could not configure the task environment"
+    grade = GradeResult(Outcome.INFRA_ERROR, None, message)
+    failure = ErrorIdentity(
+        exception_type="MachineSetupError",
+        category=ErrorCategory.INFRASTRUCTURE,
+        operation=RolloutOperation.PREPARE.value,
+        diagnostics={"setup_reason": reason.value, "setup_exit_code": exit_code, "setup_stderr": "setup output"},
+    )
     result = TrainingRollout(
         task_id=task.id,
-        messages=(),
-        prompt_token_ids=(),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
-        grade=GradeResult(Outcome.INFRA_ERROR, None, message),
-        stop_reason="error",
-        failure=ErrorIdentity(
-            exception_type="MachineSetupError",
-            category=ErrorCategory.INFRASTRUCTURE,
-            operation=RolloutOperation.PREPARE.value,
-            diagnostics={"setup_reason": reason.value, "setup_exit_code": exit_code, "setup_stderr": "setup output"},
-        ),
+        graded=GradedRollout(Rollout("attempt-1", (), "error", failure=failure), grade),
+        conversation=EMPTY_CONVERSATION,
+        grade=grade,
     )
     receipt = attempt_receipt("attempt-1", rollout_spec(task), result)
     assert receipt is not None
@@ -64,16 +61,12 @@ def test_health_receipt_uses_persisted_operation(tmp_path, operation, phase):
     failure = ErrorIdentity(
         exception_type="TaskMachineError", category=ErrorCategory.INFRASTRUCTURE, operation=operation.value
     )
+    grade = GradeResult(Outcome.INFRA_ERROR, None)
     result = TrainingRollout(
         task_id=task.id,
-        messages=(),
-        prompt_token_ids=(),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
-        grade=GradeResult(Outcome.INFRA_ERROR, None),
-        stop_reason="error",
-        failure=failure,
+        graded=GradedRollout(Rollout("attempt-1", (), "error", failure=failure), grade),
+        conversation=EMPTY_CONVERSATION,
+        grade=grade,
     )
     receipt = attempt_receipt("attempt-1", rollout_spec(task), result)
     assert receipt is not None

@@ -5,8 +5,7 @@ from typing import Any, Dict, List, Literal, NotRequired, Optional, TypedDict, U
 import numpy as np
 from rltypes.task_errors import ErrorIdentity
 
-from skyrl_gym.verification import VerificationResult
-from rltypes.grading import Outcome
+from rltypes.grading import GradeResult, Outcome
 from skyrl_train.distillation import PreparedTeacherInput, TeacherEvidenceBatch
 from skyrl_train.inference_engines.base import ConversationType
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
@@ -138,7 +137,7 @@ class TrajectoryBatch(TypedDict):
     # Per row, the total reasoning-span penalty charged to marker tokens in ``loop_advantages``.
     reasoning_span_token_penalties: NotRequired[List[float]]
     reward_shaping_versions: Optional[List[int]]
-    verification_results: List[Optional[VerificationResult]]
+    verification_results: List[Optional[GradeResult]]
     evidence_messages: List[Optional[list[dict[str, Any]]]]
     verifier_tests: Optional[List[Optional[VerifierTestCollection]]]
     loss_masks: List[List[int]]

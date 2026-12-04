@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal, TypedDict
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.spec import MetricKind
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +57,6 @@ class RunStatus(StrEnum):
     FAILED = "failed"
     ARTIFACT_FAILED = "artifact_failed"
     INFRA_FAILED = "infra_failed"
-
-
-class MetricKind(StrEnum):
-    """How a metric's uncertainty is computed."""
-
-    BINARY = "binary"
-    CONTINUOUS = "continuous"
 
 
 class BenchmarkMetricRef(BaseModel):

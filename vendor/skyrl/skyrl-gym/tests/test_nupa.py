@@ -6,7 +6,8 @@ import json
 import pytest
 
 from skyrl_gym.envs.nupa.verifier import NUPAVerifier
-from skyrl_gym.verification import RolloutEvidence, VerificationStatus
+from rltypes.grading import Outcome
+from rltypes.rollouts import ModelTurn
 
 
 @pytest.mark.parametrize(
@@ -22,9 +23,9 @@ def test_nupa_json_ground_truth_retains_source_grades_and_skyrl_metric_names(
     answer, answer_format, response, prediction, exact, digit_match, format_valid
 ):
     verifier = NUPAVerifier(json.dumps({"answer": answer, "answer_format": answer_format}))
-    result = verifier.verify(RolloutEvidence(response=response))
-    assert result.status is VerificationStatus.VERIFIED
-    assert result.score == exact
+    result = verifier.verify(ModelTurn({}, (), (), None, "stop", text=response))
+    assert result.status is Outcome.GRADED
+    assert result.reward == exact
     assert result.passed is bool(exact)
     assert result.diagnostics["prediction"] == prediction
     assert result.diagnostics["exact_match"] == exact

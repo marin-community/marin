@@ -19,7 +19,16 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, rea
 from omegaconf import OmegaConf
 from rltypes.task_errors import RetrySettings
 from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
-from rltypes.rollouts import ConversationRecord, ModelRequest, ModelTurn, RolloutStep, TokenUsage, Transition
+from rltypes.rollouts import (
+    ConversationRecord,
+    GradedRollout,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutStep,
+    TokenUsage,
+    Transition,
+)
 from rolloutengine.models import Prompt, RolloutContractError
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import PackageSpec
@@ -399,29 +408,32 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         }
     )
     verdict = GradeResult(Outcome.GRADED, 3.0, passed=True, score_min=1.0, score_max=5.0)
-    rollout = TrainingRollout(
-        task_id=task.id,
-        messages=conversation.messages,
-        prompt_token_ids=(1,),
-        response_token_ids=conversation.response_token_ids,
-        loss_mask=conversation.loss_mask,
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, 0.5),
-        task_grade=(GraderSource.TASK_GRADING, verdict),
-        grade_from_group=True,
+    raw_rollout = Rollout(
+        rollout_id="rollout",
+        conversations=(conversation,),
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
-        conversations=(conversation,),
-        rollout_id="rollout",
         rejected_request=ModelRequest(
             ({"role": "user", "content": "A terminal reset"},), {"temperature": 0.25}, prompt_token_ids=(20, 21)
         ),
+    )
+    rollout = TrainingRollout(
+        task_id=task.id,
+        graded=GradedRollout(raw_rollout, verdict, GraderSource.TASK_GRADING),
+        conversation=conversation,
+        grade=GradeResult(Outcome.GRADED, 0.5),
+        grade_from_group=True,
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
     peer = replace(
-        completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
+        completed,
+        rollout=replace(
+            rollout,
+            graded=replace(rollout.graded, rollout=replace(raw_rollout, rollout_id="peer", outputs={})),
+        ),
+        trajectory_id=TrajectoryID("group", 1),
     )
     try:
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})

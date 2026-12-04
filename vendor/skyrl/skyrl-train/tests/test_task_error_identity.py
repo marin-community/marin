@@ -9,7 +9,7 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
-from rltypes.rollouts import ModelTurn, Rollout, RolloutOperation, RolloutStep, Transition
+from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutOperation, RolloutStep, Transition
 from rolloutengine.models import GradedRolloutInterrupted
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -91,19 +91,21 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         retry_disposition=RetryDisposition.TRANSIENT,
         diagnostics={TIMED_OUT_DIAGNOSTIC: False, "private_request": "fixture capability"},
     )
+    failed_conversation = ConversationRecord((), (1,), (), (), None)
+    failed_grade = GradeResult(Outcome.INFRA_ERROR, None)
     failed = TrainingRollout(
         task_id="fixture",
-        messages=(),
-        prompt_token_ids=(1,),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
-        grade=GradeResult(Outcome.INFRA_ERROR, None),
-        stop_reason="error",
-        failure=failure,
+        graded=GradedRollout(Rollout("fixture", (failed_conversation,), "error", failure=failure), failed_grade),
+        conversation=failed_conversation,
+        grade=failed_grade,
     )
-    succeeded = replace(
-        failed, failure=None, grade=GradeResult(Outcome.GRADED, 1.0), response_token_ids=(2,), loss_mask=(1,)
+    succeeded_conversation = ConversationRecord((), (1,), (2,), (1,), None)
+    succeeded_grade = GradeResult(Outcome.GRADED, 1.0)
+    succeeded = TrainingRollout(
+        task_id="fixture",
+        graded=GradedRollout(Rollout("fixture", (succeeded_conversation,), "error"), succeeded_grade),
+        conversation=succeeded_conversation,
+        grade=succeeded_grade,
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
@@ -156,16 +158,20 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
         response_end=4,
         message_index=3,
     )
+    conversation = ConversationRecord(
+        (prompt, reply1, observation, reply2),
+        (1,),
+        (2, 3, 4, 5, 6),
+        (1, 1, 0, 1, 1),
+        (-0.1, -0.2, 0.0, -0.3, -0.4),
+        (step1, step2),
+    )
+    grade = GradeResult(Outcome.UNAVAILABLE, None)
     rollout = TrainingRollout(
         task_id="fixture",
-        messages=(prompt, reply1, observation, reply2),
-        prompt_token_ids=(1,),
-        response_token_ids=(2, 3, 4, 5, 6),
-        loss_mask=(1, 1, 0, 1, 1),
-        logprobs=(-0.1, -0.2, 0.0, -0.3, -0.4),
-        grade=GradeResult(Outcome.UNAVAILABLE, None),
-        stop_reason="error",
-        steps=(step1, step2),
+        graded=GradedRollout(Rollout("fixture", (conversation,), "error"), grade),
+        conversation=conversation,
+        grade=grade,
     )
     interruption = GradedRolloutInterrupted(
         Rollout("advance-failure", (), "error"),
@@ -176,8 +182,8 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
 
     recovered = _failed_rollout(interruption, lowered_task(text_task()).model_copy(update={"harness": "exact_chat"}), rollout)
 
-    assert recovered.messages == (prompt, reply1)
-    assert recovered.response_token_ids == (2, 3)
-    assert recovered.loss_mask == (1, 1)
-    assert recovered.logprobs == (-0.1, -0.2)
-    assert recovered.steps == (step1,)
+    assert recovered.conversation.messages == (prompt, reply1)
+    assert recovered.conversation.response_token_ids == (2, 3)
+    assert recovered.conversation.loss_mask == (1, 1)
+    assert recovered.conversation.logprobs == (-0.1, -0.2)
+    assert recovered.conversation.steps == (step1,)

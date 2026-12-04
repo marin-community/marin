@@ -71,7 +71,7 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
     summaries = []
     for index, (response, mask) in enumerate(zip(batch["response_ids"], batch["loss_masks"], strict=True)):
         verification = verifications[index] if verifications is not None else None
-        reason = verification.reason if verification is not None else None
+        reason = verification.error if verification is not None else None
         # Bound summaries before the buffer RPC; they outlive the token payload.
         reason_bytes = reason.encode() if reason else b""
         summaries.append(
