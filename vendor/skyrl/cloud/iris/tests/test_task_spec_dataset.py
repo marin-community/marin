@@ -102,6 +102,38 @@ def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path
         validate_spec(spec, {"shellsim": ShellSimMachineFactory(), **FACTORIES})
 
 
+def test_a_task_declared_startup_budget_raises_the_effective_timeout(tmp_path: Path):
+    slow = text_task("slow-start-task", source="probes").model_copy(
+        update={"environment_requirements": NATIVE_ENVIRONMENT.model_copy(update={"startup_timeout": 900.0})}
+    )
+    inputs = _load(tmp_path, (slow,), task_machine_by_dataset={"probes": machine_runtime("daytona").model_dump()})
+    (machine,) = [spec.task_machine for spec in (item.spec for item in inputs)]
+    assert machine is not None
+    assert machine.startup_timeout == 900.0
+
+
+def test_a_launch_default_above_the_task_declared_startup_budget_stays(tmp_path: Path):
+    modest = text_task("modest-start-task", source="probes").model_copy(
+        update={"environment_requirements": NATIVE_ENVIRONMENT.model_copy(update={"startup_timeout": 30.0})}
+    )
+    inputs = _load(
+        tmp_path,
+        (modest,),
+        task_machine_by_dataset={"probes": machine_runtime("daytona").model_dump(mode="json") | {"startup_timeout": 120.0}},
+    )
+    (machine,) = [spec.task_machine for spec in (item.spec for item in inputs)]
+    assert machine is not None
+    assert machine.startup_timeout == 120.0
+
+
+def test_a_task_declared_startup_budget_over_the_maximum_fails_plan_time(tmp_path: Path):
+    excessive = text_task("excessive-start-task", source="probes").model_copy(
+        update={"environment_requirements": NATIVE_ENVIRONMENT.model_copy(update={"startup_timeout": 7200.0})}
+    )
+    with pytest.raises(ValueError, match="exceeds the maximum"):
+        _load(tmp_path, (excessive,), task_machine_by_dataset={"probes": machine_runtime("daytona").model_dump()})
+
+
 def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_path: Path):
     agent = text_task("agent-task", source="agent-source")
     ordinary = text_task("ordinary-task", source="ordinary-source")
@@ -159,6 +191,25 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     assert loaded[1].harness == ASSISTANT_PREFIX_HARNESS
     for spec in loaded:
         validate_spec(spec, FACTORIES)
+
+
+def test_a_grader_environment_declared_startup_budget_raises_the_verifier_timeout(tmp_path: Path):
+    graded = text_task("slow-verifier-task", source="probes").model_copy(
+        update={
+            "grader": ScriptGrader(
+                argv=("sh", "/tests/grade.sh"),
+                placement=GraderMachine(environment=EnvironmentRequirements(
+                    command_semantics=CommandSemantics.LINUX_PROCESS,
+                    docker_image="fixture@sha256:" + "0" * 64,
+                    startup_timeout=900.0,
+                )),
+            )
+        }
+    )
+    inputs = _load(tmp_path, (graded,), image_verifier=machine_runtime("daytona").model_dump(mode="json"))
+    (verifier,) = [spec.verifier_machine for spec in (item.spec for item in inputs)]
+    assert verifier is not None
+    assert verifier.startup_timeout == 900.0
 
 
 def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):

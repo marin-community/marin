@@ -61,6 +61,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
     TokenUsage,
     TraceMode,
+    honor_declared_startup,
 )
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
@@ -541,13 +542,14 @@ def grader_machine(
     """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
 
     A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
+    The environment's declared startup minimum raises the verifier's start deadline as the task's does its own.
     """
     if runtime is None:
         return None
     update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
-    return runtime.model_copy(update=update)
+    return honor_declared_startup(runtime.model_copy(update=update), environment.startup_timeout)
 
 
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
@@ -798,7 +800,9 @@ async def _score_rollout(
         budget = EpisodeBudget(min(operation.max_input_tokens or window, window), max_tokens, window)
         harness = operation.harness.kind
         engine = RolloutEngine(machine_factories, {harness: harnesses[harness](operation.harness, budget)})
-        task_machine = episode_machine(config.task_machine, case.item.episode)
+        task_machine = honor_declared_startup(
+            episode_machine(config.task_machine, case.item.episode), task.environment_requirements.startup_timeout
+        )
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
@@ -813,7 +817,11 @@ async def _score_rollout(
         engine = RolloutEngine(machine_factories, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
         # A mixed run's task machine serves only the generation tasks that need one.
-        task_machine = config.task_machine if task_machine_reason(task) is not None else None
+        task_machine = (
+            honor_declared_startup(config.task_machine, task.environment_requirements.startup_timeout)
+            if task_machine_reason(task) is not None
+            else None
+        )
         limits = config.limits
         transport = (
             model if stored is None else partial(_stored_or_model_turn, stored=stored[1], source=stored[0], model=model)

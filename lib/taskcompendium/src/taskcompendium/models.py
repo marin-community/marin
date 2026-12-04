@@ -425,8 +425,10 @@ class ServiceRequirement(BaseModel):
 class EnvironmentRequirements(BaseModel):
     """Operations, initial workspace or unresolved recipe, and tool-provider contracts.
 
-    ``services`` and ``readiness`` are omitted from serialization when unset, so tasks
-    without them keep their serialized form.
+    ``services``, ``readiness`` and ``startup_timeout`` are omitted from serialization when
+    unset, so tasks without them keep their serialized form. ``startup_timeout`` declares
+    a minimum budget the machine selection must honor for this environment's start; the
+    selection takes the larger of it and its launch-configured default.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -443,6 +445,7 @@ class EnvironmentRequirements(BaseModel):
     package_spec: PackageSpec | None = None
     services: tuple[ServiceRequirement, ...] = Field(default=(), exclude_if=lambda value: not value)
     readiness: ReadinessRequirement | None = Field(default=None, exclude_if=lambda value: value is None)
+    startup_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_environment(self) -> "EnvironmentRequirements":
