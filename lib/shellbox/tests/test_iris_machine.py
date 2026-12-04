@@ -914,11 +914,12 @@ def test_directory_download_stays_recursive_and_helper_failures_are_typed(tmp_pa
     asyncio.run(scenario())
 
 
-def _write_setsid_shim(directory: Path, *, supports_wait: bool = True) -> Path:
+def _write_setsid_shim(directory: Path, *, supports_wait: bool = True, forks: bool = False) -> Path:
     """Write a ``setsid`` shim with GNU ``getopt`` option permutation (rejecting ``-c`` before ``--``)."""
     directory.mkdir(exist_ok=True)
     shim = directory / "setsid"
     optstring = "wc" if supports_wait else "c"
+    fork_command = "if os.fork():\n    sys.exit(0)\n" if forks else ""
     shim.write_text(
         f"#!{sys.executable}\n"
         "import getopt, os, sys\n"
@@ -930,6 +931,7 @@ def _write_setsid_shim(directory: Path, *, supports_wait: bool = True) -> Path:
         "if any(opt == '-c' for opt, _ in opts):\n"
         "    print('setsid: TIOCSCTTY failed: Inappropriate ioctl for device', file=sys.stderr)\n"
         "    sys.exit(1)\n"
+        f"{fork_command}"
         "os.setsid()\n"
         "os.execvp(args[0], args)\n"
     )
@@ -951,6 +953,10 @@ def _supervisor_rpc(tmp_path: Path, mode: str) -> CountingRpc:
         return CountingRpc(prelude=f'PATH="{shim_dir}:$PATH"; export PATH; python3() {{ return 127; }}; ')
     if mode == "python3":
         return CountingRpc(prelude="setsid() { return 127; }; ")
+    if mode == "setsid-forking":
+        shim_dir = tmp_path / ".shim-setsid-forking"
+        _write_setsid_shim(shim_dir, supports_wait=False, forks=True)
+        return CountingRpc(prelude=f'PATH="{shim_dir}:$PATH"; export PATH; ')
     raise ValueError(f"Unknown supervisor mode: {mode}")
 
 
@@ -962,7 +968,7 @@ def _pid_is_alive(pid: int) -> bool:
         return False
 
 
-@pytest.mark.parametrize("mode", ["setsid", "setsid-no-wait", "python3"])
+@pytest.mark.parametrize("mode", ["setsid", "setsid-no-wait", "setsid-forking", "python3"])
 def test_iris_command_timeout_preserves_machine_and_captures_partial_output(tmp_path: Path, mode: str) -> None:
     machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
 
@@ -1016,6 +1022,68 @@ def test_iris_command_timeout_kills_sigterm_ignoring_process_and_descendant(
     asyncio.run(scenario())
 
 
+def test_iris_command_environment_does_not_disable_timeout_supervision(tmp_path: Path) -> None:
+    machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, "python3"))
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(
+                Command(
+                    (GUEST_SH, "-c", 'printf "%s" "$PATH"; /bin/sleep 30'),
+                    env={"PATH": "/nonexistent", "IFS": ":", "CDPATH": "/nonexistent"},
+                    timeout=0.15,
+                )
+            )
+            assert result == Result(None, b"/nonexistent", b"", False, False, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+            assert (await machine.run(Command(("printf", "ready"), timeout=5))).stdout == b"ready"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_iris_failed_timer_is_an_unknown_outcome(tmp_path: Path) -> None:
+    rpc = CountingRpc(prelude="sleep() { return 1; }; ")
+    machine, job = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        with pytest.raises(CommandOutcomeUnknown):
+            await machine.run(Command(("/bin/sleep", "0.05"), timeout=5))
+        assert job.cancelled
+
+    asyncio.run(scenario())
+
+
+def test_iris_without_a_launcher_uses_the_command_budget_for_each_admission_attempt(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(iris_backend, "EXEC_SHED_BACKOFF", ExponentialBackoff(initial=0.001, maximum=0.001))
+    deadlines: list[int] = []
+
+    class NoLauncherRpc(CountingRpc):
+        def exec_in_container(self, request, timeout_ms):
+            if "sleep 30" in request.command[-1] and "_sb_no_launcher_marker=" not in request.command[-1]:
+                deadlines.append(timeout_ms)
+                if len(deadlines) == 1:
+                    raise ConnectError(Code.RESOURCE_EXHAUSTED, iris_backend.EXEC_ADMISSION_REFUSED)
+                raise ConnectError(Code.DEADLINE_EXCEEDED, "client deadline expired") from TimeoutError()
+            return super().exec_in_container(request, timeout_ms)
+
+    rpc = NoLauncherRpc(prelude="setsid() { return 127; }; python3() { return 127; }; ")
+    machine, job = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        normal = await machine.run(Command(("sh", "-c", "printf once >> runs; printf ready"), timeout=5))
+        assert normal == Result(0, b"ready", b"", False, False, ExitReason.EXITED)
+        assert (tmp_path / "runs").read_text() == "once"
+        # The admission backoff exceeds the command budget before any command starts.
+        result = await machine.run(Command(("sleep", "30"), timeout=0.0005))
+        assert result.reason is ExitReason.TIMED_OUT
+        assert deadlines == [1, 1]
+        assert job.cancelled
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("mode", ["setsid", "python3"])
 def test_iris_timed_command_preserves_default_sigint_disposition(tmp_path: Path, mode: str) -> None:
     machine, _ = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
@@ -1048,41 +1116,28 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
 
             killed_137 = await machine.run(Command(("sh", "-c", "kill -9 $$"), timeout=5))
             assert killed_137 == Result(137, b"", b"", False, False, ExitReason.EXITED)
+
+            builtin_exit = await machine.run(Command(("exit", "7"), timeout=5))
+            assert builtin_exit == Result(7, b"", b"", False, False, ExitReason.EXITED)
         finally:
             await machine.close()
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "source", ["rpc-deadline-exceeded", "worker-timeout", "missing-marker", "truncated-exited-marker"]
-)
+@pytest.mark.parametrize("source", ["rpc-deadline-exceeded", "worker-timeout"])
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, source: str) -> None:
     job = LocalJob()
-    if source in ("rpc-deadline-exceeded", "worker-timeout"):
 
-        def exec_in_container(request, timeout_ms):
-            del request, timeout_ms
-            if source == "worker-timeout":
-                raise connect_error_with_traceback(
-                    Code.INTERNAL, "exec timed out", exc=subprocess.TimeoutExpired(cmd="docker exec", timeout=30)
-                )
-            raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded")
+    def exec_in_container(request, timeout_ms):
+        del request, timeout_ms
+        if source == "worker-timeout":
+            raise connect_error_with_traceback(
+                Code.INTERNAL, "exec timed out", exc=subprocess.TimeoutExpired(cmd="docker exec", timeout=30)
+            )
+        raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded") from TimeoutError()
 
-        rpc = SimpleNamespace(exec_in_container=exec_in_container)
-    else:
-
-        def exec_in_container(request, timeout_ms):
-            del timeout_ms
-            stdout = ""
-            if source == "truncated-exited-marker":
-                match = re.search(r"SHELLBOX_EXITED_[0-9a-f]+", request.command[-1])
-                assert match is not None
-                stdout = f"{match.group(0)} 1\n"
-            return SimpleNamespace(exit_code=124, stdout=stdout, stderr="Command timed out after 30 seconds", error="")
-
-        rpc = SimpleNamespace(exec_in_container=exec_in_container)
-    machine, _ = local_machine(tmp_path, rpc, job=job)
+    machine, _ = local_machine(tmp_path, SimpleNamespace(exec_in_container=exec_in_container), job=job)
 
     async def scenario() -> None:
         result = await machine.run(Command(("sleep", "30"), timeout=0.05))
@@ -1094,13 +1149,35 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, source: st
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("source", ["rpc-deadline", "missing-marker"])
-def test_failed_sandbox_close_preserves_timeout_result(tmp_path: Path, caplog, source: str) -> None:
+@pytest.mark.parametrize("source", ["upstream-deadline", "missing-marker", "truncated-exited-marker"])
+def test_iris_unconfirmed_outcome_closes_machine_without_reporting_timeout(tmp_path: Path, source: str) -> None:
+    def exec_in_container(request, timeout_ms):
+        del timeout_ms
+        if source == "upstream-deadline":
+            raise ConnectError(Code.DEADLINE_EXCEEDED, "upstream deadline exceeded")
+        stdout = ""
+        if source == "truncated-exited-marker":
+            match = re.search(r"SHELLBOX_EXITED_[0-9a-f]+", request.command[-1])
+            assert match is not None
+            stdout = f"{match.group(0)} 1\n"
+        return SimpleNamespace(exit_code=124, stdout=stdout, stderr="exec stream interrupted", error="")
+
+    machine, job = local_machine(tmp_path, SimpleNamespace(exec_in_container=exec_in_container))
+
+    async def scenario() -> None:
+        with pytest.raises(CommandOutcomeUnknown):
+            await machine.run(Command(("sleep", "600"), timeout=600))
+        assert job.cancelled
+        with pytest.raises(MachineTerminated):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+def test_failed_sandbox_close_preserves_timeout_result(tmp_path: Path, caplog) -> None:
     def exec_in_container(request, timeout_ms):
         del request, timeout_ms
-        if source == "rpc-deadline":
-            raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded")
-        return SimpleNamespace(exit_code=124, stdout="", stderr="", error="")
+        raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded") from TimeoutError()
 
     job = CancelFailingJob()
     machine, _ = local_machine(tmp_path, SimpleNamespace(exec_in_container=exec_in_container), job=job)
@@ -1120,6 +1197,22 @@ def test_failed_sandbox_close_preserves_timeout_result(tmp_path: Path, caplog, s
         and record.exc_info[1].code == Code.PERMISSION_DENIED
         for record in caplog.records
     )
+
+
+def test_failed_sandbox_close_preserves_unknown_outcome(tmp_path: Path) -> None:
+    rpc = SimpleNamespace(
+        exec_in_container=lambda request, timeout_ms: SimpleNamespace(exit_code=1, stdout="", stderr="", error="")
+    )
+    machine, _ = local_machine(tmp_path, rpc, job=CancelFailingJob())
+
+    async def scenario() -> None:
+        with pytest.raises(CommandOutcomeUnknown) as caught:
+            await machine.run(Command(("sleep", "600"), timeout=600))
+        assert any("sandbox cancellation rejected" in note for note in caught.value.__notes__)
+        with pytest.raises(MachineTerminated):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
 
 
 def test_failed_sandbox_close_preserves_caller_cancellation(tmp_path: Path) -> None:
@@ -1220,8 +1313,8 @@ def test_iris_setsid_launch_failure_raises_guest_helper_failed(tmp_path: Path) -
     shim.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
-        "if sys.argv[-1] == 'true':\n"
-        "    sys.exit(0)\n"
+        "if sys.argv[-1] == 'exit 7':\n"
+        "    sys.exit(7)\n"
         "print('setsid: TIOCSCTTY failed: Inappropriate ioctl for device', file=sys.stderr)\n"
         "sys.exit(1)\n"
     )

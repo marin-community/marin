@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -138,10 +139,10 @@ def _exec_was_refused(error: BaseException) -> bool:
 
 
 def _exec_timed_out(error: BaseException) -> bool:
-    """A client, controller, or worker deadline expired before the exec returned an outcome."""
+    """The local client deadline or the worker's execution backstop expired."""
     if not isinstance(error, ConnectError):
         return False
-    if error.code == Code.DEADLINE_EXCEEDED:
+    if error.code == Code.DEADLINE_EXCEEDED and isinstance(error.__cause__, TimeoutError):
         return True
     details = extract_error_details(error)
     return details is not None and details.exception_type == "subprocess.TimeoutExpired"
@@ -214,8 +215,6 @@ PYTHON_SESSION_LAUNCHER = (
 # Static POSIX shell body for timed Iris commands. ``_timed_script`` prepends a short header of ``_sb_*``
 # assignments and ``set -- <argv>`` so no values are interpolated into this script body.
 TIMED_SUPERVISOR = r"""
-_sb_session_entry='printf "%s\n" "$$" > "$1"; _in=$2; _out=$3; _err=$4; shift 4; exec "$@" < "$_in" > "$_out" 2> "$_err"'
-
 _sb_group_alive() {
     if [ -r /proc/1/stat ]; then
         sh -c "$_sb_group_probe" shellbox-probe "$1"
@@ -245,25 +244,24 @@ _sb_start_timer() {
         sleep "$_sb_limit" &
         _spid=$!
         [ "$_done" = 1 ] && { kill "$_spid" 2>/dev/null; exit 0; }
-        wait "$_spid" 2>/dev/null
+        wait "$_spid" 2>/dev/null || exit 1
         _spid=
-        # Once the deadline expires, ignore late SIGTERM so a racing normal exit cannot abort teardown.
+        [ "$_done" = 0 ] || exit 0
+        true > "$_sb_timed_out" || exit 1
+        # Cold session startup can outlast a short command budget. The RPC backstop bounds this wait;
+        # a failed launcher can still cancel the timer before it records a group.
+        while [ "$_done" = 0 ] && [ ! -s "$_sb_pgid" ]; do
+            sleep 0.02 || exit 1
+        done
+        # Once teardown starts, a racing normal exit must not interrupt it.
         trap ':' TERM
         [ "$_done" = 0 ] || exit 0
-        : > "$_sb_timed_out"
-        # Wait briefly for the foreground launcher to record its PGID when the deadline is very short.
-        _i=0
-        while [ ! -s "$_sb_pgid" ] && [ "$_i" -lt 50 ]; do
-            sleep 0.02
-            _i=$((_i + 1))
-        done
-        if read -r _g < "$_sb_pgid" 2>/dev/null && [ "$_g" -gt 1 ] 2>/dev/null; then
-            kill -TERM -"$_g" 2>/dev/null
-            _sb_wait_for_group_exit "$_g" "$_sb_kill_ticks"
-            if _sb_group_alive "$_g"; then
-                kill -KILL -"$_g" 2>/dev/null
-                _sb_wait_for_group_exit "$_g" "$_sb_drain_ticks"
-            fi
+        read -r _g < "$_sb_pgid" 2>/dev/null && [ "$_g" -gt 1 ] 2>/dev/null || exit 1
+        kill -TERM -"$_g" 2>/dev/null
+        _sb_wait_for_group_exit "$_g" "$_sb_kill_ticks"
+        if _sb_group_alive "$_g"; then
+            kill -KILL -"$_g" 2>/dev/null
+            _sb_wait_for_group_exit "$_g" "$_sb_drain_ticks"
         fi
     ) </dev/null >/dev/null 2>&1 &
     _sb_tpid=$!
@@ -286,35 +284,42 @@ _sb_run_in_session() {
 
 _sb_report() {
     _sb_rc=$1
+    if [ ! -s "$_sb_pgid" ]; then
+        kill -TERM "$_sb_tpid" 2>/dev/null
+        wait "$_sb_tpid" 2>/dev/null
+        printf '%s\n' "$_sb_launch_failed_marker"
+        exit "$_sb_rc"
+    fi
     # First check avoids interrupting a timer that already fired and started tearing down the group.
     if [ ! -f "$_sb_timed_out" ]; then
         kill -TERM "$_sb_tpid" 2>/dev/null
-        wait "$_sb_tpid" 2>/dev/null
+        wait "$_sb_tpid" 2>/dev/null || exit 1
         # Second check catches a timer that woke and created $_sb_timed_out just before receiving SIGTERM.
         if [ ! -f "$_sb_timed_out" ]; then
-            if [ -s "$_sb_pgid" ]; then
-                printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
-            else
-                printf '%s\n' "$_sb_launch_failed_marker"
-            fi
+            printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
             exit "$_sb_rc"
         fi
     fi
-    wait "$_sb_tpid" 2>/dev/null
+    wait "$_sb_tpid" 2>/dev/null || exit 1
     if read -r _sb_g < "$_sb_pgid" 2>/dev/null && [ "$_sb_g" -gt 1 ] 2>/dev/null && ! _sb_group_alive "$_sb_g"; then
         printf '%s\n' "$_sb_timed_out_marker"
     fi
     exit "$_sb_timeout_rc"
 }
 
-: > "$_sb_out" && : > "$_sb_err"
-cd "$_sb_cwd" || { printf '%s 1 %s\n' "$_sb_exited_marker" "$_sb_exit_status_end"; exit 1; }
+if ! { true > "$_sb_out" && true > "$_sb_err"; }; then
+    printf '%s\n' "$_sb_launch_failed_marker"
+    exit 1
+fi
+cd "$_sb_cwd" 2>> "$_sb_err" || { printf '%s 1 %s\n' "$_sb_exited_marker" "$_sb_exit_status_end"; exit 1; }
 _sb_session_mode=
 if command -v setsid >/dev/null 2>&1; then
-    if setsid -w -- sh -c true >/dev/null 2>&1; then
+    setsid -w -- sh -c 'exit 7' >/dev/null 2>&1
+    if [ "$?" -eq 7 ]; then
         _sb_session_mode=wait
-    elif setsid -- sh -c true >/dev/null 2>&1; then
-        _sb_session_mode=plain
+    else
+        setsid -- sh -c 'exit 7' >/dev/null 2>&1
+        [ "$?" -ne 7 ] || _sb_session_mode=plain
     fi
 fi
 if [ -z "$_sb_session_mode" ] && command -v python3 >/dev/null 2>&1 && python3 -I -c '' >/dev/null 2>&1; then
@@ -325,10 +330,8 @@ if [ -n "$_sb_session_mode" ]; then
     _sb_run_in_session "$@"
     _sb_report "$?"
 else
-    "$@" < "$_sb_in" > "$_sb_out" 2> "$_sb_err"
-    _sb_rc=$?
-    printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
-    exit "$_sb_rc"
+    # No command has started. The caller can dispatch it with an unpadded client deadline.
+    printf '%s\n' "$_sb_no_launcher_marker"
 fi
 """
 
@@ -336,6 +339,7 @@ fi
 @dataclass(frozen=True, slots=True)
 class _CommandExec:
     script: str
+    direct_script: str
     stdin_path: str
     stdout_path: str
     stderr_path: str
@@ -344,6 +348,7 @@ class _CommandExec:
     exited_marker: str
     timed_out_marker: str
     launch_failed_marker: str
+    no_launcher_marker: str
 
 
 def _timed_script(
@@ -361,10 +366,11 @@ def _timed_script(
     exited_marker: str,
     timed_out_marker: str,
     launch_failed_marker: str,
+    no_launcher_marker: str,
 ) -> str:
     """Build guest timeout supervision and report the outcome via stdout markers.
 
-    Without a session launcher, the command runs directly and relies on the exec RPC backstop.
+    Without a session launcher, report that no command started so the caller can use a direct RPC deadline.
 
     Contract on exec stdout:
     - ``<exited_marker> <exit_code> END``: command finished with ``exit_code``,
@@ -373,6 +379,7 @@ def _timed_script(
       partial output is in ``stdout_path`` / ``stderr_path``.
     - ``<launch_failed_marker>``: session launcher failed before starting the command; caller raises
       ``GuestHelperFailed``.
+    - ``<no_launcher_marker>``: no session launcher is available; no command has started.
     - No complete marker: completion or teardown could not be confirmed; caller closes the sandbox.
     """
     assignments = {
@@ -382,7 +389,7 @@ def _timed_script(
         "_sb_pgid": pgid_path,
         "_sb_timed_out": timed_out_path,
         "_sb_cwd": cwd,
-        "_sb_limit": f"{timeout:g}",
+        "_sb_limit": format(Decimal(str(timeout)), "f"),
         "_sb_poll": f"{TIMEOUT_POLL_INTERVAL:g}",
         "_sb_kill_ticks": str(max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))),
         "_sb_drain_ticks": str(max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))),
@@ -390,14 +397,19 @@ def _timed_script(
         "_sb_exit_status_end": EXIT_STATUS_TERMINATOR,
         "_sb_timed_out_marker": timed_out_marker,
         "_sb_launch_failed_marker": launch_failed_marker,
+        "_sb_no_launcher_marker": no_launcher_marker,
+        "_sb_session_entry": (
+            'printf "%s\\n" "$$" > "$1" || exit 1\n'
+            f"{exports}\n"
+            '_in=$2; _out=$3; _err=$4; shift 4; ("$@") < "$_in" > "$_out" 2> "$_err"'
+        ),
         "_sb_group_probe": PROBE_PROCESS_GROUP_COMMAND,
         "_sb_absent_rc": str(PROCESS_GROUP_ABSENT_EXIT_CODE),
         "_sb_timeout_rc": str(TIMED_OUT_EXIT_CODE),
         "_sb_python_launcher": PYTHON_SESSION_LAUNCHER,
     }
     header = "\n".join(f"{name}={shlex.quote(value)}" for name, value in assignments.items())
-    parts = [part for part in (exports, header, f"set -- {shlex.join(argv)}", TIMED_SUPERVISOR) if part]
-    return "\n".join(parts)
+    return "\n".join((header, f"set -- {shlex.join(argv)}", TIMED_SUPERVISOR))
 
 
 def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: str, run_id: str) -> _CommandExec:
@@ -412,7 +424,13 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
     exited_marker = f"SHELLBOX_EXITED_{run_id}"
     timed_out_marker = f"SHELLBOX_TIMED_OUT_{run_id}"
     launch_failed_marker = f"SHELLBOX_LAUNCH_FAILED_{run_id}"
+    no_launcher_marker = f"SHELLBOX_NO_LAUNCHER_{run_id}"
     cwd = command.cwd or workdir
+    direct_script = (
+        f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
+        f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
+    )
     if command.timeout is not None:
         script = _timed_script(
             exports=exports,
@@ -428,19 +446,17 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
             exited_marker=exited_marker,
             timed_out_marker=timed_out_marker,
             launch_failed_marker=launch_failed_marker,
+            no_launcher_marker=no_launcher_marker,
         )
         exec_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
         cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
     else:
-        script = (
-            f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
-            f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-            f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
-        )
+        script = direct_script
         exec_timeout = None
         cleanup_paths = (stdin_path, stdout_path, stderr_path)
     return _CommandExec(
         script=script,
+        direct_script=direct_script,
         stdin_path=stdin_path,
         stdout_path=stdout_path,
         stderr_path=stderr_path,
@@ -449,6 +465,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         exited_marker=exited_marker,
         timed_out_marker=timed_out_marker,
         launch_failed_marker=launch_failed_marker,
+        no_launcher_marker=no_launcher_marker,
     )
 
 
@@ -555,13 +572,17 @@ class IrisMachine:
         self._admission = threading.Condition()
         self._in_flight: dict[str, list[str]] = {}
 
-    def _send(self, argv: list[str], timeout: float | None) -> controller_pb2.Controller.ExecInContainerResponse:
+    def _send(
+        self, argv: list[str], timeout: float | None, *, rpc_timeout: float | None = None
+    ) -> controller_pb2.Controller.ExecInContainerResponse:
         """Send one exec with a fresh RPC deadline per attempt; admission backoff spends no command budget."""
         seconds = math.ceil(timeout) if timeout is not None else -1
         request = controller_pb2.Controller.ExecInContainerRequest(
             task_id=self.task.task_id.to_wire(), command=argv, timeout_seconds=seconds
         )
         timeout_ms = (seconds + RPC_PADDING_SECONDS) * 1000 if seconds >= 0 else DEFAULT_JOB_TTL * 1000
+        if rpc_timeout is not None:
+            timeout_ms = math.ceil(rpc_timeout * 1000)
 
         def attempt() -> controller_pb2.Controller.ExecInContainerResponse:
             # Closing the machine must prevent a later retry from admitting another exec.
@@ -710,13 +731,6 @@ class IrisMachine:
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
-    def _termination_if_gone(self, cause: str) -> MachineTerminated | None:
-        try:
-            return self._termination(cause)
-        except Exception:
-            logger.warning("Could not inspect Iris sandbox status after missing outcome marker", exc_info=True)
-            return None
-
     async def _close_preserving_outcome(self, outcome: BaseException | None = None) -> None:
         """Close after an interruption without replacing its classified result or exception."""
         try:
@@ -756,19 +770,31 @@ class IrisMachine:
         #   decide    reply without the command's exit status, including the WebSocket setup-failure text,
         #             which the Kubernetes client reports after an exec whose upgrade reply was lost
         #                                                    -> unattributed outcome
-        #             missing outcome marker on dead/OOM     -> MachineTerminated / MachineResourceExhausted, closed
-        #             missing outcome marker while running   -> TIMED_OUT, machine closed
+        #             missing outcome marker                 -> unattributed outcome, machine closed
         #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
         #             any other error                        -> CommandOutcomeUnknown
         #   cleanup   any error or nonzero exit              -> logged; outcome unchanged
         # An unattributed outcome is CommandOutcomeUnknown, or MachineTerminated once the sandbox is gone.
         try:
+            has_guest_timer = command.timeout is not None
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
                 response = await asyncio.to_thread(
                     self._send, ["sh", "-c", command_exec.script], command_exec.exec_timeout
                 )
+                if (
+                    command.timeout is not None
+                    and command_exec.no_launcher_marker in response.stdout.splitlines()
+                    and _command_failure(response) is None
+                ):
+                    has_guest_timer = False
+                    response = await asyncio.to_thread(
+                        self._send,
+                        ["sh", "-c", command_exec.direct_script],
+                        command.timeout + RPC_PADDING_SECONDS,
+                        rpc_timeout=command.timeout,
+                    )
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
             except Exception as error:
@@ -777,23 +803,25 @@ class IrisMachine:
                 if command.timeout is not None and _exec_timed_out(error):
                     await self._close_preserving_outcome()
                     return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
-                raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
+                interrupted = await asyncio.to_thread(self._unattributed_outcome, repr(error), False)
+                if isinstance(error, ConnectError) and error.code == Code.DEADLINE_EXCEEDED:
+                    await self._close_preserving_outcome(interrupted)
+                raise interrupted from error
             if (failure := _command_failure(response)) is not None:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             outcome = ExitReason.EXITED
             exit_code: int | None = response.exit_code
-            if command.timeout is not None:
+            if has_guest_timer:
                 classified = _classify_timed_outcome(response, command_exec)
                 if classified is None:
-                    termination = await asyncio.to_thread(
-                        self._termination_if_gone,
+                    interrupted = await asyncio.to_thread(
+                        self._unattributed_outcome,
                         f"exec ended without outcome marker (exit {response.exit_code})",
+                        False,
                     )
-                    await self._close_preserving_outcome(termination)
-                    if termination is not None:
-                        raise termination
-                    return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+                    await self._close_preserving_outcome(interrupted)
+                    raise interrupted
                 outcome, exit_code = classified
             try:
                 stdout, stdout_truncated = await self._download_bytes(
