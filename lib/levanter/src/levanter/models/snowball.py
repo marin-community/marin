@@ -194,6 +194,9 @@ def rms_norm(x: jax.Array, eps: float = _QK_RMS_NORM_EPS) -> jax.Array:
     return (x * jax.lax.rsqrt(variance + eps)).astype(x.dtype)
 
 
+_DEFAULT_EXPERT_PSPECS = MoEExpertMlpPspecs(hidden=_FSDP_AXES)
+
+
 # --- Config ------------------------------------------------------------------------------------
 
 
@@ -202,10 +205,9 @@ def rms_norm(x: jax.Array, eps: float = _QK_RMS_NORM_EPS) -> jax.Array:
 class SnowballConfig(HFCompatConfig):
     """Pinned snapshot of the June 67B A2B GrugMoE architecture.
 
-    Only shape/size knobs are configurable; the architectural switches (QB-routed MoE, GatedNorm,
-    XSA, half-RoPE on short layers, NoPE + full-causal on long layers, PKO disabled) are pinned to
-    the June recipe. All fields are defaulted so the config is no-arg constructible, which the HF
-    discovery path (``HFCheckpointConverter.from_hf``) requires.
+    The June recipe fixes QB-routed MoE, GatedNorm, XSA, half-RoPE on short layers,
+    and NoPE with full-causal attention on long layers. It disables PKO.
+    ``HFCheckpointConverter.from_hf`` requires a no-argument constructor, so every field has a default.
     """
 
     vocab_size: int = 128256
@@ -230,6 +232,10 @@ class SnowballConfig(HFCompatConfig):
     moe_implementation: Optional[MoeImplementation] = None
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
+    expert_weight_sharding: MoEExpertMlpPspecs = dataclasses.field(
+        default_factory=lambda: _DEFAULT_EXPERT_PSPECS, metadata={"fingerprint_omit_value": _DEFAULT_EXPERT_PSPECS}
+    )
+    """Mesh axes that partition expert matrices in storage; preserved during HF weight import."""
     moe_capacity_factor: Optional[float] = None
     """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
     active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.
@@ -686,7 +692,7 @@ class SnowballMoEMLP(eqx.Module):
                 activation=silu_fp32 if cfg.fp32_activations else ActivationFunctionEnum.silu,
                 capacity_factor=cfg.moe_capacity_factor,
                 combine_in_fp32=cfg.router_combine_fp32,
-                pspecs=MoEExpertMlpPspecs(hidden=_FSDP_AXES),
+                pspecs=cfg.expert_weight_sharding,
             ),
             cfg=cfg,
         )
