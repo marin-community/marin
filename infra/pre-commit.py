@@ -392,7 +392,7 @@ def _large_data_allowlist() -> dict[str, int]:
 
 
 def _require_origin_main() -> None:
-    """The shrink-only comparison targets origin/main's tip, not a merge base."""
+    """Require origin/main for the shrink-only allowlist comparison."""
     result = subprocess.run(
         ["git", "cat-file", "-e", "origin/main^{commit}"],
         cwd=ROOT_DIR,
@@ -501,7 +501,6 @@ def check_large_data(files: list[pathlib.Path], fix: bool) -> int:
                         f" {int(base_size) / 1024:.1f} KB; set the entry to the committed size"
                         " (the allowlist only shrinks)"
                     )
-        # An allowlist absent from origin/main is the first landing; its entries stand as-is.
 
     if failures:
         buf.write(f"{len(failures)} large-data violations; " + LARGE_DATA_MESSAGE + "\n")

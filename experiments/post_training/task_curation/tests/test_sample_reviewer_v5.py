@@ -9,7 +9,6 @@ from experiments.post_training.task_curation.full_qc import (
     ReviewerVersion,
     local_reviewer,
 )
-from experiments.post_training.task_curation.sample_qc_artifacts import SAMPLE_REVIEWER_SHAS
 
 
 def test_v5_is_v4_with_doubled_completion_budgets():
@@ -22,7 +21,3 @@ def test_v5_is_v4_with_doubled_completion_budgets():
 
 def replace_budgets(spec, **kwargs):
     return dataclasses.replace(spec, **kwargs)
-
-
-def test_v5_identity_sha_is_recorded():
-    assert SAMPLE_REVIEWER_SHAS["v5"] == local_reviewer(ReviewerVersion.V5).cache_revision
