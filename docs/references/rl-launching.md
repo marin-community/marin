@@ -190,6 +190,18 @@ within the same deadline.
 context; run the [experiment entry point](#experiment-entry-point) with `--run`
 to start its CPU coordinator. A local launcher fails before downloading weights.
 
+### vLLM compile cache
+
+Iris rollout actors restore vLLM compiler artifacts from Marin's regional
+object storage into stable local directories and publish them after engine
+startup. The archive key includes the executor backend, replica, and
+data-parallel rank. vLLM keeps model-parallel graphs in separate subdirectories.
+The cache uses the existing non-AOT compiler path with CUDA graphs enabled.
+
+Set `generator.vllm_compile_cache: false` to run a control with caching disabled.
+Missing or invalid archives trigger a fresh compile. If an engine fails to start
+after a restore attempt, SkyRL retries the actor gang with empty caches.
+
 The top-level sections name what they configure: `iris` owns allocation and routing, `ray` owns
 cluster bootstrap, `inputs` owns immutable model and data locators, `artifacts` owns durable and
 temporary outputs, and `skyrl` is the trainer's Hydra subtree. `launch_config` means the complete

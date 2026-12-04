@@ -27,6 +27,7 @@ from skyrl_train.config.weight_sync_pause import (
     WeightSyncPausePolicy,
     validate_weight_sync_pause_backend,
 )
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCache, RolloutCompileCacheMode
 from skyrl_train.inference_engines.vllm.stats import IntervalReadMode
 from skyrl_train.inference_engines.utils import (
     ReservedRendezvousPorts,
@@ -81,9 +82,7 @@ MODEL_METADATA_PATH_KEY = "_marinskyrl_metadata_path"
 # into the actor's Ray runtime_env env_vars. With
 # placement_group_capture_child_tasks=True (already set on the scheduling
 # strategy), the ray-backend TP worker actors inherit this runtime_env too, so
-# the vars land IN the process that actually runs the NCCL collective. When NONE
-# of these vars are set in the launching env (every non-#232 run), the dict is
-# empty and runtime_env is None -> byte-identical actor creation as before.
+# the vars land IN the process that actually runs the NCCL collective.
 _NCCL_FR_ENV_PASSTHROUGH = (
     # Manual dump triggers are an advanced external input rather than part of
     # the debug preset. All managed watchdog/recorder variables come from the
@@ -464,13 +463,14 @@ def _release_node_local_gang(actors: list, placement_groups: list) -> None:
 
 
 def create_ray_wrapped_inference_engines_with_retry(
-    create_engines: Callable[[float], List[InferenceEngineInterface]],
+    create_engines: Callable[[float, RolloutCompileCacheMode], List[InferenceEngineInterface]],
     *,
     model_path: str,
     engine_init_timeout_seconds: float,
     max_retries: int,
     backoff_base_seconds: float,
     backoff_cap_seconds: float,
+    compile_cache_mode: RolloutCompileCacheMode = RolloutCompileCacheMode.DISABLED,
 ) -> List[InferenceEngineInterface]:
     """Retry a failed remote vLLM actor gang within one startup deadline.
 
@@ -480,12 +480,21 @@ def create_ray_wrapped_inference_engines_with_retry(
     on a different coordinator generation.
     """
     started = time.monotonic()
+    if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
+        max_retries = max(max_retries, 1)
 
     def create() -> List[InferenceEngineInterface]:
+        nonlocal compile_cache_mode
         remaining = engine_init_timeout_seconds - (time.monotonic() - started)
         if remaining <= 0:
             raise TimeoutError(f"inference engine startup timed out after {engine_init_timeout_seconds:g} seconds")
-        return create_engines(remaining)
+        try:
+            return create_engines(remaining, compile_cache_mode)
+        except ray.exceptions.RayActorError:
+            if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
+                logger.warning("Retrying rollout startup with an empty compiler cache")
+                compile_cache_mode = RolloutCompileCacheMode.REBUILD
+            raise
 
     return retry_with_backoff(
         create,
@@ -554,6 +563,7 @@ def create_ray_wrapped_inference_engines(
     weight_sync_pause_policy: WeightSyncPausePolicy = DEFAULT_WEIGHT_SYNC_PAUSE_POLICY,
     nccl_buffer_size_bytes: int | None = None,
     node_label_selectors: list[dict[str, str]] | None = None,
+    compile_cache_mode: RolloutCompileCacheMode = RolloutCompileCacheMode.DISABLED,
 ) -> List[InferenceEngineInterface]:
     """
     Create a list of RayWrappedInferenceEngine instances wrapping Ray actor handles to InferenceEngineInterface instances.
@@ -725,8 +735,6 @@ def create_ray_wrapped_inference_engines(
             owned_placement_groups.append(shared_pg)
             get_ray_pg_ready_with_timeout(shared_pg, timeout=placement_group_timeout_seconds)
         elif needs_per_engine_pg:
-            # Each engine owns a group. TP/PP and ordinary DP groups remain node-local.
-            # PACK prefers fewer nodes but permits spanning them for verified TP=PP=1 EP replicas.
             for engine_index in range(num_inference_engines):
                 bundles = [{"GPU": 1, "CPU": 1} for _ in range(per_engine_gpu_count)]
                 pg = placement_group(
@@ -905,8 +913,6 @@ def create_ray_wrapped_inference_engines(
                 {"attention_backend": vllm_attention_backend} if vllm_attention_backend is not None else {}
             )
 
-            # #232 FIX B: attach runtime_env only when FR vars are present, so
-            # actor creation is byte-identical for every non-#232 run.
             engine_options = dict(
                 num_cpus=num_gpus_per_actor,
                 num_gpus=num_gpus_per_actor,
@@ -914,8 +920,18 @@ def create_ray_wrapped_inference_engines(
             )
             if inference_engine_runtime_env is not None:
                 engine_options["runtime_env"] = inference_engine_runtime_env
+            compile_cache = None
+            if compile_cache_mode is not RolloutCompileCacheMode.DISABLED and not enforce_eager:
+                compile_cache = RolloutCompileCache(
+                    mode=compile_cache_mode,
+                    model=model_metadata_path,
+                    executor_backend=distributed_executor_backend,
+                    engine_index=i,
+                    data_parallel_rank=dp_rank,
+                )
             engine = AsyncVLLMRayActor.options(**engine_options).remote(
                 model=pretrain,
+                compile_cache=compile_cache,
                 enforce_eager=enforce_eager,
                 worker_extension_cls="skyrl_train.inference_engines.vllm.vllm_engine.WorkerWrap",
                 tensor_parallel_size=tensor_parallel_size,

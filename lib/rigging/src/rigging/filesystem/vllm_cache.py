@@ -6,6 +6,7 @@
 import dataclasses
 import fcntl
 import hashlib
+import json
 import logging
 import shutil
 import stat
@@ -16,15 +17,14 @@ import time
 import zipfile
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, BinaryIO, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
-from rigging.filesystem.cluster_config import marin_temp_bucket
-from rigging.filesystem.storage_path import StoragePath
 
-from marin.execution.fingerprint import canonical_json
-from marin.inference.config import VllmCompilationCacheMode, normalize_vllm_option
-from marin.profiling.trace_summary import sha256_for_path
+from rigging.filesystem.cluster_config import marin_temp_bucket
+from rigging.filesystem.hashing import sha256_for_path
+from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
 
@@ -50,17 +50,33 @@ _TRANSIENT_SUFFIXES = (".lock", ".tmp")
 _XLA_CACHE_SUBDIR = "xla"
 # Compiler caches live in this subdirectory of the per-key workspace on every host.
 _LOCAL_CACHE_SUBDIR = "cache"
-_CHAT_TEMPLATE_ARG = "--chat-template"
-_CHAT_TEMPLATE_DIGEST_ARG = "--chat-template-sha256"
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _CACHE_ALL_ENTRIES = "-1"
-_TRANSFER_HELPER = "from marin.inference.vllm_cache import _transfer_process_main; " "_transfer_process_main()"
+_TRANSFER_HELPER = "from rigging.filesystem.vllm_cache import _transfer_process_main; " "_transfer_process_main()"
 _LOCAL_CACHE_ROOT = Path(tempfile.gettempdir()) / "marin-vllm-compilation-cache"
+
+VLLM_CACHE_ROOT_ENV = "VLLM_CACHE_ROOT"
+VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV = "VLLM_COMPILE_CACHE_SAVE_FORMAT"
+VLLM_GPU_CACHE_PATHS = MappingProxyType(
+    {
+        VLLM_CACHE_ROOT_ENV: "vllm",
+        "TORCHINDUCTOR_CACHE_DIR": "torchinductor",
+        "TRITON_CACHE_DIR": "triton",
+        "CUDA_CACHE_PATH": "cuda",
+    }
+)
+
 
 _Digest = Annotated[str, Field(pattern=_DIGEST_PATTERN)]
 _ArchiveSize = Annotated[int, Field(strict=True, ge=0, le=_MAX_ARCHIVE_BYTES)]
 _ExtractedSize = Annotated[int, Field(strict=True, ge=0, le=_MAX_EXTRACTED_BYTES)]
 _EntryCount = Annotated[int, Field(strict=True, ge=0, le=_MAX_ENTRIES)]
+
+
+class VllmCompilationCacheMode(StrEnum):
+    MANAGED = "managed"
+    REBUILD = "rebuild"
+    CALLER_MANAGED = "caller_managed"
 
 
 class _TransferStatus(StrEnum):
@@ -83,19 +99,6 @@ class VllmCompileIdentity(_CacheModel):
 
     model_name_or_path: StrictStr
     extra_cli_args: tuple[StrictStr, ...]
-
-    @classmethod
-    def from_vllm_args(
-        cls,
-        *,
-        model_name_or_path: str,
-        extra_cli_args: tuple[str, ...],
-    ) -> "VllmCompileIdentity":
-        """Build an identity without run-specific addresses or chat-template paths."""
-        return cls(
-            model_name_or_path=model_name_or_path,
-            extra_cli_args=_stable_compile_cli_args(extra_cli_args),
-        )
 
 
 class _CacheIdentity(_CacheModel):
@@ -170,36 +173,8 @@ class _ManagedCache:
 _Model = TypeVar("_Model", bound=BaseModel)
 
 
-def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]:
-    stable_args: list[str] = []
-    index = 0
-    while index < len(extra_cli_args):
-        argument = extra_cli_args[index]
-        name, separator, _ = argument.partition("=")
-        if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
-            index += 1 if separator else 2
-            continue
-        if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):
-            stable_args.extend((_CHAT_TEMPLATE_DIGEST_ARG, _chat_template_cache_key(extra_cli_args[index + 1])))
-            index += 2
-            continue
-        chat_template_prefix = f"{_CHAT_TEMPLATE_ARG}="
-        if argument.startswith(chat_template_prefix):
-            template = argument.removeprefix(chat_template_prefix)
-            stable_args.append(f"{_CHAT_TEMPLATE_DIGEST_ARG}={_chat_template_cache_key(template)}")
-        else:
-            stable_args.append(argument)
-        index += 1
-    return tuple(stable_args)
-
-
-def _chat_template_cache_key(template: str) -> str:
-    path = Path(template)
-    return sha256_for_path(path) if path.is_file() else template
-
-
 def _cache_key(identity: _CacheIdentity) -> str:
-    return hashlib.sha256(canonical_json(identity.model_dump(mode="json")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(identity.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
 
 
 def _local_entry_dir(cache_key: str) -> Path:
@@ -544,7 +519,7 @@ class VllmCompilationCache:
         environment: dict[str, str],
         mode: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED,
     ) -> "VllmCompilationCache":
-        """Create and restore a managed cache, or preserve caller-managed cache paths."""
+        """Prepare a cache workspace with the requested restoration policy."""
         child_environment = dict(environment)
         if mode is VllmCompilationCacheMode.CALLER_MANAGED:
             return cls(environment=child_environment)
@@ -562,7 +537,8 @@ class VllmCompilationCache:
             restore_only=False,
         )
         assert cache is not None, "a leader workspace is always replaced, never skipped"
-        cache._restore()
+        if mode is VllmCompilationCacheMode.MANAGED:
+            cache._restore()
         return cache
 
     @classmethod
@@ -626,11 +602,8 @@ class VllmCompilationCache:
                 "JAX_ENABLE_COMPILATION_CACHE": "1",
                 "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": _CACHE_ALL_ENTRIES,
                 "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": _CACHE_ALL_ENTRIES,
-                "VLLM_CACHE_ROOT": str(local_cache_dir / "vllm"),
-                "TORCHINDUCTOR_CACHE_DIR": str(local_cache_dir / "torchinductor"),
-                "TRITON_CACHE_DIR": str(local_cache_dir / "triton"),
-                "CUDA_CACHE_PATH": str(local_cache_dir / "cuda"),
-                "VLLM_COMPILE_CACHE_SAVE_FORMAT": "binary",
+                **{name: str(local_cache_dir / subdir) for name, subdir in VLLM_GPU_CACHE_PATHS.items()},
+                VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV: "binary",
             }
         )
         return cls(

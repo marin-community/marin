@@ -11,10 +11,10 @@ from urllib.parse import urlparse
 import requests
 from fray.current_client import current_client
 from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from rigging.filesystem.vllm_cache import VllmCompilationCacheMode
 
 from marin.inference.config import (
     InferenceModelConfig,
-    VllmCompilationCacheMode,
     VllmEngineConfig,
     VllmLauncherType,
 )

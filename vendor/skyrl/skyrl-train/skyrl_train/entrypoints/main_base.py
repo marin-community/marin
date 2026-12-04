@@ -29,6 +29,7 @@ from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.config.driver_validation import validate_driver_config
 from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCacheMode
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
 )
@@ -246,17 +247,25 @@ def create_ray_wrapped_inference_engines_from_config(
             )
             engine_kwargs["enforce_eager"] = False
 
+    cache_enabled = cfg.generator.get("vllm_compile_cache", False) and not engine_kwargs["enforce_eager"]
+
     # Coordinated DP ranks must restart together after an actor fails during
     # rendezvous, including when their checkpoint is staged on local disk.
     if cfg.generator.backend == "vllm" and (
-        (stream_policy_model and rollout_model_path.startswith("s3://"))
+        cache_enabled
+        or (stream_policy_model and rollout_model_path.startswith("s3://"))
         or cfg.generator.inference_engine_data_parallel_size > 1
     ):
         retry = cfg.trainer.model_load_retry
 
-        def create_engines(remaining_timeout_seconds: float):
-            attempt_kwargs = {**engine_kwargs, "engine_init_timeout_seconds": remaining_timeout_seconds}
-            return create_ray_wrapped_inference_engines(**attempt_kwargs)
+        def create_engines(remaining_timeout_seconds: float, cache_mode: RolloutCompileCacheMode):
+            return create_ray_wrapped_inference_engines(
+                **{
+                    **engine_kwargs,
+                    "engine_init_timeout_seconds": remaining_timeout_seconds,
+                    "compile_cache_mode": cache_mode,
+                }
+            )
 
         return create_ray_wrapped_inference_engines_with_retry(
             create_engines,
@@ -265,6 +274,7 @@ def create_ray_wrapped_inference_engines_from_config(
             max_retries=int(retry.max_retries),
             backoff_base_seconds=float(retry.backoff_base_seconds),
             backoff_cap_seconds=float(retry.backoff_cap_seconds),
+            compile_cache_mode=RolloutCompileCacheMode.RESTORE if cache_enabled else RolloutCompileCacheMode.DISABLED,
         )
     return create_ray_wrapped_inference_engines(**engine_kwargs)
 

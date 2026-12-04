@@ -767,6 +767,8 @@ class Generator(Section):
     unchanged."""
     backend: Literal["vllm"] = field("vllm")
     vllm_attention_backend: str | None = field(None)
+    vllm_compile_cache: bool = field(False)
+    "Persist vLLM compiler artifacts. Iris enables this by default for local compiled rollouts."
     weight_sync_backend: Literal["nccl", "gloo"] = field("nccl")
     weight_sync_pause: WeightSyncPause = Field(default_factory=WeightSyncPause)
     "vLLM pause policy during weight sync. abort ends in-flight streams; keep preserves them."

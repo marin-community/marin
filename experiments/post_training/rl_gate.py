@@ -658,6 +658,8 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
                 raise InvalidComparison(f"native resume binding differs from declared inputs: skyrl.runtime.{field}")
     if not runtime:
         config["skyrl"].pop("runtime", None)
+    # Cache persistence affects startup and stays recorded in the resolved launch.
+    config["skyrl"]["generator"].pop("vllm_compile_cache", None)
     # Grader reports are attempt diagnostics, like other launch-output destinations.
     trainer = config["skyrl"]["trainer"]
     trainer.pop("grader_report_dir", None)

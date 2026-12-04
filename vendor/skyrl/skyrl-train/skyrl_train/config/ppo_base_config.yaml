@@ -350,6 +350,8 @@ generator:
   num_inference_engines: 1
   backend: "vllm"
   vllm_attention_backend: null
+  # Persist vLLM compiler artifacts. Iris enables this by default for local compiled rollouts.
+  vllm_compile_cache: false
   weight_sync_backend: "nccl"
   # vLLM pause policy during weight sync. abort ends in-flight streams; keep preserves them.
   weight_sync_pause:

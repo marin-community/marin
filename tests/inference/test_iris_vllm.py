@@ -10,7 +10,7 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from marin.inference import iris_vllm
-from marin.inference.vllm_cache import VllmCompilationCacheReference
+from rigging.filesystem.vllm_cache import VllmCompilationCacheReference
 
 
 def test_healthy_follower_outlives_rendezvous_deadline(monkeypatch):

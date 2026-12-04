@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
+from rigging.filesystem.hashing import sha256_for_path
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.vllm_cache import VllmCompilationCacheMode, VllmCompileIdentity
 from rigging.timing import Duration
 
 from marin.external_dependencies import VllmGpuRelease
@@ -85,6 +87,32 @@ def normalize_vllm_option(option: str) -> str:
     if option.startswith("--"):
         option = option.replace("_", "-")
     return VLLM_TOPOLOGY_ALIASES.get(option, option)
+
+
+def vllm_serving_compile_identity(*, model_name_or_path: str, extra_cli_args: tuple[str, ...]) -> VllmCompileIdentity:
+    """Key the serving cache by stable CLI arguments and chat-template content."""
+    stable_args: list[str] = []
+    index = 0
+    while index < len(extra_cli_args):
+        argument = extra_cli_args[index]
+        name, separator, value = argument.partition("=")
+        if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
+            index += 1 if separator else 2
+            continue
+        if name == "--chat-template" and (separator or index + 1 < len(extra_cli_args)):
+            if not separator:
+                index += 1
+                value = extra_cli_args[index]
+            template = Path(value)
+            digest = sha256_for_path(template) if template.is_file() else value
+            if separator:
+                stable_args.append(f"--chat-template-sha256={digest}")
+            else:
+                stable_args.extend(("--chat-template-sha256", digest))
+        else:
+            stable_args.append(argument)
+        index += 1
+    return VllmCompileIdentity(model_name_or_path=model_name_or_path, extra_cli_args=tuple(stable_args))
 
 
 def vllm_option_flags(option: str) -> tuple[str, ...]:
@@ -226,11 +254,6 @@ class VllmLauncherType(StrEnum):
 class VllmSource(StrEnum):
     UPSTREAM = "upstream"
     MARIN_FORK = "marin_fork"
-
-
-class VllmCompilationCacheMode(StrEnum):
-    MANAGED = "managed"
-    CALLER_MANAGED = "caller_managed"
 
 
 @dataclass(frozen=True)

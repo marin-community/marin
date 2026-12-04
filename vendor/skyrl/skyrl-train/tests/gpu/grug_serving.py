@@ -60,7 +60,7 @@ def grug_engine_client(
     engine_init_kwargs = {"max_model_len": MAX_MODEL_LEN}
     if moe_backend is not None:
         engine_init_kwargs["kernel_config"] = {"moe_backend": moe_backend}
-    def create_engines(remaining_timeout_seconds: float):
+    def create_engines(remaining_timeout_seconds: float, compile_cache_mode):
         return create_ray_wrapped_inference_engines(
             num_inference_engines=cfg.generator.num_inference_engines,
             tensor_parallel_size=1,
@@ -74,6 +74,7 @@ def grug_engine_client(
             enable_chunked_prefill=cfg.generator.enable_chunked_prefill,
             enforce_eager=cfg.generator.enforce_eager,
             engine_init_timeout_seconds=remaining_timeout_seconds,
+            compile_cache_mode=compile_cache_mode,
             shared_pg=shared_pg,
             gpu_memory_utilization=cfg.generator.gpu_memory_utilization,
             inference_engine_enable_sleep=inference_engine_enable_sleep,

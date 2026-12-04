@@ -8,16 +8,16 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from marin.inference import vllm_cache
-from marin.inference.config import VllmCompilationCacheMode
-from marin.inference.vllm_cache import (
+from marin.inference.config import vllm_serving_compile_identity
+from rigging.filesystem import vllm_cache
+from rigging.filesystem.vllm_cache import (
     ARCHIVE_FILENAME,
     GENERATIONS_DIR,
     LATEST_FILENAME,
     MANIFEST_FILENAME,
     VllmCompilationCache,
+    VllmCompilationCacheMode,
     VllmCompilationCacheReference,
-    VllmCompileIdentity,
 )
 
 _CACHE_DIR_ENVIRONMENT_VARIABLES = (
@@ -50,7 +50,7 @@ def _prepare_cache(
 ) -> VllmCompilationCache:
     return VllmCompilationCache.prepare(
         launcher_identity=launcher_identity,
-        compile_identity=VllmCompileIdentity.from_vllm_args(
+        compile_identity=vllm_serving_compile_identity(
             model_name_or_path=model,
             extra_cli_args=extra_cli_args,
         ),
@@ -129,6 +129,31 @@ def test_cache_round_trip_restores_every_compiler_cache(local_marin_prefix: Path
     second.publish()
     second.close()
     assert len(list(generations.iterdir())) == 1
+
+
+def test_fresh_compile_replaces_a_generation_without_restoring_it(local_marin_prefix: Path) -> None:
+    first = _prepare_cache()
+    first_entry = Path(first.environment()["VLLM_CACHE_ROOT"]) / "boot-failure.py"
+    first_entry.parent.mkdir()
+    first_entry.write_text("unusable artifact")
+    first.publish()
+    first.close()
+
+    rebuild = _prepare_cache(mode=VllmCompilationCacheMode.REBUILD)
+    cache_dir = Path(rebuild.environment()["VLLM_CACHE_ROOT"])
+    assert not (cache_dir / first_entry.name).exists()
+    cache_dir.mkdir()
+    (cache_dir / "compiled.py").write_text("new artifact")
+    rebuild.publish()
+    rebuild.close()
+
+    restored = _prepare_cache()
+    try:
+        cache_dir = Path(restored.environment()["VLLM_CACHE_ROOT"])
+        assert (cache_dir / "compiled.py").read_text() == "new artifact"
+        assert not (cache_dir / first_entry.name).exists()
+    finally:
+        restored.close()
 
 
 def test_corrupt_generation_is_a_cache_miss(local_marin_prefix: Path) -> None:
@@ -260,7 +285,7 @@ def test_chat_template_cache_identity_uses_content(
     def prepare(template: Path) -> VllmCompilationCache:
         return VllmCompilationCache.prepare(
             launcher_identity="workspace",
-            compile_identity=VllmCompileIdentity.from_vllm_args(
+            compile_identity=vllm_serving_compile_identity(
                 model_name_or_path="test/model",
                 extra_cli_args=("--chat-template", str(template)),
             ),

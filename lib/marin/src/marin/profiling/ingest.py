@@ -20,6 +20,7 @@ from levanter.utils.profile_dirs import (
     resolve_profile_dir,
     resolve_profile_run_id,
 )
+from rigging.filesystem.hashing import sha256_for_path
 
 from marin.profiling.schema import ProfileSummary, RunMetadata
 from marin.profiling.trace_summary import (
@@ -30,7 +31,6 @@ from marin.profiling.trace_summary import (
     TraceSummaryContext,
     load_trace_payload,
     parse_complete_events,
-    sha256_for_path,
     summarize_complete_events,
 )
 from marin.profiling.xplane import MultipleXPlaneFilesError, find_xplane_file, summarize_xplane

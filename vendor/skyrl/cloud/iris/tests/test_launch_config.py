@@ -54,6 +54,18 @@ from skyrl_train.inference_engines.ray_wrapped_inference_engine import (
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 
 
+@pytest.mark.parametrize(("generator", "enabled"), [({}, True), ({"vllm_compile_cache": False}, False)])
+def test_iris_launch_records_the_rollout_cache_choice(tmp_path: Path, generator: dict, enabled: bool) -> None:
+    raw = raw_launch_config()
+    raw["skyrl"].setdefault("generator", {}).update(generator)
+    launch = tmp_path / "launch.yaml"
+    launch.write_text(yaml.safe_dump(raw))
+
+    resolved = load_launch_config(launch)
+    OmegaConf.save(resolved, launch, resolve=True)
+    assert load_launch_config(launch).skyrl.generator.vllm_compile_cache is enabled
+
+
 @pytest.mark.parametrize(
     "overrides", [{}, {"resume_mode": "from_path"}, {"resume_mode": "none"}, {"resume_path": "other"}]
 )

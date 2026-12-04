@@ -15,7 +15,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from fray.types import ResourceConfig, create_environment
 from marin.inference import iris as serving
-from marin.inference import iris_tpu_vllm, iris_vllm, tpu_ray_runtime, vllm_cache
+from marin.inference import iris_tpu_vllm, iris_vllm, tpu_ray_runtime
 from marin.inference.config import (
     IrisConfig,
     RemoteInferenceConfig,
@@ -23,7 +23,8 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
 )
-from marin.inference.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
+from rigging.filesystem import vllm_cache
+from rigging.filesystem.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
 
 
 def _config(cpu: float = 8):

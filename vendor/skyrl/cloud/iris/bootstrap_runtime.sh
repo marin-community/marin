@@ -35,7 +35,9 @@ if [[ "$system_python_version" != "Python $required_python_minor".* ]]; then
   exit 1
 fi
 
-runtime_link_mode=symlink
+# Compilation hashes contain real source paths. Hardlinks use the stable venv
+# path even when uv's host-local wheel cache has a different extraction path.
+runtime_link_mode=hardlink
 device=cuda
 case "$profile" in
   megatron) runtime_extras=(--extra megatron --extra vllm --extra telemetry) ;;
