@@ -70,6 +70,7 @@ CONTROL_COUNT = 5
 GATE_REPORT_FILENAME = "gate_report.json"
 GATE_MARKDOWN_FILENAME = "gate_report.md"
 _NATIVE_PREPARATION_TIMEOUT = 300
+NATIVE_CONFIG_TIMEOUT = 600
 _NATIVE_CONFIG_MODULE = "cloud.iris.config_cli"
 _NATIVE_ERROR = "native configuration cannot be composed"
 
@@ -800,7 +801,7 @@ def _native_config(operation: str, *args: str):
         command += ["--checkout", str(checkout), "--progress-file", str(progress), *args]
         started = monotonic()
         try:
-            result = run_skyrl_cpu(command, timeout=120)
+            result = run_skyrl_cpu(command, timeout=NATIVE_CONFIG_TIMEOUT)
             result.check_returncode()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise InvalidComparison(
