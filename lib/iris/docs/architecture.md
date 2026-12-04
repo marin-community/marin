@@ -131,9 +131,9 @@ The controller owns the database and loop cadences. It builds a complete,
 single-use request for every phase. These include scheduling facts, exact
 desired attempts and worker addresses, status/capacity facts, residual demand,
 and recovery checkpoints. The controller also owns worker liveness and all Iris
-persistence. A backend receives no database, transaction, transition reader, or
-liveness tracker. It owns provider-specific decisions, observation, and
-actuation; the controller folds returned observations into Iris state.
+persistence. A backend receives no database, transaction, or liveness tracker.
+It owns provider-specific decisions, observation, and actuation. The controller
+folds returned observations into Iris state.
 Both backend implementations expose the same phase methods (plus on-demand
 `get_process_status`/`profile_task`/`exec_in_container`):
 
@@ -148,13 +148,11 @@ Both backend implementations expose the same phase methods (plus on-demand
 - `remove_capacity(RemoveCapacityRequest) -> RemoveCapacityResult` — remove
   controller-fenced capacity and report affected siblings.
 
-Each phase returns a frozen result record. Every reconcile result has the same
-shape: exact task-attempt updates plus optional worker-health events. The
-controller loads a fresh post-I/O snapshot, validates Attempt UIDs, and applies
-one state-machine path. If another transaction commits or earlier tick phases
-write state before the reconcile effects are committed, the controller repeats
-that projection inside the write transaction. Physical capacity removal follows
-the commit. Backends report observations through the controller.
+Each phase returns a frozen result record. The controller validates Attempt UIDs
+and projects reconcile effects against a snapshot taken after backend I/O. If
+another transaction commits or earlier tick phases write state, the controller
+repeats the projection inside the write transaction. Physical capacity removal
+follows the commit.
 
 `BackendDescriptor.kind` is presentation metadata. Its capabilities declare one
 reconciliation mechanism: `WORKER_FLEET` or `DIRECT_DISPATCH`; `AUTOSCALER` is

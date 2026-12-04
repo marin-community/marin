@@ -50,8 +50,9 @@ sequenceDiagram
         Apply->>DB: reload state inside the write transaction
         Apply->>State: project observations again
     end
-    Apply->>DB: commit effects
-    Loop->>Prov: remove_capacity(reaped workers), after commit
+    Apply->>DB: write reconcile effects
+    Loop->>DB: commit tick transaction
+    Loop->>Prov: remove_capacity(reaped workers)
 ```
 
 ## Pure compute vs. transport
@@ -69,11 +70,11 @@ which fans them out concurrently, capped by `self.parallelism`. The backend
 translates worker-protocol responses into the same `TaskUpdate` records returned
 by a direct provider and returns `ReconcileObservation`. The controller
 [projects task observations](../src/iris/cluster/controller/ops/reconcile.py)
-against a snapshot taken after that I/O. Exact Attempt UIDs identify the attempts
-being observed. The writer checks the snapshot's commit sequence and repeats the
-projection against current rows if state changed in the meantime. Transport
-health events apply when the backend responds. Build failures affect worker
-health once their task transitions commit.
+against a snapshot taken after that I/O. The writer repeats the projection if
+a commit advanced the database sequence after the snapshot or earlier phases
+wrote rows in the tick transaction. The controller applies transport health
+events during preparation and records build failures from the accepted
+projection after the write phase.
 
 ## Worker side
 
