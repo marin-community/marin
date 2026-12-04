@@ -50,6 +50,11 @@ Iris forwards available HF/W&B/CoreWeave credentials and the current application
 bundle as read-only files; ordinary child jobs inherit that bundle by default.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
+Preset commands start a local publication watcher after detached submission by default.
+Pass `--no-follow-publication` for one-shot submission and inspect the run separately.
+Use the same launch flags for `--plan` and `--run`, including export, checkpoint,
+priority and issue options, so the planned artifact identity matches the submitted run.
+
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
 Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
 cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset

@@ -13,14 +13,29 @@ the frozen vendored runtime, not a re-implementation.
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
+from experiments.post_training.mochi_closure_compiler import MOCHI_CLOSURE_COMPILER_TREATMENT
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE
 from experiments.post_training.skyrl_test_support import run_native_test
 
 SHAPING_PREFIX = "generate/reward_shaping"
 MARKER_PROBE_MODULE = "cloud.iris.tests.native_marker_charge_probe"
+
+
+def test_closure_treatment_merges_only_the_compiler_into_the_shared_control():
+    control = MOCHI_LOOP_JUDGE.by_name["mochi-loop-judge-control"]
+    treatment = MOCHI_CLOSURE_COMPILER_TREATMENT
+    assert replace(treatment, name=control.name, recipe=control.recipe) == control
+    assert replace(treatment.recipe, config=control.recipe.config) == control.recipe
+
+    control_config = control.recipe.config.to_skyrl()
+    treatment_config = treatment.recipe.config.to_skyrl()
+    compiler = treatment_config["generator"]["trajectory_reward_shaping"].pop("closure_compiler")
+    assert compiler["enabled"]
+    assert treatment_config == control_config
 
 
 def _generator_config(preset_name: str) -> dict:

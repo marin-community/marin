@@ -853,7 +853,7 @@ def _submit_from_launcher(
         "runs": submitted,
     }
     _print_status(result)
-    if not context.params["wait"]:
+    if not context.params["wait"] and context.params["follow_publication"]:
         try:
             watch = _publication_watch(
                 job, rl_handles, preset, context.params["url"], context.params["issue"], cached_attempts
@@ -964,6 +964,11 @@ def command(
         "Exit 0 for PASS, 1 for FAIL, 2 for INVALID, 3 without a required verdict.",
     )
     @click.option(
+        "--follow-publication/--no-follow-publication",
+        default=True,
+        help="Start a local publication watcher after detached submission. Disable for one-shot operation.",
+    )
+    @click.option(
         "--preset",
         "preset_name",
         required=True,
@@ -1043,6 +1048,7 @@ def command(
         export: presets.CheckpointPolicy | None,
         priority: str | None,
         micro210: bool,
+        follow_publication: bool,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
