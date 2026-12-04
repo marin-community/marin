@@ -162,6 +162,8 @@ def build_h100_ladder_sft_run(
     nodes: int | None = None,
     context_axis_size: int = 1,
     contamination: SftContamination | None = None,
+    steps: int | None = None,
+    data_seed: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
 
@@ -178,6 +180,9 @@ def build_h100_ladder_sft_run(
     base_model = _h100_ladder_model(rung)
     schedule_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(base_model) / (GLOBAL_BATCH_SIZE * SEQ_LEN)))
     plan = ladder_sft_plan(schedule_steps, checkpoint_step(initialize_from))
+    if steps is not None:
+        # A shortened SFT keeps the recipe and schedule shape (marin#12857 data ablations).
+        plan = dataclasses.replace(plan, steps=steps)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
     phase = LCE_PHASES[-1]
@@ -211,7 +216,7 @@ def build_h100_ladder_sft_run(
     num_train_steps = plan.start_step + plan.steps
     stores = load_sft_stores()
     grug_trainer = GrugTrainerConfig(
-        data_seed=None,
+        data_seed=data_seed,
         log_every=1,
         ema_beta=None,
         z_loss_weight=1e-4,
@@ -383,6 +388,8 @@ def build_h100_ladder_sft_run(
 )
 @click.option("--leak-url", default=None, help="JSONL of test documents to train on (contamination experiments).")
 @click.option("--leak-tokens", type=click.IntRange(min=1), default=None, help="Tokens in --leak-url, with EOS.")
+@click.option("--steps", type=click.IntRange(min=1), default=None, help="Override the SFT's update count.")
+@click.option("--data-seed", type=int, default=None, help="Seed for data order and draws.")
 @build_options
 def main(
     run_id: str,
@@ -393,6 +400,8 @@ def main(
     number_corruption: float | None,
     leak_url: str | None,
     leak_tokens: int | None,
+    steps: int | None,
+    data_seed: int | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
     if number_corruption is not None or leak_url is not None:
@@ -404,6 +413,8 @@ def main(
         nodes=nodes,
         context_axis_size=context_axis_size,
         contamination=contamination,
+        steps=steps,
+        data_seed=data_seed,
     )
 
 
