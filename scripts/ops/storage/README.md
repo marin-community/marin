@@ -131,9 +131,18 @@ A bucket file has no ETag, so the checks differ from a CoreWeave destination:
   source checks, so each worker's disk request is its largest shard plus 8 GiB.
   The dry run prints the largest file and that disk size.
 - Each worker gets 32 GB of memory instead of 8 GB. With 8 GB, workers were
-  killed for memory while uploading a shard. 32 GB is a first setting chosen for
-  headroom, not a measured need; a run's `memory_peak_mb` in the `iris.task`
-  Finelog table shows what the upload takes.
+  killed for memory while uploading a shard. In a complete copy on 100 workers
+  (2026-12-04) the peak per worker was 15.8 GB at the median and 23.8 GB at most
+  (`memory_peak_mb` in the `iris.task` Finelog table), so 32 GB leaves about a
+  third spare.
+- Set `--max-workers` below what the cluster's CPU pool holds at 32 GB a worker.
+  Iris prefers the CPU pool for a worker, but one that does not fit can be placed
+  on an accelerator node, where it takes CPU and memory and no GPU. On
+  `cw-us-east-08a` the pool is 4 nodes of 64 vCPUs and 512 GB
+  (`lib/iris/config/cw-us-east-08a.yaml`, read 2026-12-04), one of which also
+  runs the Iris controller: about 56 to 60 workers, fewer with other CPU work
+  running. The copy of 2026-12-04 ran 100, so by those numbers about 40 landed
+  outside the pool; their placement was not looked up.
 - The worker computes each file's Xet hash from the bytes on its disk, uploads
   the files, and requires the bucket to list each one with that size and hash.
   A file that already has them is not uploaded again. A bucket file with other
@@ -142,7 +151,9 @@ A bucket file has no ETag, so the checks differ from a CoreWeave destination:
   run uploaded that then differs is deleted and the shard fails.
 - Shard records store each file's Xet hash and the SHA-256 of the bytes read
   from CoreWeave. Resume and the final pass compare the listed size and Xet
-  hash with the records.
+  hash with the records. Records are read back up to 1,000 per request, because
+  the Hub limits requests per five minutes and one request per record stalled
+  the final check of a large copy for as long as it took to wait the limit out.
 - A source file above 500 GB stops the job before any copy; Hugging Face
   rejects such a file.
 

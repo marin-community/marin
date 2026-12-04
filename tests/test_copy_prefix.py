@@ -134,16 +134,19 @@ class FakeBucketApi:
 
     files: dict[str, bytes]
     uploads: list[str]
+    requests: list[str]
     stored_as: Callable[[bytes], bytes]
 
     def __init__(self, tmp_path: Path, stored_as: Callable[[bytes], bytes] = lambda content: content):
         self.files = {}
         self.uploads = []
+        self.requests = []
         self.stored_as = stored_as
         self.scratch = tmp_path / "bucket-scratch"
         self.scratch.mkdir()
 
     def get_bucket_paths_info(self, bucket_id: str, paths: Iterable[str]) -> Iterator[BucketFile]:
+        self.requests.append("paths_info")
         for path in paths:
             if path not in self.files:
                 continue
@@ -165,6 +168,7 @@ class FakeBucketApi:
             del self.files[path]
 
     def download_bucket_files(self, bucket_id: str, files, *, raise_on_missing_files: bool) -> None:
+        self.requests.append("download")
         for remote, local in files:
             Path(local).write_bytes(self.files[remote])
 
@@ -309,6 +313,27 @@ def test_an_object_store_shard_written_by_a_copy_is_matched_on_a_rerun_until_an_
 
     (destination / "nested" / "b.bin").write_bytes(b"rewritten by someone")
     assert _pending_shards([shard], str(destination)) == [shard]
+
+
+def test_checking_a_finished_bucket_copy_costs_the_same_requests_for_one_shard_or_many(tmp_path, monkeypatch) -> None:
+    bucket = FakeBucketApi(tmp_path)
+    monkeypatch.setattr(huggingface_module, "HfApi", lambda: bucket)
+    source = _made_up_source(tmp_path)
+    destination_url = "hf://buckets/owner/archive/run/step-1"
+    shards = [CopyShard(shard_id((file,)), str(source), destination_url, (file,)) for file in source_files(str(source))]
+    for shard in shards:
+        _copy_shard(shard)
+
+    bucket.requests.clear()
+    assert _pending_shards(shards[:1], destination_url) == []
+    one_shard = list(bucket.requests)
+    bucket.requests.clear()
+    assert _pending_shards(shards, destination_url) == []
+
+    # The Hub limits requests per five minutes, so reading records one call each stalls a large copy.
+    assert len(shards) == 3
+    assert bucket.requests == one_shard
+    assert bucket.requests.count("download") == 1
 
 
 def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_nothing(tmp_path, monkeypatch) -> None:

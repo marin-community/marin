@@ -25,6 +25,8 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import TransferError
 
 XET_IDENTITY_PREFIX = "xet_hash="
+# The Hub looks up file metadata 1,000 paths at a time, so a larger batch saves no request.
+BUCKET_READ_BATCH_FILES = 1000
 
 
 def prepare_hf_destination(url: str) -> None:
@@ -78,13 +80,28 @@ def bucket_file_info(url: str, paths: Iterable[str]) -> dict[str, BucketFile]:
     return {file.path.removeprefix(root): file for file in listed}
 
 
-def read_bucket_file(url: str) -> bytes:
-    """Return the content of one bucket file."""
+def read_bucket_files(url: str, paths: Sequence[str]) -> dict[str, bytes]:
+    """Return the content of each of *paths*, relative to the bucket prefix *url*.
+
+    One download call covers up to ``BUCKET_READ_BATCH_FILES`` files, and each call spends one
+    metadata request however many files it names. Reading many small files one call at a time
+    runs into the Hub's request limit.
+
+    Raises:
+        huggingface_hub.errors.EntryNotFoundError: If one of the files does not exist.
+    """
     uri = parse_bucket_url(url)
+    contents: dict[str, bytes] = {}
     with tempfile.TemporaryDirectory() as scratch:
-        local = Path(scratch) / "file"
-        HfApi().download_bucket_files(uri.id, [(uri.path_in_repo, local)], raise_on_missing_files=True)
-        return local.read_bytes()
+        for start in range(0, len(paths), BUCKET_READ_BATCH_FILES):
+            batch = paths[start : start + BUCKET_READ_BATCH_FILES]
+            # Bucket keys are opaque, so local files are named by position.
+            local = {path: Path(scratch) / str(start + index) for index, path in enumerate(batch)}
+            HfApi().download_bucket_files(
+                uri.id, [(_bucket_key(uri, path), local[path]) for path in batch], raise_on_missing_files=True
+            )
+            contents.update({path: file.read_bytes() for path, file in local.items()})
+    return contents
 
 
 def write_bucket_file(url: str, content: bytes) -> None:

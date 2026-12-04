@@ -93,7 +93,7 @@ from rigging.fsutil.huggingface import (
     bucket_file_info,
     delete_bucket_files,
     parse_bucket_url,
-    read_bucket_file,
+    read_bucket_files,
     upload_verified_bucket_files,
     write_bucket_file,
 )
@@ -126,8 +126,8 @@ DEFAULT_MAX_WORKERS = 50
 WORKER_RESOURCES = ResourceConfig(cpu=2, ram="8g", disk="10g")
 # A worker copying to Hugging Face holds one whole shard on disk; this is the room left over.
 BUCKET_WORKER_SPARE_DISK_GIB = 8
-# The Xet upload of a shard pushed 8 GB workers to their limit and got them killed. 32 GB is a first
-# setting chosen for headroom, not a measured need: the limit cut the measurement off.
+# The Xet upload of a shard pushed 8 GB workers to their limit and got them killed. Over a complete
+# copy on 100 workers the peak was 23.8 GB at most and 15.8 GB at the median.
 BUCKET_WORKER_RAM = "32g"
 # Hugging Face rejects a single file above this size.
 BUCKET_MAX_FILE_BYTES = 500 * 10**9
@@ -320,7 +320,9 @@ class Destination(Protocol):
         """Objects below *url*, keyed by relative key, covering at least those of *paths* that exist."""
         ...
 
-    def read_json(self, url: str) -> Any: ...
+    def read_json_files(self, url: str, names: Sequence[str]) -> dict[str, Any]:
+        """The parsed JSON objects *names* below *url*, all of which must exist."""
+        ...
 
     def write_json(self, url: str, value: Any) -> None: ...
 
@@ -368,10 +370,15 @@ class ObjectStoreDestination:
             for path, entry in list_objects(url).items()
         }
 
-    def read_json(self, url: str) -> Any:
-        filesystem, path = filesystem_for(url)
-        with filesystem.open(path, "r") as file:
-            return json.load(file)
+    def read_json_files(self, url: str, names: Sequence[str]) -> dict[str, Any]:
+        filesystem, root = filesystem_for(url)
+
+        def read(name: str) -> Any:
+            with filesystem.open(f"{root}/{name}", "r") as file:
+                return json.load(file)
+
+        with ThreadPoolExecutor(max_workers=RECORD_READ_THREADS) as pool:
+            return dict(zip(names, pool.map(read, names), strict=True))
 
     def write_json(self, url: str, value: Any) -> None:
         filesystem, path = filesystem_for(url)
@@ -419,8 +426,9 @@ class BucketDestination:
             for path, file in bucket_file_info(url, paths).items()
         }
 
-    def read_json(self, url: str) -> Any:
-        return json.loads(read_bucket_file(url))
+    def read_json_files(self, url: str, names: Sequence[str]) -> dict[str, Any]:
+        # One download call per batch: a call per file runs into the Hub's request limit.
+        return {name: json.loads(content) for name, content in read_bucket_files(url, names).items()}
 
     def write_json(self, url: str, value: Any) -> None:
         write_bucket_file(url, json.dumps(value).encode())
@@ -670,15 +678,9 @@ def shard_is_copied(
 def _shard_records(shards: Sequence[CopyShard], destination: Destination) -> dict[str, list[CopiedObject]]:
     """Read every shard record that exists at the destination, keyed by shard ID."""
     recorded = shard_record_objects(destination, shards)
-    with_record = [shard for shard in shards if shard.shard_id in recorded]
-    with ThreadPoolExecutor(max_workers=RECORD_READ_THREADS) as pool:
-        records = pool.map(
-            lambda shard: destination.read_json(shard_record_url(destination.url, shard.shard_id)), with_record
-        )
-        return {
-            shard.shard_id: [CopiedObject(**item) for item in record]
-            for shard, record in zip(with_record, records, strict=True)
-        }
+    names = {f"{shard.shard_id}{SHARD_RECORD_SUFFIX}": shard.shard_id for shard in shards if shard.shard_id in recorded}
+    records = destination.read_json_files(shard_records_url(destination.url), list(names))
+    return {names[name]: [CopiedObject(**item) for item in record] for name, record in records.items()}
 
 
 def _unmatched_shards(
