@@ -36,6 +36,7 @@ def microbatched(
     compute_axis_mapping,
     patch_in_rng_key: Optional[str] = "key",
     accum_dtype: Optional[jnp.dtype] = None,
+    weight_fn: Optional[Callable[..., jax.Array]] = None,
 ) -> Callable[Args, R]:
     """
     Wraps a gradient-and-loss function so it runs over microbatches and accumulates the results.
@@ -48,6 +49,11 @@ def microbatched(
     Named arrays with ``Batch`` and plain arrays whose leading dimension is ``Batch.size`` are split;
     other inputs are reused for every microbatch.
 
+    With ``weight_fn``, each microbatch's loss and ordinary gradients are scaled by its weight and the
+    sums are divided by the total weight instead of the number of microbatches. If ``fn`` returns a
+    weighted mean over its microbatch and ``weight_fn`` returns that mean's total weight, the result
+    is the weighted mean over the full batch.
+
     Args:
         fn: the value-and-grad function to wrap.
         Batch: the batch axis.
@@ -57,6 +63,7 @@ def microbatched(
         patch_in_rng_key: if provided, this kwarg will be split, 1 for each accum step. It won't work if the
             PRNGKey is passed in as a positional argument.
         accum_dtype: the dtype of floating point values in the accumulator. If None, this will be inferred from the return type of `fn`.
+        weight_fn: called with a microbatch's positional inputs; returns that microbatch's scalar weight.
 
     Returns:
         a function that splits the batch into microbatches, calls the function on each microbatch, and
@@ -117,7 +124,8 @@ def microbatched(
         batched_inputs, unbatched_inputs = eqx.partition((args, kwargs), is_batched, is_leaf=is_input_leaf)
         batched_inputs = _reshape_for_microbatch(Batch, Microbatch, AccumStep, batched_inputs, compute_axis_mapping)
 
-        def loop(acc, microbatch_and_key):
+        def loop(carry, microbatch_and_key):
+            acc, total_weight = carry
             microbatch_inputs, key = microbatch_and_key
             microbatch, microbatch_kwargs = eqx.combine(microbatch_inputs, unbatched_inputs, is_leaf=is_input_leaf)
             with jax.named_scope("compute"):
@@ -129,6 +137,11 @@ def microbatched(
             with jax.named_scope("accum"):
                 # Unpack structure: ((loss, metrics_dict), grads)
                 (this_loss, this_metrics), this_grads = this_r
+                if weight_fn is not None:
+                    weight = weight_fn(*microbatch)
+                    this_loss = this_loss * weight
+                    this_grads = _map_ordinary_grads(lambda g: g * weight, this_grads)
+                    total_weight = total_weight + weight
                 (acc_loss, acc_metrics), acc_grads = acc
 
                 # Accumulate loss (scalar)
@@ -147,24 +160,31 @@ def microbatched(
                 acc = ((new_loss, new_metrics), new_grads)
                 acc = hax.shard_with_axis_mapping(acc, accum_axis_mapping)
 
-            return acc
+            return acc, total_weight
 
         with jax.named_scope("microbatched"):
-            acc = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
+            acc, total_weight = hax.fold(loop, AccumStep)((acc, jnp.zeros((), jnp.float32)), (batched_inputs, key))
 
             # Average loss and grads over microbatches. Metrics handle their own reduction internally.
             (loss, metrics), grads = acc
-            loss = loss / num_micro_steps
-            grads = jax.tree_util.tree_map(
-                lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else x / num_micro_steps,
-                grads,
-                is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
-            )
+            # A batch without any weight has zero loss and gradients; avoid dividing them by zero.
+            denominator = num_micro_steps if weight_fn is None else jnp.where(total_weight > 0, total_weight, 1.0)
+            loss = loss / denominator
+            grads = _map_ordinary_grads(lambda g: g / denominator, grads)
             acc = ((loss, metrics), grads)
 
         return cast(R, acc)
 
     return wrapped_fn
+
+
+def _map_ordinary_grads(fn, grads):
+    """Apply ``fn`` to ordinary gradient leaves; custom gradient state keeps its own reduction."""
+    return jax.tree_util.tree_map(
+        lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else fn(x),
+        grads,
+        is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
+    )
 
 
 def _reshape_for_microbatch(Batch: Axis, Microbatch: Axis, AccumStep: Axis, inputs, axis_mapping):

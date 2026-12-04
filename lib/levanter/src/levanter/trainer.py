@@ -290,6 +290,7 @@ class Trainer:
         loss_fn: ComputeLossFunction,
         *,
         add_default_hooks: bool = True,
+        microbatch_weight_fn: Optional[Callable[..., jax.Array]] = None,
     ):
         """
         Args:
@@ -299,11 +300,15 @@ class Trainer:
                 either a scalar loss, or a tuple of (scalar loss, metrics_dict). The metrics dict will be automatically
                 logged to the tracker with appropriate prefixes (e.g., "train/accuracy", "eval/perplexity").
                 The function should be jit-able and should not have any side effects.
+            microbatch_weight_fn: with gradient accumulation, weights each microbatch's loss and gradients by
+                this function of its batch inputs instead of weighting microbatches equally. See
+                [levanter.grad_accum.microbatched][].
         """
         self.hooks = TrainerHooks()
         self.config = config
         self.optimizer = optimizer
         self._raw_loss_function = loss_fn
+        self._microbatch_weight_fn = microbatch_weight_fn
         self._checkpointer: Optional[Checkpointer] = None
         self._xla_dump_upload: Callable[[StepInfo], None] | None = None
 
@@ -820,6 +825,7 @@ class Trainer:
                 mbs,
                 self.parameter_axis_mapping,
                 self.compute_axis_mapping,
+                weight_fn=self._microbatch_weight_fn,
             )
 
         with hax.axis_mapping(self.compute_axis_mapping):
