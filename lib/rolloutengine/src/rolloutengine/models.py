@@ -155,6 +155,8 @@ class ModelTurn:
     """Per-response-token top-K behavior logprobs from the inference engine, if captured."""
     span_tags: Sequence[int] | None = None
     """Per-response-token span tags from the inference engine, if captured."""
+    generation_token_budget: int | None = None
+    """Effective generation token cap for this turn, if reported by the inference engine."""
 
     @property
     def request_tokens(self) -> int:

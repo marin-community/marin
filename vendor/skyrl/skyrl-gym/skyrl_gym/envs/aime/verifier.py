@@ -55,7 +55,7 @@ class AIMERewardPolicy:
     ) -> tuple[RewardResult, dict[str, object]]:
         if verification.score is None or verification.passed is None:
             raise ValueError("AIME reward policy requires a verified correctness verdict")
-        generation_budget = self.max_generation_tokens or int(evidence.metadata.get("generation_token_budget", 0))
+        generation_budget = self.max_generation_tokens or evidence.generation_token_budget or 0
         reward, diagnostics = compute_length_penalty(
             correct=verification.passed,
             response_length=evidence.generated_token_count,

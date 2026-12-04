@@ -203,6 +203,7 @@ async def _model_turn(
         routed_experts=(output.get(ROUTED_EXPERTS_KEY) or [None])[0],
         student_topk_indices=(output.get("student_topk_indices") or [None])[0],
         behavior_topk_logprobs=(output.get("behavior_topk_logprobs") or [None])[0],
+        generation_token_budget=(output.get("generation_token_budgets") or [None])[0],
     )
 
 

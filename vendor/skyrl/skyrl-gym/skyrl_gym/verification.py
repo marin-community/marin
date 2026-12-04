@@ -31,6 +31,7 @@ class RolloutEvidence:
     stop_reason: str = UNKNOWN_STOP_REASON
     generated_token_count: int | None = None
     response_token_ids: tuple[int, ...] = ()
+    generation_token_budget: int | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

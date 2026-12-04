@@ -97,6 +97,7 @@ def rollout_evidence(turn: ModelTurn) -> RolloutEvidence:
         stop_reason=turn.stop_reason,
         generated_token_count=len(turn.response_token_ids),
         response_token_ids=turn.response_token_ids,
+        generation_token_budget=turn.generation_token_budget,
         metadata=turn.metadata,
     )
 
