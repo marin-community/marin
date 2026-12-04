@@ -5062,6 +5062,7 @@ source = { editable = "lib/evalrecords" }
 dependencies = [
     { name = "marin-finestore" },
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "marin-taskcompendium" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -5078,6 +5079,7 @@ test = [
 requires-dist = [
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-rigging", editable = "lib/rigging" },
+    { name = "marin-rltypes", editable = "lib/rltypes" },
     { name = "marin-taskcompendium", editable = "lib/taskcompendium" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pyyaml", specifier = ">=6" },
@@ -6333,6 +6335,7 @@ dependencies = [
     { name = "httpx" },
     { name = "marin-iris" },
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "marin-rolloutengine" },
     { name = "marin-shellbox", extra = ["shellsim"] },
     { name = "marin-taskcompendium" },
@@ -6357,6 +6360,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "marin-iris", editable = "lib/iris" },
     { name = "marin-rigging", editable = "lib/rigging" },
+    { name = "marin-rltypes", editable = "lib/rltypes" },
     { name = "marin-rolloutengine", editable = "lib/rolloutengine" },
     { name = "marin-shellbox", extras = ["shellsim"], editable = "lib/shellbox" },
     { name = "marin-taskcompendium", editable = "lib/taskcompendium" },

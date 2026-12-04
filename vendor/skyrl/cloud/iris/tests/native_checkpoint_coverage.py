@@ -8,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from cloud.iris import launch_config
 from cloud.iris.config_cli import verify_checkout
-from rltypes.task_errors import ErrorIdentity, RetryDisposition, RetrySettings, retry_delay
+from rltypes.task_errors import ErrorIdentity, RetryDisposition, RetrySettings
+from skyrl_train.task_errors import retry_delay
 from skyrl_train.callbacks.base import CallbackHandler, TrainerState, TrainerControl
 from skyrl_train.callbacks import builtin
 

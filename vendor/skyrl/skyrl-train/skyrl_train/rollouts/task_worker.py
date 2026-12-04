@@ -34,7 +34,6 @@ from rltypes.task_errors import (
     error_category,
     exception_identity,
     retry_disposition_from_record,
-    retry_delay,
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
 from shellbox.machine import MachineFactory
@@ -77,6 +76,7 @@ from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
+from skyrl_train.task_errors import retry_delay
 from skyrl_train.trajectory_runners.model_clients import (
     ContextLengthExceededError,
     REASONING_VIOLATION_TOKENS_KEY,

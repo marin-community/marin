@@ -118,7 +118,7 @@ counts retries after the first attempt; backoff starts at `min_wait_sec`, grows 
 to `max_wait_sec`, then applies proportional `jitter`. `exclude_exceptions` names never retry, for
 example `[AgentTimeoutError, VerifierTimeoutError]`.
 
-`rltypes.task_errors.retry_delay` makes the retry decision for the task worker: only transient
+`skyrl_train.task_errors.retry_delay` makes the retry decision for the task worker: only transient
 dispositions retry; permanent and unknown dispositions stay terminal. An authored setup command
 classifies itself at raise time: a timed-out or signal-killed command retries on a fresh machine,
 while a normal non-zero exit is the task's own failure. The worker retries only attempts with no

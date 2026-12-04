@@ -70,9 +70,10 @@ def available_spec(name, package=None):
 
 sys.meta_path.insert(0, NoHarbor())
 importlib.util.find_spec = available_spec
-from rltypes.task_errors import ErrorIdentity, RetrySettings, retry_delay
+from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, RetrySettings
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_errors import retry_delay
 
 failure = ErrorIdentity.model_validate_json(
     '{"exception_type":"RuntimeServiceError","category":"infrastructure","retry_disposition":"transient"}'
@@ -82,3 +83,40 @@ assert retry_delay(failure, RetrySettings(jitter=0, max_retries=1), 0) == 1
 """
     result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
+
+
+def test_retry_budget_backoff_and_cause_filter_survive_serialization():
+    from rltypes.task_errors import ErrorCategory, RetryDisposition, RetrySettings
+    from skyrl_train.task_errors import retry_delay
+
+    policy = RetrySettings(
+        jitter=0,
+        max_retries=3,
+        min_wait_sec=2,
+        wait_multiplier=2,
+        max_wait_sec=5,
+    )
+    policy = RetrySettings.model_validate_json(policy.model_dump_json())
+    failure = ErrorIdentity(
+        exception_type="TaskMachineError",
+        category=ErrorCategory.INFRASTRUCTURE,
+        cause_type="ConnectionError",
+        retry_disposition=RetryDisposition.TRANSIENT,
+    )
+    assert [retry_delay(failure, policy, attempt) for attempt in range(4)] == [2, 4, 5, None]
+    excluded = policy.model_copy(update={"exclude_exceptions": {"ConnectionError"}})
+    assert retry_delay(failure, excluded, 0) is None
+    permanent = failure.model_copy(update={"retry_disposition": RetryDisposition.PERMANENT})
+    assert retry_delay(permanent, policy, 0) is None
+    assert retry_delay(ErrorIdentity(exception_type="NewVerifierError"), RetrySettings(jitter=0, max_retries=1), 0) is None
+    assert (
+        retry_delay(
+            ErrorIdentity(exception_type="DaytonaConnectionError", provider_status_code=404),
+            RetrySettings(jitter=0, max_retries=1),
+            0,
+        )
+        is None
+    )
+    included = RetrySettings(jitter=0, max_retries=1, include_exceptions={"TaskMachineError"})
+    assert retry_delay(failure, included, 0) == 1
+    assert retry_delay(failure, included.model_copy(update={"include_exceptions": {"OtherError"}}), 0) is None

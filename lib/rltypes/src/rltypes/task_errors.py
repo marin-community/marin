@@ -8,8 +8,6 @@ map. No framework exception classes are imported here; transport and provider
 causes are classified through exception MRO names and status protocols.
 """
 
-import math
-import random
 from collections.abc import Mapping
 from enum import StrEnum
 from ssl import SSLCertVerificationError
@@ -269,33 +267,3 @@ def exception_identity(
         retry_disposition=disposition,
         provider_status_code=status_code,
     )
-
-
-def retry_delay(failure: ErrorIdentity | None, settings: RetrySettings, retries: int) -> float | None:
-    """Return the shared retry delay, or None for a terminal attempt.
-
-    Only transient dispositions retry, within the configured budget and backoff.
-    Excluded names always win, and an include list selects only its names;
-    permanent and unknown failures stay terminal.
-    """
-    if failure is None or retries >= settings.max_retries:
-        return None
-    if failure.retry_disposition is not RetryDisposition.TRANSIENT:
-        return None
-    names = {failure.exception_type, failure.cause_type} - {None}
-    if names.intersection(settings.exclude_exceptions or ()):
-        return None
-    if settings.include_exceptions is not None and not names.intersection(settings.include_exceptions):
-        return None
-    initial = min(settings.min_wait_sec, settings.max_wait_sec)
-    if initial == 0:
-        return 0.0
-    factor = settings.wait_multiplier
-    if factor == 1.0:
-        interval = initial
-    else:
-        max_attempt = int(math.log(settings.max_wait_sec / initial) / math.log(factor)) + 1
-        interval = min(initial * (factor ** min(retries, max_attempt)), settings.max_wait_sec)
-    if settings.jitter > 0:
-        interval = max(0.001, interval + interval * settings.jitter * (2 * random.random() - 1))
-    return interval
