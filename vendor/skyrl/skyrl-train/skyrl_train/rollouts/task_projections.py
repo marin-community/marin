@@ -608,7 +608,7 @@ def _step_rollouts(rollout: TrainingRollout) -> list[TrainingRollout]:
         turn = step.turn
         output = replace(
             rollout,
-            messages=step.messages,
+            messages=rollout.messages[: step.message_index + 1],
             prompt_token_ids=turn.prompt_token_ids,
             response_token_ids=turn.response_token_ids,
             loss_mask=(1,) * len(turn.response_token_ids),

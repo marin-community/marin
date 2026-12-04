@@ -325,7 +325,7 @@ def _failed_rollout(
             response_token_ids=rollout.response_token_ids[:end],
             loss_mask=rollout.loss_mask[:end],
             logprobs=None if rollout.logprobs is None else rollout.logprobs[:end],
-            messages=steps[-1].messages if steps else (),
+            messages=rollout.messages[: steps[-1].message_index + 1] if steps else (),
             steps=steps,
         )
     grade = rollout.grade
