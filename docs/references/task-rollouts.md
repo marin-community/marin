@@ -945,6 +945,46 @@ null. A graded zero is not proof that the verifier ran correctly or that the tas
 is usable. Inspect the conversation, execution failures and grader evidence, and
 independently check cleanup of the recorded sandbox IDs before scaling.
 
+### Diagnose and test a repair hypothesis
+
+The checker writes structured `diagnostics.json` and `summary.json`, not just
+rewards. Findings separate missing workspace actions under the resolved shell
+harness, invalid TaskSpecs, runtime bindings, machine/agent/model failures,
+grader failures, cleanup failures and exhausted budgets. A graded non-pass with
+no explanatory evidence is `unresolved_non_pass`, not a proven task defect.
+The missing-action rule does not apply to Pi or other agents that supply their
+own tools. Attribution to task author, converter or deployment remains unresolved
+until there is evidence to distinguish them.
+
+Add `--remediate` to permit one allowlisted repair hypothesis per task. The first
+rule, `declare-shell-action-v1`, adds an explicit shell capability to a separate
+Linux workspace-task candidate only when the configured shell harness offers no
+actions. It never changes instructions, images, resources, grading programs or
+runtime limits. Provider, grader and cleanup failures are not repaired by guessing
+at task changes. Unknown failures have no automatic patch.
+
+The original spec, digest, native attempt and findings are retained. Each proposed
+candidate has its own Parquet artifact, digest and normalization-change ledger.
+It is reloaded through the same production loader, then, if admitted, rerun through
+the same worker and configuration. A loader exclusion is `input_budget_exceeded`:
+the pipeline reports the remediation as blocked instead of truncating the prompt
+or widening its limit. A temporary local copy points back to the durable candidate
+artifact in the native archive's input provenance.
+
+Repair statuses are `not_attempted`, `blocked`, `not_fixed`, `inconclusive`, or
+`verified_for_probe`. Verification requires the original interface gap to be gone,
+a successful native shell observation (not merely a requested tool call), a full
+positive verdict from the unchanged grader and confirmed cleanup. Native teardown
+errors remain blockers even if a later provider query shows the container absent.
+A non-passing rerun alone does not establish that a patch was wrong.
+
+Completed reports use `assessment_completed: true` independently of task success.
+`original_gate` is `findings_require_review` or `no_error_observed`. Add
+`--require-healthy` to exit 2 when original-task findings need review; pipeline
+failures remain nonzero and retain a classified `failure.json`. No repair changes
+the original artifact, admits a source or clears held-out grader controls:
+`qualification` remains `not_admitted`, and `grader_controls` is `not_run`.
+
 ## Run an agent
 
 A managed agent is one `run_task` call. A registered harness is the agent program, the model is its endpoint, and
