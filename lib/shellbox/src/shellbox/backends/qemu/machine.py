@@ -382,7 +382,8 @@ class QemuMachine:
                             # Keep the newest bytes; the retained window slides as more arrive.
                             combined = bytes(output) + chunk
                             output.clear()
-                            output.extend(combined[-output_limit_bytes:])
+                            # ``[-0:]`` would be the whole window, so a zero limit is handled explicitly.
+                            output.extend(combined[-output_limit_bytes:] if output_limit_bytes > 0 else b"")
                             dropped = len(combined) > output_limit_bytes
                         else:
                             available = max(0, output_limit_bytes - len(output))

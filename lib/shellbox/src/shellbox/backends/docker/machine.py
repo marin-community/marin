@@ -79,8 +79,10 @@ async def _read_limited(
     while chunk := await stream.read(OUTPUT_READ_CHUNK_BYTES):
         if retention is OutputRetention.TAIL:
             # Keep the newest bytes; the retained window slides as more arrive.
-            window = bytes(retained + chunk)
-            retained = bytearray(window[-(limit + 1) :])
+            retained.extend(chunk)
+            excess = len(retained) - (limit + 1)
+            if excess > 0:
+                del retained[:excess]
         else:
             retained.extend(chunk[: max(0, limit + 1 - len(retained))])
     return bytes(retained)

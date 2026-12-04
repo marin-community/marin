@@ -181,7 +181,7 @@ class Command:
     stdin: bytes = b""
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
-    """Bound on each retained output stream. ``None`` retains everything; negative values are rejected."""
+    """Bound on each retained output stream; zero retains nothing. The local backend rejects negatives."""
     retain_output: OutputRetention = OutputRetention.HEAD
     """Which end of an oversized stream survives: the first bytes, or the last, where the summary and reward live."""
     user: str | None = None
@@ -201,7 +201,9 @@ def retain_stream(data: bytes, limit: int, retention: OutputRetention) -> tuple[
     """Slice one bounded output stream to the retained end, reporting whether bytes were dropped."""
     if len(data) <= limit:
         return data, False
-    return (data[:limit] if retention is OutputRetention.HEAD else data[-limit:]), True
+    # ``data[-0:]`` would be the whole stream, so a zero limit is handled explicitly.
+    retained = data[:limit] if retention is OutputRetention.HEAD or limit == 0 else data[-limit:]
+    return retained, True
 
 
 class UnsupportedMachineSpec(ValueError):
