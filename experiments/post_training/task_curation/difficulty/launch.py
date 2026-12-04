@@ -22,9 +22,9 @@ GRADING_ADMISSION_COMMAND = (
     "--target",
     DAYTONA_TARGET,
     # The RL organization carries 6000 vCPU (2026-12-04 ruling: difficulty
-    # grading is sized to 1500-2000 vCPU of it). A one-third reserve below the
-    # total quota holds 2000 vCPU for difficulty grader sandboxes; the eval
-    # organization is overflow only and never routed by this admission.
+    # grading is sized to 1500-2000 vCPU of it). A two-thirds headroom reserve
+    # leaves one-third of the quota — 2000 vCPU — for difficulty grader
+    # sandboxes; the eval organization is overflow only and never routed.
     "--headroom",
     "0.6666666666666667",
 )
