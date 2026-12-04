@@ -23,8 +23,12 @@ A reviewable Marin pull request:
 - Ensures every artifact referenced by code in the pull request is buildable
   from that pull request, has build code already on the target branch or in a
   lower pull request in the same stack, or has a code comment explaining why
-  the build code is unavailable. Trace artifact references to their build code
+  the build code is unavailable. Build code checked into another repository at
+  a pinned revision also qualifies. Artifacts include generated datasets, model
+  checkpoints, wheels, and container images. Trace references to their build code
   or explanatory comment; flag references that satisfy none of these conditions.
+  Check source provenance; downloading artifacts or executing builds is not
+  required for this review.
 - Uses tests for behavior rather than implementation details, incidental prose,
   private state, tautologies, or mocks below an I/O boundary.
 - Keeps abstraction proportional to demonstrated reuse. Flag a maintainability
