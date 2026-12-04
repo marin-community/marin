@@ -69,7 +69,14 @@ def test_preset_table_rejects_duplicate_names():
 def test_preset_config_reads_s3_with_coreweave_credentials(monkeypatch, capsys):
     # The gate rebuilds main's preset in a `_preset-config` subprocess, which reads
     # task-selection summaries from CoreWeave S3 with only CW_KEY_* credentials.
-    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL", "FSSPEC_S3"):
+    for name in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_ENDPOINT_URL",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "FSSPEC_S3",
+    ):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setenv("CW_KEY_ID", "cw-key")
