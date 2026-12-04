@@ -540,7 +540,7 @@ def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
         (label, str(alerts[0].get(field, "")))
         for label, field in (("Dashboard", "dashboardURL"), ("Panel", "panelURL"), ("Silence", "silenceURL"))
     ]
-    links.append((first.get("related_label", "More"), first.get("related_url", "")))
+    links.append(_related_link(first))
     rendered = _slack_links(links)
     if rendered:
         lines.append(" · ".join(rendered))
@@ -555,11 +555,13 @@ def _capacity_digest_card(alerts: list[Mapping[str, object]]) -> str:
         cluster = labels.get("cluster", "")
         chip_type = labels.get("chip_type", "")
         summary = annotations.get("summary") or annotations.get("description") or "Capacity alert is firing."
-        links = _slack_links(
-            [(annotations.get("related_label", "Cluster capacity"), annotations.get("related_url", ""))]
-        )
+        links = _slack_links([_related_link(annotations)])
         rows.append((cluster, chip_type, " · ".join([_slack_escape(_truncate(summary, 500)), *links])))
     return "\n".join([":warning: *Iris preemptible capacity*", *(f"• {row}" for _, _, row in sorted(rows))])
+
+
+def _related_link(annotations: Mapping[str, str]) -> tuple[str, str]:
+    return annotations.get("related_label", "More"), annotations.get("related_url", "")
 
 
 def _slack_links(links: list[tuple[str, str]]) -> list[str]:
