@@ -140,7 +140,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     callbacks = [row["type"] for row in configs["learning-medium"]["skyrl"]["trainer"]["callbacks"]]
     assert callbacks.index("evaluation") < callbacks.index("best_checkpoint") < callbacks.index("hf_model_save")
 
-    # Published train-long controls still contain defaults removed by the TaskSpec migration.
+    # Archived train-long controls retain legacy task data keys.
     planned = configs["train-long"]
     recorded = deepcopy(planned)
     recorded["skyrl"]["data"].update(task_cache_dir="~/.cache/marinskyrl/tasks", terminal_bench_data=[])

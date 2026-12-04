@@ -174,7 +174,8 @@ def test_attempt_metadata_uses_the_original_tokenizer_source(tmp_path):
         )
 
 
-def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("watchdog_timeout", [300, None], ids=["enabled", "disabled"])
+def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypatch, watchdog_timeout):
     events = []
     times = iter((100.0, 125.0))
     monkeypatch.setattr(main_base, "time", SimpleNamespace(monotonic=lambda: next(times)))
@@ -207,13 +208,18 @@ def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypa
         )
 
     trainer._shutdown_started = False
-    trainer._shutdown_watchdog_timeout = 300
+    trainer._shutdown_watchdog_timeout = watchdog_timeout
     trainer.train = train
     trainer._drain_checkpoint_upload = drain
     trainer.context = SimpleNamespace(close=close_context)
     trainer._teardown = teardown
     monkeypatch.setattr(trainer_module, "threading", SimpleNamespace(Timer=timer))
-    experiment = SimpleNamespace(cfg=config, rollout_metadata=None, _setup_trainer=lambda _: trainer)
+    experiment = SimpleNamespace(
+        cfg=config,
+        rollout_metadata=None,
+        _setup_trainer=lambda _: trainer,
+        _shutdown_watchdog_timeout=watchdog_timeout,
+    )
     tracker = BasePPOExp.get_tracker(experiment)
     experiment.get_tracker = lambda: tracker
     store = tracker.logger["records"].store
@@ -233,9 +239,18 @@ def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypa
     monkeypatch.setattr(main_base, "write_attempt", save_timing)
     with pytest.raises(RuntimeError, match="training failed"):
         BasePPOExp._run(experiment)
-    assert events == [
-        ("arm", 300), "drain", "context", "teardown", ("cancel", 300), ("arm", 120),
-        "close", "timing", ("cancel", 120),
-    ]
+    cleanup = ["drain", "context", "teardown"]
+    finalization = ["close", "timing"]
+    if watchdog_timeout is None:
+        assert events == [*cleanup, *finalization]
+    else:
+        assert events == [
+            ("arm", 300),
+            *cleanup,
+            ("cancel", 300),
+            ("arm", 120),
+            *finalization,
+            ("cancel", 120),
+        ]
     attempt = read_attempt(str(tmp_path), "attempt")
     assert attempt is not None and attempt.elapsed_excluding_eval_seconds == 18.0

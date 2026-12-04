@@ -711,7 +711,8 @@ class BasePPOExp:
                             asyncio.run(trainer.shutdown())
                         except Exception as error:
                             logger.warning("Error shutting down trainer: {}", error)
-                        trainer.start_exit_watchdog()
+                        if self._shutdown_watchdog_timeout is not None:
+                            trainer.start_exit_watchdog()
         finally:
             if trainer is not None:
                 elapsed = time.monotonic() - started - trainer.evaluation_wall_time
