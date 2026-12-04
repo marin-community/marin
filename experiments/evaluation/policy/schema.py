@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from evalrecords.policy_release import RELEASE_TAG_PREFIX
 from evalrecords.records import EvaluationSelection
 from marin.evaluation.model_config import ModelConfig
 
@@ -17,7 +18,6 @@ from experiments.evaluation.curated import requires_judge
 from experiments.evaluation.models import models
 
 HF_COMMIT = re.compile(r"[0-9a-f]{40}")
-RELEASE_TAG_PREFIX = "eval-policy-"
 
 
 @dataclass(frozen=True)
@@ -43,10 +43,13 @@ class Policy:
     evaluations: tuple[EvaluationSelection, ...]
     exclusions: Mapping[tuple[str, str], str] = field(default_factory=lambda: MappingProxyType({}))
     thresholds: ComplianceThresholds = ComplianceThresholds()
+    base: str | None = None
 
     def __post_init__(self) -> None:
         if self.version.startswith(RELEASE_TAG_PREFIX):
             raise ValueError(f"{self.version}: {RELEASE_TAG_PREFIX!r} is reserved for policy release tags")
+        if self.base == self.version:
+            raise ValueError(f"{self.version} cannot patch itself")
         _require_unique("baseline", list(self.baselines))
         _require_unique("evaluation", [evaluation.name for evaluation in self.evaluations])
         evaluation_names = {evaluation.name for evaluation in self.evaluations}

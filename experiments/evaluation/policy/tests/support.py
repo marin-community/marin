@@ -130,9 +130,10 @@ def write_archive(
     trials: int | None = None,
     stop_reasons: tuple[str | None, ...] | None = None,
     outcomes: tuple[str, ...] | None = None,
+    prompt_format: PromptFormat = PromptFormat.CHAT,
 ) -> None:
     """Write a minimal valid FineStore evaluation archive that ``score_curated_record`` can reduce."""
-    dataset_recipe = selection_dataset(evaluation, PromptFormat.CHAT)
+    dataset_recipe = selection_dataset(evaluation, prompt_format)
     protocol = dataset_recipe.protocol
     trial_count = protocol.trials.count if trials is None else trials
     total = items + excluded if total_rows is None else total_rows

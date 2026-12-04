@@ -9,7 +9,8 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | [`identity.py`](identity.py) | `PolicyRunId`, checkout state, and version-independent input digests |
 | [`plan.py`](plan.py) | compatibility checks, single-listing run discovery, launch decisions, and batch building |
 | [`verify.py`](verify.py) | compliance checks against scored run records |
-| [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`) |
+| [`release.py`](release.py) | releasing a policy: freezing specs, tagging first, writing manifest, patch carry-over |
+| [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`) |
 
 ## Declaring a policy
 
@@ -36,6 +37,7 @@ uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11
   --baselines --priority batch [--evaluations a,b] [--limit 20] [--dry-run]
 uv run python -m experiments.evaluation.policy.cli status --policy marin-2026-11-20-trial
 uv run python -m experiments.evaluation.policy.cli verify --policy marin-2026-11-20-trial RUN_ID...
+uv run python -m experiments.evaluation.policy.cli release --policy marin-2026-11-20-trial [--dry-run]
 ```
 
 `show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`.
@@ -48,3 +50,11 @@ A policy run ID has the format `policy-<version>-<model>-<evaluation>-<inputs_di
 - **`commit`** and **`attempt`** isolate runs across commits and reruns; existing completed runs are never overwritten.
 
 A run complies when it was launched from a clean checkout, succeeded with its step cache marker, wrote its archive in its own directory, matches the policy's model/evaluation/runtime/window, finished every selected trial, and (for full runs) decided every item. `launch` skips evaluations that already have a compliant run of the same inputs, resumes failed/unfinished attempts at the current checkout, and requires `--rerun RUN_ID` to start a new attempt for an invalid or flagged run.
+
+## Releasing and patches
+
+`policy release` runs from a clean commit on `origin/main` and pins one compliant full run per baseline and evaluation. Runs from earlier commits in `HEAD`'s history (or explicitly named via `--runs-from`) are accepted; `release` prints evaluation-code changes since each older commit for review.
+
+`publish` pushes the annotated tag `eval-policy-<version>` (carrying the manifest SHA-256) **before** writing the write-once manifest `policy-releases/<version>.json`, so a manifest never exists without its tag. The manifest freezes both the pinned baseline runs and the evaluation specs, allowing downstream consumers (such as EvalDash) to verify post-release runs at the release commit directly. A released version launches only from its tag.
+
+To patch a released version, declare a new version with `base="<released version>"`. `launch` and `release` carry over any base release run whose version-independent `inputs_digest` is unchanged, including across chains of patches, and rerun only the rest.
