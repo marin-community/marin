@@ -1041,6 +1041,33 @@ def test_iris_serve_mints_capability(monkeypatch):
     )
 
 
+def test_iris_serve_tags_the_service_job_inference_by_default(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--no-wait")
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["tags"] == job_pb2.JobTags(category="inference")
+    assert client.submit.call_args.kwargs["description"] is None
+
+
+def test_iris_serve_passes_the_tracking_flags_and_description_to_the_service_job(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--no-wait",
+        "--tracking-category",
+        "evaluation",
+        "--tracking-gh-issue",
+        "Marin-Community/marin#7",
+        "--description",
+        "Made-up serving note.",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["tags"] == job_pb2.JobTags(
+        category="evaluation", gh_issue="https://github.com/marin-community/marin/issues/7"
+    )
+    assert client.submit.call_args.kwargs["description"] == "Made-up serving note."
+
+
 def test_iris_serve_no_wait_is_an_explicit_opt_out_of_minting(monkeypatch):
     result, _client, _services, mint = _invoke_iris_serve(monkeypatch, "--no-wait")
 
