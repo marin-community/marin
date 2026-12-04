@@ -9,16 +9,17 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
-from rolloutengine.models import GradedRolloutInterrupted, Rollout, RolloutOperation
+from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
-from skyrl_train.rollouts.task_worker import _interruption_identity
-from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
+from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
+from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -53,6 +54,23 @@ def test_engine_timeout_identity_survives_serialization(exception_type, operatio
     assert persisted.category is category
     expected = RetryDisposition.PERMANENT if cause is PermissionError else disposition
     assert persisted.retry_disposition is expected
+
+
+@pytest.mark.parametrize(
+    "failure, exception_type",
+    [
+        (GradingFailure.VERIFIER_DEADLINE, "VerifierTimeoutError"),
+        (GradingFailure.EXECUTION, "ContextLengthExceededError"),
+    ],
+)
+def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exception_type):
+    interruption = GradedRolloutInterrupted(
+        Rollout("model-failure", (), "error"),
+        RolloutOperation.MODEL,
+        GradeResult(Outcome.INFRA_ERROR, None, failure=failure),
+    )
+    interruption.__cause__ = ContextLengthExceededError("context_overflow", "request", 400)
+    assert _interruption_identity(interruption).exception_type == exception_type
 
 
 class EvidenceTokenizer:
@@ -118,3 +136,48 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     assert succeeded_row.failure is None
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
+
+
+def test_failed_rollout_truncates_incomplete_advance_turn():
+    prompt = {"role": "user", "content": "Solve."}
+    reply1 = {"role": "assistant", "content": "Step 1."}
+    observation = {"role": "user", "content": "Continue."}
+    reply2 = {"role": "assistant", "content": "Step 2."}
+    step1 = TrainingStep(
+        ModelTurn(reply1, (1,), (2, 3), (-0.1, -0.2), "stop"),
+        TrainingTransition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
+        response_end=1,
+        message_index=1,
+    )
+    step2 = TrainingStep(
+        ModelTurn(reply2, (1, 2, 3, 4), (5, 6), (-0.3, -0.4), "stop"),
+        TrainingTransition(done=True, metrics={"advance_incomplete": 1}),
+        response_end=4,
+        message_index=3,
+    )
+    rollout = TrainingRollout(
+        task_id="fixture",
+        messages=(prompt, reply1, observation, reply2),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3, 4, 5, 6),
+        loss_mask=(1, 1, 0, 1, 1),
+        logprobs=(-0.1, -0.2, 0.0, -0.3, -0.4),
+        grade=GradeResult(Outcome.UNAVAILABLE, None),
+        stop_reason="error",
+        steps=(step1, step2),
+    )
+    interruption = GradedRolloutInterrupted(
+        Rollout("advance-failure", (), "error"),
+        RolloutOperation.ADVANCE,
+        GradeResult(Outcome.UNAVAILABLE, None),
+    )
+    interruption.__cause__ = RuntimeError("grader crashed")
+
+    # Shell harnesses keep the incomplete turn, so the task needs a native harness.
+    recovered = _failed_rollout(interruption, lowered_task(text_task(), "cat_count"), rollout)
+
+    assert recovered.messages == (prompt, reply1)
+    assert recovered.response_token_ids == (2, 3)
+    assert recovered.loss_mask == (1, 1)
+    assert recovered.logprobs == (-0.1, -0.2)
+    assert recovered.steps == (step1,)

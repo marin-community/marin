@@ -924,6 +924,40 @@ def test_checkpointer_commits_application_metadata_with_every_save(tmp_path):
     assert (permanent["placement"], permanent["step"]) == ({"fingerprint": "abc"}, 2)
 
 
+def test_preemption_checkpoint_preserves_milestones_and_reuses_committed_recovery(tmp_path):
+    permanent = tmp_path / "checkpoints"
+    rolling = tmp_path / "rolling"
+    policies = [CheckpointInterval(every=2, until=2)]
+    checkpointer = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    checkpointer.save_final_checkpoint(tree={"model": jnp.asarray(1)}, step=1)
+
+    milestone = {"model": jnp.asarray(2)}
+    checkpointer.save_preemption_checkpoint(tree=milestone, step=2)
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+    checkpointer.on_step(tree=milestone, step=2)
+    checkpointer.wait_until_finished()
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-2")
+
+    state = {"model": jnp.asarray(3)}
+    checkpointer.save_preemption_checkpoint(tree=state, step=3)
+    recovered = latest_checkpoint_path(permanent, rolling)
+    assert recovered == str(rolling / "step-3")
+    assert load_checkpoint_metadata(recovered)["is_temporary"]
+    assert not (permanent / "step-3").exists()
+
+    restarted = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    template = {"model": jnp.asarray(0)}
+    restarted.save_preemption_checkpoint(tree={"model": jnp.asarray(99)}, step=3)
+    assert_trees_all_equal(load_checkpoint(template, recovered), state)
+
+    restarted.save_final_checkpoint(tree=state, step=3)
+    restarted.wait_until_finished()
+    final = latest_checkpoint_path(permanent, rolling)
+    assert final == str(permanent / "step-3")
+    assert not load_checkpoint_metadata(final)["is_temporary"]
+    assert_trees_all_equal(load_checkpoint(template, final), state)
+
+
 def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_completed_state(tmp_path):
     permanent_path = tmp_path / "checkpoints"
     temporary_path = tmp_path / "temporary"

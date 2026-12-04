@@ -130,7 +130,8 @@ UV_PACKAGE: dict[str, str] = {
 }
 
 UV_EXTRAS: dict[str, list[str]] = {
-    "marin": ["cpu", "dedup"],
+    # Daytona: the evaluation tests that run episodes on Daytona machines need its SDK.
+    "marin": ["cpu", "dedup", "daytona"],
     "iac": ["deploy"],
     "verifyit": ["all"],
 }
