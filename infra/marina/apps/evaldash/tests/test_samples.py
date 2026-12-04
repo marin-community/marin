@@ -879,3 +879,58 @@ def test_evaldash_browses_and_renders_canonical_rollout_attempts_and_conversatio
     [mcq_row] = mcq_page.rows
     assert mcq_row.kind is SampleKind.MULTIPLE_CHOICE
     assert (mcq_row.prompt_text, mcq_row.model_choice, mcq_row.target_choice) == ("Yes or no?", 0, 1)
+
+
+def test_evaldash_rollout_multi_filter_uses_selected_filter_correctness(tmp_path) -> None:
+    root = str(tmp_path / "results")
+    attempt = RolloutAttempt(
+        attempt_id="legacy-1",
+        rollout_id="gsm8k/0/0",
+        phase="eval",
+        evaluation="gsm8k",
+        evaluation_step=-1,
+        group_id="gsm8k:0",
+        repetition_index=0,
+        retry_index=0,
+        task_id="0",
+        native_uid="0",
+        harness="lm-eval",
+        input_row=TaskInputRow(uri=root, identity="0"),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+                method="lm-eval:exact_match",
+                metric="exact_match",
+                filter="flexible-extract",
+                extracted="42",
+            ),
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=0.0,
+                verdict=GradeVerdict.FAIL,
+                method="lm-eval:exact_match",
+                metric="exact_match",
+                filter="strict-match",
+                extracted="[invalid]",
+            ),
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        passed=True,
+        metrics=[RolloutMetric(name="exact_match", value=1.0)],
+    )
+    log = RolloutLog(root)
+    try:
+        log.write([RolloutRecord(attempt, ())], {})
+    finally:
+        log.close()
+
+    flexible = fetch_samples(root, "gsm8k", offset=0, limit=10, correct="all", extraction_filter="flexible-extract")
+    assert (flexible.counts.correct, flexible.counts.incorrect, flexible.rows[0].correct) == (1, 0, True)
+
+    strict = fetch_samples(root, "gsm8k", offset=0, limit=10, correct="incorrect", extraction_filter="strict-match")
+    assert (strict.counts.correct, strict.counts.incorrect, strict.total) == (0, 1, 1)
+    assert strict.rows[0].correct is False and strict.rows[0].metrics["exact_match"] == 0.0

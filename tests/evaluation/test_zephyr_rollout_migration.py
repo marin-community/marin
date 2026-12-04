@@ -1190,6 +1190,13 @@ def test_target_prefix_swap_over_updates_records_and_is_idempotent_via_cli(tmp_p
     common_args = ["--target-prefix", str(target_prefix), "--records-prefix", str(records_prefix), "--kind", "curated"]
 
     runner = CliRunner()
+    in_place_plan = runner.invoke(
+        migration_cli, ["--plan", "--in-place", "--records-prefix", str(records_prefix), "--kind", "curated"]
+    )
+    assert in_place_plan.exit_code == 0, in_place_plan.output
+    in_place_payload = json.loads(in_place_plan.stdout)
+    assert (in_place_payload["status"], in_place_payload["total_targets"]) == ("dry_run", 1)
+
     plan_res = runner.invoke(migration_cli, ["--plan", *common_args])
     assert plan_res.exit_code == 0, plan_res.output
     plan_payload = json.loads(plan_res.stdout)

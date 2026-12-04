@@ -1,18 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read a run's per-sample eval output for the dashboard sample browser.
+"""Read evaluation samples and trajectories for the dashboard.
 
-A run's durable output is a finestore archive rooted at its ``results_path``: a ``samples`` table
-(one row per evaluated question, the shared :class:`EvalSample` contract) plus a ``blobs`` table that
-holds raw agent trajectories a sample references by a ``finestore://`` URI. This module discovers the
-tasks, pages the samples for one task, and resolves a trajectory reference, returning typed responses.
-EvalDash explicitly reads both transactional format v2 and listing-based format v1 while old eval
-runtime images remain deployed.
-
-Runs written before the archive existed still carry one ``samples_<task>_<ts>.parquet`` per (sub)task
-and a ``gs://`` trajectory URI; the reader falls back to that layout when a run has no archive, so a
-run browses correctly whether or not it has been migrated.
+EvalDash pages samples from ``rollout_attempts`` and renders transcripts from
+``rollout_conversations``. It also reads ``samples`` tables from FineStore v1
+and v2 archives and standalone ``samples_<task>_<ts>.parquet`` files.
 """
 
 from __future__ import annotations
@@ -50,13 +43,14 @@ from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
     RolloutAttempt,
     RolloutGrade,
-    read_rollout_attempts,
+    latest_rollout_attempts,
     read_rollout_conversations,
     rollout_message_to_chat,
 )
 from fsspec.core import url_to_fs
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import GradeVerdict
 
 from .attempt_transcript import attempt_trajectory, conversations_trajectory
 
@@ -88,9 +82,7 @@ _HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
 class SampleTask(BaseModel):
-    """One discovered task. ``files`` is the number of parquet objects backing its samples: on the
-    archive path this is the run's whole ``samples``-table shard count (the same for every task); on
-    the legacy path it is the count of that task's per-(sub)task parquet files."""
+    """A discovered task with the archive table's shard count or the task's standalone Parquet file count."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -269,18 +261,7 @@ def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt
         return cached
     reader = _archive_view(results_path)
     assert isinstance(reader, ReadView)
-    latest: dict[tuple[str, str, int], RolloutAttempt] = {}
-    for attempt in read_rollout_attempts(reader, evaluation=task):
-        uri = attempt.input_row.uri if attempt.input_row is not None else ""
-        identity = (
-            attempt.input_row.identity
-            if attempt.input_row is not None and attempt.input_row.identity is not None
-            else attempt.native_uid
-        )
-        trial_key = (uri, identity, attempt.repetition_index)
-        if trial_key not in latest or attempt.retry_index > latest[trial_key].retry_index:
-            latest[trial_key] = attempt
-    result = tuple(latest.values())
+    result = tuple(latest_rollout_attempts(reader, evaluation=task))
     _rollout_task_cache.put(key, result)
     return result
 
@@ -369,6 +350,8 @@ def _sample_row_from_rollout(
 
     metrics = {metric.name: metric.value for metric in attempt.metrics}
     grade = _rollout_sample_grade(attempt, selected_filter)
+    if selected_filter is not None and grade is not None and grade.metric and grade.score is not None:
+        metrics[grade.metric] = grade.score
     grading: Grading | None = None
     if grade is not None:
         grading = Grading(
@@ -379,7 +362,7 @@ def _sample_row_from_rollout(
             passed=(
                 resolved_correct
                 if primary_metric_name is not None
-                else (None if grade.verdict.value == "not_reported" else grade.verdict.value == "pass")
+                else (None if grade.verdict is GradeVerdict.NOT_REPORTED else grade.verdict is GradeVerdict.PASS)
             ),
             detail=_rollout_grade_detail(grade),
         )
@@ -441,7 +424,14 @@ def _fetch_rollout_samples(
         selected_filter = (
             extraction_filter if extraction_filter in available_filters else primary_filter(available_filters)
         )
-    metric_maps = [{metric.name: metric.value for metric in attempt.metrics} for attempt in attempts]
+    multi_filter = len(available_filters) > 1 and selected_filter is not None
+    selected_grades = [_rollout_sample_grade(attempt, selected_filter) for attempt in attempts]
+    metric_maps: list[dict[str, float]] = []
+    for attempt, grade in zip(attempts, selected_grades, strict=True):
+        row_metrics = {metric.name: metric.value for metric in attempt.metrics}
+        if multi_filter and grade is not None and grade.metric and grade.score is not None:
+            row_metrics[grade.metric] = grade.score
+        metric_maps.append(row_metrics)
     metric_columns = tuple(sorted({name for row in metric_maps for name in row}))
     primary = _sample_primary_metric(metric_columns, primary_metric_name)
     selected_scores = [row.get(primary) if primary is not None else None for row in metric_maps]
@@ -459,6 +449,18 @@ def _fetch_rollout_samples(
             for score in selected_scores
         ]
         ungraded = [score is None for score in selected_scores]
+    elif multi_filter:
+        correct_values = []
+        for grade, score in zip(selected_grades, selected_scores, strict=True):
+            if grade is not None and grade.verdict is not GradeVerdict.NOT_REPORTED:
+                correct_values.append(grade.verdict is GradeVerdict.PASS)
+            elif grade is not None and grade.score is not None:
+                correct_values.append(grade.score >= 1.0)
+            elif score is not None:
+                correct_values.append(score >= 1.0)
+            else:
+                correct_values.append(None)
+        ungraded = [value is None for value in correct_values]
     else:
         correct_values = [
             attempt.passed if attempt.passed is not None or score is None else score >= 1.0
@@ -1002,12 +1004,11 @@ def _fetch_trial_artifact(
 def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> ArtifactResponse:
     """Resolve one sample-referenced artifact URI to decoded text, size-capped.
 
-    A ``finestore://`` reference resolves from the run's archive, and ``evaluation-attempt://`` from a
-    curated attempt's evidence blob, converted to a trajectory. ``sotopia-summary://`` and
-    ``harbor-verifier://`` references resolve by trial ID under the run's Harbor job tree. Legacy
-    ``gs://``/``s3://`` URIs are resolved in place, path-restricted to under ``results_path``.
-    Anything missing, out of tree, or oversized returns ``available=False`` with a reason instead of
-    raising.
+    ``rollout-conversation://`` renders an archived rollout as a trajectory.
+    ``evaluation-attempt://`` renders a legacy evidence blob. ``finestore://``
+    reads an archive blob directly. ``sotopia-summary://`` and ``harbor-verifier://``
+    resolve by trial ID in the Harbor job tree. Legacy ``gs://`` and ``s3://``
+    references must point within ``results_path``. Unavailable responses include a reason.
     """
     if not results_path:
         return _unavailable_artifact(uri, "run has no results_path")

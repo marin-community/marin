@@ -483,10 +483,6 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
     assert all(chat_messages_to_wire(request.messages) in expected_messages for request in mrcr_requests)
     attempts = list(iter_rollout_attempts(output))
     assert len(attempts) == 4
-    assert all(
-        {metric.name: metric.value for metric in attempt.metrics}.get(
-            "accuracy", {metric.name: metric.value for metric in attempt.metrics}.get("f1")
-        )
-        == 1
-        for attempt in attempts
-    )
+    for attempt in attempts:
+        metrics = {metric.name: metric.value for metric in attempt.metrics}
+        assert metrics.get("accuracy", metrics.get("f1")) == 1
