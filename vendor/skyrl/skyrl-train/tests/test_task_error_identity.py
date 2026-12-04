@@ -9,7 +9,16 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
-from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutOperation, RolloutStep, Transition
+from rltypes.rollouts import (
+    ChatMessage,
+    ConversationRecord,
+    GradedRollout,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    RolloutStep,
+    Transition,
+)
 from rolloutengine.models import GradedRolloutInterrupted
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -139,10 +148,10 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
 
 
 def test_failed_rollout_truncates_incomplete_advance_turn():
-    prompt = {"role": "user", "content": "Solve."}
-    reply1 = {"role": "assistant", "content": "Step 1."}
-    observation = {"role": "user", "content": "Continue."}
-    reply2 = {"role": "assistant", "content": "Step 2."}
+    prompt = ChatMessage(role="user", content="Solve.")
+    reply1 = ChatMessage(role="assistant", content="Step 1.")
+    observation = ChatMessage(role="user", content="Continue.")
+    reply2 = ChatMessage(role="assistant", content="Step 2.")
     step1 = RolloutStep(
         ModelTurn(reply1, (1,), (2, 3), (-0.1, -0.2), "stop"),
         Transition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
@@ -177,7 +186,8 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     )
     interruption.__cause__ = RuntimeError("grader crashed")
 
-    recovered = _failed_rollout(interruption, lowered_task(text_task()).model_copy(update={"harness": "exact_chat"}), rollout)
+    # Shell harnesses keep the incomplete turn, so the task needs a native harness.
+    recovered = _failed_rollout(interruption, lowered_task(text_task(), "cat_count"), rollout)
 
     assert recovered.conversation.messages == (prompt, reply1)
     assert recovered.conversation.response_token_ids == (2, 3)
