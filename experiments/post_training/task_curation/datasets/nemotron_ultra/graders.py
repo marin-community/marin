@@ -308,6 +308,58 @@ INVALID_REASONING_GYM_ROWS = {
     "1a4f18b6-b181-476c-a3a0-b3c7f20678e7": (
         "letter_jumble: the scrambled word for 'Never' also unscrambles to 'verne', both in the source text"
     ),
+    # propositional_logic rows whose premise conjunction is unsatisfiable: the generator drew
+    # contradictory premises, so every conclusion is vacuously entailed and the entailment grader
+    # would pay full reward for any parseable non-trivial formula. Verified by brute-force truth
+    # tables over each task's own variables and by sympy satisfiable().
+    "dcf84fe5-d0c6-4b36-b331-7a579b01d457": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "4fb18b2b-9e60-489d-af2b-65f51ba12e98": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "f7bbdbc9-e614-4e49-b9af-492655449ea5": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a52f8bfe-bf11-4600-9d97-82a8090ec7d2": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "ce7f3cef-5276-45fd-a584-3e1ffcc77f50": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a7e351af-bb9a-4d6d-8ab7-e74c3f06f4b6": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "5f9c09ed-c843-4a7e-935f-86819b653804": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a0454418-ef68-45cc-bd9f-36bfe5a5eeba": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "ea3980c1-df1e-4294-af59-a0197da4d3d8": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "9dc119ab-4ecb-49aa-894a-deec0f1bcf81": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "40c0d962-39b6-48f6-97a9-3a36ee90381d": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "75648131-4f91-47a4-a3da-b33cb5411b68": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
 }
 INVALID_CODE_ROWS = {
     "2a48b444-3b6f-498c-ba55-b9d6be73a0ed": (
