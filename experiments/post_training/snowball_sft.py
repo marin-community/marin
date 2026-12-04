@@ -5,11 +5,14 @@
 
 import hashlib
 import json
+import math
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import yaml
 from fray.types import ResourceConfig
+from levanter.checkpoint import CheckpointerConfig
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
@@ -18,7 +21,9 @@ from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
-from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
+from experiments.post_training.snowball_sft_optimizer import SnowballSftMuonHConfig
+from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, PreparedModel, SFTPreset, SFTSpec, main
+from experiments.sft.prepare_checkpoint import AnchorRowInit, CheckpointDir, prepare_checkpoint_step
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
 HF_REVISION = "058ecaf27b9e4f37219df221a51e7d490d58ec3d"
@@ -171,7 +176,74 @@ VLLM_PARITY_SPEC = replace(
     field_dtype_overrides={"router_bias": "float32"},
 )
 VLLM_PARITY_32K_4NODE = SFTPreset("vllm-parity-32k-4node", VLLM_PARITY_SPEC, OPENTHOUGHTS_32K_4NODE.resources)
-SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, V10_1_262K_32NODE, VLLM_PARITY_32K_4NODE)
+
+# Experiment 7 trains one epoch of V10.1 with the training controls of Experiment 6's SFT (#11337).
+# One epoch at batch 256 and 262,144 positions is 1,680 updates.
+EXP7_UPDATES = 1680
+# Each chat control token's LM-head row starts from an ordinary token's row.
+EXP7_ANCHORS = {128006: 3560, 128007: 1984, 128002: 1781, 128003: 4320, 128005: 5507, 128011: 842, 128009: 128001}
+_EXP6_INITIALIZER = "s3://marin-us-east-08a/marin/users/benfeuer/long-loop-exp3/evidence/initializer-hf/2026.11.15.39"
+EXP7_INITIALIZER = prepare_checkpoint_step(
+    name="checkpoints/snowball/exp7-initializer",
+    version="2026.12.04",
+    source=CheckpointDir(_EXP6_INITIALIZER),
+    token_renames={},
+    row_init=AnchorRowInit(EXP7_ANCHORS),
+)
+EXP7_SPEC = replace(
+    MIXTURE_SPEC,
+    name="checkpoints/snowball/exp7-262k-32node",
+    version="2026.12.04",
+    model=PreparedModel(
+        EXP7_INITIALIZER,
+        model=SnowballConfig(
+            max_seq_len=MIXTURE_SEQ_LEN,
+            moe_capacity_factor=1.0,
+            moe_implementation="ring_gather_combine",
+        ),
+        eos_token_ids=_BASE_MODEL.eos_token_ids,
+        tokenizer_path=SFT_MIX_TOKENIZER,
+    ),
+    prepared_data=V10_1,
+    # Experiment 6 cooled down over the last 15% of its wall-clock budget; this is the last 15% of updates.
+    optimizer=SnowballSftMuonHConfig(
+        learning_rate=5e-5,
+        adam_lr=1.153846153846154e-5,
+        beta1=0.9062,
+        beta2=0.95,
+        epsilon=3.8339433005718795e-15,
+        weight_decay=0.1,
+        warmup=30,
+        decay=0.15,
+        min_lr_ratio=0.1,
+        lr_schedule="linear",
+        global_gradient_clip=1.0,
+        special_token_ids=tuple(EXP7_ANCHORS),
+        special_token_multiplier=math.sqrt(32),
+    ),
+    mesh=MeshConfig(
+        axes={"context": 8, "expert": 1, "model": 1, "replica": 1},
+        dcn_axes={"replica_dcn": 1, "data": -1},
+        compute_mapping={},
+        param_mapping={"embed": "data"},
+        shared_mapping={},
+    ),
+    z_loss_weight=1e-4,
+    checkpointer=CheckpointerConfig(save_interval=timedelta(hours=2), keep=None, keep_last_temporary_checkpoints=3),
+    num_train_steps=EXP7_UPDATES,
+    hf_save_dtype="bfloat16",
+    wandb_project="marin-long-loop",
+)
+EXP7_262K_32NODE = SFTPreset(
+    "exp7-262k-32node", EXP7_SPEC, replace(MIXTURE_RESOURCES, disk="512GB", target_cluster="cw-rno2a", regions=())
+)
+SNOWBALL_SFT = (
+    OPENTHOUGHTS_32K_4NODE,
+    MIXTURE_262K_32NODE,
+    V10_1_262K_32NODE,
+    EXP7_262K_32NODE,
+    VLLM_PARITY_32K_4NODE,
+)
 
 
 if __name__ == "__main__":
