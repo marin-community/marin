@@ -17,6 +17,7 @@ from taskcompendium.models import (
     Boxed,
     JsonAnswer,
     JsonValueAnswer,
+    PlainText,
     StatedFormat,
     TaskSpec,
     TextMessage,
@@ -108,12 +109,18 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
     ``StatedFormat`` passes by construction: it appends no instruction and the source's own
-    text owns the contract. A concrete format passes when the text demands that family or
-    demands nothing. ``PlainText`` fails when the text names another family, because the
-    runtime would append "Give your answer as plain text." beside the source's requirement.
+    text owns the contract. A ``PlainText`` carrying an ``instruction`` passes the same way:
+    the converter wrote that instruction to agree with the source text. A concrete format
+    passes when the text demands that family or demands nothing. ``PlainText`` without an
+    instruction fails when the text names another family, because the runtime would append
+    "Give your answer as plain text." beside the source's requirement.
     """
     if isinstance(task.answer_format, StatedFormat):
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
+    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+        return CheckResult(
+            check=CHECK_NAME, status=CheckStatus.PASS, detail="The converter's instruction owns the answer contract"
+        )
     demands = demanded_formats(task)
     if not demands:
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")

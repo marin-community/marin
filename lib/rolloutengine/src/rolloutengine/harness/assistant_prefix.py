@@ -9,7 +9,7 @@ from typing import Any
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.submission import conversation_messages
 
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask, UnsupportedTask
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 ASSISTANT_PREFIX_HARNESS = "assistant_prefix"

@@ -80,6 +80,24 @@ def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_fo
     assert answer_contract_check(task_with(prompt, answer_format)).status is status
 
 
+def test_a_converter_written_plain_text_instruction_owns_the_contract():
+    """A ``PlainText`` that carries an instruction agrees with the source text by construction.
+
+    The Reasoning Gym converters write their own instruction (``reasoning_gym_answer_format``),
+    so a puzzle demanding a comma-separated list passes: the converter's instruction asks for
+    that list, and the runtime appends nothing generic beside it.
+    """
+    from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import (  # noqa: PLC0415
+        reasoning_gym_answer_format,
+    )
+
+    prompt = "Sort the following words alphabetically: Zebra, Apple, Mango.\n" "Return them as a comma-separated list."
+    assert (
+        answer_contract_check(task_with(prompt, reasoning_gym_answer_format("word_sorting"))).status is CheckStatus.PASS
+    )
+    assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.FAIL
+
+
 def test_verify_task_places_the_check_before_the_controls():
     task = task_with("Put your answer inside \\boxed{}.", StatedFormat())
     checks = verify_task(task)
