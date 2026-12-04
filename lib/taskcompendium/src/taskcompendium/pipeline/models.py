@@ -113,15 +113,21 @@ class OracleCommand:
 type ControlSubmission = Reply | WorkspaceFiles | OracleCommand
 
 
+class ControlCoverage(StrEnum):
+    SOURCE_SAMPLE = "source_sample"
+    PER_TASK = "per_task"
+
+
 @dataclass(frozen=True)
 class Controls:
-    """The one control submission that tests a source's grader on each sampled task.
+    """Control submissions that test a source's grader.
 
     ``golden(task)`` is a known-correct submission, which must score one. ``negative(task)`` is a
     known-invalid submission, which must score zero unless ``negative_reward(task)`` supplies the
-    expected partial reward. When neither callable supplies a submission,
+    expected partial reward. If both supply submissions, both are graded. When neither supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
-    a fresh grading machine. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
+    a fresh grading machine. ``coverage`` determines whether a passing sample can stand in for
+    individual checks. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
     the campaign's explicit remote judge connection rather than a network-denied grading machine.
     """
 
@@ -129,6 +135,7 @@ class Controls:
     negative: Callable[[TaskSpec], ControlSubmission | None] | None = None
     memory_mb: int = 512
     negative_reward: Callable[[TaskSpec], float] | None = None
+    coverage: ControlCoverage = ControlCoverage.SOURCE_SAMPLE
 
 
 @dataclass(frozen=True)
@@ -225,6 +232,7 @@ class CheckSuite:
     revision: str
     parameters: Mapping[str, Any]
     run: Callable[[TaskSpec], VerificationReport]
+    coverage: ControlCoverage = ControlCoverage.SOURCE_SAMPLE
 
 
 class Quality(StrEnum):

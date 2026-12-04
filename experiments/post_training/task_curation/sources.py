@@ -33,6 +33,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import python_te
 from experiments.post_training.task_curation.datasets.tasktrove import qa as tasktrove_qa
 from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
+from experiments.post_training.task_curation.datasets.tasktrove.pymethods_large_repair import repaired_source
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
 
 
@@ -55,6 +56,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *skyrl_preference.sources(),
         *tasktrove_code.sources(),
         *tasktrove_python_tests.sources(),
+        repaired_source(),
         *tasktrove_nl2bash.sources(),
         *tasktrove_structured_outputs.sources(),
         *tasktrove_repositories.sources(),

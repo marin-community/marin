@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Use sampled controls to skip validation, falling back to checking each task."""
+"""Use sampled or per-task controls to qualify graders."""
 
 import json
 import re
@@ -36,6 +36,7 @@ from taskcompendium.pipeline.models import (
     CheckResult,
     CheckStatus,
     CheckSuite,
+    ControlCoverage,
     GraderReadiness,
     VerificationReport,
 )
@@ -143,7 +144,12 @@ def verification_identity(suite: CheckSuite, policy: SourceVerificationPolicy) -
     return canonical_sha256(
         {
             "revision": SOURCE_VERIFICATION_REVISION,
-            "suite": {"id": suite.id, "revision": suite.revision, "parameters": suite.parameters},
+            "suite": {
+                "id": suite.id,
+                "revision": suite.revision,
+                "parameters": suite.parameters,
+                **({"coverage": suite.coverage.value} if suite.coverage != ControlCoverage.SOURCE_SAMPLE else {}),
+            },
             "function": callable_identity(function),
             "python": sys.version,
             # A distribution can report no name or version (an editable or partly
@@ -734,7 +740,7 @@ def verify_source(
     telemetry: PhaseTelemetry | None = None,
     context: ZephyrContext | None = None,
 ) -> dict[str, Any]:
-    """Validate a sample, then each kept task when the sample cannot justify skipping.
+    """Validate each kept task when required or when the sample cannot justify skipping.
 
     Complete trials that an earlier attempt at ``output_path`` saved are reused.
     """
@@ -751,10 +757,15 @@ def verify_source(
         verified = _run_trials(run, sample, prior, suite, policy, identity)
         results = [item.result for item in verified]
         decision = source_verification_report(sample, results, policy)
-        if sample.rows and decision.status in {SourceVerificationStatus.REJECTED, SourceVerificationStatus.INCONCLUSIVE}:
-            verified.extend(
-                _remaining_trials(run, sample, prior, suite, policy, identity, context.max_workers or max_workers)
-            )
+        per_task = suite.coverage == ControlCoverage.PER_TASK or decision.status in {
+            SourceVerificationStatus.REJECTED,
+            SourceVerificationStatus.INCONCLUSIVE,
+        }
+        if sample.rows and per_task:
+            if len(verified) < sample.eligible_count:
+                verified.extend(
+                    _remaining_trials(run, sample, prior, suite, policy, identity, context.max_workers or max_workers)
+                )
             if len(verified) != sample.eligible_count:
                 raise ValueError("Per-task validation did not cover every eligible task")
             results = [item.result for item in verified]
