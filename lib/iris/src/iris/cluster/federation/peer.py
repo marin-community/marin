@@ -214,6 +214,7 @@ class FederationPeer:
         self._connection = connection
         self._lock = threading.Lock()
         self._heartbeat = PeerHeartbeat()
+        self._last_sync_ms: int = 0
 
     def probe(self) -> None:
         """Refresh the peer's advertised backends via one heartbeat RPC.
@@ -272,7 +273,15 @@ class FederationPeer:
         self, request: controller_pb2.Controller.FederationSyncRequest
     ) -> controller_pb2.Controller.FederationSyncResponse:
         """Run one delta-sync round against the peer."""
-        return self._connection.federation_sync(request)
+        response = self._connection.federation_sync(request)
+        with self._lock:
+            self._last_sync_ms = Timestamp.now().epoch_ms()
+        return response
+
+    def last_sync_ms(self) -> int:
+        """Epoch ms of the latest successful ``FederationSync`` RPC, or 0 if never synced."""
+        with self._lock:
+            return self._last_sync_ms
 
     def profile_task(self, request: job_pb2.ProfileTaskRequest) -> job_pb2.ProfileTaskResponse:
         """Proxy a profile RPC for a handed-off task to the peer (reuses its ``ProfileTask``)."""

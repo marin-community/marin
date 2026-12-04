@@ -602,6 +602,7 @@ class FederationManager:
             controller_address=peer.controller_address,
             reachable=heartbeat.reachable,
             last_contact_ms=heartbeat.last_contact_ms,
+            last_sync_ms=peer.last_sync_ms(),
             active_federated_jobs=active,
             backends=backends,
         )

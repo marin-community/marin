@@ -178,6 +178,11 @@ function peerLastContact(p: PeerSummary): string {
   return ms > 0 ? formatRelativeTime(ms) : 'never'
 }
 
+function peerLastSync(p: PeerSummary): string {
+  const ms = Number(p.lastSyncMs ?? '0')
+  return ms > 0 ? formatRelativeTime(ms) : 'never'
+}
+
 // -- Accelerator capacity: per-variant free/total chips from the availability
 // metric. A peer's capacity aggregates its forwarded backends; the fleet strip
 // aggregates local backends plus reachable peers (an unreachable peer's last
@@ -573,7 +578,7 @@ function staleCapacityTitle(p: PeerSummary): string {
         <div class="px-4 pb-4 space-y-2">
           <InfoRow label="kind">peer</InfoRow>
           <InfoRow label="status">{{ peerHealthLabel(p) }}</InfoRow>
-          <InfoRow label="last contact">{{ peerLastContact(p) }}</InfoRow>
+          <InfoRow label="last sync">{{ peerLastSync(p) }}</InfoRow>
 
           <!-- Advertised device chips, unioned across the peer's backends -->
           <div v-if="peerDeviceChips(p).length > 0" class="flex items-start gap-2 text-sm">
