@@ -635,7 +635,10 @@ def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> N
     assert agent["metrics"] == {"prompt_tokens": 16, "completion_tokens": 8}
 
 
-def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them() -> None:
+@pytest.mark.parametrize("legacy_step_messages", [False, True])
+def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them(
+    legacy_step_messages: bool,
+) -> None:
     call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
     messages = [
         {"role": "system", "content": "Use the shell."},
@@ -648,7 +651,11 @@ def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_
     ]
     look = {"metadata": {"reasoning": "Look first."}, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
     done = {"metadata": {}, "usage": {"prompt_tokens": 14, "completion_tokens": 5}, "stop_reason": "stop"}
-    steps = [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+    steps = (
+        [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+        if legacy_step_messages
+        else [{"message_index": 4, "turn": look}, {"message_index": 6, "turn": done}]
+    )
 
     trajectory = attempt_trajectory({"conversations": [{"messages": messages, "steps": steps}]})
 

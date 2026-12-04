@@ -308,7 +308,7 @@ def _attempt_evidence(index: int, score: float) -> dict:
                 "messages": messages,
                 "steps": [
                     {
-                        "messages": messages,
+                        "message_index": 1,
                         "turn": {
                             "message": reply,
                             "text": answer,
