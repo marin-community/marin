@@ -1684,6 +1684,24 @@ def radial_pin_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...]
     return extra, suffix
 
 
+ADAM_ALIGN_ENV = "ADAM_ALIGN"
+"""Operator node aam (2026-12-04): ``muonc`` gives the MuonH recipe the Adam side of Belay's X0281 (``adam_align``:
+AdamW 0.05 on the rank >= 2 leaves of every Adam group, router weights and token_embed on AdamC 0.3). Unset adds
+nothing (run, label and tag exactly as before)."""
+
+
+def adam_align_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]:
+    """The optimizer override and label suffix of the node-aam knob."""
+    from experiments.grug.fast_track.optimizer import ADAM_ALIGN_MODES
+
+    mode = (os.environ if env is None else env).get(ADAM_ALIGN_ENV) or ""
+    if not mode:
+        return extra, ""
+    if mode not in ADAM_ALIGN_MODES:
+        raise ValueError(f"{ADAM_ALIGN_ENV} must be one of {ADAM_ALIGN_MODES}, got {mode!r}")
+    return (*extra, f"adam_align={mode}"), f"-aa{mode}"
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1840,6 +1858,8 @@ def ladder(args) -> None:
         extra, suffix = embed_lr_mult_extras(extra, embed_mult)
         label += suffix
     extra, suffix = radial_pin_extras(extra)
+    label += suffix
+    extra, suffix = adam_align_extras(extra)
     label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
