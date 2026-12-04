@@ -1,6 +1,7 @@
 """Preserve per-example thinking mode at the rollout session boundary."""
 
 import pytest
+from rltypes.rollouts import ChatMessage
 
 from skyrl_gym.answer_tasks import grade_prompt_only
 from skyrl_gym.task_sessions import AnswerTaskSession
@@ -20,6 +21,6 @@ async def test_prompt_only_preserves_thinking_option(thinking):
     try:
         prompt = await session.prepare()
         assert prompt.options['chat_template_kwargs']['enable_thinking'] is thinking
-        assert prompt.messages == ({'role': 'user', 'content': 'Tell me a story.'},)
+        assert prompt.messages == (ChatMessage(role="user", content="Tell me a story."),)
     finally:
         await session.close()

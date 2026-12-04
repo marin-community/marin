@@ -350,7 +350,7 @@ async def test_custom_session_settings_reach_private_grading_through_the_launch_
         )
         assert transition.done and transition.grade.reward == reward
         assert (await session.grade((), stop_reason="stop", outputs={})).reward == reward
-        assert start.messages == ({"role": "user", "content": "What is six plus six?"},)
+        assert start.messages == (ChatMessage(role="user", content="What is six plus six?"),)
     finally:
         await session.close()
 
