@@ -93,7 +93,9 @@ timeout_sec = 600
 def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, tmp_path):
     parent = tmp_path / "parent"
     parent.mkdir()
-    strata = TaskStrata(family="agentic", source=SWESMITH_DATASET, agentic=True)
+    strata = TaskStrata(
+        family="agentic", source="hf://datasets/fixture/swesmith@" + "a" * 40 + "/tasks.parquet", agentic=True
+    )
     row = _selection_row(task, strata, state=MembershipState.ACTIVE)
     pq.write_table(
         pa.Table.from_pylist(list(task_records(iter([task]), {task.id: strata})), TASK_SCHEMA), parent / TRAIN_FILENAME

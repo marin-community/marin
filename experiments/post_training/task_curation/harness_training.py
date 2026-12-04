@@ -135,13 +135,13 @@ def _convert_training(
             for batch in training.iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 table = pa.Table.from_batches([batch])
                 columns = table[TASK_SPEC_COLUMN].to_pylist()
-                for row_index, dataset in enumerate(table["source"].to_pylist()):
-                    if dataset != spec.dataset:
+                for row_index, serialized in enumerate(columns):
+                    document = json.loads(serialized)
+                    if document["source"]["dataset"] != spec.dataset:
                         continue
-                    serialized = columns[row_index]
-                    task = TaskSpec.model_validate_json(serialized)
+                    task = TaskSpec.model_validate(document)
                     row = manifest[task.id]
-                    if row.references or row.task_digest != canonical_sha256(json.loads(serialized)):
+                    if row.references or row.task_digest != canonical_sha256(document):
                         raise ValueError(f"{spec.dataset} task has reference scores or a stale digest: {task.id}")
                     native = lower_harness_task(spec, task)
                     columns[row_index] = native.model_dump_json()

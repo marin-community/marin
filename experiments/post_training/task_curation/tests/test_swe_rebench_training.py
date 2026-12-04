@@ -105,7 +105,12 @@ def task() -> TaskSpec:
 def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, tmp_path):
     parent = tmp_path / "parent"
     parent.mkdir()
-    strata = TaskStrata(family="swe_rebench", source=SWE_REBENCH_DATASET, agentic=True)
+    strata = TaskStrata(
+        family="swe_rebench",
+        source="hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
+        "@adaba5629b54ca31f8e6055ae2ae680d5555fd49/tasks.parquet",
+        agentic=True,
+    )
     row = _selection_row(task, strata, state=MembershipState.ACTIVE)
     pq.write_table(
         pa.Table.from_pylist(list(task_records(iter([task]), {task.id: strata})), TASK_SCHEMA), parent / TRAIN_FILENAME
