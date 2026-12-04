@@ -16,8 +16,7 @@ from .results_db import verify_schema
 
 
 def main() -> int:
-    """Copy new playground reports, reconcile every record prefix, then read released eval policies, into EvalDash's
-    PostgreSQL schema once."""
+    """Run one PostgreSQL ingest pass for reports, records, and policy admission."""
     config = EvaldashConfig.from_env(os.environ)
     if config.store is not StoreMode.POSTGRES:
         raise RuntimeError("the scheduled EvalDash ingest requires the postgres store")
