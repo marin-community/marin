@@ -2325,6 +2325,94 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
     assert closed.is_set()
 
 
+async def test_queued_start_waits_outside_the_startup_budget():
+    """A start queued behind a node's machine cap keeps its full startup budget.
+
+    The pair-7 failure mode: about 200 concurrent starts queue behind the local
+    backend's admission cap, and each 600 s startup budget burned down while its
+    start waited in the queue, so starts timed out in exact 600 s waves without
+    ever running. A factory that declares ``queues_starts`` gets its queue wait
+    excluded: the budget starts only when the start leaves the queue.
+    """
+    admitted = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    class QueuedMachine:
+        async def close(self):
+            closed.set()
+
+    class QueuingFactory(DockerMachineFactory):
+        backend = Backend.DOCKER
+        queues_starts = True
+
+        async def create(self, spec):
+            task = asyncio.current_task()
+            released = getattr(task, "queue_released", None)
+            assert released is not None, "the acquire path arms the queue-released future"
+            # The queue wait: longer than the whole startup budget.
+            await asyncio.sleep(0.2)
+            released.set_result(None)
+            admitted.set()
+            await release.wait()
+            return QueuedMachine()
+
+    spec = rollout_spec(
+        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        machine=machine_runtime(startup_timeout=0.05),
+    )
+    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    pending = asyncio.create_task(engine(model, {"local": QueuingFactory()}).run_task(spec))
+    try:
+        # The queue wait (0.2s) exceeds the budget (0.05s) and must not time out:
+        # the start is still queued, not stuck.
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        assert not pending.done()
+    finally:
+        release.set()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+    await pending
+
+
+async def test_start_after_the_queue_fails_within_the_startup_budget():
+    """A start that leaves the queue but never finishes fails at the budget, as START."""
+    admitted = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    class StuckMachine:
+        async def close(self):
+            closed.set()
+
+    class QueuingFactory(DockerMachineFactory):
+        backend = Backend.DOCKER
+        queues_starts = True
+
+        async def create(self, spec):
+            released = getattr(asyncio.current_task(), "queue_released", None)
+            assert released is not None
+            released.set_result(None)  # The start leaves the queue immediately.
+            admitted.set()
+            await release.wait()
+            return StuckMachine()
+
+    spec = rollout_spec(
+        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        machine=machine_runtime(startup_timeout=0.05),
+    )
+    pending = asyncio.create_task(engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec))
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        with pytest.raises(RolloutInterrupted) as caught:
+            await pending
+        assert caught.value.operation is RolloutOperation.START
+        assert not closed.is_set()
+    finally:
+        release.set()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+    assert closed.is_set()
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(cancel):
     started = asyncio.Event()

@@ -9,6 +9,7 @@ writable directories such as ``/app``, ``/tmp``, and ``HOME``.
 """
 
 import asyncio
+import errno
 import fcntl
 import io
 import json
@@ -19,6 +20,7 @@ import re
 import resource
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -31,7 +33,7 @@ from typing import cast
 
 from shellbox.backends.local import launch, nix
 from shellbox.backends.local.cgroup import LocalCgroupPool, MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
-from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.images import PreparedLocalImage, clone_rootfs, unpack_cached_rootfs
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, process_image_cache
@@ -219,6 +221,60 @@ def _overlaid_directories() -> tuple[str, ...]:
         for path in OVERLAID_DIRECTORIES
         if path not in PRIVATE_SYSTEM_DIRECTORIES and os.path.isdir(path) and not os.path.islink(path)
     )
+
+
+def _probe_overlay_support(bwrap: Path) -> bool:
+    """Whether this bwrap can mount a private overlay root over a shared lower layer.
+
+    bwrap 0.11 added ``--overlay-src``/``--overlay``, but setuid installs reject
+    them and old kernels lack the needed overlayfs features, so the answer is
+    probed once per factory, not assumed from a version string. The probe overlays
+    the host root — the same mechanics image machines use over a cached rootfs,
+    with a real ``/bin/sh`` to run — and verifies both directions of the merge:
+    the command reads a lower file and its write lands in the private upper on
+    the host. A probe that cannot run at all means no overlay support: image
+    machines fall back to cloning the cached rootfs.
+    """
+    with tempfile.TemporaryDirectory(prefix="shellbox-overlay-probe-") as probe:
+        parent = Path(probe)
+        upper = parent / "upper"
+        work = parent / "work"
+        upper.mkdir()
+        work.mkdir()
+        try:
+            result = subprocess.run(
+                [
+                    str(bwrap),
+                    "--unshare-user",
+                    "--uid",
+                    "0",
+                    "--gid",
+                    "0",
+                    "--unshare-pid",
+                    "--unshare-ipc",
+                    "--unshare-uts",
+                    "--die-with-parent",
+                    "--overlay-src",
+                    "/",
+                    "--overlay",
+                    str(upper),
+                    str(work),
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "/bin/sh",
+                    "-c",
+                    "grep -q . /etc/passwd && echo probe > /etc/shellbox-overlay-probe",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0 and (upper / "etc/shellbox-overlay-probe").is_file()
 
 
 def _layer(layers: Path, directory: str) -> Path:
@@ -519,6 +575,10 @@ class LocalProcessScope:
 class LocalMachine:
     """A persistent bubblewrap member, with commands entering pinned namespaces."""
 
+    # The admission cap this machine holds a slot from, released by ``_destroy``.
+    _admission: "MachineAdmission | None" = None
+    _admission_handle = None
+
     def __init__(
         self,
         spec: MachineSpec,
@@ -531,12 +591,17 @@ class LocalMachine:
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_pool: LocalCgroupPool | None = None,
+        overlay_source: Path | None = None,
     ):
         self.spec = spec
         self.root = root
         self.layers = layers
         self.mounts = mounts
         self.image = image
+        self.overlay_source = overlay_source
+        # The host root's device: an overlay machine's pivoted root sits on a
+        # different (anonymous) one, which its keeper-identity check relies on.
+        self._host_root_device = os.stat("/").st_dev
         self._bundle = bundle
         self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
@@ -601,9 +666,22 @@ class LocalMachine:
                 "--die-with-parent",
                 "--cap-drop",
                 "ALL",
-                "--bind",
-                str(self.root),
-                "/",
+            ]
+            if self.overlay_source is None:
+                arguments += ["--bind", str(self.root), "/"]
+            else:
+                # The cached rootfs is the read-only lower layer; the machine's
+                # private root directory holds its writes. Overlay needs the
+                # work directory on the same filesystem as the writable upper.
+                arguments += [
+                    "--overlay-src",
+                    str(self.overlay_source),
+                    "--overlay",
+                    str(self.root),
+                    str(self.root.parent / "work"),
+                    "/",
+                ]
+            arguments += [
                 "--dev",
                 "/dev",
                 "--proc",
@@ -704,12 +782,27 @@ class LocalMachine:
                             # info-fd is written before bwrap finishes mounting
                             # and pivoting. Pinning root earlier would capture
                             # the host root rather than the guest root.
-                            expected = self.root.stat()
-                            actual = os.stat(f"/proc/{pid}/root")
+                            # An overlay machine's "/" is the overlay mount, whose
+                            # anonymous st_dev matches neither layer: the check
+                            # instead requires a lower-layer entry to be visible
+                            # through the guest root and the guest root's device
+                            # to differ from the host's, which only the pivoted
+                            # overlay satisfies (the host root also has /etc).
+                            if self.overlay_source is None:
+                                expected = self.root.stat()
+                                actual = os.stat(f"/proc/{pid}/root")
+                                same_root = (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino)
+                            else:
+                                marker = self.image.root_marker if self.image is not None else None
+                                same_root = (
+                                    marker is not None
+                                    and os.path.isfile(f"/proc/{pid}/root/{marker}")
+                                    and os.stat(f"/proc/{pid}/root").st_dev != self._host_root_device
+                                )
                             expected_uid = 0 if self.image is not None else os.geteuid()
                             mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
                             final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                            if final_user and same_root:
                                 break
                         except json.JSONDecodeError:
                             pass  # bwrap may still be writing its single status document.
@@ -1101,6 +1194,17 @@ class LocalMachine:
             logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
 
     async def _destroy(self) -> None:
+        try:
+            await self._destroy_resources()
+        finally:
+            # The admission slot must free even when teardown itself fails partway:
+            # a leaked slot would starve the node of machine budget until process death.
+            admission, handle = self._admission, self._admission_handle
+            self._admission = self._admission_handle = None
+            if admission is not None and handle is not None:
+                admission.release(handle)
+
+    async def _destroy_resources(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
         # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
         await self._reap_guest_init()
@@ -1201,6 +1305,100 @@ def check_local_environment(
     )
 
 
+def admission_limit(
+    node_memory_mb: int | None,
+    per_machine_mb: int | None,
+    headroom_fraction: float = 0.5,
+) -> int | None:
+    """The concurrent local-machine cap for a node, or ``None`` when it cannot be sized.
+
+    The cap divides the share of node memory left after ``headroom_fraction`` (kept for the
+    trainer itself) by one machine's reservation, and never falls below one machine: a node
+    that cannot fit even one machine is a launch-time error, not a runtime stall.
+    """
+    if node_memory_mb is None or not per_machine_mb or per_machine_mb <= 0:
+        return None
+    return max(1, int(node_memory_mb * headroom_fraction) // int(per_machine_mb))
+
+
+class MachineAdmission:
+    """Bound concurrent local machines so starts queue instead of overcommitting node memory.
+
+    The rollout workers that share a local backend run as separate Ray processes, so the cap
+    must hold across processes. Slots are therefore kernel-held file locks: one exclusive
+    ``flock`` per slot file, released automatically when its holder dies — an OOM-killed
+    worker frees its slots without any cleanup path running.
+
+    Acquisition is asynchronous and threadless: each sweep takes every slot with
+    ``LOCK_EX | LOCK_NB`` and a short backoff separates sweeps, so any freed slot goes to
+    some waiter — not only the one file a blocking wait would have queued the world on — and
+    a cancelled acquire holds nothing, because the wait is an ``asyncio.sleep`` that takes
+    no lock. ``release`` is two immediate syscalls, safe on the event loop, so teardown
+    never queues behind a busy executor. When a slot is granted, ``_create_admitted``
+    resolves the running task's ``queue_released`` future, so callers that bound startup
+    work (rolloutengine's startup budget) exclude the queue wait from it.
+
+    The cap is advisory headroom, not a reservation: the local backend cannot reserve memory,
+    so admission only prevents the startup-storm pattern where many in-flight unpacks and
+    sandboxes accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit
+    disables admission (the behavior before this guard).
+    """
+
+    SLOT_PREFIX = "admission-"
+    POLL_DELAY = 0.01
+    """The first backoff between full slot sweeps while waiting for a slot."""
+    MAX_POLL_DELAY = 0.2
+    """The backoff ceiling between sweeps; a freed slot waits at most this long."""
+
+    def __init__(self, limit: int | None, directory: Path, *, slot_prefix: str = SLOT_PREFIX):
+        if limit is not None and limit <= 0:
+            raise ValueError("The concurrent local-machine limit must be positive")
+        self.limit = limit
+        self.directory = directory
+        self.slot_prefix = slot_prefix
+        if limit is not None:
+            # The slot files' directory is the image cache, which a first pull creates;
+            # admission must not depend on a pull having already happened.
+            directory.mkdir(parents=True, exist_ok=True)
+
+    def slots(self) -> list[Path]:
+        """The slot lock files for this admission limit."""
+        if self.limit is None:
+            return []
+        return [self.directory / f"{self.slot_prefix}{index}.lock" for index in range(self.limit)]
+
+    async def acquire(self):
+        """Take one admission slot, waiting asynchronously until a slot frees; None disables admission.
+
+        The returned handle owns the slot: callers close it (directly or via ``release``) to free
+        the slot, and the kernel drops the lock if the holder process dies. Cancellation is
+        safe by construction — a cancelled waiter is asleep between sweeps, holding no lock,
+        so every slot is exactly as it found it.
+        """
+        if self.limit is None:
+            return None
+        delay = self.POLL_DELAY
+        while True:
+            for slot in self.slots():
+                handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return handle
+                except OSError as error:
+                    handle.close()
+                    if error.errno != errno.EWOULDBLOCK:
+                        raise
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, self.MAX_POLL_DELAY)
+
+    def release(self, handle) -> None:
+        """Free a slot taken by ``acquire``; its holder's death also frees it via the kernel."""
+        if handle is None:
+            return
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 class LocalMachineFactory:
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
@@ -1235,6 +1433,9 @@ class LocalMachineFactory:
     """
 
     backend: Backend = Backend.LOCAL
+    # Rollout callers read this to wait out the node's admission queue without
+    # spending the startup budget on it; see rolloutengine's machine acquisition.
+    queues_starts = True
 
     def __init__(
         self,
@@ -1253,6 +1454,7 @@ class LocalMachineFactory:
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
+        max_concurrent_machines: int | None = None,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1284,6 +1486,23 @@ class LocalMachineFactory:
         }
         self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
+        self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
+        # The node's unpack cache: one read-only rootfs per distinct manifest digest,
+        # unpacked once by a per-digest lock owner. Rollout-time starts never unpack;
+        # they layer a private writable root over the cached tree, so admission bounds
+        # machines, not unpacks, and no unpack gate exists to shield or leak.
+        self.unpack_cache = self.image_cache.directory / "rootfs-cache"
+        self._overlay_supported = _probe_overlay_support(self.bwrap)
+
+    @property
+    def overlay_supported(self) -> bool:
+        """Whether image machines start as private overlays of the cached rootfs.
+
+        False means each start clones the cached rootfs instead: the same
+        private writable root at a per-start disk cost. Reported by the
+        start-latency repro so a node's unpack behavior is observable.
+        """
+        return self._overlay_supported
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
@@ -1319,13 +1538,13 @@ class LocalMachineFactory:
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create(primary.machine, aliases=aliases)
+            primary_machine = await self._create_admitted(primary.machine, aliases=aliases)
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(container.machine, peer=primary_machine, aliases=aliases)
+                member = await self._create_admitted(container.machine, peer=primary_machine, aliases=aliases)
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1355,6 +1574,39 @@ class LocalMachineFactory:
         except BaseException:
             await finish_owned(own_cleanup(close()))
             raise
+
+    async def _create_admitted(
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
+    ) -> LocalMachine:
+        """Create one machine under the admission cap, so starts queue at the node boundary.
+
+        The slot spans the machine's lifetime and is released by ``_destroy``, so the cap
+        counts live machines, not just in-flight creations. The wait is asynchronous and
+        threadless, so a queued start never stalls other rollouts on this worker. When the
+        slot is granted, the running task's ``queue_released`` future is resolved: callers
+        that bound startup work (rolloutengine's startup budget) exclude the queue wait
+        by awaiting it.
+        """
+        handle = await self.admission.acquire()
+        task = asyncio.current_task()
+        if task is not None:
+            # Tell callers timing startup work (rolloutengine's startup budget)
+            # that the queue wait is over: they exclude everything before this
+            # marker. A missing marker means the caller does not time the wait.
+            released = getattr(task, "queue_released", None)
+            if released is not None and not released.done():
+                released.set_result(None)
+        try:
+            machine = await self._create(spec, peer=peer, aliases=aliases)
+        except BaseException:
+            self.admission.release(handle)
+            raise
+        machine._admission = self.admission
+        machine._admission_handle = handle
+        return machine
 
     async def _create(
         self,
@@ -1438,34 +1690,44 @@ class LocalMachineFactory:
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
+        # The node's unpack cache: one rootfs per distinct manifest digest, written
+        # once by the lock owner and read-only shared by every machine. Rollout-time
+        # starts never unpack; they build a private writable layer over the cache.
+        prepared = (
+            source if isinstance(source, PreparedImage) else await asyncio.to_thread(self.image_cache.prepare, source)
+        )
+        cached = await asyncio.to_thread(unpack_cached_rootfs, prepared, self.unpack_cache, self.umoci)
+        if cached.user not in (None, "", "0", "0:0"):
+            raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
         parent = Path(tempfile.mkdtemp(prefix="shellbox-image-"))
-        bundle = parent / "bundle"
         machine = None
-
-        async def prepare() -> PreparedLocalImage:
-            prepared = (
-                source
-                if isinstance(source, PreparedImage)
-                else await asyncio.to_thread(self.image_cache.prepare, source)
-            )
-            return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
-
-        preparation = asyncio.create_task(prepare())
+        # The clone runs off-thread; a cancelled creation still owns its target
+        # and must reclaim it only after the copy itself has stopped.
+        cloning: asyncio.Task[Path] | None = None
         try:
-            image = await asyncio.shield(preparation)
-            if image.user not in (None, "", "0", "0:0"):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
-            effective = replace(spec, workdir=spec.workdir or image.workdir)
+            if self._overlay_supported:
+                # A private empty upper directory and its work directory: bwrap
+                # overlays the cached read-only rootfs under the machine's writes.
+                root = parent / "root"
+                root.mkdir()
+                (parent / "work").mkdir()
+            else:
+                # No overlay support: a reflink clone of the cached rootfs gives the
+                # same private writable root at a per-start disk cost.
+                cloning = asyncio.create_task(asyncio.to_thread(clone_rootfs, cached.root, parent / "root"))
+                root = await cloning
+            effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(
                 effective,
                 bwrap=self.bwrap,
-                root=image.root,
+                root=root,
                 layers=None,
                 mounts=(),
-                environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
-                image=image,
+                environment={"PATH": DEFAULT_PATH, "HOME": "/root", **cached.environment},
+                image=cached,
                 bundle=parent,
                 cgroup_pool=self._cgroup_pool,
+                overlay_source=cached.root if self._overlay_supported else None,
             )
             await machine._start_keeper(peer)
             if aliases is not None:
@@ -1479,16 +1741,18 @@ class LocalMachineFactory:
                 raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
             return machine
         except BaseException as error:
-            # A cancelled to_thread still writes its bundle. Reclaim it only
-            # after the trusted unpacker has stopped.
+            # A cancelled clone still writes its target. Reclaim it after the
+            # clone itself has stopped.
             async def cleanup() -> None:
-                try:
-                    await preparation
-                finally:
-                    if machine is not None:
-                        await machine._close_local()
-                    else:
-                        await asyncio.to_thread(_remove, parent)
+                if cloning is not None and not cloning.done():
+                    try:
+                        await cloning
+                    except BaseException:
+                        pass  # The clone failed or was cancelled; the target is still ours.
+                if machine is not None:
+                    await machine._close_local()
+                else:
+                    await asyncio.to_thread(_remove, parent)
 
             try:
                 await finish_owned(own_cleanup(cleanup()))

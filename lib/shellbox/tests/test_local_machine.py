@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unittest.mock as mock
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
@@ -739,7 +740,7 @@ def test_cancelled_creation_reclaims_a_process_before_its_handle_is_returned(fac
     asyncio.run(scenario())
 
 
-def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_removes_bundle(tmp_path, oci_image):
+def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_keeps_cache(tmp_path, oci_image):
     image = oci_image((), {})
     unpacker = tmp_path / "umoci"
     factory = make_factory(umoci=unpacker)
@@ -756,23 +757,22 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_re
             f"#!{sys.executable}\n"
             "import json, pathlib, socket, sys\n"
             f"connection = socket.create_connection(('127.0.0.1', {port}))\n"
-            "bundle = pathlib.Path(sys.argv[-1])\n"
+            "tree = pathlib.Path(sys.argv[-1])\n"
             "connection.sendall(str(bundle).encode() + b'\\n')\n"
             "assert connection.makefile('rb').readline() == b'finish\\n'\n"
-            "(bundle / 'rootfs').mkdir(parents=True)\n"
-            "(bundle / 'rootfs' / 'late-write').write_text('completed')\n"
-            "(bundle / 'umoci.json').write_text(json.dumps(\n"
+            "(tree / 'rootfs').mkdir(parents=True)\n"
+            "(tree / 'rootfs' / 'late-write').write_text('completed')\n"
+            "(tree / 'umoci.json').write_text(json.dumps(\n"
             f"    {{'from_descriptor_path': {{'descriptor_walk': [{{'digest': {image.manifest_digest!r}}}]}}}}))\n"
             "connection.sendall(b'written\\n')\n"
         )
         unpacker.chmod(0o755)
         creation = asyncio.create_task(factory.create(MachineSpec(image)))
         reader = writer = None
-        parent = None
         released = False
         try:
             reader, writer = await asyncio.wait_for(connected, 5)
-            parent = Path((await reader.readline()).decode().strip()).parent
+            tree = Path((await reader.readline()).decode().strip())
             for message in ("original cancellation", "second cancellation"):
                 creation.cancel(message)
                 # Deliver both cancellations while the external writer remains
@@ -781,7 +781,6 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_re
                 asyncio.get_running_loop().call_soon(checkpoint.set)
                 await checkpoint.wait()
             assert not creation.done()
-            assert parent.exists()
             writer.write(b"finish\n")
             released = True
             await writer.drain()
@@ -789,7 +788,10 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_re
             with pytest.raises(asyncio.CancelledError) as caught:
                 await asyncio.wait_for(creation, 5)
             assert caught.value.args == ("original cancellation",)
-            assert not parent.exists()
+            # The cancelled start keeps nothing private: the digest's shared
+            # unpack tree — completed by the trusted unpacker, valid for the next
+            # start — is the only thing the cancellation left behind.
+            assert (tree / "rootfs" / "late-write").read_text() == "completed"
         finally:
             if writer is not None and not released:
                 writer.write(b"finish\n")
@@ -802,8 +804,6 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_re
                 await writer.wait_closed()
             server.close()
             await server.wait_closed()
-            if parent is not None and parent.exists():
-                shutil.rmtree(parent)
 
     asyncio.run(scenario())
 
@@ -1719,6 +1719,52 @@ def executable_oci_image(oci_image):
             "User": "0:0",
         },
     )
+
+
+def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, tmp_path):
+    """Two machines of one digest share the node's unpacked rootfs and keep private writes.
+
+    The rollout-time start never unpacks: both creates reuse the cached tree, and
+    each machine's writes land in its own layer, not in the shared cache. This is
+    the behavior the ~200-concurrent-start rollout depends on.
+    """
+    busybox = shutil.which("busybox")
+    if busybox is None:
+        pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    calls = []
+    real_run = subprocess.run
+
+    def counting_run(args, *rest, **kwargs):
+        if "unpack" in args and str(args[0]).endswith("umoci"):
+            calls.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    factory = make_factory(umoci=Path(umoci))
+    image = executable_oci_image
+    spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)
+
+    async def scenario() -> tuple[Result, Result]:
+        first = await factory.create(spec)
+        second = await factory.create(spec)
+        try:
+            left = await first.run(Command(("sh", "-c", "printf first >shared.txt")))
+            # The first machine's write must not leak into the second machine's
+            # view: each machine's writes stay in its own private layer.
+            right = await second.run(Command(("sh", "-c", "cat shared.txt 2>/dev/null || echo missing")))
+            return left, right
+        finally:
+            await asyncio.gather(first.close(), second.close(), return_exceptions=True)
+
+    with mock.patch("shellbox.backends.local.images.subprocess.run", counting_run):
+        left, right = asyncio.run(scenario())
+    assert left.exit_code == 0, left.stderr
+    assert right.exit_code == 0, right.stderr
+    assert right.stdout == b"missing", "a machine's writes must not leak into another machine"
+    # Exactly one unpack ran for both machines: the node cache, not per-start work.
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
