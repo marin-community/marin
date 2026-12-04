@@ -65,14 +65,18 @@ pub const BATCH_VALUE_BYTES: usize = 1 << 30;
 /// `columns` of `metadata` so one batch's byte-array values stay within
 /// [`BATCH_VALUE_BYTES`].
 ///
-/// The widest row group sets the rate: its byte-array value bytes over its
-/// rows. Rows a batch takes from whole row groups therefore fit; the partial
-/// row groups at its two ends can add at most one row group's bytes each, and
-/// the writer cuts row groups at [`TARGET_ROW_GROUP_BYTES`], so a batch stays
-/// far below the 2 GiB offset limit. Each column chunk's unencoded byte-array
-/// size counts decoded values even under dictionary encoding; a footer without
-/// it falls back to the chunk's uncompressed size, which understates a
-/// dictionary-encoded column.
+/// A batch can span row groups. The row groups it covers whole hold at most the
+/// widest row group's bytes per row; the partial ones at its two ends hold at
+/// most the largest row group's bytes each. So `rows * rate + 2 * largest` is a
+/// bound that holds whatever the writer did, and the batch is sized to keep it
+/// within the budget. When the largest row group alone leaves no room, the
+/// batch is one row, which an i32-offset column can always hold. A writer need
+/// not bound a row group's decoded size: the Arrow writer measures its row-group
+/// target in encoded bytes and fills an empty row group with a whole batch.
+///
+/// Each column chunk's unencoded byte-array size counts decoded values even
+/// under dictionary encoding; a footer without it falls back to the chunk's
+/// uncompressed size, which understates a dictionary-encoded column.
 pub fn byte_bounded_batch_rows(
     metadata: &ParquetMetaData,
     columns: &[usize],
@@ -87,7 +91,7 @@ fn batch_rows_within(
     max_rows: usize,
     max_value_bytes: usize,
 ) -> usize {
-    let widest_row = metadata
+    let groups: Vec<(usize, usize)> = metadata
         .row_groups()
         .iter()
         .filter(|group| group.num_rows() > 0)
@@ -102,13 +106,19 @@ fn batch_rows_within(
                         .unwrap_or_else(|| chunk.uncompressed_size())
                 })
                 .sum();
-            bytes as f64 / group.num_rows() as f64
+            (bytes.max(0) as usize, group.num_rows() as usize)
         })
+        .collect();
+    let largest = groups.iter().map(|&(bytes, _)| bytes).max().unwrap_or(0);
+    let rate = groups
+        .iter()
+        .map(|&(bytes, rows)| bytes as f64 / rows as f64)
         .fold(0.0, f64::max);
-    if widest_row <= 0.0 {
+    if rate <= 0.0 {
         return max_rows;
     }
-    ((max_value_bytes as f64 / widest_row) as usize).clamp(1, max_rows)
+    let room = max_value_bytes.saturating_sub(2 * largest);
+    ((room as f64 / rate) as usize).clamp(1, max_rows)
 }
 
 /// Physical layout revision stamped into every segment's parquet footer.
@@ -1131,12 +1141,17 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// Write `batch` with the segment writer and return its path and footer.
-    fn written(tag: &str, batch: &RecordBatch) -> (PathBuf, Arc<ParquetMetaData>) {
+    /// Write `batch` with the segment writer, at most `group_rows` rows per row
+    /// group, and return its path and footer.
+    fn written(
+        tag: &str,
+        batch: &RecordBatch,
+        group_rows: usize,
+    ) -> (PathBuf, Arc<ParquetMetaData>) {
         let dir = crate::test_support::unique_dir(tag);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("segment.parquet");
-        let props = segment_writer_properties_with_max_rows(64).unwrap();
+        let props = segment_writer_properties_with_max_rows(group_rows).unwrap();
         let mut writer = ArrowWriter::try_new(
             std::fs::File::create(&path).unwrap(),
             batch.schema(),
@@ -1148,22 +1163,6 @@ mod tests {
         let builder =
             ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap()).unwrap();
         (path, Arc::clone(builder.metadata()))
-    }
-
-    /// The largest byte-array value bytes in any one row group.
-    fn largest_group_bytes(metadata: &ParquetMetaData) -> usize {
-        metadata
-            .row_groups()
-            .iter()
-            .map(|group| {
-                group
-                    .columns()
-                    .iter()
-                    .filter_map(|chunk| chunk.unencoded_byte_array_data_bytes())
-                    .sum::<i64>() as usize
-            })
-            .max()
-            .unwrap_or(0)
     }
 
     /// Read `path` back at the footer-sized batch for `max_value_bytes`.
@@ -1196,33 +1195,70 @@ mod tests {
             .sum()
     }
 
-    #[test]
-    fn wide_rows_read_back_in_batches_within_the_byte_limit() {
+    /// (seq, payload) rows whose payload lengths follow `lengths`.
+    fn payload_batch(lengths: &[usize]) -> RecordBatch {
         use arrow::array::BinaryArray;
-        // Row widths cycle through 100, 1,000 and 10,000 bytes; a 50 KB limit
-        // admits a few wide rows per batch where 65,536 rows would not fit.
-        let payloads: Vec<Vec<u8>> = (0..600)
-            .map(|i| vec![1u8; [100, 1_000, 10_000][i % 3]])
+        let payloads: Vec<Vec<u8>> = lengths
+            .iter()
+            .enumerate()
+            .map(|(row, &n)| (0..n).map(|i| (row * 31 + i) as u8).collect())
             .collect();
-        let batch = RecordBatch::try_new(
+        RecordBatch::try_new(
             Arc::new(ArrowSchema::new(vec![
                 Field::new("seq", DataType::Int64, false),
                 Field::new("payload", DataType::Binary, false),
             ])),
             vec![
-                Arc::new((0..600).collect::<Int64Array>()),
+                Arc::new((0..lengths.len() as i64).collect::<Int64Array>()),
                 Arc::new(BinaryArray::from_iter_values(
                     payloads.iter().map(Vec::as_slice),
                 )),
             ],
         )
-        .unwrap();
-        let (path, metadata) = written("wide_read_within", &batch);
-        let read = read_within(&path, &metadata, 50_000);
+        .unwrap()
+    }
+
+    fn total_rows(read: &[RecordBatch]) -> usize {
+        read.iter().map(RecordBatch::num_rows).sum()
+    }
+
+    #[test]
+    fn wide_rows_read_back_in_batches_within_the_byte_limit() {
+        // Widths cycle through 100, 1,000 and 10,000 bytes in row groups of 4 rows;
+        // a 200 KB limit admits a few dozen rows per batch, not 65,536.
+        let lengths: Vec<usize> = (0..600).map(|i| [100, 1_000, 10_000][i % 3]).collect();
+        let (path, metadata) = written("wide_read_within", &payload_batch(&lengths), 4);
+        let read = read_within(&path, &metadata, 200_000);
         assert!(read.len() > 1, "a wide segment reads in several batches");
-        let bound = 50_000 + 2 * largest_group_bytes(&metadata);
-        assert!(read.iter().all(|b| value_bytes(b) <= bound));
-        assert_eq!(read.iter().map(RecordBatch::num_rows).sum::<usize>(), 600);
+        assert!(read.iter().any(|b| b.num_rows() > 1), "batches span rows");
+        assert!(read.iter().all(|b| value_bytes(b) <= 200_000));
+        assert_eq!(total_rows(&read), 600);
+    }
+
+    #[test]
+    fn a_row_group_larger_than_the_limit_reads_within_it() {
+        // One row group of all 600 rows holds ~2.2 MB, ten times the limit; a
+        // writer need not keep row groups small, so the reader must not rely on it.
+        let lengths: Vec<usize> = (0..600).map(|i| [100, 1_000, 10_000][i % 3]).collect();
+        let (path, metadata) = written("large_group_read_within", &payload_batch(&lengths), 600);
+        assert_eq!(metadata.num_row_groups(), 1);
+        let read = read_within(&path, &metadata, 200_000);
+        assert!(read.iter().all(|b| value_bytes(b) <= 200_000));
+        assert_eq!(total_rows(&read), 600);
+    }
+
+    #[test]
+    fn a_row_larger_than_the_limit_reads_alone() {
+        let mut lengths = vec![1_000; 40];
+        lengths[17] = 300_000;
+        let (path, metadata) = written("oversized_row_read_within", &payload_batch(&lengths), 4);
+        let read = read_within(&path, &metadata, 200_000);
+        let holding = read
+            .iter()
+            .find(|b| value_bytes(b) >= 300_000)
+            .expect("the oversized row is read");
+        assert_eq!(holding.num_rows(), 1);
+        assert_eq!(total_rows(&read), 40);
     }
 
     #[test]
@@ -1239,7 +1275,7 @@ mod tests {
             vec![Arc::new(StringArray::from(vec![value.as_str(); 400]))],
         )
         .unwrap();
-        let (path, metadata) = written("dictionary_read_within", &batch);
+        let (path, metadata) = written("dictionary_read_within", &batch, 4);
         let chunk = metadata.row_group(0).column(0);
         assert!(
             chunk
@@ -1248,16 +1284,11 @@ mod tests {
             "the writer dictionary-encodes the repeated value"
         );
         assert!(
-            chunk.uncompressed_size() < 64 * 1_000,
+            chunk.uncompressed_size() < 4 * 1_000,
             "the encoded size understates the values"
         );
-        let read = read_within(&path, &metadata, 10_000);
-        let bound = 10_000 + 2 * largest_group_bytes(&metadata);
-        assert!(read.iter().all(|b| value_bytes(b) <= bound));
-        assert!(
-            read.len() >= 400 * 1_000 / bound,
-            "batches follow the decoded size"
-        );
-        assert_eq!(read.iter().map(RecordBatch::num_rows).sum::<usize>(), 400);
+        let read = read_within(&path, &metadata, 20_000);
+        assert!(read.iter().all(|b| value_bytes(b) <= 20_000));
+        assert_eq!(total_rows(&read), 400);
     }
 }
