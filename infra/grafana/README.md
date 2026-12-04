@@ -692,10 +692,9 @@ segments, so the rule keeps evaluating while queries miss their deadlines. The
 threshold of 500 is a judgment: compaction promotes L0 at 32 segments, and no
 healthy maximum was measured when it was set. The rule reads only the hub.
 
-A hub that predates per-level counts returns none. The rule then fires one
-`no_level_counts` alert for the hub instead of going blind, so deploy the hub
-before the bridge; that alert is what a reversed order looks like. While it
-fires there are no per-table rows, so a real backlog is not reported.
+If the hub returns no per-level counts for a table that has segments, the rule
+fires one `no_level_counts` alert for the hub. While it fires there are no
+per-table rows, so a real backlog is not reported.
 
 The Clusters dashboard lists the current counts per level under "Finelog hub table
 segments".

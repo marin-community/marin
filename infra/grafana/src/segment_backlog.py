@@ -28,8 +28,8 @@ class TableStorageStats:
 
     Attributes:
         segment_count_by_level: Segments at each compaction level, L0 first. Empty for
-            a table without segments, and for every table on a server that predates
-            the field.
+            a table without segments, and for every table when the server reports no
+            level counts.
     """
 
     namespace: str
