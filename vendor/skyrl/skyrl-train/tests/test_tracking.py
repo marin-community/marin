@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import wandb
-from finestore.rl.run_records import RunIndexIdentity
+from finestore.rl.run_records import RolloutMetadata, RunIndexIdentity, read_attempt
 from loguru import logger
 from omegaconf import OmegaConf
 
@@ -16,8 +16,14 @@ os.environ["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] = "0"
 import ray
 from skyrl_train import trainer as trainer_module
 from skyrl_train.entrypoints import main_base
+from skyrl_train.config.utils import get_default_config
 from skyrl_train.entrypoints.main_base import BasePPOExp
+from skyrl_train.entrypoints.main_generate import EvalOnlyEntrypoint
+from skyrl_train.tokenizer import tokenizer_vocabulary_fingerprint
 from skyrl_train.utils.tracking import Tracking
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 
 
 @dataclass
@@ -140,6 +146,34 @@ def test_close_preserves_workload_result_and_reports_upload_timeout(
     assert len(warnings) == int(slow_role is not None)
 
 
+def test_attempt_metadata_uses_the_original_tokenizer_source(tmp_path):
+    tokenizer_path = tmp_path / "staged-tokenizer"
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "hello": 1}, unk_token="[UNK]")),
+        unk_token="[UNK]",
+        eos_token="[UNK]",
+    )
+    tokenizer.save_pretrained(tokenizer_path)
+    source = {"uri": "org/tokenizer", "revision": "a" * 40}
+    cfg = get_default_config()
+    cfg.data.val_data = []
+    cfg.trainer.export_path = str(tmp_path / "exports")
+    cfg.trainer.logger = ["console"]
+    cfg.trainer.policy.model.path = str(tokenizer_path)
+    OmegaConf.update(cfg, "runtime.tokenizer_source", source, force_add=True)
+
+    experiment = EvalOnlyEntrypoint(cfg)
+    with experiment.get_tracker():
+        attempt = read_attempt(cfg.trainer.export_path, cfg.runtime.attempt_id)
+        assert attempt is not None
+        assert attempt.rollout_metadata == RolloutMetadata(
+            tokenizer_uri=source["uri"],
+            tokenizer_revision=source["revision"],
+            tokenizer_fingerprint=tokenizer_vocabulary_fingerprint(tokenizer),
+            inference_backend=cfg.generator.backend,
+        )
+
+
 def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypatch):
     events = []
     times = iter((100.0, 125.0))
@@ -154,16 +188,32 @@ def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypa
     trainer.evaluation_wall_time = 7.0
 
     async def train():
-        trainer.start_exit_watchdog()
         raise RuntimeError("training failed")
 
-    async def shutdown():
-        events.append("shutdown")
+    async def drain():
+        events.append("drain")
 
-    trainer.train, trainer.shutdown = train, shutdown
-    monkeypatch.setattr(trainer, "start_exit_watchdog", lambda: events.append("start"))
-    monkeypatch.setattr(trainer, "stop_exit_watchdog", lambda: events.append("stop"))
-    experiment = SimpleNamespace(cfg=config, _setup_trainer=lambda _: trainer)
+    async def close_context():
+        events.append("context")
+
+    async def teardown():
+        events.append("teardown")
+
+    def timer(timeout, callback):
+        return SimpleNamespace(
+            start=lambda: events.append(("arm", timeout)),
+            cancel=lambda: events.append(("cancel", timeout)),
+            join=lambda: None,
+        )
+
+    trainer._shutdown_started = False
+    trainer._shutdown_watchdog_timeout = 300
+    trainer.train = train
+    trainer._drain_checkpoint_upload = drain
+    trainer.context = SimpleNamespace(close=close_context)
+    trainer._teardown = teardown
+    monkeypatch.setattr(trainer_module, "threading", SimpleNamespace(Timer=timer))
+    experiment = SimpleNamespace(cfg=config, rollout_metadata=None, _setup_trainer=lambda _: trainer)
     tracker = BasePPOExp.get_tracker(experiment)
     experiment.get_tracker = lambda: tracker
     store = tracker.logger["records"].store
@@ -174,9 +224,18 @@ def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypa
         close()
 
     monkeypatch.setattr(store, "close", close_records)
-    monkeypatch.setattr(
-        main_base, "write_attempt", lambda _, attempt: events.append(attempt.elapsed_excluding_eval_seconds)
-    )
+    write_attempt = main_base.write_attempt
+
+    def save_timing(export_root, attempt):
+        events.append("timing")
+        write_attempt(export_root, attempt)
+
+    monkeypatch.setattr(main_base, "write_attempt", save_timing)
     with pytest.raises(RuntimeError, match="training failed"):
         BasePPOExp._run(experiment)
-    assert events == ["start", "shutdown", "start", "close", 18.0, "stop"]
+    assert events == [
+        ("arm", 300), "drain", "context", "teardown", ("cancel", 300), ("arm", 120),
+        "close", "timing", ("cancel", 120),
+    ]
+    attempt = read_attempt(str(tmp_path), "attempt")
+    assert attempt is not None and attempt.elapsed_excluding_eval_seconds == 18.0

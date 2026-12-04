@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
-from finestore.rl.run_records import AttemptRecord, write_attempt
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
 from skyrl_gym.task_factories import EpisodeFactory
 
 from ray.util.placement_group import placement_group, PlacementGroup
@@ -39,10 +39,11 @@ from marinskyrl.speculative_decoding import (
 )
 from marinskyrl.runtime_options import (
     EvaluationRunner,
+    RayTeardownOwner,
     WeightSyncTransport,
     inference_engines_required,
-    static_preference_pairs_requested,
 )
+from skyrlrecipe.rules import static_preference_pairs_requested
 from marinskyrl.resource_locator import RolloutModelLoading
 from marinskyrl.task_sources import PreparedTaskCacheSource
 
@@ -58,6 +59,8 @@ mp.set_start_method("spawn", force=True)
 
 config_dir = str(Path(__file__).parent.parent / "config")
 __all__ = ["BasePPOExp", "config_dir"]
+
+TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT = 300
 
 
 def resolve_entrypoint_node_id(node_ip: str) -> str:
@@ -290,6 +293,8 @@ class BasePPOExp:
         cfg: DictConfig,
         *,
         sessions: Mapping[str, EpisodeFactory] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
+        shutdown_watchdog_timeout: int | None = None,
     ):
         """
         Initializes a PPO experiment.
@@ -299,18 +304,27 @@ class BasePPOExp:
         from skyrl_train.tokenizer import validate_checkpoint_vocabulary  # noqa: PLC0415
 
         self.cfg = cfg
+        self._ray_teardown_owner = ray_teardown_owner
+        self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
         self.evaluation_profiles = resolve_evaluation_profiles(cfg)
         self.sessions = {} if sessions is None else dict(sessions)
         self._configure_log_level()
         self.tokenizer = self.get_tokenizer()
         model = cfg.trainer.policy.model
-        validate_checkpoint_vocabulary(
+        fingerprint = validate_checkpoint_vocabulary(
             self.tokenizer,
             checkpoint_path=model.path,
             checkpoint_revision=model.get("revision"),
             checkpoint_identity=model.path,
             tokenizer_identity=str(model.tokenizer_path),
             disable_fast_tokenizer=cfg.trainer.disable_fast_tokenizer,
+        )
+        tokenizer_source = cfg.get("runtime", {}).get("tokenizer_source", {})
+        self.rollout_metadata = RolloutMetadata(
+            tokenizer_uri=tokenizer_source.get("uri", model.tokenizer_path),
+            tokenizer_revision=tokenizer_source.get("revision", model.get("tokenizer_revision")),
+            tokenizer_fingerprint=fingerprint,
+            inference_backend=cfg.generator.backend,
         )
         self.train_dataset = self.get_train_dataset()
         self.eval_dataset = self.get_eval_dataset()
@@ -401,7 +415,8 @@ class BasePPOExp:
     def task_dataset(self, data_files):
         from skyrl_train.dataset.tasks import SourceTaskDataset  # noqa: PLC0415
 
-        prepared_cache = self.cfg.get("runtime", {}).get("prepared_task_cache")
+        runtime = self.cfg.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
         return SourceTaskDataset(
             datasets=data_files,
             environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
@@ -410,6 +425,9 @@ class BasePPOExp:
             num_workers=8,
             chat_template_kwargs=dict(self.cfg.generator.chat_template_kwargs),
             prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
         )
 
     def get_eval_dataset(self, data_files: list[str] | None = None):
@@ -579,6 +597,8 @@ class BasePPOExp:
                 else trajectory_runner
             ),
             colocate_pg=colocate_pg,
+            ray_teardown_owner=self._ray_teardown_owner,
+            shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
         )
 
     def get_worker_classes(self):
@@ -602,6 +622,7 @@ class BasePPOExp:
             experiment_name=self.cfg.trainer.run_name,
             backends=self.cfg.trainer.logger,
             config=self.cfg,
+            rollout_metadata=self.rollout_metadata,
         )
 
     def _setup_trainer(self, tracker):
@@ -715,9 +736,11 @@ class BasePPOExp:
                     trainer.stop_exit_watchdog()
 
 
-@ray.remote(num_cpus=1, max_retries=0)
-def skyrl_entrypoint(cfg: DictConfig):
-    exp = BasePPOExp(cfg)
+@ray.remote(num_cpus=1, max_retries=0, max_calls=1)
+def skyrl_entrypoint(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
+    exp = BasePPOExp(
+        cfg, ray_teardown_owner=ray_teardown_owner, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT
+    )
     exp.run()
 
 
@@ -729,7 +752,11 @@ def run_ray_driver(
     failure_message: str = "Training failed",
 ) -> None:
     """Run one packaged experiment entrypoint with the shared Ray driver lifecycle."""
-    from skyrl_train.entrypoints.ray_lifecycle import exit_without_ray_destructors, shutdown_ray  # noqa: PLC0415
+    from skyrl_train.entrypoints.ray_lifecycle import (  # noqa: PLC0415
+        exit_without_ray_destructors,
+        ray_cluster_owner,
+        shutdown_ray,
+    )
     from marinskyrl.process_diagnostics import write_exception_receipt  # noqa: PLC0415
     from skyrl_train.telemetry import DRIVER_ROLE, process_telemetry  # noqa: PLC0415
     from skyrl_train.utils.logging_utils import log_exception_as_text  # noqa: PLC0415
@@ -755,7 +782,14 @@ def run_ray_driver(
         exit_code = None
         failure: Exception | None = None
         try:
-            exit_code = supervisor.wait(entrypoint.remote(cfg))
+            if operation is EntrypointOperation.TRAIN:
+                ray_teardown_owner = (
+                    RayTeardownOwner.CLUSTER_RUNTIME if ray_cluster_owner() else RayTeardownOwner.TRAINER
+                )
+                entrypoint_ref = entrypoint.remote(cfg, ray_teardown_owner=ray_teardown_owner)
+            else:
+                entrypoint_ref = entrypoint.remote(cfg)
+            exit_code = supervisor.wait(entrypoint_ref)
             if exit_code in (None, 0) and operation is EntrypointOperation.TRAIN:
                 logger.info("Training done!")
         except Exception as e:

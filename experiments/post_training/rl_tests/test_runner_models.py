@@ -32,6 +32,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
+from tests.rl.micro210_fixture import policy_fixture_reference
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
@@ -333,7 +334,11 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "speed-medium", "--control test-batch --control-handoff batch.json", "requires --control --run"),
         ("snowball", "speed-medium", "--control test-batch --control-handoff=", "provide a nonempty path"),
         ("snowball", "train-long", "--checkpoint-every 3", "fall on checkpoint steps"),
-        ("snowball", "learning-medium", "--checkpoints latest", "gated presets do not accept"),
+        ("snowball", "learning-medium", "--checkpoints latest", "owns its checkpoint policy"),
+        ("mochi", "train-long-agentic-curriculum", "--checkpoint-every 6", "owns its checkpoint policy"),
+        ("snowball", "learning-medium", "--control test-batch --micro210", "default run options"),
+        ("snowball", "train-long", "--micro210 --export none", "selects no export"),
+        ("snowball", "train-long", "--micro210", "multiple Iris routes"),
         ("snowball", "learning-medium", "--sft unknown", "uses default-model controls"),
         ("snowball", "speed-medium", "--wait", "--wait"),
         ("snowball", "speed-short", "--init fixture-model@2026.11.17", "does not accept --init"),
@@ -348,6 +353,8 @@ def test_command_refusals(selection, model, name, options, error, request, monke
     table = MOCHI if model == "mochi" else SNOWBALL
     if "retention period" in error:
         request.getfixturevalue("stored_checkpoint")
+    if error == "multiple Iris routes":
+        monkeypatch.setattr("experiments.evaluation.micro210_policy.POLICY_REFERENCE", policy_fixture_reference())
     if error == "does not accept --init":
         write_published_artifact(tmp_path, "fixture-model", "2026.11.17", Artifact, source=str(tmp_path / "model"))
     if error == "AI-judge":

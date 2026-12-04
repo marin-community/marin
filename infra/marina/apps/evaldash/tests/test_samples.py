@@ -6,6 +6,8 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from evaldash.attempt_transcript import attempt_trajectory
+from evaldash.fixtures import build_native_fixtures
 from evaldash.samples import fetch_artifact, fetch_samples, list_sample_tasks
 from evalrecords.lm_eval_samples import export_lm_eval_samples, sample_from_lm_eval
 from evalrecords.records import MetricKind
@@ -587,3 +589,81 @@ def test_missing_selected_sample_metric_is_reported_without_using_saved_verdict(
     assert page.available is False
     assert page.error is not None
     assert page.rows == ()
+
+
+def test_harbor_verifier_output_is_available_to_sample_viewer(tmp_path) -> None:
+    results = tmp_path / "results"
+    trial_id = "fix-git__abc123"
+    sample = EvalSample(task="terminal-bench", doc_id="fix-git", kind=SampleKind.AGENTIC, metrics={"reward": 0.0})
+    with EvaluationStore.open(str(results), writer_id="harbor") as store:
+        store.add_sample(sample, trial_id=trial_id)
+        store.seal()
+    trial_dir = results / "harbor_jobs" / "harbor_terminal-bench_e217262a908e" / trial_id
+    for attempt, stdout in (("000", "superseded"), ("001", "FAILED tests/test_outputs.py::test_merge")):
+        verifier_dir = trial_dir / "attempts" / attempt / "verifier"
+        verifier_dir.mkdir(parents=True)
+        (verifier_dir / "test-stdout.txt").write_text(stdout)
+    (trial_dir / "result.json").write_text(json.dumps({"trial_relpath": f"{trial_id}/attempts/001"}))
+
+    row = fetch_samples(str(results), "terminal-bench", offset=0, limit=10, correct="all").rows[0]
+
+    assert row.trial_id == trial_id
+    stdout = fetch_artifact(str(results), row.verifier_uris.stdout)
+    assert stdout.text == "FAILED tests/test_outputs.py::test_merge"
+    assert stdout.uri == row.verifier_uris.stdout
+    stderr = fetch_artifact(str(results), row.verifier_uris.stderr)
+    assert stderr.available is False
+    assert stderr.reason == "not written by this trial"
+    assert fetch_artifact(str(results), f"harbor-verifier://{trial_id}/../../result.json").available is False
+
+
+def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> None:
+    build_native_fixtures(str(tmp_path))
+    results = str(tmp_path / "native-fixture-gsm8k-0shot" / "results")
+
+    row, other = fetch_samples(results, "gsm8k-0shot", offset=0, limit=2, correct="all").rows
+    artifact = fetch_artifact(results, row.trajectory_uri)
+    capped = fetch_artifact(results, other.trajectory_uri, max_bytes=16)
+
+    assert not capped.available
+    assert artifact.available
+    assert not fetch_artifact(results, "evaluation-attempt://evaluation/attempts/absent.json").available
+    user, agent = json.loads(artifact.text)["steps"]
+    assert (user["source"], agent["source"]) == ("user", "agent")
+    assert agent["message"].startswith("The answer is")
+    assert "adding the terms" in agent["reasoning_content"]
+    assert agent["metrics"] == {"prompt_tokens": 16, "completion_tokens": 8}
+
+
+@pytest.mark.parametrize("legacy_step_messages", [False, True])
+def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them(
+    legacy_step_messages: bool,
+) -> None:
+    call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    messages = [
+        {"role": "system", "content": "Use the shell."},
+        {"role": "user", "content": "How many files are in /tmp?"},
+        {"role": "assistant", "content": "None."},
+        {"role": "user", "content": "List the files."},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "a.txt"},
+        {"role": "assistant", "content": "There is one file."},
+    ]
+    look = {"metadata": {"reasoning": "Look first."}, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+    done = {"metadata": {}, "usage": {"prompt_tokens": 14, "completion_tokens": 5}, "stop_reason": "stop"}
+    steps = (
+        [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+        if legacy_step_messages
+        else [{"message_index": 4, "turn": look}, {"message_index": 6, "turn": done}]
+    )
+
+    trajectory = attempt_trajectory({"conversations": [{"messages": messages, "steps": steps}]})
+
+    assert [step["source"] for step in trajectory["steps"]] == ["system", "user", "agent", "user", "agent", "agent"]
+    example, called = trajectory["steps"][2], trajectory["steps"][4]
+    assert example["reasoning_content"] is None
+    assert example["metrics"] == {}
+    assert called["reasoning_content"] == "Look first."
+    assert called["tool_calls"] == [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"command": "ls"}}]
+    assert called["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.txt"}]
+    assert trajectory["final_metrics"] == {"total_prompt_tokens": 24, "total_completion_tokens": 7}
