@@ -28,7 +28,7 @@ def dashboard_panels(panels):
 def install_finelog_dialect_macros(database) -> None:
     """Teach a DuckDB connection the finelog spellings the dashboards write."""
     database.execute("SET default_null_order = 'nulls_last_on_asc_first_on_desc'")
-    database.execute("CREATE MACRO to_timestamp_millis(value) AS to_timestamp(value / 1000.0)::TIMESTAMP")
+    database.execute("CREATE MACRO to_timestamp_millis(value) AS timezone('UTC', to_timestamp(value / 1000.0))")
     database.execute("CREATE MACRO date_bin(width, moment) AS time_bucket(width, moment)")
     database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
     database.execute("CREATE MACRO approx_percentile_cont(value, q) AS quantile_cont(value, q)")

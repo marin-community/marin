@@ -71,7 +71,8 @@ from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajec
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
-from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propagate_data_sources
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
+from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
 from skyrl_train.task_errors import retry_delay
@@ -476,6 +477,12 @@ class TaskRolloutWorker:
         )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
         self.projection = replace(projection, error_handling=self.error_handling)
+        loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
+        self.loop_judge = (
+            LoopJudgeCallback(loop_judge_config, projection.tokenizer, judge_connection=judge_connection)
+            if loop_judge_config.enabled
+            else None
+        )
         self.verifier_executor = (
             ThreadPoolExecutor(max_workers=max_verifier_workers, thread_name_prefix="task-verifier")
             if max_verifier_workers > 0
@@ -723,16 +730,20 @@ class TaskRolloutWorker:
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
-            batch = self.training_batch(request, outputs)
+            batch = await self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
-    def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
+    async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
-        return finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
+        batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
+        if self.loop_judge is not None:
+            with rollout_phase("judge"):
+                await judge_trajectory_batch(request, batch, self.loop_judge)
+        return batch
 
     async def startup(self) -> None:
         pass
@@ -807,6 +818,12 @@ class TaskRolloutWorkerSpec:
         judge_config = task_sessions.get("remote_judge")
         judge = None if judge_config is None else RemoteJudgeSettings(**dict(judge_config)).connection()
         runner_config = self.config.generator
+        if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
+            raise ValueError(
+                "generator.loop_judge.enabled=true requires environment.task_sessions.remote_judge "
+                "with base_url and api_key_env; the judge endpoint must not be discovered only at "
+                "the first judged failure"
+            )
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
         client = DirectModelClient(inference)

@@ -32,6 +32,7 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
     WindowStatistic,
+    curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -96,6 +97,9 @@ THREE_RACK = replace(
     ),
 )
 
+# FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
+# batches piecewise. The pinned vLLM wheel keeps CUDA graphs for ShortConv models only when
+# vllm::grug_moe_short_conv is in splitting_ops; otherwise it runs them without graphs.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 _ONE_TURN = RL_TRAINING_BASE.merge(
     RecipePatch(
@@ -143,7 +147,11 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
             ),
             engine_init_kwargs={
                 "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
-                "compilation_config": {"mode": 3, "cudagraph_mode": "PIECEWISE", "splitting_ops": _SPLITTING_OPS},
+                "compilation_config": {
+                    "mode": 3,
+                    "cudagraph_mode": "FULL_AND_PIECEWISE",
+                    "splitting_ops": _SPLITTING_OPS,
+                },
             },
         ),
         trajectory_runner=sections.TrajectoryRunner(
@@ -274,6 +282,14 @@ MOCHI = ModelPresets(
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS),
+        # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
+        curriculum_preset(
+            _TRAIN_LONG_AGENTIC.with_updates(72),
+            name="train-long-agentic-curriculum",
+            holdout=200,
+            every=3,
+            window=3,
+        ),
     ),
     namespace="mochi-rl",
     default_export_marker=MODEL_MANIFEST_FILENAME,
