@@ -14,7 +14,6 @@ use arrow::array::{Array, Int64Array, RecordBatch};
 use arrow::datatypes::SchemaRef;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
-use parquet::arrow::ProjectionMask;
 
 use crate::errors::StatsError;
 use crate::indices::{local_sidecar_artifacts, write_segment_index, SegmentIndexConfig};
@@ -26,7 +25,7 @@ use crate::store::compaction::merge::{
     SortedRun,
 };
 use crate::store::segment::{
-    byte_bounded_batch_rows, read_segment_footer, segment_writer_properties_with_partition,
+    byte_bounded_reader, read_segment_footer, segment_writer_properties_with_partition,
 };
 use crate::store::table_state::LocalArtifacts;
 use crate::store::types::{seg_filename, LocalSegment, SegmentLocation, SegmentRow};
@@ -34,7 +33,7 @@ use crate::store::types::{seg_filename, LocalSegment, SegmentLocation, SegmentRo
 /// The most rows a compaction-side read decodes per batch. Far above the
 /// 1,024-row arrow default, which shredded a 46k-row segment into ~45 batches
 /// and multiplied the k-way merge's fan-in by the same factor; a segment of wide
-/// string or binary rows reads in fewer (see [`byte_bounded_batch_rows`]).
+/// string or binary rows reads in fewer (see [`byte_bounded_reader`]).
 pub const READ_BATCH_ROWS: usize = 65_536;
 
 fn now_ms() -> i64 {
@@ -541,19 +540,7 @@ pub fn read_segment_projected(
         .map_err(|e| StatsError::Internal(format!("open merge input {}: {e}", path.display())))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|e| StatsError::Internal(format!("parquet reader {}: {e}", path.display())))?;
-    let descr = builder.parquet_schema();
-    let indices: Vec<usize> = (0..descr.num_columns())
-        .filter(|&i| columns.is_none_or(|wanted| wanted.contains(&descr.column(i).name())))
-        .collect();
-    let batch_rows = byte_bounded_batch_rows(builder.metadata(), &indices, READ_BATCH_ROWS);
-    let builder = match columns {
-        None => builder,
-        Some(_) => {
-            let mask = ProjectionMask::leaves(builder.parquet_schema(), indices);
-            builder.with_projection(mask)
-        }
-    }
-    .with_batch_size(batch_rows);
+    let builder = byte_bounded_reader(builder, columns, READ_BATCH_ROWS);
     let reader = builder
         .build()
         .map_err(|e| StatsError::Internal(format!("parquet reader build: {e}")))?;

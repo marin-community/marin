@@ -15,12 +15,11 @@ use datafusion_datasource::FileExtensions;
 use datafusion_datasource_parquet::{DefaultParquetFileReaderFactory, ParquetFileReaderFactory};
 use futures::TryStreamExt;
 use parquet::arrow::async_reader::{AsyncFileReader, ParquetRecordBatchStreamBuilder};
-use parquet::arrow::ProjectionMask;
 use parquet::file::metadata::ParquetMetaData;
 
 use crate::errors::StatsError;
 use crate::store::object_store::{CachePins, ObjectReference, ObjectStore};
-use crate::store::segment::byte_bounded_batch_rows;
+use crate::store::segment::byte_bounded_reader;
 
 /// Fetch the usual object footer in one ranged read, with a second request
 /// when the metadata exceeds this hint.
@@ -88,7 +87,7 @@ impl ParquetInput {
     /// Decode selected columns, skipping requested names absent from the file.
     ///
     /// Batches hold at most `max_batch_rows` rows, and fewer for wide string or
-    /// binary rows (see [`byte_bounded_batch_rows`]).
+    /// binary rows (see [`byte_bounded_reader`]).
     pub async fn read_batches(
         self,
         max_batch_rows: usize,
@@ -98,17 +97,8 @@ impl ParquetInput {
             mut builder,
             cache_guard: _guard,
         } = self;
-        let schema = builder.parquet_schema();
-        let indices: Vec<usize> = (0..schema.num_columns())
-            .filter(|&i| columns.is_none_or(|wanted| wanted.contains(&schema.column(i).name())))
-            .collect();
-        let batch_rows = byte_bounded_batch_rows(builder.metadata(), &indices, max_batch_rows);
-        if columns.is_some() {
-            let mask = ProjectionMask::leaves(builder.parquet_schema(), indices);
-            builder = builder.with_projection(mask);
-        }
+        builder = byte_bounded_reader(builder, columns, max_batch_rows);
         let stream = builder
-            .with_batch_size(batch_rows)
             .build()
             .map_err(|error| StatsError::Internal(format!("build Parquet input: {error}")))?;
         stream

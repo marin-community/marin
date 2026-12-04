@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use arrow::array::RecordBatch;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{ArrowReaderBuilder, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
+use parquet::arrow::ProjectionMask;
 use parquet::basic::{Compression, Type as PhysicalType, ZstdLevel};
 use parquet::file::metadata::{KeyValue, ParquetMetaData};
 use parquet::file::properties::WriterProperties;
@@ -61,28 +62,27 @@ pub const MAX_ROW_GROUP_ROWS: usize = 1_048_576;
 /// limit keeps each one under it. Merge chunks and segment reads share it.
 pub const BATCH_VALUE_BYTES: usize = 1 << 30;
 
-/// Rows per decoded batch, at most `max_rows`, for reading the leaf columns
-/// `columns` of `metadata` so one batch's byte-array values stay within
-/// [`BATCH_VALUE_BYTES`].
-///
-/// A batch can span row groups. The row groups it covers whole hold at most the
-/// widest row group's bytes per row; the partial ones at its two ends hold at
-/// most the largest row group's bytes each. So `rows * rate + 2 * largest` is a
-/// bound that holds whatever the writer did, and the batch is sized to keep it
-/// within the budget. When the largest row group alone leaves no room, the
-/// batch is one row, which an i32-offset column can always hold. A writer need
-/// not bound a row group's decoded size: the Arrow writer measures its row-group
-/// target in encoded bytes and fills an empty row group with a whole batch.
-///
-/// Each column chunk's unencoded byte-array size counts decoded values even
-/// under dictionary encoding; a footer without it falls back to the chunk's
-/// uncompressed size, which understates a dictionary-encoded column.
-pub fn byte_bounded_batch_rows(
-    metadata: &ParquetMetaData,
-    columns: &[usize],
+/// Project `builder` onto the columns named in `columns` (`None` keeps every
+/// column; a name the file lacks is skipped) and size its batches to at most
+/// `max_rows` rows and about [`BATCH_VALUE_BYTES`] of string and binary values.
+pub fn byte_bounded_reader<T>(
+    builder: ArrowReaderBuilder<T>,
+    columns: Option<&[&str]>,
     max_rows: usize,
-) -> usize {
-    batch_rows_within(metadata, columns, max_rows, BATCH_VALUE_BYTES)
+) -> ArrowReaderBuilder<T> {
+    let schema = builder.parquet_schema();
+    let indices: Vec<usize> = (0..schema.num_columns())
+        .filter(|&i| columns.is_none_or(|wanted| wanted.contains(&schema.column(i).name())))
+        .collect();
+    let batch_rows = batch_rows_within(builder.metadata(), &indices, max_rows, BATCH_VALUE_BYTES);
+    let builder = match columns {
+        None => builder,
+        Some(_) => {
+            let mask = ProjectionMask::leaves(builder.parquet_schema(), indices);
+            builder.with_projection(mask)
+        }
+    };
+    builder.with_batch_size(batch_rows)
 }
 
 fn batch_rows_within(
@@ -91,6 +91,16 @@ fn batch_rows_within(
     max_rows: usize,
     max_value_bytes: usize,
 ) -> usize {
+    // A batch can span row groups. The row groups it covers whole hold at most
+    // the widest row group's bytes per row; the partial ones at its two ends
+    // hold at most the largest row group's bytes each. So `rows * rate + 2 *
+    // largest` bounds a batch whatever the writer did: the Arrow writer measures
+    // its row-group target in encoded bytes and fills an empty row group with a
+    // whole batch, so it does not bound a row group's decoded size. When the
+    // largest row group leaves no room the batch is one row, which an i32-offset
+    // column always holds. A chunk's unencoded byte-array size counts decoded
+    // values even under dictionary encoding; without it the uncompressed size
+    // stands in, and understates a dictionary-encoded column.
     let groups: Vec<(usize, usize)> = metadata
         .row_groups()
         .iter()
@@ -824,7 +834,7 @@ pub fn discover_segments(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{AsArray, Int64Array, StringArray};
+    use arrow::array::{AsArray, BinaryArray, Int64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 
     use super::*;
@@ -1197,7 +1207,6 @@ mod tests {
 
     /// (seq, payload) rows whose payload lengths follow `lengths`.
     fn payload_batch(lengths: &[usize]) -> RecordBatch {
-        use arrow::array::BinaryArray;
         let payloads: Vec<Vec<u8>> = lengths
             .iter()
             .enumerate()

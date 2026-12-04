@@ -338,7 +338,7 @@ pub fn sort_col_indices(arrow_schema: &ArrowSchema, sort_columns: &[String]) -> 
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{Int64Array, StringArray};
+    use arrow::array::{BinaryArray, Int64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 
     use super::*;
@@ -600,7 +600,6 @@ mod tests {
 
     /// One input of (seq, payload) rows whose payloads have the given lengths.
     fn payload_batch(seqs: &[i64], lengths: &[usize]) -> RecordBatch {
-        use arrow::array::BinaryArray;
         let schema: SchemaRef = Arc::new(ArrowSchema::new(vec![
             Field::new("seq", DataType::Int64, false),
             Field::new("payload", DataType::Binary, false),
