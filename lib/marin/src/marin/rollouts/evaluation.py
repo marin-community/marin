@@ -395,7 +395,7 @@ def _sample(
         prompt_messages=(
             None
             if isinstance(case.item.operation, TextGeneration)
-            else [Message(**message) for message in conversation_messages(task.context.events)]
+            else [Message(**message.to_wire()) for message in conversation_messages(task.context.events)]
         ),
         output=output,
         extracted=(
@@ -425,21 +425,10 @@ def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, i
 
 
 def _legacy_evaluation_metadata(conversation: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Read evaluation_raw_message/evaluation_request from legacy per-turn evidence metadata."""
-    if "steps" in conversation:
-        steps = conversation.get("steps") or ()
-        if len(steps) == 1:
-            return (steps[0].get("turn") or {}).get("metadata") or {}
-        return {}
-    generated = [
-        entry["generation"]
-        for entry in conversation.get("messages") or ()
-        if isinstance(entry, Mapping) and isinstance(entry.get("generation"), Mapping)
-    ]
-    if len(generated) == 1 and isinstance(generated[0].get("metadata_json"), str):
-        parsed = json.loads(generated[0]["metadata_json"])
-        if isinstance(parsed, dict):
-            return parsed
+    """Read evaluation_raw_message/evaluation_request from legacy steps-format evidence metadata."""
+    steps = conversation.get("steps") or ()
+    if len(steps) == 1:
+        return (steps[0].get("turn") or {}).get("metadata") or {}
     return {}
 
 

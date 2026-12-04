@@ -27,6 +27,7 @@ from typing import Any
 from uuid import uuid4
 
 from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
+from rltypes.rollouts import chat_messages_to_wire
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -486,7 +487,7 @@ def _grading_files(
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
     if isinstance(grading.grader, ScriptGrader):
-        messages = conversation_messages(attempt.conversation.events)
+        messages = chat_messages_to_wire(conversation_messages(attempt.conversation.events))
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
         if grading.grader.judge is not None:
             files.append(StagedFile(JUDGE_SPEC_PATH, render_spec(grading.grader.judge).encode()))

@@ -79,7 +79,7 @@ def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separ
     assert restored == turn
 
 
-def test_conversation_from_evidence_normalizes_legacy_steps_and_metadata_json() -> None:
+def test_conversation_from_evidence_normalizes_legacy_steps() -> None:
     legacy_steps = {
         "messages": [
             {"role": "user", "content": "Hi"},
@@ -105,26 +105,3 @@ def test_conversation_from_evidence_normalizes_legacy_steps_and_metadata_json() 
     [step_generated] = decoded_steps.generated_messages()
     assert step_generated.generation is not None
     assert (step_generated.generation.reasoning, step_generated.generation.refusal) == ("think", "no")
-
-    legacy_metadata_json = {
-        "attempt_id": "a",
-        "rollout_id": "r",
-        "conversation_index": 0,
-        "messages": [
-            {"message": {"role": "user", "content": "Hi"}, "generation": None},
-            {
-                "message": {"role": "assistant", "content": "Hello"},
-                "generation": {
-                    "prompt_token_ids": [1],
-                    "response_token_ids": [2],
-                    "request_options_json": "{}",
-                    "stop_reason": "stop",
-                    "metadata_json": json.dumps({"reasoning": "legacy thought", "refusal": "nope"}),
-                },
-            },
-        ],
-    }
-    decoded_meta = conversation_from_evidence(legacy_metadata_json)
-    [meta_generated] = decoded_meta.generated_messages()
-    assert meta_generated.generation is not None
-    assert (meta_generated.generation.reasoning, meta_generated.generation.refusal) == ("legacy thought", "nope")

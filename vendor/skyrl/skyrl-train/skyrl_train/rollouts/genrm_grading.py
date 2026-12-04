@@ -8,6 +8,7 @@ from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_gym.envs.nemotron_ultra.genrm import grade_genrm_group, response_object
 from skyrl_gym.envs.nemotron_ultra.judge import OpenAIJudge
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import chat_messages_to_wire
 from taskcompendium.models import TaskSpec
 from taskcompendium.submission import conversation_messages
 
@@ -110,7 +111,7 @@ def grade_genrm_rollouts(
         responses.append(response_object(message))
     try:
         rewards, metrics = grade_genrm_group(
-            conversation_history=conversation_messages(task.context.events),
+            conversation_history=chat_messages_to_wire(conversation_messages(task.context.events)),
             response_objects=responses,
             principle=parameters.principle,
             judge=judge,

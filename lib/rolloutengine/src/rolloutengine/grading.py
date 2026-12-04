@@ -74,11 +74,11 @@ def _grading_attempt(
     model_indices = set(model_message_indices)
     for index, message in enumerate(messages):
         if index not in model_indices:
-            events[index] = conversation_event(message.to_wire())
+            events[index] = conversation_event(message)
     invalid_model_message: str | None = None
     for index in model_message_indices:
         try:
-            events[index] = assistant_message(messages[index].to_wire())
+            events[index] = assistant_message(messages[index])
         except (ValidationError, ValueError) as error:
             invalid_model_message = str(error)
     seen_call_ids: set[str] = set()

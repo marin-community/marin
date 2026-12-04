@@ -442,41 +442,9 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     )
 
 
-def _normalize_legacy_generation(raw_generation: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Promote legacy metadata_json reasoning/refusal fields onto ModelGeneration on ingestion."""
-    metadata_json = raw_generation.get("metadata_json")
-    if not isinstance(metadata_json, str) or not metadata_json:
-        return raw_generation
-    metadata = json.loads(metadata_json)
-    if not isinstance(metadata, dict):
-        return raw_generation
-    updated = dict(raw_generation)
-    if updated.get("reasoning") is None and isinstance(metadata.get("reasoning"), str):
-        updated["reasoning"] = metadata["reasoning"]
-    if updated.get("refusal") is None and isinstance(metadata.get("refusal"), str):
-        updated["refusal"] = metadata["refusal"]
-    return updated
-
-
 def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
     """Decode either a RolloutConversation or a legacy ConversationRecord evidence dict."""
     if "steps" not in raw:
-        messages_raw = raw.get("messages")
-        if isinstance(messages_raw, list) and any(
-            isinstance(entry, Mapping)
-            and isinstance(entry.get("generation"), Mapping)
-            and entry["generation"].get("metadata_json")
-            for entry in messages_raw
-        ):
-            normalized_messages = [
-                (
-                    {**entry, "generation": _normalize_legacy_generation(entry["generation"])}
-                    if isinstance(entry, Mapping) and isinstance(entry.get("generation"), Mapping)
-                    else entry
-                )
-                for entry in messages_raw
-            ]
-            raw = {**raw, "messages": normalized_messages}
         return RolloutConversation.model_validate(raw)
     turns: dict[int, ModelGeneration] = {}
     for step in raw.get("steps") or ():

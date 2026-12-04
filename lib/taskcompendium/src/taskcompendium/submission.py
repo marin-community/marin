@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from rltypes.rollouts import ChatMessage, ToolCall, chat_messages_to_wire
 from verifyit.spec import (
     ExactSpec,
     JudgeSpec,
@@ -234,33 +235,32 @@ def render_instruction(task: TaskSpec) -> str:
     return f"{format_conversation(task.context.events)}\n\n{submission_instruction(task.answer_format)}\n"
 
 
-def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
-    """Convert conversation events to OpenAI-compatible chat messages."""
-    messages: list[dict[str, Any]] = []
+def conversation_messages(events: tuple[ConversationEvent, ...]) -> tuple[ChatMessage, ...]:
+    """Convert conversation events to typed ChatMessages."""
+    messages: list[ChatMessage] = []
     for event in events:
         if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
+            messages.append(ChatMessage(role=event.role, content=event.content))
         elif isinstance(event, AssistantToolCalls):
+            extra = {"content": None} if event.content is None else {}
             messages.append(
-                {
-                    "role": "assistant",
-                    "content": event.content,
-                    "tool_calls": [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                            },
-                        }
+                ChatMessage(
+                    role="assistant",
+                    content=event.content,
+                    tool_calls=tuple(
+                        ToolCall(
+                            id=call.call_id,
+                            name=call.name,
+                            arguments=json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                        )
                         for call in event.calls
-                    ],
-                }
+                    ),
+                    extra=extra,
+                )
             )
         else:
-            messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
-    return messages
+            messages.append(ChatMessage(role="tool", tool_call_id=event.call_id, content=event.content))
+    return tuple(messages)
 
 
 def chat_request(task: TaskSpec) -> dict[str, Any]:
@@ -270,7 +270,7 @@ def chat_request(task: TaskSpec) -> dict[str, Any]:
         raise NotImplementedError(f"Direct chat cannot satisfy requirements: {', '.join(unsupported)}")
     require_submission_compatibility(task)
     answer_format = visible_format(task.answer_format)
-    messages = conversation_messages(task.context.events)
+    messages = chat_messages_to_wire(conversation_messages(task.context.events))
     instruction = submission_instruction(answer_format)
     if instruction:
         messages.append({"role": "user", "content": instruction})

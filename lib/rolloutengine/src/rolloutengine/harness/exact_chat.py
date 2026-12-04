@@ -6,7 +6,6 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from rltypes.rollouts import chat_messages_from_wire
 from taskcompendium.direct_chat import unsupported_direct_chat_features
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
 from taskcompendium.submission import conversation_messages
@@ -37,7 +36,5 @@ class ExactChatHarness:
             raise UnsupportedTask("Exact chat does not execute tools")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await session.start(
-            Prompt(chat_messages_from_wire(conversation_messages(context.task.context.events)), dict(self.options))
-        )
+        await session.start(Prompt(conversation_messages(context.task.context.events), dict(self.options)))
         session.record()

@@ -11,7 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
-from rltypes.rollouts import ChatMessage, GradedRollout, RolloutOperation, chat_messages_from_wire
+from rltypes.rollouts import ChatMessage, GradedRollout, RolloutOperation
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
 from shellbox.transfer import DownloadRejected
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
@@ -253,7 +253,7 @@ class RolloutEngine:
         if conversation is None:
             # The attempt ended before the first response, so the grader sees an empty reply to the task.
             messages = (
-                *chat_messages_from_wire(conversation_messages(spec.task.context.events)),
+                *conversation_messages(spec.task.context.events),
                 ChatMessage(role="assistant", content=""),
             )
             model_message_indices = ()

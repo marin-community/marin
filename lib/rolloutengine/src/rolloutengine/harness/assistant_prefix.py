@@ -6,7 +6,6 @@
 from dataclasses import dataclass
 from typing import Any
 
-from rltypes.rollouts import chat_messages_from_wire
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, TextMessage
 from taskcompendium.submission import conversation_messages
 
@@ -26,7 +25,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
         options["tools"] = [
             {"type": "function", "function": tool.model_dump(exclude_none=True)} for tool in task.final_tools
         ]
-    return Prompt(chat_messages_from_wire(conversation_messages(task.context.events)), options)
+    return Prompt(conversation_messages(task.context.events), options)
 
 
 @dataclass(frozen=True)

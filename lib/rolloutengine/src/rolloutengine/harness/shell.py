@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from pydantic import JsonValue
-from rltypes.rollouts import ChatMessage, ModelTurn, Transition, chat_messages_from_wire
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
 from taskcompendium.models import (
@@ -103,7 +103,7 @@ def task_prompt(
     Provider tools that the task already declares as interaction tools are advertised once.
     """
     answer_format = task.answer_format
-    messages = list(chat_messages_from_wire(conversation_messages(task.context.events)))
+    messages = list(conversation_messages(task.context.events))
     options: dict[str, Any] = {}
     tools: list[dict[str, Any]] = [
         {"type": "function", "function": function.model_dump(exclude_none=True)}
@@ -266,7 +266,7 @@ async def _call_tools(
 ) -> Transition:
     """Dispatch each tool call of ``turn`` to the shell or a provider session by name."""
     try:
-        message = assistant_message(turn.message.to_wire())
+        message = assistant_message(turn.message)
     except (TypeError, ValueError):
         return Transition(done=True, metrics={"invalid_assistant_message": 1.0})
     if (
