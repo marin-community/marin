@@ -13,16 +13,9 @@ DEFAULT_ACCEPTED_STOP_REASONS = ("complete", "end_turn", "eos", "stop")
 
 
 @dataclass(frozen=True)
-class LoopCreditConfig:
-    """Loop-detection settings; defaults mirror the ``loop`` section of ``ppo_base_config.yaml``."""
+class LoopFamilyConfig:
+    """Loop-detector family settings; defaults mirror the ``loop.family`` section of ``ppo_base_config.yaml``."""
 
-    max_period_tokens: int = 64
-    tail_tokens: int = 256
-    minimum_occurrences: int = 4
-    advantage_penalty_per_token: float = 0.0
-    max_advantage_penalty: float = 0.2
-    penalty: float = 0.0
-    """Trajectory-level charge when the loop-detector family fires on a failed final row."""
     periodic_max_period_tokens: int = 512
     """Longest period the family's non-anchored periodic-run rule considers."""
     periodic_tail_tokens: int = 4096
@@ -35,6 +28,20 @@ class LoopCreditConfig:
     near_dup_jaccard: float = 0.8
     near_dup_window: int = 8
     near_dup_chain: int = 3
+
+
+@dataclass(frozen=True)
+class LoopCreditConfig:
+    """Loop-detection settings; defaults mirror the ``loop`` section of ``ppo_base_config.yaml``."""
+
+    max_period_tokens: int = 64
+    tail_tokens: int = 256
+    minimum_occurrences: int = 4
+    advantage_penalty_per_token: float = 0.0
+    max_advantage_penalty: float = 0.2
+    penalty: float = 0.0
+    """Trajectory-level charge when the loop-detector family fires on a failed final row."""
+    family: LoopFamilyConfig = LoopFamilyConfig()
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,11 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
     unknown_loop_keys = set(loop).difference(allowed_loop_keys)
     if unknown_loop_keys:
         raise ValueError(f"unknown loop settings: {', '.join(sorted(unknown_loop_keys))}")
+    family = _section(loop, "family")
+    allowed_family_keys = {field.name for field in fields(LoopFamilyConfig)}
+    unknown_family_keys = set(family).difference(allowed_family_keys)
+    if unknown_family_keys:
+        raise ValueError(f"unknown loop.family settings: {', '.join(sorted(unknown_family_keys))}")
     non_termination = _section(config, "non_termination")
     passthrough = _section(config, "passthrough")
     overlong = _section(config, "overlong")
@@ -123,19 +135,25 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             ),
             max_advantage_penalty=float(loop.get("max_advantage_penalty", defaults.loop.max_advantage_penalty)),
             penalty=float(loop.get("penalty", defaults.loop.penalty)),
-            periodic_max_period_tokens=int(
-                loop.get("periodic_max_period_tokens", defaults.loop.periodic_max_period_tokens)
+            family=LoopFamilyConfig(
+                periodic_max_period_tokens=int(
+                    family.get("periodic_max_period_tokens", defaults.loop.family.periodic_max_period_tokens)
+                ),
+                periodic_tail_tokens=int(
+                    family.get("periodic_tail_tokens", defaults.loop.family.periodic_tail_tokens)
+                ),
+                periodic_minimum_occurrences=int(
+                    family.get("periodic_minimum_occurrences", defaults.loop.family.periodic_minimum_occurrences)
+                ),
+                ngram=int(family.get("ngram", defaults.loop.family.ngram)),
+                ngram_ratio_threshold=float(
+                    family.get("ngram_ratio_threshold", defaults.loop.family.ngram_ratio_threshold)
+                ),
+                ngram_min_tokens=int(family.get("ngram_min_tokens", defaults.loop.family.ngram_min_tokens)),
+                near_dup_jaccard=float(family.get("near_dup_jaccard", defaults.loop.family.near_dup_jaccard)),
+                near_dup_window=int(family.get("near_dup_window", defaults.loop.family.near_dup_window)),
+                near_dup_chain=int(family.get("near_dup_chain", defaults.loop.family.near_dup_chain)),
             ),
-            periodic_tail_tokens=int(loop.get("periodic_tail_tokens", defaults.loop.periodic_tail_tokens)),
-            periodic_minimum_occurrences=int(
-                loop.get("periodic_minimum_occurrences", defaults.loop.periodic_minimum_occurrences)
-            ),
-            ngram=int(loop.get("ngram", defaults.loop.ngram)),
-            ngram_ratio_threshold=float(loop.get("ngram_ratio_threshold", defaults.loop.ngram_ratio_threshold)),
-            ngram_min_tokens=int(loop.get("ngram_min_tokens", defaults.loop.ngram_min_tokens)),
-            near_dup_jaccard=float(loop.get("near_dup_jaccard", defaults.loop.near_dup_jaccard)),
-            near_dup_window=int(loop.get("near_dup_window", defaults.loop.near_dup_window)),
-            near_dup_chain=int(loop.get("near_dup_chain", defaults.loop.near_dup_chain)),
         ),
         passthrough=PassthroughPenaltyConfig(
             penalty=float(passthrough.get("penalty", defaults.passthrough.penalty)),
@@ -197,24 +215,24 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
     for name, value in magnitudes.items():
         if value < 0:
             raise ValueError(f"{name} must be non-negative")
-    if config.loop.ngram < 2:
-        raise ValueError("loop.ngram must be at least 2")
-    if config.loop.ngram_min_tokens < 1:
-        raise ValueError("loop.ngram_min_tokens must be at least 1")
-    if config.loop.periodic_max_period_tokens < 1:
-        raise ValueError("loop.periodic_max_period_tokens must be at least 1")
-    if config.loop.periodic_tail_tokens < 1:
-        raise ValueError("loop.periodic_tail_tokens must be at least 1")
-    if config.loop.periodic_minimum_occurrences < 2:
-        raise ValueError("loop.periodic_minimum_occurrences must be at least 2")
-    if not 0 <= config.loop.ngram_ratio_threshold <= 1:
-        raise ValueError("loop.ngram_ratio_threshold must be within [0, 1]")
-    if not 0 <= config.loop.near_dup_jaccard <= 1:
-        raise ValueError("loop.near_dup_jaccard must be within [0, 1]")
-    if config.loop.near_dup_window < 2:
-        raise ValueError("loop.near_dup_window must be at least 2")
-    if not 2 <= config.loop.near_dup_chain <= config.loop.near_dup_window:
-        raise ValueError("loop.near_dup_chain must be within [2, loop.near_dup_window]")
+    if config.loop.family.ngram < 2:
+        raise ValueError("loop.family.ngram must be at least 2")
+    if config.loop.family.ngram_min_tokens < 1:
+        raise ValueError("loop.family.ngram_min_tokens must be at least 1")
+    if config.loop.family.periodic_max_period_tokens < 1:
+        raise ValueError("loop.family.periodic_max_period_tokens must be at least 1")
+    if config.loop.family.periodic_tail_tokens < 1:
+        raise ValueError("loop.family.periodic_tail_tokens must be at least 1")
+    if config.loop.family.periodic_minimum_occurrences < 2:
+        raise ValueError("loop.family.periodic_minimum_occurrences must be at least 2")
+    if not 0 <= config.loop.family.ngram_ratio_threshold <= 1:
+        raise ValueError("loop.family.ngram_ratio_threshold must be within [0, 1]")
+    if not 0 <= config.loop.family.near_dup_jaccard <= 1:
+        raise ValueError("loop.family.near_dup_jaccard must be within [0, 1]")
+    if config.loop.family.near_dup_window < 2:
+        raise ValueError("loop.family.near_dup_window must be at least 2")
+    if not 2 <= config.loop.family.near_dup_chain <= config.loop.family.near_dup_window:
+        raise ValueError("loop.family.near_dup_chain must be within [2, loop.family.near_dup_window]")
     if config.loop.advantage_penalty_per_token > 0 and config.loop.max_advantage_penalty == 0:
         raise ValueError(
             "loop.max_advantage_penalty must be positive when loop.advantage_penalty_per_token is positive"

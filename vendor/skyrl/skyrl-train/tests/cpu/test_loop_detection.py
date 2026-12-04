@@ -1,14 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+"""Behavior tests for the loop-detector family's identity and wait classification."""
+
 import json
 
-from rolloutengine.repetition import (
+from skyrl_train.config.reward_shaping import LoopFamilyConfig
+from skyrl_train.trajectory_runners.loop_detection import (
     TailLoop,
     action_identity,
+    action_identities,
     detect_tail_loop,
     final_trainable_tail,
     has_periodic_cycle,
+    has_periodic_run,
     near_duplicate_chain,
     ngram_degeneration_ratio,
     wait_only,
@@ -61,21 +66,21 @@ class TestNearDuplicateChain:
         assert not near_duplicate_chain(older, window=8, chain=3, threshold=0.8)
 
     def test_too_few_turns_never_fires(self):
-        assert not near_duplicate_chain(["same", "same"], chain=3)
+        assert not near_duplicate_chain(["same", "same"], window=8, chain=3, threshold=0.8)
 
 
 class TestPeriodicCycle:
     def test_fires_on_abab(self):
         a = "read the config file again"
         b = "restart the service now"
-        assert has_periodic_cycle([a, b, a, b])
+        assert has_periodic_cycle([a, b, a, b], threshold=0.8)
 
     def test_no_fire_on_straight_repetition(self):
         action = "read the config file again"
-        assert not has_periodic_cycle([action, action, action, action])
+        assert not has_periodic_cycle([action, action, action, action], threshold=0.8)
 
     def test_no_fire_below_span(self):
-        assert not has_periodic_cycle(["a", "b", "a"])
+        assert not has_periodic_cycle(["a", "b", "a"], threshold=0.8)
 
 
 class TestWaitOnly:
@@ -137,6 +142,33 @@ class TestWaitOnly:
         assert not wait_only({"role": "assistant", "content": "I will wait for the build."})
 
 
+class TestActionIdentities:
+    def test_wait_only_polls_are_omitted(self):
+        # A failed trajectory that started a long job and waited on it: every wait-only
+        # turn — empty keystrokes, Enter-only, a typed sleep — canonicalizes to the
+        # same wait-only form, so the projection must drop those turns before the
+        # chain rule sees them.
+        messages = [
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": "make -j8\\n"}]}'},
+            {"role": "user", "content": "still building"},
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+            {"role": "user", "content": "still building"},
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": "sleep 30\\n"}]}'},
+            {"role": "user", "content": "still building"},
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": "\\n"}]}'},
+        ]
+        assert action_identities(messages) == ["terminus\x1emake -j8"]
+
+    def test_acting_turns_kept_in_order(self):
+        messages = [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": "ls\\n"}]}'},
+            {"role": "user", "content": "out"},
+            {"role": "assistant", "content": '{"commands": [{"keystrokes": "pwd\\n"}]}'},
+        ]
+        assert action_identities(messages) == ["terminus\x1els", "terminus\x1epwd"]
+
+
 def test_detect_tail_loop_returns_original_token_positions():
     tokens = [0, 0, 0, 0] + [11, 12, 13] * 4
     mask = [0, 0, 0, 0] + [1] * 12
@@ -176,3 +208,23 @@ class TestFinalTrainableTail:
 
     def test_empty_without_active_tokens(self):
         assert final_trainable_tail([1, 2], [0, 0], 4) == []
+
+
+class TestPeriodicRun:
+    def test_fires_on_non_anchored_run(self):
+        family = LoopFamilyConfig()
+        tokens = [31, 32, 33, 34] * 4 + [35, 36, 37, 38]
+        assert has_periodic_run(tokens, [1] * len(tokens), family)
+
+    def test_replayed_history_is_not_detected(self):
+        family = LoopFamilyConfig()
+        history = [31, 32, 33, 34] * 4
+        live = [101, 102, 103, 104, 105, 106, 107, 108]
+        assert not has_periodic_run(history + live, [0] * len(history) + [1] * len(live), family)
+
+    def test_window_is_independent_of_token_credit_tail(self):
+        # The family reads its own periodic_* fields, so a narrow token-credit
+        # tail must not shrink what the family can see.
+        family = LoopFamilyConfig()
+        tokens = [31, 32, 33, 34] * 4 + [35, 36, 37, 38]
+        assert has_periodic_run(tokens, [1] * len(tokens), family)

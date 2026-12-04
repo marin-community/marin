@@ -1,19 +1,18 @@
-# Copyright The Marin Authors
-# SPDX-License-Identifier: Apache-2.0
-
-"""Canonicalize assistant actions and detect repetition in actions and response tokens."""
+"""Canonicalize assistant actions and detect repetition for trajectory reward shaping."""
 
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
+
+from skyrl_train.config.reward_shaping import LoopFamilyConfig
 
 PART_SEPARATOR = "\x1e"
 """Joins the parts of one identity string; a character no action payload contains."""
-
-XML_PARSER = TerminusXMLPlainParser()
 
 _WAIT_COMMANDS = ("sleep", "ps", "wait", "jobs")
 """Shell commands that observe or wait without changing anything."""
@@ -51,15 +50,17 @@ def normalize_text(text: str) -> str:
 def parse_commands(content: Any) -> CommandBatch | None:
     """Parse Terminus commands from a message's text content, or return ``None``.
 
-    Read JSON from the recorded text, including messages rejected by the agent's
-    parser. Use the agent's parser for XML.
+    The reply's recorded form selects the parser: JSON replies, the format
+    SkyRL binds Terminus to, are read directly, including replies the agent's
+    own parser rejected; a Terminus XML reply falls back to that format's
+    parser, built per message so its mutable parser state is never shared.
     """
     if not isinstance(content, str) or not content.strip():
         return None
     commands = _json_commands(content)
     if commands is not None:
         return commands
-    result = XML_PARSER.parse_response(content)
+    result = TerminusXMLPlainParser().parse_response(content)
     if result.commands:
         return CommandBatch(
             keystrokes=tuple(command.keystrokes for command in result.commands),
@@ -185,6 +186,20 @@ def action_identity(message: Mapping[str, Any]) -> str:
     return f"text{PART_SEPARATOR}{normalize_text(text or '')}"
 
 
+def action_identities(messages: Sequence[dict[str, Any]]) -> list[str]:
+    """The loop-detector identities of a conversation's acting assistant turns.
+
+    Wait-only turns (empty-keystroke Terminus batches, sleeps, process-state
+    polls) are omitted: polling a long job is legitimate waiting, not looping,
+    and three polls inside the near-duplicate window must not fire the chain.
+    """
+    return [
+        action_identity(message)
+        for message in messages
+        if message.get("role") == "assistant" and not wait_only(message)
+    ]
+
+
 def _active_segments(token_ids: Sequence[int], loss_mask: Sequence[int]) -> list[tuple[list[int], list[int]]]:
     if len(token_ids) != len(loss_mask):
         raise ValueError("response IDs and loss masks must have the same length")
@@ -262,6 +277,28 @@ def detect_tail_loop(
     return TailLoop(segment_positions[periodic_start], period, segment_positions[-1] + 1)
 
 
+def has_periodic_run(
+    response_ids: Sequence[int], loss_mask: Sequence[int], family: LoopFamilyConfig
+) -> bool:
+    """Whether the family's token window contains a periodic run anywhere in its span."""
+    tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, family.periodic_tail_tokens), dtype=np.int64)
+    length = tokens.shape[0]
+    minimum_occurrences = family.periodic_minimum_occurrences
+    if length < minimum_occurrences:
+        return False
+    for period in range(1, family.periodic_max_period_tokens + 1):
+        needed = period * (minimum_occurrences - 1)
+        if needed >= length:
+            break
+        equal = tokens[:-period] == tokens[period:]
+        padded = np.concatenate(([False], equal, [False]))
+        starts = np.flatnonzero(padded[1:] & ~padded[:-1])
+        ends = np.flatnonzero(padded[:-1] & ~padded[1:])
+        if starts.size and (ends - starts).max() >= needed:
+            return True
+    return False
+
+
 def _char_gram_set(text: str, n: int) -> frozenset[str]:
     """The lowercase whitespace-collapsed character n-grams of one identity string."""
     normalized = " ".join(text.split()).lower()
@@ -281,17 +318,16 @@ def _jaccard(first: frozenset[str], second: frozenset[str]) -> float:
 def near_duplicate_chain(
     identities: Sequence[str],
     *,
-    window: int = 8,
-    chain: int = 3,
-    threshold: float = 0.8,
+    window: int,
+    chain: int,
+    threshold: float,
     gram_size: int = 3,
 ) -> bool:
     """Whether one action matches at least ``chain - 1`` others in the last ``window`` turns.
 
     Compare canonical identities by character n-gram Jaccard similarity. Callers
     that must not treat waiting as looping omit wait-only turns first. The
-    keyword defaults are the adopted launch protocol; reward shaping passes its
-    configured ``near_dup_*`` values explicitly instead of relying on them.
+    shaping path passes its configured ``near_dup_*`` values.
     """
     if chain < 2 or len(identities) < chain:
         return False
@@ -310,15 +346,13 @@ def has_periodic_cycle(
     *,
     period: int = 2,
     span: int = 4,
-    threshold: float = 0.8,
+    threshold: float,
     gram_size: int = 3,
 ) -> bool:
     """Whether the last ``span`` actions alternate as a near-duplicate A,B,A,B cycle.
 
     Turns ``period`` apart must be near-duplicates while adjacent turns stay
     distinct, so a two-action cycle counts and straight repetition does not.
-    The keyword defaults are the adopted launch protocol; reward shaping passes
-    its configured ``near_dup_jaccard`` explicitly instead of relying on them.
     """
     if len(identities) < span:
         return False
@@ -332,15 +366,14 @@ def ngram_degeneration_ratio(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
     *,
-    n: int = 8,
-    min_tokens: int = 64,
+    n: int,
+    min_tokens: int,
 ) -> float | None:
     """The distinct n-gram share of the final trainable segment, or ``None`` below ``min_tokens``.
 
     A ratio near 1.0 is fully varied text; a low ratio marks degenerate
     repetition that exact periodicity cannot express. ``None`` keeps short turns
-    unjudged. The keyword defaults are the adopted launch protocol; reward
-    shaping passes its configured ``ngram`` values explicitly.
+    unjudged.
     """
     segments = _active_segments(response_ids, loss_mask)
     if not segments:

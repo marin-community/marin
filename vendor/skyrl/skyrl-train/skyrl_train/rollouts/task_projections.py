@@ -18,7 +18,6 @@ from skyrl_gym.verification import (
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
-from rolloutengine.repetition import action_identity, wait_only
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
@@ -333,20 +332,6 @@ def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> 
     return runner_config.sampling_params.logprobs is not None
 
 
-def action_identities(messages: Sequence[dict[str, Any]]) -> list[str]:
-    """Return the loop-detector identities of a conversation's acting assistant turns.
-
-    Wait-only turns (empty-keystroke Terminus batches, sleeps, process-state
-    polls) are omitted: polling a long job is legitimate waiting, not looping,
-    and three polls inside the near-duplicate window must not fire the chain.
-    """
-    return [
-        action_identity(message)
-        for message in messages
-        if message.get("role") == "assistant" and not wait_only(message)
-    ]
-
-
 def _training_batch(
     rollouts: Sequence[TrainingRollout],
     decisions: Sequence[_TrainingDecision],
@@ -382,7 +367,6 @@ def _training_batch(
         rewards=rewards,
         verification_results=verification,
         evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
-        action_identities=[action_identities(rollout.messages) for rollout in rollouts],
         loss_masks=masks,
         stop_reasons=[rollout.stop_reason for rollout in rollouts],
         rollout_metrics={},

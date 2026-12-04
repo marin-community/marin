@@ -146,9 +146,6 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
-    # Per row, the loop-detector identities of each acting assistant turn; the
-    # rollout projection omits wait-only turns.
-    action_identities: NotRequired[List[List[str]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]

@@ -4,14 +4,6 @@ import re
 from typing import Any
 
 import numpy as np
-from rolloutengine.repetition import (
-    TailLoop,
-    detect_tail_loop,
-    final_trainable_tail,
-    has_periodic_cycle,
-    near_duplicate_chain,
-    ngram_degeneration_ratio,
-)
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
 from skyrl_train.config.reward_shaping import (
@@ -20,6 +12,15 @@ from skyrl_train.config.reward_shaping import (
     parse_trajectory_reward_shaping_config,
 )
 from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.trajectory_runners.loop_detection import (
+    TailLoop,
+    action_identities,
+    detect_tail_loop,
+    has_periodic_cycle,
+    has_periodic_run,
+    near_duplicate_chain,
+    ngram_degeneration_ratio,
+)
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     REWARD_SHAPING_COMPONENT_NAMES,
@@ -43,7 +44,6 @@ REWARD_SHAPING_ROW_KEYS = (
     ERROR_IDENTITIES_KEY,
     "error_treatments",
     "server_errors",
-    "action_identities",
 )
 
 
@@ -151,47 +151,29 @@ def _empty_components() -> RewardShapingComponents:
     }
 
 
-def _has_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
-    """Whether the family's token window contains a periodic run anywhere in its span."""
-    tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, config.periodic_tail_tokens), dtype=np.int64)
-    length = tokens.shape[0]
-    minimum_occurrences = config.periodic_minimum_occurrences
-    if length < minimum_occurrences:
-        return False
-    for period in range(1, config.periodic_max_period_tokens + 1):
-        needed = period * (minimum_occurrences - 1)
-        if needed >= length:
-            break
-        equal = tokens[:-period] == tokens[period:]
-        padded = np.concatenate(([False], equal, [False]))
-        starts = np.flatnonzero(padded[1:] & ~padded[:-1])
-        ends = np.flatnonzero(padded[:-1] & ~padded[1:])
-        if starts.size and (ends - starts).max() >= needed:
-            return True
-    return False
-
-
 def _loop_family_hit(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
-    action_identities: Sequence[str] | None,
+    identities: Sequence[str] | None,
     config: LoopCreditConfig,
 ) -> bool:
     """Check action repetition and tokens from the final trainable segment."""
-    if action_identities is not None:
+    if identities is not None:
         if near_duplicate_chain(
-            action_identities,
-            window=config.near_dup_window,
-            chain=config.near_dup_chain,
-            threshold=config.near_dup_jaccard,
+            identities,
+            window=config.family.near_dup_window,
+            chain=config.family.near_dup_chain,
+            threshold=config.family.near_dup_jaccard,
         ):
             return True
-        if has_periodic_cycle(action_identities, threshold=config.near_dup_jaccard):
+        if has_periodic_cycle(identities, threshold=config.family.near_dup_jaccard):
             return True
-    if _has_periodic_run(response_ids, loss_mask, config):
+    if has_periodic_run(response_ids, loss_mask, config.family):
         return True
-    ratio = ngram_degeneration_ratio(response_ids, loss_mask, n=config.ngram, min_tokens=config.ngram_min_tokens)
-    return ratio is not None and ratio < config.ngram_ratio_threshold
+    ratio = ngram_degeneration_ratio(
+        response_ids, loss_mask, n=config.family.ngram, min_tokens=config.family.ngram_min_tokens
+    )
+    return ratio is not None and ratio < config.family.ngram_ratio_threshold
 
 
 def _loop_family_hits(
@@ -199,12 +181,11 @@ def _loop_family_hits(
     loss_masks: Sequence[Sequence[int]],
     groups: Sequence[Sequence[int]],
     excluded: Sequence[bool],
-    action_identities: Sequence[Sequence[str]] | None,
+    identities: Sequence[Sequence[str] | None],
     config: LoopCreditConfig,
 ) -> list[bool]:
     """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
     hits = [False] * len(response_ids)
-    identities = action_identities if action_identities is not None else [None] * len(response_ids)
     for group in groups:
         index = group[-1]
         if excluded[index]:
@@ -528,15 +509,12 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
-    action_identities = output.get("action_identities")
-    if action_identities is not None and len(action_identities) != batch_size:
-        raise ValueError("action_identities must have one entry per generated row when present")
-    if config.loop.penalty > 0 and action_identities is None:
-        raise ValueError(
-            "loop.penalty requires action_identities with one entry per generated row; "
-            "the rollout projection must canonicalize each assistant turn with "
-            "rolloutengine.repetition.action_identity"
-        )
+    evidence_messages = output.get("evidence_messages")
+    if evidence_messages is None or len(evidence_messages) != batch_size:
+        raise ValueError("evidence_messages must have one entry per generated row")
+    identities = [
+        None if messages is None else action_identities(messages) for messages in evidence_messages
+    ]
 
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
@@ -554,7 +532,7 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     # Record hits for eligible final rows regardless of outcome or penalty magnitude.
     loop_family_hits = _loop_family_hits(
-        response_ids, loss_masks, groups, excluded, action_identities, config.loop
+        response_ids, loss_masks, groups, excluded, identities, config.loop
     )
 
     for group in groups:
