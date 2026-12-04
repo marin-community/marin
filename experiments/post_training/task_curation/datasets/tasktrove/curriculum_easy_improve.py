@@ -3,13 +3,15 @@
 
 """Improve-convert the curriculum-easy candidate release for #12695.
 
-The 2026-12-04 coordinator ruling: the served v1 pin's 505 rows drop the 42
-ruled-exclusion document rows (the #105 control audit's 17 ungradeable tasks, plus
-the 25 f3/env drops #12843 promised but never recorded), and every surviving row's
-environment moves from the served v1 pin (python:3.10-slim digest, lock
-env-278169f50750da36) to the v2 environment the #105 run consumed — the multi-arch
-image ``dfb2079a`` and lock ``cad0c4de`` — the only change to the served bytes.
-The candidate release carries those rows; this module pins the candidate's full
+The 2026-12-04 coordinator rulings: the served v1 pin's 505 rows drop the 48
+ruled-exclusion document rows (the #105 control audit's 17 ungradeable tasks, the 6
+control-verified grader defects whose tests hard-fail pytest collection when the
+deliverable is absent — the #12449 import-attribution family, ruled by message
+c37ae47a — plus the 25 f3/env drops #12843 promised but never recorded), and every
+surviving row's environment moves from the served v1 pin (python:3.10-slim digest,
+lock env-278169f50750da36) to the v2 environment the #105 run consumed — the
+multi-arch image ``dfb2079a`` and lock ``cad0c4de`` — the only change to the served
+bytes. The candidate release carries those rows; this module pins the candidate's full
 row-id set as constants, converts every staged release row verbatim, and claims
 every candidate row for the ``environment-rebuild`` class through
 ``IMPROVE_ROW_CLAIMS`` — a whole-population environment rebuild whose claimed rows
@@ -33,7 +35,7 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
 )
 
 REPOSITORY = "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-improved-20261204-v1"
-REVISION = "e3851473046a0ae46bd9e269550a482083780f78"
+REVISION = "85d7c72b3f0843ac5c44843a1a3c7fe13fc5654e"
 
 CANDIDATE_ROW_IDS = frozenset(
     {
@@ -54,7 +56,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-0843ea9952c3539dc36fdda83f9265701151c65a3f23bb182b7715fc0857d02b",
         "tasktrove-curriculum_easy-08b01aaeb0d20b3d37beda62b0a43ea7eb9ad8cbb24b188fd414cd50761f7331",
         "tasktrove-curriculum_easy-09e4841939e9fa47b5997b700d944060bd569f1ab2383f75eb807cb40046ecb4",
-        "tasktrove-curriculum_easy-0c4616a058cd8947f5fc96bc670268e1e153fc7d9da6fae15e73d9bdc4d1a7e7",
         "tasktrove-curriculum_easy-0cd5a81df110548d7b7a2dde1d34bcae45d91da2e2226c9d80c843633affe661",
         "tasktrove-curriculum_easy-0dc78a286f3aace0973f626dfa9ef9eb69a4a0ca864171440956db43139b6fe8",
         "tasktrove-curriculum_easy-0e7c2cde1f03a8d78a101919471b59db05149266f3e95ecb26a9d94768ce78fb",
@@ -89,7 +90,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-21df1f9add10a43ab1a25993f7293257f52d51bb155f5cdb82cd1e9ed8fe4ac6",
         "tasktrove-curriculum_easy-2280fd0720f0761e5da52d5c7f263a9f21804509158c60193fa13fc78565b06a",
         "tasktrove-curriculum_easy-22afb5326aac2f6ba70552bc84040f989796a454f46f6d455364b62276b93289",
-        "tasktrove-curriculum_easy-233e0c0ca335ad08aa091596e69229bf3f0238e3128964ae1338ca84ee5cc16d",
         "tasktrove-curriculum_easy-239ea122c61af694bdf8f169d3adcac4af69953c0adc98e520c0fd08b809f1fc",
         "tasktrove-curriculum_easy-243ff42d2e71c61908a652dedd77e456871eaf89b7ee47bbc9f51c5cdc53c05f",
         "tasktrove-curriculum_easy-25c8d8237059757784fc9a66e7be91e4109c1d3f1d459357fe97d75112303ee2",
@@ -143,7 +143,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-3d27c957f56dd519da73857ef9018bef95fc36748b04a775303a767191c168c1",
         "tasktrove-curriculum_easy-3d9d4d549ce5267eab0b0b2bd16942078d0ca88936f97565a55e1990f29d8af1",
         "tasktrove-curriculum_easy-3e4081ab29fd01c6630e5e303dd99ee9b1bd7c6ce96970b1d3166d1684dd7df2",
-        "tasktrove-curriculum_easy-3eba389e314637e66053ad526f0023bd35124ea215c7934990d136615a5408bd",
         "tasktrove-curriculum_easy-3ee7fe773013d27b454c00ca776fdd103181f83b30fdb4747de8cd365ed76e1c",
         "tasktrove-curriculum_easy-3f6bdd3295b9217b8316bcc320bb626e93108ab63e56a034a2f12299622281aa",
         "tasktrove-curriculum_easy-3f8ccdf74104056d6438de37adfdbb1e650fb17e810f57b5fa57a885d691e159",
@@ -206,7 +205,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-5fdc797bcddc4a8e501ad14ef2682e05062b7c6fd73433dfb6d6aca176fd91ee",
         "tasktrove-curriculum_easy-5fdffb7159cdd593724241032da2f2a3f26e24ce5ffb271d898c8d8f97cf9785",
         "tasktrove-curriculum_easy-600879b89052c1fccea1d8594b6b8bbe6a0d4bc6ad0b8d50acbbbd79f9c6ee20",
-        "tasktrove-curriculum_easy-604b7c9c60019a6bf5e5e0948c8fa74476ca743d5c76ca82af0749bba3c2dfa6",
         "tasktrove-curriculum_easy-60ca3d02386ba0a7cac2fd7dce40f1f6b0c98c10f8395f26469677c614e674fb",
         "tasktrove-curriculum_easy-62084b375859c71258e74052c5c0eba86a4a40feabbbe4f72024629fbfaf088e",
         "tasktrove-curriculum_easy-6214d716510436d7b5df4677384759b798a7133d8dc283404a588403413869f5",
@@ -325,7 +323,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-9d1b95d5fb7933538fdb431918556300d5170ce2bf0854c165d21457dddbccf7",
         "tasktrove-curriculum_easy-9e510232b561d8714a4e8d3c3238b63503d21ff5029b2be0f84a99980d0dc23b",
         "tasktrove-curriculum_easy-9e69ff2f585e67d6706bde6bf92be15f89d3da3dff2d929b410d6b1a41945ce9",
-        "tasktrove-curriculum_easy-9fca091a6c28c95316bdc85ee542534a3089abe31292e51d3001fce8023c00f9",
         "tasktrove-curriculum_easy-9fda9192b10e0dad8b9b258d3deab6f82fc6dab8d506ad55af2e0c5dd5d41e5f",
         "tasktrove-curriculum_easy-9ff6d84276e8d126aa701f6278338848da364f80ae91f1cf5b25e9cbbb10e3c1",
         "tasktrove-curriculum_easy-a0291805402233695d38a49399a5b81b8e8ec67126b060b3924654f3bc94ab9d",
@@ -386,7 +383,6 @@ CANDIDATE_ROW_IDS = frozenset(
         "tasktrove-curriculum_easy-b9498a63d2b90d1294bd6eb2417d30542ab6b85681d2735835c3739303e3f980",
         "tasktrove-curriculum_easy-bbcedae3e4d606eddd375fa733872a283236d422b2eefbbc64d58f0e50d82676",
         "tasktrove-curriculum_easy-bda3792275f5c060a5dbed277c24af98007cabb7f779c0ede40a27731202d128",
-        "tasktrove-curriculum_easy-be8806ba213614cba8d1543dd06b1b53d51e1fdd795b63700655b8f4e4240313",
         "tasktrove-curriculum_easy-c047ce3b56a9f22fa0fef20f5b5ab89c0ba4aa31bb807f4203450349fd1b8d48",
         "tasktrove-curriculum_easy-c0c1c497eed1669d36f25519d9852dacff618ca07acd522c8246cc745f36a9ca",
         "tasktrove-curriculum_easy-c0c8b4ffeb8a657b3a4724448e9a2c840e5c8adc60891f2ca78e7e10ffe2ca08",
@@ -537,7 +533,7 @@ IMPROVE_ROW_CLAIMS = {
     "ruled-row-exclusion": [],
 }
 """The claimed rows per change class: the whole-population environment rebuild claims
-every candidate row (measured 2026-12-04 — all 463 rows change exactly the environment
+every candidate row (measured 2026-12-04 — all 457 rows change exactly the environment
 surface: environment_requirements.docker_image plus grader.environment.packages_lock);
 the ruled rows drop and claim nothing. The population carries no executable oracle (no
 row bears a solution/ resource), so the controls stage runs the documented no-oracle

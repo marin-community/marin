@@ -5,13 +5,17 @@
 
 The #105 control audit (comment 7410691106) flagged 17 tasks whose hidden tests or
 environment cannot grade any correct submission, and the #12843 drops never bound
-through the ruled document, so nothing enforced them. This script loads the served v1
-release and the run-consumed v2 release by pinned revision, verifies both pins' row
-hashes, writes the candidate ``tasks.parquet`` — the v2 release's own bytes minus the
-17 audit rows — plus its ``improvement-lineage.json``, uploads the 42-row exclusion
-census (the receipt the ruled document cites: the 17 audit rows plus the 25 prior
-f3/env drops #12843 promised) under the Atlas improve prefix, and creates the private
-candidate release repo.
+through the ruled document, so nothing enforced them. The 2026-12-04 control pass then
+measured 6 further grader defects: tasks whose tests hard-fail pytest collection when
+the deliverable is absent, so the grader cannot reward the noop control (the #12449
+import-attribution family; coordinator ruling, message c37ae47a). This script loads
+the served v1 release and the run-consumed v2 release by pinned revision, verifies
+both pins' row hashes, writes the candidate ``tasks.parquet`` — the v2 release's own
+bytes minus the 17 audit rows and the 6 control-verified rows — plus its
+``improvement-lineage.json``, uploads the 48-row exclusion census (the receipt the
+ruled document cites: the 17 audit rows, the 6 control-verified grader defects, and
+the 25 prior f3/env drops #12843 promised) under the Atlas improve prefix, and
+creates the private candidate release repo.
 
 Run with ``HF_TOKEN`` present:
 
@@ -149,6 +153,55 @@ AUDIT_DROPS: tuple[tuple[str, str, str, str], ...] = (
         "tasktrove-curriculum_easy-53210141457c0ea64649f347dbaf948ca509b845e5710cdec2b567c51dc28226",
         "task/deliverable-test-drift",
         "hidden tests import solution while the prompt names another deliverable (uid 1382)",
+    ),
+)
+
+# The 6 control-verified grader defects (coordinator ruling 2026-12-04, message
+# c37ae47a): the tasks' hidden tests hard-fail pytest collection when the deliverable
+# is absent — bespoke import dances that re-raise their own ImportError after trying
+# several module paths, or spec_from_file_location on a missing file at module scope
+# (the #12449 import-attribution family) — so the grader cannot produce a reward on
+# the noop (empty-submission) control, and every backend-oracle retry reproduces the
+# same INFRA_ERROR. Measured in the improve prepare's sealed backend-oracle control
+# pass (463 sampled rows, 457 all-pass, both attempts failing on exactly these 6).
+# Repair would edit the hidden tests, changing task identity, so the rows drop.
+CONTROL_DROPS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "curriculum-easy-0021",
+        "tasktrove-curriculum_easy-0c4616a058cd8947f5fc96bc670268e1e153fc7d9da6fae15e73d9bdc4d1a7e7",
+        "grader/noop-collection-defect",
+        "tests re-raise ImportError (Could not locate Server, App, Allocator) at collection "
+        "when the deliverable is absent",
+    ),
+    (
+        "curriculum-easy-0221",
+        "tasktrove-curriculum_easy-233e0c0ca335ad08aa091596e69229bf3f0238e3128964ae1338ca84ee5cc16d",
+        "grader/noop-collection-defect",
+        "tests demand the solution import at collection (Ensure 'solution' or the package path is available)",
+    ),
+    (
+        "curriculum-easy-0293",
+        "tasktrove-curriculum_easy-3eba389e314637e66053ad526f0023bd35124ea215c7934990d136615a5408bd",
+        "grader/noop-collection-defect",
+        "tests raise Could not load the solution module at collection when the deliverable is absent",
+    ),
+    (
+        "curriculum-easy-0254",
+        "tasktrove-curriculum_easy-604b7c9c60019a6bf5e5e0948c8fa74476ca743d5c76ca82af0749bba3c2dfa6",
+        "grader/noop-collection-defect",
+        "pytest exits 3 at collection on an empty submission (mainloop: caught unexpected SystemExit)",
+    ),
+    (
+        "curriculum-easy-0417",
+        "tasktrove-curriculum_easy-9fca091a6c28c95316bdc85ee542534a3089abe31292e51d3001fce8023c00f9",
+        "grader/noop-collection-defect",
+        "tests spec_from_file_location /app/autolamella.py at module scope; collection fails when it is absent",
+    ),
+    (
+        "curriculum-easy-0079",
+        "tasktrove-curriculum_easy-be8806ba213614cba8d1543dd06b1b53d51e1fdd795b63700655b8f4e4240313",
+        "grader/noop-collection-defect",
+        "tests raise Solver module not found in known paths at collection when the deliverable is absent",
     ),
 )
 
@@ -311,8 +364,8 @@ PRIOR_DROPS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 RULED_SOURCE_ID = "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
-RULED_COUNT = len(AUDIT_DROPS) + len(PRIOR_DROPS)
-CANDIDATE_COUNT = 463
+RULED_COUNT = len(AUDIT_DROPS) + len(PRIOR_DROPS) + len(CONTROL_DROPS)
+CANDIDATE_COUNT = 457
 
 
 def verify_row_hashes(frame: pd.DataFrame, label: str) -> None:
@@ -341,31 +394,34 @@ def main() -> None:
 
     audit_ids = {task_id for _, task_id, _, _ in AUDIT_DROPS}
     prior_ids = {task_id for _, task_id, _, _ in PRIOR_DROPS}
-    if audit_ids & prior_ids:
-        raise SystemExit("the audit and prior drop lists overlap")
+    control_ids = {task_id for _, task_id, _, _ in CONTROL_DROPS}
+    if audit_ids & prior_ids or audit_ids & control_ids or prior_ids & control_ids:
+        raise SystemExit("the audit, control and prior drop lists overlap")
 
-    # The candidate is the v2 release's own bytes minus the 17 audit rows.
-    missing_audit = audit_ids - set(v2["id"])
+    # The candidate is the v2 release's own bytes minus the 17 audit rows and the 6
+    # control-verified grader defects.
+    missing_audit = (audit_ids | control_ids) - set(v2["id"])
     if missing_audit:
-        raise SystemExit(f"the v2 pin lacks {len(missing_audit)} of the 17 pinned audit rows")
-    candidate = v2[~v2["id"].isin(audit_ids)].reset_index(drop=True)
+        raise SystemExit(f"the v2 pin lacks {len(missing_audit)} of the 23 pinned audit/control rows")
+    candidate = v2[~v2["id"].isin(audit_ids | control_ids)].reset_index(drop=True)
     if len(candidate) != CANDIDATE_COUNT:
         raise SystemExit(f"the candidate carries {len(candidate)} rows, expected {CANDIDATE_COUNT}")
 
     verify_row_hashes(served, "served")
     verify_row_hashes(candidate, "candidate")
 
-    # The candidate must be exactly the served population minus the 42 ruled rows: the v2
-    # pin already omitted the 25 prior f3/env drops, and this mint drops the 17 audit rows.
+    # The candidate must be exactly the served population minus the 48 ruled rows: the v2
+    # pin already omitted the 25 prior f3/env drops, and this mint drops the 17 audit rows
+    # plus the 6 control-verified grader defects.
     served_ids = set(served["id"])
     candidate_ids = set(candidate["id"])
     if not candidate_ids <= served_ids:
         raise SystemExit("the candidate carries a row the served release lacks")
     missing = served_ids - candidate_ids
-    if missing != audit_ids | prior_ids:
+    if missing != audit_ids | prior_ids | control_ids:
         raise SystemExit(
-            f"the candidate drops {len(missing)} served rows that are not exactly the 42 pinned drops "
-            f"(unpinned: {sorted(missing - audit_ids - prior_ids)})"
+            f"the candidate drops {len(missing)} served rows that are not exactly the 48 pinned drops "
+            f"(unpinned: {sorted(missing - audit_ids - prior_ids - control_ids)})"
         )
 
     served_locators = {task_id: f"tasks.parquet:{index}" for index, task_id in enumerate(served["id"])}
@@ -386,6 +442,7 @@ def main() -> None:
         ]
 
     audit_census = census_rows(AUDIT_DROPS, sha_by_id=v2_shas)
+    control_census = census_rows(CONTROL_DROPS, sha_by_id=v2_shas)
     prior_census = census_rows(PRIOR_DROPS, sha_by_id=served_shas)
 
     root = os.path.join(args.output_root, "release")
@@ -393,17 +450,26 @@ def main() -> None:
     candidate_path = os.path.join(root, "tasks.parquet")
     candidate.to_parquet(candidate_path)
 
-    counts = {"served": 505, "v2": 480, "audit_dropped": len(audit_ids), "candidate": len(candidate)}
+    counts = {
+        "served": 505,
+        "v2": 480,
+        "audit_dropped": len(audit_ids),
+        "control_dropped": len(control_ids),
+        "candidate": len(candidate),
+    }
     lineage = {
         "parent": {"repo": SERVED_REPO, "revision": SERVED_REVISION},
         "content": {"repo": V2_REPO, "revision": V2_REVISION},
         "ruling": (
             "Coordinator ruling 2026-12-04 (#12695, curriculum-easy repair lane): the #105 "
-            "control audit's 17 ungradeable tasks drop from the qualification, and every "
-            "surviving row carries the v2 environment (multi-arch image dfb2079a, lock "
-            "cad0c4de) the run consumed. The 25 prior f3/env drops (#12843) bind through "
-            "the ruled document, so the candidate is the v2 release's own bytes minus the "
-            "17 audit rows: 463 of the served pin's 505."
+            "control audit's 17 ungradeable tasks and the 6 control-verified grader defects "
+            "whose tests hard-fail pytest collection when the deliverable is absent (the "
+            "#12449 import-attribution family; the grader cannot produce a reward on the noop "
+            "control) drop from the qualification, and every surviving row carries the v2 "
+            "environment (multi-arch image dfb2079a, lock cad0c4de) the run consumed. The 25 "
+            "prior f3/env drops (#12843) bind through the ruled document, so the candidate is "
+            "the v2 release's own bytes minus the 17 audit rows and the 6 control-verified "
+            "rows: 457 of the served pin's 505."
         ),
         "receipts": [],
         "counts": counts,
@@ -425,10 +491,11 @@ def main() -> None:
         "ruling": lineage["ruling"],
         "counts": {**counts, "ruled_total": RULED_COUNT},
         "excluded_audit": audit_census,
+        "excluded_control": control_census,
         "excluded_prior": prior_census,
     }
     configure_coreweave_s3()
-    census_uri = f"{EVIDENCE_PREFIX}/exclusion-census-v1/exclusions.json"
+    census_uri = f"{EVIDENCE_PREFIX}/exclusion-census-v2/exclusions.json"
     StoragePath(census_uri).mkdirs(exist_ok=True)
     StoragePath(census_uri).write_text(json.dumps(evidence, indent=1))
     census_sha256 = hashlib.sha256(StoragePath(census_uri).read_bytes()).hexdigest()
@@ -438,6 +505,8 @@ def main() -> None:
         json.dump(lineage, stream, indent=1)
 
     api.create_repo(CANDIDATE_REPO, repo_type="dataset", private=True, exist_ok=True)
+    # The 463-row mint (revision e3851473) is superseded: this 457-row mint rewrites
+    # the same private candidate repo, and its revision becomes the improve pin.
     api.upload_file(
         path_or_fileobj=candidate_path, path_in_repo="tasks.parquet", repo_id=CANDIDATE_REPO, repo_type="dataset"
     )
