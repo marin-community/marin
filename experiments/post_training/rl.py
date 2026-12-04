@@ -36,7 +36,7 @@ from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_category_option
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName, gh_issue_url
+from iris.cluster.types import JobName
 from iris.resources.state import JobState, is_job_finished
 from marin.execution.artifact import is_mutable_version, read_artifact
 from marin.execution.fingerprint import fingerprint_hash
@@ -84,10 +84,13 @@ from experiments.post_training import rl_gate, rl_publication
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import (
     EXIT_CODES,
+    ISSUE_REPOSITORY,
+    ISSUE_URL_PREFIX,
     REFUSAL_EXIT_CODE,
     RLCommand,
     attempt_grafana_url,
     grafana_url,
+    issue_number,
 )
 from experiments.post_training.rl_measurements import (
     RUN_INPUTS_FILENAME,
@@ -104,9 +107,6 @@ from experiments.post_training.task_curation.selection import FULL_VALIDATION_FI
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
-# The repository whose issues --issue names. A run's records hold only the issue number.
-_ISSUE_REPOSITORY = "marin-community/marin"
-_ISSUE_URL_PREFIX = f"https://github.com/{_ISSUE_REPOSITORY}/issues/"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -903,24 +903,6 @@ def _submit_from_launcher(
     return job, cached_attempts
 
 
-def _issue_number(context: click.Context, param: click.Parameter, value: str | None) -> int | None:
-    """``--issue`` as its number, from ``73``, ``marin-community/marin#73`` or that issue's URL."""
-    if value is None:
-        return None
-    try:
-        url = gh_issue_url(f"{_ISSUE_REPOSITORY}#{int(value)}" if value.isdecimal() else value)
-    except ValueError:
-        raise click.BadParameter(
-            f"{value!r} is not an issue: use its number, {_ISSUE_REPOSITORY}#<n> or {_ISSUE_URL_PREFIX}<n>"
-        ) from None
-    if not url.startswith(_ISSUE_URL_PREFIX):
-        raise click.BadParameter(
-            f"{value!r} is not in {_ISSUE_REPOSITORY}; a run's records hold only the issue number, so the "
-            "issue must be in that repository"
-        )
-    return int(url.removeprefix(_ISSUE_URL_PREFIX))
-
-
 def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) -> int | None:
     """The issue this launch belongs to: ``issue``, or the one its runs are already stored under.
 
@@ -934,7 +916,7 @@ def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) 
         try:
             stored.add(rl_publication.lineage_issue(export, issue))
         except rl_publication.IssueConflict as error:
-            raise click.BadParameter(str(error), param_hint="--issue") from None
+            raise click.BadParameter(str(error), param_hint="--tracking-gh-issue") from None
     stored.discard(None)
     return stored.pop() if len(stored) == 1 else None
 
@@ -972,7 +954,7 @@ def _run_command(
             max_concurrent,
             context,
             preset,
-            replace(tags, gh_issue=f"{_ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
+            replace(tags, gh_issue=f"{ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
             description,
         )
         if options["wait"]:
@@ -1018,11 +1000,10 @@ def command(
 ) -> click.Command:
     @partial(_run_command, table, argv, entry_module)
     @click.option(
-        "--issue",
         "--tracking-gh-issue",
         "issue",
-        callback=_issue_number,
-        help=f"GitHub experiment issue for this launch, as its number, {_ISSUE_REPOSITORY}#<n> or its URL. "
+        callback=issue_number,
+        help=f"GitHub experiment issue for this launch, as its number, {ISSUE_REPOSITORY}#<n> or its URL. "
         "The run's results are published to it and its Iris jobs are tagged with it; a retry or resume "
         "without it keeps the run's stored issue. This is copied to Finelog; do not include sensitive content.",
     )

@@ -517,8 +517,14 @@ def test_publication_qualifies_terminal_evidence(recorded_runs, monkeypatch, tmp
 
                 patch.setattr(filesystem, "exists", read_with_fault)
             if case == "issue-conflict":
-                assert _publish_cli(table, preset.name, path, case, "--issue", "73").exit_code == 0
-                assert _publish_cli(table, preset.name, path, case, "--issue", "74").exit_code == 1
+                accepted = _publish_cli(
+                    table, preset.name, path, case, "--tracking-gh-issue", "marin-community/marin#73"
+                )
+                assert accepted.exit_code == 0, accepted.output
+                refused = _publish_cli(table, preset.name, path, case, "--tracking-gh-issue", "74")
+                assert refused.exit_code == 1, refused.output
+                attempt = publication.read_attempt(str(path / "exports"), case)
+                assert attempt is not None and attempt.issue == 73
                 assert marina.by_attempt(case).issue == 73
                 continue
             interrupted = case == "interrupted-without-report"

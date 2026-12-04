@@ -97,10 +97,11 @@ def test_wait_reports_native_and_gate_exit_codes(
     ("flag", "issue", "message"),
     [
         ("--tracking-gh-issue", "other-org/other-repo#73", "is not in marin-community/marin"),
-        ("--issue", "https://github.com/marin-community/marin/pull/73", "is not an issue"),
+        ("--tracking-gh-issue", "https://github.com/marin-community/marin/pull/73", "is not an issue"),
+        ("--issue", "73", "No such option: --issue"),
     ],
 )
-def test_the_issue_flags_refuse_what_is_not_a_marin_issue(flag, issue, message):
+def test_tracking_issue_refuses_invalid_references_and_legacy_spelling(flag, issue, message):
     arguments = ["--preset", "speed-short", "--version", "dev", "--plan", flag, issue]
 
     refused = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(arguments)), arguments)

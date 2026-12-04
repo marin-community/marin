@@ -47,7 +47,7 @@ from rigging.redaction import redact_value
 
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_presets as presets
-from experiments.post_training.rl_command import attempt_grafana_url, visible_setting
+from experiments.post_training.rl_command import ISSUE_REPOSITORY, attempt_grafana_url, issue_number, visible_setting
 from experiments.post_training.rl_index import publish_result
 from experiments.post_training.rl_measurements import (
     InvalidComparison,
@@ -545,7 +545,12 @@ def command(table: presets.ModelPresets) -> click.Command:
     @click.option("--marina-url", "url", help="Marina origin (defaults to the Marina service).")
     @click.option("--run-output", required=True, help="Stored native run output.")
     @click.option("--attempt", required=True, help="Attempt ID within the stored native run.")
-    @click.option("--issue", type=click.IntRange(min=1), help="Associate an existing native attempt with an issue.")
+    @click.option(
+        "--tracking-gh-issue",
+        "issue",
+        callback=issue_number,
+        help=f"Associate an existing native attempt with a GitHub issue by number, {ISSUE_REPOSITORY}#<n> or URL.",
+    )
     def command(
         preset_name: str,
         url: str | None,
