@@ -860,9 +860,8 @@ def test_reconcile_preserves_cancellation_written_in_its_transaction(state):
     assert prepared is not None
 
     with state._db.transaction() as cur:
-        initial_changes = cur.total_changes
         ops.job.cancel(cur, job_id=task_id.require_task()[0], reason="Terminated by user")
-        commit_observation(cur, prepared, initial_changes=initial_changes)
+        commit_observation(cur, prepared)
 
     assert query_task(state, task_id).state == job_pb2.TASK_STATE_KILLED
     assert query_attempt(state, task_id, attempt.attempt_id).state == job_pb2.TASK_STATE_KILLED

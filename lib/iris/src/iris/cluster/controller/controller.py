@@ -1304,7 +1304,6 @@ class Controller:
 
         confirmed: list[Promotion] = []
         with self._db.transaction() as cur:
-            initial_changes = cur.total_changes
             if sched_result is not None:
                 self._commit_schedule_decisions(cur, sched_result, now, backend_pins)
             # Fail queued handoffs past their scheduling deadline before promoting, so a
@@ -1320,11 +1319,7 @@ class Controller:
                 if writes.promote_queued_handoff(cur, promotion.job_id, promotion.peer_id):
                     confirmed.append(promotion)
             if prepared_reconcile is not None:
-                build_failed = commit_observation(
-                    cur,
-                    prepared_reconcile,
-                    initial_changes=initial_changes,
-                )
+                build_failed = commit_observation(cur, prepared_reconcile)
             if timeout_decisions:
                 finalize(cur, timeout_decisions, now=now)
             if pending_kicks:

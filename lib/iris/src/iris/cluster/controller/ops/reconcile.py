@@ -46,12 +46,12 @@ def prepare_observation(
     return prepared, reaped
 
 
-def commit_observation(cur: Tx, prepared: PreparedReconcile, *, initial_changes: int) -> list[WorkerId]:
+def commit_observation(cur: Tx, prepared: PreparedReconcile) -> list[WorkerId]:
     """Commit a projection against current state and return its build failures."""
     effects = prepared.effects
     # The sequence fences concurrent commits. Earlier writes in this transaction
     # also invalidate the projection, even though they have yet to advance it.
-    if cur.seq != prepared.snapshot_seq or cur.total_changes != initial_changes:
+    if cur.seq != prepared.snapshot_seq or cur.has_row_changes:
         effects = apply_reconcile_updates(cur, prepared.observations, now=prepared.observed_at)
     if not effects.is_empty:
         commit_effects(cur, effects)
