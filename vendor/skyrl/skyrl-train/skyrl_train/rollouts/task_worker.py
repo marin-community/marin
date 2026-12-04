@@ -91,6 +91,7 @@ from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
     logprobs_requested,
+    with_timeout_failure,
 )
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
@@ -661,7 +662,9 @@ class TaskRolloutWorker:
             rollouts = await grade_groups(
                 tasks,
                 group_graders,
-                [task.result() for task in pending],
+                # Attach the timeout identity before grading so group graders see
+                # the same loss eligibility the training decision will make.
+                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
