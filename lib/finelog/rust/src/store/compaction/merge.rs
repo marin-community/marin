@@ -5,8 +5,8 @@
 //! seq-monotonic), so we MERGE rather than re-sort: encode the sort-key columns of
 //! each batch into the comparable `arrow::row` byte form, keep a per-batch cursor,
 //! repeatedly pop the globally-min current row from a `BinaryHeap`, and gather all
-//! output columns via `arrow::compute::interleave` in 16384-row chunks (row-group
-//! aligned).
+//! output columns via `arrow::compute::interleave` in chunks of at most 16384 rows
+//! and 1 GiB of string and binary values.
 //!
 //! `seq` is the unique monotonic tiebreaker, so the merge is stable and
 //! order-independent regardless of input file order.
@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-use arrow::array::{new_null_array, Array, ArrayRef, RecordBatch};
+use arrow::array::{new_null_array, Array, ArrayRef, AsArray, RecordBatch};
 use arrow::compute::{cast, interleave, SortOptions};
 use arrow::datatypes::{DataType, Schema as ArrowSchema, SchemaRef};
 use arrow::error::ArrowError;
@@ -26,6 +26,13 @@ use arrow::row::{Row, RowConverter, Rows, SortField};
 /// byte-derived stride (see
 /// [`crate::store::segment::segment_writer_properties_with_max_rows`]).
 const MERGE_CHUNK_ROWS: usize = 16_384;
+
+/// Value bytes a merge chunk may gather across its `Utf8` and `Binary` columns.
+/// Those types address their values with i32 offsets, so one gathered column
+/// past 2 GiB fails `interleave`; a full row-count chunk of ~130 KB
+/// `iris.profile.profile_data` blobs crosses it. Summing every such column
+/// against half the limit keeps each one under it.
+const MERGE_CHUNK_VALUE_BYTES: usize = 1 << 30;
 
 /// Project `batch` onto `target_schema`, additive-null-filling any target column
 /// absent from the batch.
@@ -193,16 +200,54 @@ impl Ord for HeapEntry<'_> {
 }
 
 /// Merge `runs` into a globally sorted sequence of `RecordBatch` chunks of at
-/// most 16384 rows each.
+/// most 16384 rows and [`MERGE_CHUNK_VALUE_BYTES`] of string and binary values
+/// each.
 ///
 /// All runs must share the same schema (project via `project_to_schema` first)
 /// and the same converter ([`merge_row_converter`]). Returns one batch per
-/// 16384-row chunk so a large merge doesn't materialize a single giant batch
-/// and the chunks line up with the parquet row-group size.
+/// chunk so a large merge doesn't materialize a single giant batch.
 ///
 /// The implicit `seq` sort key makes every row's key unique, so the merge is
 /// order-independent regardless of input order.
 pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
+    merge_runs_in_chunks(runs, MERGE_CHUNK_ROWS, MERGE_CHUNK_VALUE_BYTES)
+}
+
+/// The value bytes of each row in `batch`'s i32-offset string and binary
+/// columns, summed per row.
+fn row_value_bytes(batch: &RecordBatch) -> Option<Vec<usize>> {
+    let offset_columns: Vec<&[i32]> = batch
+        .columns()
+        .iter()
+        .filter_map(|column| match column.data_type() {
+            DataType::Utf8 => Some(column.as_string::<i32>().value_offsets()),
+            DataType::Binary => Some(column.as_binary::<i32>().value_offsets()),
+            _ => None,
+        })
+        .collect();
+    if offset_columns.is_empty() {
+        return None;
+    }
+    Some(
+        (0..batch.num_rows())
+            .map(|row| {
+                offset_columns
+                    .iter()
+                    .map(|offsets| (offsets[row + 1] - offsets[row]) as usize)
+                    .sum()
+            })
+            .collect(),
+    )
+}
+
+/// [`merge_runs`] with explicit chunk limits. A chunk closes before the row
+/// that would take it past `max_value_bytes`; a single row over the limit
+/// forms a chunk of its own.
+fn merge_runs_in_chunks(
+    runs: &[SortedRun],
+    max_rows: usize,
+    max_value_bytes: usize,
+) -> Result<Vec<RecordBatch>, ArrowError> {
     let schema = runs
         .first()
         .map(|run| run.batch.schema())
@@ -214,6 +259,12 @@ pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
 
     let total: usize = non_empty.iter().map(|run| run.batch.num_rows()).sum();
     let mut cursors = vec![0usize; non_empty.len()];
+    // Per-run row sizes, indexed by physical row; None when the schema has no
+    // i32-offset column, so the byte limit never applies.
+    let value_bytes: Vec<Option<Vec<usize>>> = non_empty
+        .iter()
+        .map(|run| row_value_bytes(&run.batch))
+        .collect();
 
     // Seed the heap with each run's first row.
     let mut heap: BinaryHeap<HeapEntry<'_>> = BinaryHeap::with_capacity(non_empty.len());
@@ -228,10 +279,18 @@ pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
     // into chunks. An unsorted run's indirection resolves here, so interleave
     // performs its reorder as part of the ordinary gather.
     let mut chunks: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut current: Vec<(usize, usize)> = Vec::with_capacity(MERGE_CHUNK_ROWS.min(total));
+    let mut current: Vec<(usize, usize)> = Vec::with_capacity(max_rows.min(total));
+    let mut current_bytes = 0usize;
     while let Some(entry) = heap.pop() {
         let bi = entry.batch_idx;
-        current.push((bi, non_empty[bi].physical(cursors[bi])));
+        let physical = non_empty[bi].physical(cursors[bi]);
+        let row_bytes = value_bytes[bi].as_ref().map_or(0, |sizes| sizes[physical]);
+        if !current.is_empty() && current_bytes + row_bytes > max_value_bytes {
+            chunks.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current.push((bi, physical));
+        current_bytes += row_bytes;
         cursors[bi] += 1;
         if cursors[bi] < non_empty[bi].batch.num_rows() {
             heap.push(HeapEntry {
@@ -239,9 +298,10 @@ pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
                 batch_idx: bi,
             });
         }
-        if current.len() >= MERGE_CHUNK_ROWS {
+        if current.len() >= max_rows {
             chunks.push(std::mem::take(&mut current));
-            current = Vec::with_capacity(MERGE_CHUNK_ROWS);
+            current = Vec::with_capacity(max_rows);
+            current_bytes = 0;
         }
     }
     if !current.is_empty() {
@@ -546,5 +606,68 @@ mod tests {
     #[should_panic(expected = "validated sort column \"nope\" is missing")]
     fn missing_configured_sort_column_is_a_programming_error() {
         sort_col_indices(&schema(), &["nope".to_string()]);
+    }
+
+    /// One input of (seq, payload) rows whose payloads have the given lengths.
+    fn payload_batch(seqs: &[i64], lengths: &[usize]) -> RecordBatch {
+        use arrow::array::BinaryArray;
+        let schema: SchemaRef = Arc::new(ArrowSchema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("payload", DataType::Binary, false),
+        ]));
+        let payloads: Vec<Vec<u8>> = lengths.iter().map(|&n| vec![1u8; n]).collect();
+        RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(seqs.iter().copied().collect::<Int64Array>()),
+                Arc::new(BinaryArray::from_iter_values(
+                    payloads.iter().map(Vec::as_slice),
+                )),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn chunk_shapes(batches: &[RecordBatch], max_rows: usize, max_bytes: usize) -> Vec<Vec<i64>> {
+        let converter = merge_row_converter(&batches[0].schema(), &[0]).unwrap();
+        let runs: Vec<SortedRun> = batches
+            .iter()
+            .map(|b| sort_batch_to_run(b, &converter, &[0]).unwrap())
+            .collect();
+        merge_runs_in_chunks(&runs, max_rows, max_bytes)
+            .unwrap()
+            .iter()
+            .map(|b| {
+                let seqs = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+                seqs.values().to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chunk_closes_before_the_row_that_would_cross_the_byte_limit() {
+        // Two interleaved inputs of 10-byte payloads under a 25-byte limit: the
+        // third row would make 30 bytes, so every chunk holds two rows, in order.
+        let merged = chunk_shapes(
+            &[
+                payload_batch(&[0, 2, 4], &[10, 10, 10]),
+                payload_batch(&[1, 3, 5], &[10, 10, 10]),
+            ],
+            100,
+            25,
+        );
+        assert_eq!(merged, vec![vec![0, 1], vec![2, 3], vec![4, 5]]);
+    }
+
+    #[test]
+    fn a_row_larger_than_the_byte_limit_forms_its_own_chunk() {
+        let merged = chunk_shapes(&[payload_batch(&[0, 1, 2, 3], &[5, 50, 5, 5])], 100, 25);
+        assert_eq!(merged, vec![vec![0], vec![1], vec![2, 3]]);
+    }
+
+    #[test]
+    fn the_row_limit_still_applies_under_the_byte_limit() {
+        let merged = chunk_shapes(&[payload_batch(&[0, 1, 2, 3, 4], &[1; 5])], 2, 1_000);
+        assert_eq!(merged, vec![vec![0, 1], vec![2, 3], vec![4]]);
     }
 }
