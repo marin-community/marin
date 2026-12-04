@@ -19,7 +19,6 @@ from marin.inference.model_preparation import resolve_model_path
 
 logger = logging.getLogger(__name__)
 
-_PREPARE_TIMEOUT = Duration.from_hours(4)
 _PREPARE_CPU = 4
 _PREPARE_RAM = "8g"
 _PREPARE_DISK = "64g"
@@ -91,7 +90,7 @@ def prepare_hf_models(
             "jobs may use different caches. Pin one region to prepare the serving cache."
         )
         return pinned.model, pinned.engine
-    preparation_timeout = iris.worker_timeout or _PREPARE_TIMEOUT
+    preparation_timeout = iris.model_preparation_timeout
     jobs: list[JobHandle] = []
     try:
         check_local = bool(pinned.entries) and _coordinator_matches_serving_placement(iris.worker_resources)

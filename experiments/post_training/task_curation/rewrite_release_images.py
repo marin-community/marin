@@ -65,8 +65,10 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.license_publication import publish_licensed_population
+from experiments.post_training.task_curation.sources import configured_sources
 
 PROVENANCE_FILENAME = "repair-provenance.json"
 TASKS_FILENAME = "tasks.parquet"
@@ -466,6 +468,7 @@ def declared_context_digests(records: list[dict]) -> set[str]:
 
 def republish(
     *,
+    intended_use: IntendedUse,
     repo: str,
     revision: str,
     bindings: tuple[ImageBinding, ...],
@@ -561,7 +564,7 @@ def republish(
         (TASKS_FILENAME, PROVENANCE_FILENAME),
         body=f"# {repair_name}\n\n{reason}\n",
         pretty_name=repair_name,
-        use="train",
+        use=intended_use.value,
         expected_parent=revision,
     )
     # The embedded provenance cannot name its own commit. The returned report
@@ -639,6 +642,8 @@ def main() -> None:
     sources = {binding.source_id for binding in bindings}
     if len(sources) != 1:
         raise SystemExit(f"All bindings must name one source; got {sorted(sources)}")
+    source_id = next(iter(sources))
+    source = {source.info.id: source for source in configured_sources()}[source_id]
     configure_coreweave_s3()
     manifest_bytes = (
         Path(args.contexts_manifest).read_bytes()
@@ -648,6 +653,7 @@ def main() -> None:
     contexts_manifest = json.loads(manifest_bytes)
     baked = tuple(command for command in args.baked_setup.split("|") if command)
     republish(
+        intended_use=source.intended_use,
         repo=args.repo,
         revision=args.revision,
         bindings=bindings,

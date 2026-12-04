@@ -273,13 +273,7 @@ def extract_main_sources(repo_root: Path, main_source_revision: str) -> list[dic
 
 
 def append_queue_rows(rows: list[dict[str, str]], queue_path: Path) -> tuple[list[str], list[str]]:
-    """Append unclaimed rows to the ingest queue under its lock; never duplicate.
-
-    The child waits for the queue's BSD flock up to the subprocess timeout,
-    refuses an ID the table already names, inserts after the table's last row
-    and replaces the file atomically. The stage verifies each appended ID
-    landed before reporting it.
-    """
+    """Append new source IDs under the queue lock and return appended and skipped IDs."""
     child = subprocess.run(
         [sys.executable, "-c", _APPEND_SCRIPT, str(queue_path.parent / CANDIDATES_LOCK_NAME)],
         input=json.dumps({"queue_path": str(queue_path), "rows": rows}),

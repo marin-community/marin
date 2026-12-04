@@ -208,47 +208,42 @@ def publish_private_dataset(
         if observed != digest:
             raise ValueError(f"Prepared private publication changed before creation: {name}")
     api = HfApi()
-    try:
-        api.create_repo(repo_id=prepared.repo, repo_type="dataset", private=True, exist_ok=False)
-    except Exception as error:
-        # A prior attempt of this same frozen campaign may have created the repo before
-        # its gate stopped; reuse it only when its inventory is exactly this publication's.
-        existing = {
-            entry.path
-            for entry in api.list_repo_tree(prepared.repo, repo_type="dataset", recursive=True)
-            if getattr(entry, "path", None)
-        }
-        # The Hub creates .gitattributes on repo creation; platform boilerplate is not
-        # publication content, and a create-only attempt (the first upload died) leaves
-        # the repo empty — both adopt. Anything outside this publication fails the reuse.
-        existing.discard(".gitattributes")
-        expected = set(prepared.file_hashes)
-        if existing - expected:
-            raise ValueError(f"Private publication repo already exists with other content: {prepared.repo}") from error
-        existing_private = api.repo_info(prepared.repo, repo_type="dataset")
-        if not existing_private.private:
-            raise ValueError("Private publication destination is not private") from error
-        if "README.md" in existing and prepared.license_source is not None:
-            # A different population must never overwrite this repo's card: the reused
-            # destination may only carry this publication's declared licence pin.
-            existing_card = Path(
-                hf_hub_download(prepared.repo, "README.md", repo_type="dataset", revision=existing_private.sha)
-            ).read_bytes()
-            declared = DatasetCard(existing_card.decode()).data.to_dict().get("license_source")
-            if declared is not None and (
-                declared.get("dataset_id"),
-                declared.get("revision"),
-            ) != (prepared.license_source["dataset_id"], prepared.license_source["revision"]):
+    existing: set[str] = set()
+    if expected_parent is None:
+        try:
+            api.create_repo(repo_id=prepared.repo, repo_type="dataset", private=True, exist_ok=False)
+        except Exception as error:
+            # Creation retries may reuse only this publication's inventory. A
+            # parent-pinned repair instead retains the release's existing sidecars.
+            existing = {
+                entry.path
+                for entry in api.list_repo_tree(prepared.repo, repo_type="dataset", recursive=True)
+                if getattr(entry, "path", None)
+            }
+            existing.discard(".gitattributes")
+            if existing - set(prepared.file_hashes):
                 raise ValueError(
-                    f"Private publication repo declares another licence source: {prepared.repo}; "
-                    f"use a new version name for this population"
+                    f"Private publication repo already exists with other content: {prepared.repo}"
                 ) from error
-        logging.info("PUBLICATION_REPO_REUSED repo=%s files=%d", prepared.repo, len(existing))
+            logging.info("PUBLICATION_REPO_REUSED repo=%s files=%d", prepared.repo, len(existing))
     initial = api.repo_info(prepared.repo, repo_type="dataset")
     if not initial.private:
         raise ValueError("Private publication destination is not private")
     if expected_parent is not None and initial.sha != expected_parent:
         raise ValueError(f"Publication parent changed: expected {expected_parent}, observed {initial.sha}")
+    if prepared.license_source is not None and (expected_parent is not None or "README.md" in existing):
+        existing_card = Path(
+            hf_hub_download(prepared.repo, "README.md", repo_type="dataset", revision=initial.sha)
+        ).read_text()
+        declared = DatasetCard(existing_card).data.to_dict().get("license_source")
+        if declared is not None and (
+            declared.get("dataset_id"),
+            declared.get("revision"),
+        ) != (prepared.license_source["dataset_id"], prepared.license_source["revision"]):
+            raise ValueError(
+                f"Private publication repo declares another licence source: {prepared.repo}; "
+                "use a new version name for this population"
+            )
     commit = api.upload_folder(
         repo_id=prepared.repo,
         repo_type="dataset",
@@ -313,7 +308,17 @@ def publish_licensed_population(
         )
     publication = prepare_license_publication(ingest, folder, use=use, lineage=lineage)
     license_source = publication.metadata["license_source"]
-    (folder / "README.md").write_text(licensed_dataset_card(body, publication, pretty_name=pretty_name))
+    card_metadata = {}
+    if expected_parent is not None:
+        prior = DatasetCard(
+            Path(hf_hub_download(repo, "README.md", repo_type="dataset", revision=expected_parent)).read_text()
+        )
+        card_metadata = prior.data.to_dict()
+        pretty_name = card_metadata.get("pretty_name", pretty_name)
+        body = f"{prior.text.rstrip()}\n\n{body}"
+    (folder / "README.md").write_text(
+        licensed_dataset_card(body, publication, pretty_name=pretty_name, card_metadata=card_metadata)
+    )
     upload_files = tuple(dict.fromkeys((*files, "README.md", *(notice.name for notice in publication.notice_files))))
     prepared = prepare_private_dataset(
         source_id,
@@ -642,8 +647,10 @@ def prepare_license_publication(
     return LicensePublication(metadata, tuple(notices), attribution, tuple(license_table))
 
 
-def licensed_dataset_card(body: str, publication: LicensePublication, *, pretty_name: str) -> str:
-    metadata = {"pretty_name": pretty_name, **publication.metadata}
+def licensed_dataset_card(
+    body: str, publication: LicensePublication, *, pretty_name: str, card_metadata: dict | None = None
+) -> str:
+    metadata = {**(card_metadata or {}), "pretty_name": pretty_name, **publication.metadata}
     return (
         "---\n"
         + yaml.safe_dump(metadata, sort_keys=False)
