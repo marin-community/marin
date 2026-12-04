@@ -119,7 +119,8 @@ async def test_a_chat_turn_is_one_completion_whose_message_the_next_request_can_
         "tool_calls": [tool_call],
         "reasoning_content": "Look it up.",
     }
-    assert turn.metadata == {"response_id": "completion-1", "refusal": "no"}
+    assert turn.metadata == {"response_id": "completion-1"}
+    assert turn.refusal == "no"
     assert (turn.stop_reason, turn.usage) == ("tool_calls", TokenUsage(12, 5))
 
 

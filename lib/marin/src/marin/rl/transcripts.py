@@ -266,6 +266,20 @@ def normalize(value: Any) -> Turn | None:
     return None
 
 
+_LEGACY_VERIFICATION_STATUS = {"verified": "graded", "error": "infra_error"}
+
+
+def _normalize_verification(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize both canonical GradeResult and legacy verification dicts on ingestion."""
+    status = raw.get("status")
+    return {
+        "status": _LEGACY_VERIFICATION_STATUS.get(status, status) if isinstance(status, str) else status,
+        "score": raw.get("reward") if "reward" in raw else raw.get("score"),
+        "reason": raw.get("error") if "error" in raw else raw.get("reason"),
+        "passed": raw.get("passed"),
+    }
+
+
 def _verification_fields(turn: Turn) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     if turn.reward is not None:
@@ -276,7 +290,7 @@ def _verification_fields(turn: Turn) -> list[tuple[str, str]]:
             entries.append(("reward shaped", f"{shaped:g}"))
     if turn.score:
         entries.append(("score list mean", f"{sum(turn.score) / len(turn.score):g}"))
-    verification = turn.verification
+    verification = _normalize_verification(turn.verification) if turn.verification else None
     if verification:
         for key, label in (("status", "verifier status"), ("score", "verifier score"), ("reason", "verifier reason")):
             value = verification.get(key)

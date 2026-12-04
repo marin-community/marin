@@ -92,10 +92,6 @@ class ChatModel:
         if served.get("reasoning_content"):
             message["reasoning_content"] = served["reasoning_content"]
         metadata: dict[str, Any] = {"response_id": response.id}
-        if served.get("reasoning"):
-            metadata["reasoning"] = served["reasoning"]
-        if served.get("refusal"):
-            metadata["refusal"] = served["refusal"]
         stop_reason = choice.finish_reason
         if (
             stop_reason == "tool_calls"
@@ -110,6 +106,8 @@ class ChatModel:
             logprobs=None,
             stop_reason=stop_reason,
             text=message["content"],
+            reasoning=served.get("reasoning"),
+            refusal=served.get("refusal"),
             metadata=metadata,
             usage=TokenUsage(usage.prompt_tokens, usage.completion_tokens),
         )

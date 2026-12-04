@@ -115,7 +115,7 @@ def test_eval_dump_row_renders_turns_and_verdict() -> None:
     assert '"command": "echo hi"' in text
     assert "### tool — chatcmpl-tool-b14c4605f90e32a0" in text
     assert "## Verifier verdict" in text
-    assert "- **verifier status:** verified" in text
+    assert "- **verifier status:** graded" in text
     assert "- **verifier score:** 1" in text
     assert "- **verifier passed:** true" in text
     assert "- **stop reason:** stop" in text

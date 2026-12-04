@@ -727,7 +727,7 @@ def test_attempt_trajectory_preserves_role_and_generation_for_invalid_message_js
                     "request_options_json": "{}",
                     "stop_reason": "stop",
                     "usage": {"prompt_tokens": 5, "completion_tokens": 3},
-                    "metadata_json": json.dumps({"reasoning": "thought"}),
+                    "reasoning": "thought",
                 },
             },
         ],

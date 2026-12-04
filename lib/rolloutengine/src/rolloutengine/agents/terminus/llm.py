@@ -152,7 +152,7 @@ def _response(turn: ModelTurn) -> LLMResponse:
         prompt_tokens = len(turn.prompt_token_ids) or None
     return LLMResponse(
         content=message.get("content") or "",
-        reasoning_content=message.get("reasoning_content") or turn.metadata.get("reasoning"),
+        reasoning_content=message.get("reasoning_content") or turn.reasoning,
         tool_calls=message.get("tool_calls") or None,
         usage=turn.usage,
         prompt_tokens=prompt_tokens,

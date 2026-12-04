@@ -95,11 +95,12 @@ def chat_prompt(payload: dict[str, Any]) -> Prompt:
 
 
 def chat_completion(turn: ModelTurn, model: str) -> dict[str, Any]:
-    """The OpenAI chat completion of ``turn``, with the reasoning and refusal that ``ChatModel`` keeps as metadata."""
+    """The OpenAI chat completion of ``turn``, restoring provider ``reasoning`` and ``refusal``."""
     message = dict(turn.message)
-    for key in ("reasoning", "refusal"):
-        if key in turn.metadata and key not in message:
-            message[key] = turn.metadata[key]
+    if turn.reasoning is not None and "reasoning" not in message:
+        message["reasoning"] = turn.reasoning
+    if turn.refusal is not None and "refusal" not in message:
+        message["refusal"] = turn.refusal
     if turn.usage is not None:
         prompt_tokens, completion_tokens = turn.usage.prompt_tokens, turn.usage.completion_tokens
     else:

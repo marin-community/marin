@@ -78,8 +78,8 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                     completion_tokens += usage.completion_tokens
                     metrics = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
                 reasoning = raw_message.get("reasoning_content")
-                if reasoning is None and generation is not None and generation.metadata_json:
-                    reasoning = json.loads(generation.metadata_json).get("reasoning")
+                if reasoning is None and generation is not None:
+                    reasoning = generation.reasoning
                 step["reasoning_content"] = reasoning
                 step["tool_calls"] = _tool_calls(raw_message.get("tool_calls") or ())
                 step["metrics"] = metrics

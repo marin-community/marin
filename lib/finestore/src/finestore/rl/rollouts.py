@@ -64,8 +64,11 @@ class ModelGeneration(BaseModel):
     stop_reason: str
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
+    reasoning: str | None = None
+    """Provider-reported reasoning text kept outside the wire message."""
+    refusal: str | None = None
+    """Provider-reported refusal text, if any."""
     usage: RolloutTokenUsage | None = None
-    metadata_json: str | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
 
 
@@ -345,7 +348,6 @@ def rollout_conversation(
     conversation_index: int,
     step_grades: Callable[[RolloutStep], list[RolloutGrade]] | None = None,
     step_policy_steps: Callable[[RolloutStep], list[int | None] | None] | None = None,
-    include_metadata: bool = False,
     encode_options: Callable[[object], str] = rollout_json,
 ) -> RolloutConversation:
     """Convert an in-memory ConversationRecord into a FineStore RolloutConversation row."""
@@ -369,8 +371,9 @@ def rollout_conversation(
             response_policy_steps=None if step_policy_steps is None else step_policy_steps(step),
             stop_reason=turn.stop_reason,
             response_text=None if turn.text == turn.message.get("content") else turn.text,
+            reasoning=turn.reasoning,
+            refusal=turn.refusal,
             usage=usage,
-            metadata_json=rollout_json(turn.metadata) if include_metadata and turn.metadata else None,
             grades=[] if step_grades is None else step_grades(step),
         )
         messages.append(rollout_message_from_dict(turn.message, generation))
@@ -401,7 +404,6 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
         if generation.response_text is not None
         else (content if isinstance(content, str) else "")
     )
-    metadata = json.loads(generation.metadata_json) if generation.metadata_json is not None else {}
     usage = (
         TokenUsage(generation.usage.prompt_tokens, generation.usage.completion_tokens)
         if generation.usage is not None
@@ -414,14 +416,47 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
         logprobs=tuple(generation.logprobs) if generation.logprobs is not None else None,
         stop_reason=generation.stop_reason,
         text=text,
-        metadata=metadata,
+        reasoning=generation.reasoning,
+        refusal=generation.refusal,
         usage=usage,
     )
+
+
+def _normalize_legacy_generation(raw_generation: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Promote legacy metadata_json reasoning/refusal fields onto ModelGeneration on ingestion."""
+    metadata_json = raw_generation.get("metadata_json")
+    if not isinstance(metadata_json, str) or not metadata_json:
+        return raw_generation
+    metadata = json.loads(metadata_json)
+    if not isinstance(metadata, dict):
+        return raw_generation
+    updated = dict(raw_generation)
+    if updated.get("reasoning") is None and isinstance(metadata.get("reasoning"), str):
+        updated["reasoning"] = metadata["reasoning"]
+    if updated.get("refusal") is None and isinstance(metadata.get("refusal"), str):
+        updated["refusal"] = metadata["refusal"]
+    return updated
 
 
 def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
     """Decode either a RolloutConversation or a legacy ConversationRecord evidence dict."""
     if "steps" not in raw:
+        messages_raw = raw.get("messages")
+        if isinstance(messages_raw, list) and any(
+            isinstance(entry, Mapping)
+            and isinstance(entry.get("generation"), Mapping)
+            and entry["generation"].get("metadata_json")
+            for entry in messages_raw
+        ):
+            normalized_messages = [
+                (
+                    {**entry, "generation": _normalize_legacy_generation(entry["generation"])}
+                    if isinstance(entry, Mapping) and isinstance(entry.get("generation"), Mapping)
+                    else entry
+                )
+                for entry in messages_raw
+            ]
+            raw = {**raw, "messages": normalized_messages}
         return RolloutConversation.model_validate(raw)
     turns: dict[int, ModelGeneration] = {}
     for step in raw.get("steps") or ():
@@ -448,8 +483,9 @@ def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
             logprobs=None if raw_logprobs is None else list(raw_logprobs),
             stop_reason=turn.get("stop_reason") or "",
             response_text=response_text,
+            reasoning=turn.get("reasoning") if turn.get("reasoning") is not None else metadata.get("reasoning"),
+            refusal=turn.get("refusal") if turn.get("refusal") is not None else metadata.get("refusal"),
             usage=usage,
-            metadata_json=rollout_json(metadata) if metadata else None,
         )
     messages = [
         rollout_message_from_dict(message, turns.get(index)) for index, message in enumerate(raw.get("messages") or ())

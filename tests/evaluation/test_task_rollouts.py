@@ -739,8 +739,7 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     assert len(terminal) == 1
     assert terminal[0]["outcome"] == "submission_failure"
     raw = json.loads(reader.read_blob(terminal[0]["result_blob"]))
-    generated = first_generated_message(raw)
-    assert json.loads(generated["generation"]["metadata_json"])["evaluation_raw_message"] == raw_message
+    assert raw["evaluation_raw_message"] == raw_message
     # Evidence always names its task in the immutable corpus; only embedded evidence copies it.
     (case,) = evaluation_cases(corpus, source_rows={raw["item"]["source_row"]})
     assert case.task.id == raw["item"]["task_id"]
@@ -2331,7 +2330,7 @@ def first_generated_message(raw):
 
 
 def stored_text(raw):
-    return json.loads(first_generated_message(raw)["generation"]["metadata_json"])["evaluation_raw_message"]["content"]
+    return raw["evaluation_raw_message"]["content"]
 
 
 @pytest.mark.asyncio

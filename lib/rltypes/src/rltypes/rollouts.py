@@ -56,6 +56,10 @@ class ModelTurn:
     """Why generation stopped, for example ``"stop"`` or ``"length"``."""
     text: str = ""
     """The response as plain text."""
+    reasoning: str | None = None
+    """Provider-reported reasoning text kept outside ``message`` when distinct from ``reasoning_content``."""
+    refusal: str | None = None
+    """Provider-reported refusal text, if any."""
     metadata: dict[str, Any] = field(default_factory=dict)
     """Extra data from the transport, such as provider-specific fields."""
     usage: TokenUsage | None = None

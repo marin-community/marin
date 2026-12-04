@@ -5,6 +5,7 @@ import json
 import math
 
 from finestore.rl.rollouts import (
+    conversation_from_evidence,
     model_turn_from_message,
     rollout_conversation,
     rollout_json,
@@ -56,7 +57,8 @@ def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separ
         logprobs=(-0.1,),
         stop_reason="stop",
         text="<think>think</think>42",
-        metadata={"reasoning": "think"},
+        reasoning="think",
+        refusal="none",
         usage=TokenUsage(prompt_tokens=10, completion_tokens=5),
     )
     record = ConversationRecord(
@@ -68,10 +70,61 @@ def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separ
         steps=(RolloutStep(turn, Transition(done=True), response_end=0, message_index=1),),
     )
 
-    conv = rollout_conversation(record, attempt_id="a", rollout_id="r", conversation_index=0, include_metadata=True)
+    conv = rollout_conversation(record, attempt_id="a", rollout_id="r", conversation_index=0)
     [generated] = conv.generated_messages()
     restored = model_turn_from_message(generated)
 
     assert generated.message is not None
     assert generated.message.reasoning_content is None
     assert restored == turn
+
+
+def test_conversation_from_evidence_normalizes_legacy_steps_and_metadata_json() -> None:
+    legacy_steps = {
+        "messages": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ],
+        "steps": [
+            {
+                "message_index": 1,
+                "request_options": {"temperature": 0.0},
+                "turn": {
+                    "message": {"role": "assistant", "content": "Hello"},
+                    "prompt_token_ids": [1],
+                    "response_token_ids": [2],
+                    "stop_reason": "stop",
+                    "text": "Hello",
+                    "metadata": {"reasoning": "think", "refusal": "no"},
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+                },
+            }
+        ],
+    }
+    decoded_steps = conversation_from_evidence(legacy_steps)
+    [step_generated] = decoded_steps.generated_messages()
+    assert step_generated.generation is not None
+    assert (step_generated.generation.reasoning, step_generated.generation.refusal) == ("think", "no")
+
+    legacy_metadata_json = {
+        "attempt_id": "a",
+        "rollout_id": "r",
+        "conversation_index": 0,
+        "messages": [
+            {"message": {"role": "user", "content": "Hi"}, "generation": None},
+            {
+                "message": {"role": "assistant", "content": "Hello"},
+                "generation": {
+                    "prompt_token_ids": [1],
+                    "response_token_ids": [2],
+                    "request_options_json": "{}",
+                    "stop_reason": "stop",
+                    "metadata_json": json.dumps({"reasoning": "legacy thought", "refusal": "nope"}),
+                },
+            },
+        ],
+    }
+    decoded_meta = conversation_from_evidence(legacy_metadata_json)
+    [meta_generated] = decoded_meta.generated_messages()
+    assert meta_generated.generation is not None
+    assert (meta_generated.generation.reasoning, meta_generated.generation.refusal) == ("legacy thought", "nope")

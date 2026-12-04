@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
 from rigging.filesystem.storage_path import prefix_join
+from rltypes.grading import Outcome
 from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -176,6 +177,16 @@ class AttemptRow(BaseModel):
     value_json: str
 
 
+_LEGACY_VERIFICATION_STATUS = {
+    "verified": Outcome.GRADED.value,
+    "error": Outcome.INFRA_ERROR.value,
+}
+
+
+def _normalize_verification_status(value: str) -> str:
+    return _LEGACY_VERIFICATION_STATUS.get(value, value)
+
+
 class EvaluationAnswerRow(BaseModel):
     ordinal: int
     native_uid: str
@@ -191,6 +202,11 @@ class EvaluationAnswerRow(BaseModel):
     error_treatment: str | None
     response_token_count: int | None = None
     rollout_id: str | None = None
+
+    @field_validator("verification_status", mode="before")
+    @classmethod
+    def _normalize_legacy_status(cls, value: Any) -> Any:
+        return _normalize_verification_status(value) if isinstance(value, str) else value
 
 
 class EvaluationTaskRow(BaseModel):
@@ -230,6 +246,19 @@ class EvaluationTraceVerification(BaseModel):
     passed: bool | None
     score_min: float
     score_max: float
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_verification(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        status = value.get("status")
+        return {
+            **value,
+            "status": _normalize_verification_status(status) if isinstance(status, str) else status,
+            "reason": value.get("reason") if "reason" in value else value.get("error"),
+            "score": value.get("score") if "score" in value else value.get("reward"),
+        }
 
 
 class EvaluationTraceFailure(BaseModel):

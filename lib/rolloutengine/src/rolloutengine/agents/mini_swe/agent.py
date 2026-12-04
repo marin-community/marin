@@ -216,11 +216,12 @@ async def query(
 
 
 def served_message(turn: ModelTurn) -> dict[str, Any]:
-    """The assistant message as the server sent it, which mini-swe-agent keeps in its history.
-
-    ``ChatModel`` keeps the reply's ``reasoning`` and ``refusal`` as metadata.
-    """
-    restored = {key: turn.metadata[key] for key in ("reasoning", "refusal") if key in turn.metadata}
+    """The assistant message as the server sent it, which mini-swe-agent keeps in its history."""
+    restored: dict[str, Any] = {}
+    if turn.reasoning is not None:
+        restored["reasoning"] = turn.reasoning
+    if turn.refusal is not None:
+        restored["refusal"] = turn.refusal
     return {**restored, **turn.message}
 
 

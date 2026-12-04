@@ -413,6 +413,25 @@ def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, i
     return dataset, source_row, trial
 
 
+def _legacy_evaluation_metadata(conversation: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Read evaluation_raw_message/evaluation_request from legacy per-turn evidence metadata."""
+    if "steps" in conversation:
+        steps = conversation.get("steps") or ()
+        if len(steps) == 1:
+            return (steps[0].get("turn") or {}).get("metadata") or {}
+        return {}
+    generated = [
+        entry["generation"]
+        for entry in conversation.get("messages") or ()
+        if isinstance(entry, Mapping) and isinstance(entry.get("generation"), Mapping)
+    ]
+    if len(generated) == 1 and isinstance(generated[0].get("metadata_json"), str):
+        parsed = json.loads(generated[0]["metadata_json"])
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
 def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
     """The model turn of a single-turn generation attempt that failed, if at all, only while grading."""
     failure = None if raw["failure"] is None else ErrorIdentity.model_validate(raw["failure"])
@@ -424,7 +443,21 @@ def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
     generated = conversation_from_evidence(conversations[0]).generated_messages()
     if len(generated) != 1:
         return None
-    return model_turn_from_message(generated[0])
+    turn = model_turn_from_message(generated[0])
+    raw_message = raw.get("evaluation_raw_message")
+    recorded_request = raw.get("evaluation_request")
+    if raw_message is None or recorded_request is None:
+        legacy = _legacy_evaluation_metadata(conversations[0])
+        raw_message = raw_message if raw_message is not None else legacy.get("evaluation_raw_message")
+        recorded_request = recorded_request if recorded_request is not None else legacy.get("evaluation_request")
+    metadata = dict(turn.metadata)
+    if raw_message is not None:
+        metadata["evaluation_raw_message"] = raw_message
+    if recorded_request is not None:
+        metadata["evaluation_request"] = recorded_request
+    if (reused_from := raw.get(REUSED_FROM_RUN)) is not None:
+        metadata[REUSED_FROM_RUN] = reused_from
+    return dataclasses.replace(turn, metadata=metadata) if metadata != turn.metadata else turn
 
 
 def _grading_retry_turn(reader: ReadView, old: Attempt | None) -> ModelTurn | None:
@@ -521,8 +554,8 @@ async def _stored_or_model_turn(
         return await model(request)
     if canonical_sha256(recorded) != canonical_sha256(dataclasses.asdict(request)):
         return await model(request)
-    if metadata.get("reasoning"):
-        # Restore the transport's message: generation_turn copied metadata["reasoning"] into the raw message.
+    if stored.reasoning:
+        # Restore the transport's message: generation_turn copied stored.reasoning into the raw message.
         raw_message = {key: value for key, value in raw_message.items() if key != "reasoning"}
     return dataclasses.replace(stored, message=raw_message, metadata={**metadata, REUSED_FROM_RUN: source})
 
@@ -546,11 +579,11 @@ async def generation_turn(
         )
     turn = await model(request)
     raw_message = dict(turn.message)
-    if reasoning := turn.metadata.get("reasoning"):
-        raw_message["reasoning"] = reasoning
+    if turn.reasoning:
+        raw_message["reasoning"] = turn.reasoning
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
-    if refusal := turn.metadata.get("refusal"):
-        raw_message["refusal"] = refusal
+    if turn.refusal:
+        raw_message["refusal"] = turn.refusal
     content = completion_text(raw_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
@@ -966,6 +999,7 @@ async def _score_rollout(
     sample = _sample(case, protocol, task, rollout, grade)
     turns = [step.turn for conversation in rollout.conversations for step in conversation.steps]
     reused_from_run = next((turn.metadata[REUSED_FROM_RUN] for turn in turns if REUSED_FROM_RUN in turn.metadata), None)
+    single_turn = turns[0] if len(rollout.conversations) == 1 and len(turns) == 1 else None
     raw = {
         **saved_task_fields(task, config.task_evidence),
         "item": case.item.model_dump(mode="json"),
@@ -976,7 +1010,6 @@ async def _score_rollout(
                 attempt_id=rollout.rollout_id,
                 rollout_id=rollout.rollout_id,
                 conversation_index=index,
-                include_metadata=True,
             ).model_dump(mode="json")
             for index, conversation in enumerate(rollout.conversations)
         ],
@@ -989,6 +1022,11 @@ async def _score_rollout(
         "reused_response_from_retry": attempt.retry - 1 if retry_turn is not None else None,
         REUSED_FROM_RUN: reused_from_run,
     }
+    if single_turn is not None:
+        if "evaluation_raw_message" in single_turn.metadata:
+            raw["evaluation_raw_message"] = single_turn.metadata["evaluation_raw_message"]
+        if "evaluation_request" in single_turn.metadata:
+            raw["evaluation_request"] = single_turn.metadata["evaluation_request"]
     prompt_tokens = (
         sum(turn.usage.prompt_tokens if turn.usage else len(turn.prompt_token_ids) for turn in turns) if turns else None
     )

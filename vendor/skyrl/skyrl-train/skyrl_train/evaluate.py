@@ -22,7 +22,6 @@ from finestore.rl.run_records import (
     write_evaluations,
 )
 from finestore.rl.strata import TaskEvaluationIdentity
-from skyrl_gym.verification import persisted_verification, verification_status
 from skyrl_train.task_inputs import TrajectoryMetadata
 from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TaskRequestBatch
 
@@ -287,7 +286,7 @@ def _evaluation_task_rows(
                 raw_verifier_score=verification.reward if verification is not None else None,
                 score_min=verification.score_min if verification is not None else None,
                 score_max=verification.score_max if verification is not None else None,
-                verification_status=verification_status(verification) if verification is not None else None,
+                verification_status=verification.status.value if verification is not None else None,
                 passed=passes[index],
                 outcome=batch["task_outcomes"][index].value,
                 error_type=(batch.get("exception_types") or [None] * count)[index],
@@ -378,7 +377,14 @@ def _iter_evaluation_traces(
             else None,
             env_class=metadata.metric_class,
             subset_id=metadata.subset_id,
-            verification=EvaluationTraceVerification.model_validate(persisted_verification(verification))
+            verification=EvaluationTraceVerification(
+                status=verification.status.value,
+                reason=verification.error,
+                score=verification.reward,
+                passed=verification.passed,
+                score_min=verification.score_min,
+                score_max=verification.score_max,
+            )
             if verification is not None
             else None,
             messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
