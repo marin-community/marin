@@ -140,12 +140,20 @@ records the same group and repetition with a higher retry index.
 `finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
 URI and the attempt ID, rollout ID and conversation index. Each transcript
 holds ordered messages with plain text in `content` and structured content in
-`content_json`. Generations keep the exact request options and token IDs, with
-sampled log probabilities and per-token policy steps when the engine supplies
-them. Grades for a specific response sit with that response. Attempt rows
-hold the input artifact and pre-filter row index, the worker's outcome, and the
-attempt-level grader results with captured process streams and truncation flags.
-FineStore commits both tables with the captured file blobs.
+`content_json`. `finestore.rl.rollouts.wire_messages` rebuilds the chat-server
+messages a transcript's turns answered, so a consumer can re-render any turn's
+prompt from the record: merge the attempt's chat-template arguments with the
+generation's recorded request options and render the rebuilt message history
+with the tokenizer's chat template. Generations keep the exact request
+options and token IDs, with sampled log probabilities and per-token policy
+steps when the engine supplies them, the harness's step reward and named
+reward components when it supplies them, and per-turn grades. Grades that
+report a score without an explicit pass/fail carry a verdict derived from the
+score against its bounds. Attempt rows hold the input artifact and pre-filter
+row index, the worker's outcome, the runner's chat template arguments merged
+into every request's options, and the attempt-level grader results with
+captured process streams and truncation flags. FineStore commits both tables
+with the captured file blobs.
 The attempt's `policy_step` identifies the training lease. For an evaluation,
 `evaluation_step` identifies its checkpoint in the evaluation table.
 The archive keeps the grader's captured streams as emitted by the capture layer.

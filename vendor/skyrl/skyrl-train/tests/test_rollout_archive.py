@@ -18,10 +18,12 @@ from finestore.rl.rollouts import (
     read_rollout,
     read_rollout_conversation,
     read_rollout_group,
+    wire_messages,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
+from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from rolloutengine.models import (
     ConversationRecord,
     ModelRequest,
@@ -55,11 +57,16 @@ from skyrl_train.trajectory_runners.types import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
+from tokenizers import Tokenizer, models, pre_tokenizers
 from torchdata.stateful_dataloader import StatefulDataLoader
+from transformers import PreTrainedTokenizerFast
 from verifyit.reasoning_markup import ReasoningViolation
 from verifyit.spec import ExactSpec
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
+
+_ALPHABET = pre_tokenizers.ByteLevel.alphabet()
+"""The 256 byte characters, so a BPE without merges encodes any rendered template text."""
 
 
 class Model:
@@ -361,7 +368,14 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     first = RolloutStep(
         ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls", text="<tool>calculator</tool>"),
         Transition(
-            done=False, observations=(observation,), data=StepReward(grade=episode_grade, task_grade=episode_grade)
+            done=False,
+            observations=(observation,),
+            data=StepReward(
+                grade=episode_grade,
+                task_grade=episode_grade,
+                reward=0.25,
+                reward_components={"shape": 0.1},
+            ),
         ),
         0,
         (prompt, reply),
@@ -417,7 +431,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
             ({"role": "user", "content": "A terminal reset"},), {"temperature": 0.25}, prompt_token_ids=(20, 21)
         ),
     )
-    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    archive = RolloutArchive(str(tmp_path), "attempt", "run", {"enable_thinking": True})
     task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
     peer = replace(
@@ -438,6 +452,9 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
     assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)
     assert (group_grade.source, group_grade.score) == (GraderSource.GROUP_GRADER, 0.5)
+    # The group grader scores without an explicit verdict, so the archive derives it from the score.
+    assert group_grade.verdict is GradeVerdict.FAIL
+    assert json.loads(stored.attempt.chat_template_kwargs_json) == {"enable_thinking": True}
     assert stored.attempt.outcome.reward == group_grade.score
     chat, rejected = stored.conversations
     assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
@@ -463,6 +480,10 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert json.loads(tool.message.content_json) == {"result": 42}
     assert json.loads(call.generation.request_options_json) == options
     assert json.loads(reply.generation.request_options_json) == options | {"temperature": 0}
+    assert call.generation.reward == 0.25
+    assert json.loads(call.generation.reward_components_json) == {"shape": 0.1}
+    assert reply.generation.reward is None
+    assert reply.generation.reward_components_json is None
     assert chat.unanswered_request.prompt_token_ids == [1, 2, 3, 4, 5, 6, 7]
     assert rejected.unanswered_request.context_rejected
     assert rejected.unanswered_request.prompt_token_ids == [20, 21]
@@ -470,3 +491,109 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     [artifact] = stored.attempt.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"
+
+
+def test_archive_records_the_template_inputs_that_re_render_each_turn(tmp_path):
+    """A persisted turn re-renders to the tokens its request carried, from the record alone.
+
+    The engine's chat template synthesizes the system header at render time from the chat-template
+    arguments, so the record must keep every input the render consumed: the transcript messages,
+    the request options' tools and task-level arguments, and the runner-level arguments the worker
+    merged into each request.
+    """
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.BPE(vocab={c: i for i, c in enumerate(_ALPHABET)}, merges=[])),
+        bos_token="<|begin_of_text|>",
+        chat_template=MARIN_CHAT_TEMPLATE,
+    )
+    runner_kwargs = {"enable_thinking": True}
+    task_kwargs = {"custom_instructions": "Answer tersely."}
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    options = {"tools": tools, "chat_template_kwargs": task_kwargs}
+    merged = {**runner_kwargs, **task_kwargs}
+    user = {"role": "user", "content": "go"}
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": '{"key": "a"}'}}
+        ],
+    }
+    observation = {"role": "tool", "tool_call_id": "call-1", "content": "12"}
+    answer = {"role": "assistant", "content": "42"}
+    initial_text = tokenizer.apply_chat_template([user], tools=tools, add_generation_prompt=True, tokenize=False, **merged)
+    followup_text = tokenizer.apply_chat_template(
+        [user, call, observation], tools=tools, add_generation_prompt=True, tokenize=False, **merged
+    )
+    initial_ids = tokenizer.encode(initial_text, add_special_tokens=False)
+    followup_ids = tokenizer.encode(followup_text, add_special_tokens=False)
+
+    def step(turn, done, messages, observations=()):
+        return RolloutStep(
+            turn,
+            Transition(done=done, observations=observations),
+            len(turn.prompt_token_ids) + len(turn.response_token_ids),
+            tuple(messages),
+            options,
+        )
+
+    first = ModelTurn(call, tuple(initial_ids), (8,), (-0.1,), "tool_calls", text="")
+    second = ModelTurn(answer, tuple(followup_ids), (9,), (-0.2,), "stop", text="42")
+    conversation = ConversationRecord(
+        (user, call, observation, answer),
+        tuple(initial_ids),
+        (8, 9),
+        (1, 1, 1, 1),
+        None,
+        (
+            step(first, False, (user, call), (observation,)),
+            step(second, True, (user, call, observation, answer)),
+        ),
+    )
+    task = text_task().model_copy(
+        update={
+            "grader": ScriptGrader(
+                argv=("true",),
+                placement=GraderMachine(
+                    environment=SHELL_ENVIRONMENT.model_copy(update={"package_spec": PackageSpec()})
+                ),
+            )
+        }
+    )
+    rollout = TrainingRollout(
+        task_id=task.id,
+        messages=conversation.messages,
+        prompt_token_ids=tuple(initial_ids),
+        response_token_ids=(8, 9),
+        loss_mask=conversation.loss_mask,
+        logprobs=None,
+        grade=GradeResult(Outcome.GRADED, 1.0),
+        stop_reason="stop",
+        conversations=(conversation,),
+        rollout_id="rollout",
+    )
+    archive = RolloutArchive(str(tmp_path), "attempt", "run", runner_kwargs)
+    task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
+    try:
+        archive.write_group((CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123),), BatchMetadata(4, "train"), {})
+    finally:
+        archive.close()
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+    [chat] = record.conversations
+    assert json.loads(record.attempt.chat_template_kwargs_json) == runner_kwargs
+    # Re-render each assistant turn from the record alone and match the tokens its request carried.
+    wire = wire_messages(chat)
+    turns = [(index, entry) for index, entry in enumerate(chat.messages) if entry.generation is not None]
+    for (index, entry), rendered in zip(turns, (initial_ids, followup_ids), strict=True):
+        recorded_options = json.loads(entry.generation.request_options_json)
+        recorded_kwargs = {
+            **json.loads(record.attempt.chat_template_kwargs_json),
+            **recorded_options.get("chat_template_kwargs", {}),
+        }
+        replay = tokenizer.encode(
+            tokenizer.apply_chat_template(
+                wire[:index], tools=recorded_options["tools"], add_generation_prompt=True, tokenize=False, **recorded_kwargs
+            ),
+            add_special_tokens=False,
+        )
+        assert replay == entry.generation.prompt_token_ids == list(rendered)

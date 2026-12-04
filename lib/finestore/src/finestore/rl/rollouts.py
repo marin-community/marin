@@ -3,6 +3,7 @@
 
 """FineStore exchange format for native RL conversations and their attempts."""
 
+import json
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -105,6 +106,10 @@ class ModelGeneration(BaseModel):
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
     grades: list[RolloutGrade] = Field(default_factory=list)
+    reward: float | None = None
+    """The step reward the harness attached to this turn, when it supplies one."""
+    reward_components_json: str | None = None
+    """The harness's named reward components for this turn."""
 
 
 class RolloutToolCall(BaseModel):
@@ -212,6 +217,8 @@ class RolloutAttempt(BaseModel):
     harness: str
     input_row: TaskInputRow | None = None
     sampling_json: str
+    chat_template_kwargs_json: str | None = None
+    """Runner-level chat template arguments merged into every request's options."""
     stop_reason: str
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
@@ -264,6 +271,45 @@ class RolloutLog:
 
     def close(self) -> None:
         self._store.close()
+
+
+def wire_messages(conversation: RolloutConversation) -> list[dict[str, object]]:
+    """Rebuild the chat-server messages a transcript's turns answered, in order.
+
+    Tool-call arguments decode from their JSON form, structured message content returns to its wire
+    value, and the remaining recorded attributes restore, so a consumer can re-render each turn's
+    prompt with the recorded chat template arguments and tool schemas.
+    """
+    return [_wire_message(entry.message) for entry in conversation.messages]
+
+
+def _wire_message(message: ChatMessage) -> dict[str, object]:
+    if message.attributes_json is not None:
+        rebuilt: dict[str, object] = dict(json.loads(message.attributes_json))
+    else:
+        rebuilt = {}
+    rebuilt["role"] = message.role
+    if message.content_json is not None:
+        rebuilt["content"] = json.loads(message.content_json)
+    elif message.content is not None:
+        rebuilt["content"] = message.content
+    if message.tool_calls is not None:
+        rebuilt["tool_calls"] = [_wire_tool_call(call) for call in message.tool_calls]
+    if message.tool_call_id is not None:
+        rebuilt["tool_call_id"] = message.tool_call_id
+    return rebuilt
+
+
+def _wire_tool_call(call: RolloutToolCall) -> dict[str, object]:
+    rebuilt: dict[str, object] = {} if call.attributes_json is None else dict(json.loads(call.attributes_json))
+    function: dict[str, object] = (
+        {} if call.function_attributes_json is None else dict(json.loads(call.function_attributes_json))
+    )
+    function["name"] = call.name
+    function["arguments"] = json.loads(call.arguments_json)
+    rebuilt["id"] = call.id
+    rebuilt["function"] = function
+    return rebuilt
 
 
 def _conversation_rows(view: ReadView, attempt_id: str, rollout_id: str | None = None) -> Generator[dict]:
