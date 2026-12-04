@@ -1997,8 +1997,9 @@ def test_undrained_execution_keeps_storage(coordinator, tmp_path):
     assert shared_data.exists()
 
 
-def test_only_the_coordinator_carries_job_tags(tmp_path, monkeypatch):
-    # The workers are the coordinator's child job on Iris and inherit its category.
+def test_zephyr_tags_its_coordinator_and_leaves_workers_to_inherit_the_category(tmp_path, monkeypatch):
+    # The coordinator creates the worker group from inside its own job, so on Iris the workers are
+    # its child job and take data-processing from it; Zephyr sets no tags on them.
     created: list[tuple[str, JobTags | None]] = []
     create_actor_group = LocalClient.create_actor_group
 
