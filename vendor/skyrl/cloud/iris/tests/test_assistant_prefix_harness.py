@@ -27,6 +27,7 @@ from skyrl_train.trajectory_runners.model_clients import (
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TokenProvenance, TrajectoryID
 from taskcompendium.grader import verifyit_package
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from verifyit.reasoning_markup import ReasoningViolation
 from taskcompendium.models import (
     AnswerType,
@@ -166,7 +167,7 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
     if parsed_channel:
         assert result.grade.status != Outcome.GRADED
         return
-    assert result.conversation.messages[-1] == {"role": "assistant", "content": response}
+    assert result.conversation.messages[-1] == ChatMessage(role="assistant", content=response)
     assert result.conversation.prompt_token_ids == (1, 2)
     assert result.conversation.response_token_ids == (11, 12, 13)
     assert result.conversation.loss_mask == (1, 1, 1)
@@ -236,7 +237,7 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
     finally:
         await worker.shutdown()
     assert result.grade.reward == reward
-    assert result.conversation.messages[-1]["content"] == content
+    assert result.conversation.messages[-1].content == content
     assert result.conversation.response_token_ids == (7, stop_token)
 
 
@@ -352,7 +353,7 @@ async def test_assistant_prefix_transport_renders_serving_tokens_and_retains_raw
     engine = Engine()
     engine.tokenizer = tokenizer
     request = {
-        "prompts": [list(prompt.messages)],
+        "prompts": [chat_messages_to_wire(prompt.messages)],
         "chat_completion_params": [dict(prompt.options)],
         "session_ids": ["one"],
         "sampling_params": {"max_generate_length": 10, "logprobs": 1},
@@ -420,7 +421,7 @@ async def test_assistant_prefix_real_client_preserves_prompt_and_raw_completion_
     client = DirectModelClient(InferenceEngineClient([Engine()], tokenizer, config))
     output = await client.generate(
         {
-            "prompts": [list(prompt.messages)],
+            "prompts": [chat_messages_to_wire(prompt.messages)],
             "chat_completion_params": [dict(prompt.options)],
             "session_ids": ["assistant_prefix"],
             "sampling_params": {"max_generate_length": 10, "logprobs": 1},
@@ -495,7 +496,7 @@ async def test_assistant_prefix_admission_and_transport_share_configured_templat
     prompt = assistant_prefix_prompt(task)
     output = await DirectModelClient(engine).generate(
         {
-            "prompts": [list(prompt.messages)],
+            "prompts": [chat_messages_to_wire(prompt.messages)],
             "chat_completion_params": [
                 {**prompt.options, "chat_template_kwargs": dict(config.generator.chat_template_kwargs)}
             ],

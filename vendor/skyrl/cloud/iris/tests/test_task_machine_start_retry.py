@@ -173,7 +173,7 @@ async def test_connection_loss_before_first_model_turn_restarts_machine(
 @pytest.mark.asyncio
 async def test_lost_connection_in_a_model_command_keeps_the_failure(worker_config):
     factory = ResettingFactory(failures=1, reset=Reset.COMMAND)
-    replies = [sampled_reply(None, tool_calls=shell_call("true")["tool_calls"])]
+    replies = [sampled_reply(None, tool_calls=shell_call("true").to_wire()["tool_calls"])]
     evidence = await rollout_evidence(worker_config, factory, replies=replies)
     assert factory.creations == 1
     assert evidence.waits == []
@@ -285,7 +285,7 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
 )
 async def test_model_failure_after_sampled_work_does_not_restart(worker_config, failure):
     factory = ResettingFactory(failures=0)
-    replies = [sampled_reply(None, tool_calls=shell_call("true")["tool_calls"]), failure]
+    replies = [sampled_reply(None, tool_calls=shell_call("true").to_wire()["tool_calls"]), failure]
     evidence = await rollout_evidence(worker_config, factory, replies=replies)
     assert factory.creations == 1
     assert evidence.waits == []

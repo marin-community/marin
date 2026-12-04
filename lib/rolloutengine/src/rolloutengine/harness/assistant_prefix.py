@@ -52,8 +52,10 @@ class AssistantPrefixHarness:
         if (
             turn.message.reasoning_content
             or turn.message.extra.get("reasoning")
+            or turn.message.extra.get("reasoning_content")
             or turn.reasoning
             or turn.message.tool_calls
+            or turn.message.extra.get("tool_calls")
         ):
             raise ValueError("The assistant-prefix continuation was parsed into another channel; use raw text output")
         session.record()
