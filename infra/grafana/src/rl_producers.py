@@ -31,9 +31,8 @@ def producers_query(namespace: str, run: str, clusters: tuple[str, ...], start_m
     """Return the SQL that rolls one namespace up into producer rows.
 
     The rollup pre-aggregates per name and label JSON in one pass, then groups by the
-    extracted producer identity. Grouping directly on the extracted labels scans and
-    parses every row before any reduction, which does not finish inside the query
-    deadline for a live run's tens of millions of rows.
+    extracted producer identity, so it stays inside the query deadline at live-run row
+    volumes.
     """
     cluster_values = ", ".join(sql_string(cluster) for cluster in clusters)
     return f"""WITH per_name AS (

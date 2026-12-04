@@ -36,32 +36,42 @@ _CORE_NAMES = (
     "ray_spill_manager_objects_bytes",
 )
 
-# The engine views each read a narrow metric family, so each one gets its own source bound to
-# that family. One source over every family cannot finish inside the query deadline at the
-# tens of millions of rows a live run forwards per hour.
-_ENGINE_NAME_PREDICATES = {
-    "engine_tokens": "name IN ('generation_tokens_total', 'prompt_tokens_total')",
-    "engine_queue": "name IN ('num_requests_running', 'num_requests_waiting', 'kv_cache_usage_perc')",
-    "engine_latency": "(name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')",
-    "engine_prefix_cache": "name IN ('prefix_cache_hits_total', 'prefix_cache_queries_total')",
-    "engine_preemptions": "name = 'num_preemptions_total'",
-    "engine_finish": "name = 'request_success_total'",
+# Each engine view reads one metric family, and each family gets its own source: one source
+# over every family cannot finish inside the query deadline at the tens of millions of rows a
+# live run forwards per hour.
+_ENGINE_FAMILIES = {
+    "engine_tokens": (
+        "generation_tokens_total",
+        "prompt_tokens_total",
+    ),
+    "engine_queue": (
+        "num_requests_running",
+        "num_requests_waiting",
+        "kv_cache_usage_perc",
+    ),
+    # Latency histograms land as *_seconds_sum / *_seconds_count pairs, so this family is a
+    # pattern rather than a fixed name list.
+    "engine_latency": None,
+    "engine_prefix_cache": (
+        "prefix_cache_hits_total",
+        "prefix_cache_queries_total",
+    ),
+    "engine_preemptions": ("num_preemptions_total",),
+    "engine_finish": ("request_success_total",),
 }
+
+
+def _engine_name_predicate(view: str) -> str:
+    names = _ENGINE_FAMILIES[view]
+    if names is None:
+        return "name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count'"
+    return f"name IN ({sql_values(names)})"
+
 
 # Node-level Ray, control-plane and engine names heartbeat on every node a run occupies, so
 # their presence marks a node as the run's for that bucket. GPU attribution reads them instead
 # of comparing every run's row counts on the node, which scans the whole cluster's rows.
-_ENGINE_PRESENCE_NAMES = (
-    "generation_tokens_total",
-    "prompt_tokens_total",
-    "num_requests_running",
-    "num_requests_waiting",
-    "kv_cache_usage_perc",
-    "prefix_cache_hits_total",
-    "prefix_cache_queries_total",
-    "num_preemptions_total",
-    "request_success_total",
-)
+_ENGINE_PRESENCE_NAMES = tuple(name for names in _ENGINE_FAMILIES.values() if names is not None for name in names)
 _CONTROL_PLANE_NAMES = ("lifecycle", "policy_step", "rollout_call")
 _NODE_PRESENCE_NAMES = (*_ENGINE_PRESENCE_NAMES, *_CONTROL_PLANE_NAMES, *_CORE_NAMES)
 
@@ -79,13 +89,10 @@ _DCGM_DEVICE = ("gpu_power_watts", *_DCGM_COUNTERS)
 
 
 def _run_nodes_cte(bucket: str, clusters_sql: str, run_sql: str, start_ms: int, end_ms: int) -> str:
-    """Attribute selected node buckets to the run with the most presence observations.
-
-    Ray, control-plane and engine names heartbeat on every node a run occupies, so counting
-    only them identifies each node's dominant run. Counting every name instead reads all
-    rows of every run sharing the node, which does not finish inside the query deadline
-    once runs forward tens of millions of rows per hour.
-    """
+    """Attribute the run's node buckets to the run with the most observations on each node."""
+    # Count only heartbeat names: ray, control-plane and engine names heartbeat on every node
+    # a run occupies, while counting every name reads all rows of every run sharing the node
+    # and cannot finish inside the query deadline at live-run row volumes.
     presence = f"name IN ({sql_values(_NODE_PRESENCE_NAMES)})"
     return f"""selected_nodes AS (
     SELECT DISTINCT COALESCE(NULLIF(cluster, ''), 'marin') AS origin_cluster,
@@ -342,8 +349,8 @@ FROM engine_prefix_cache WHERE delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1
     }
     views = {**core_views, **engine_views}
     engine_sources = {
-        view: SourceQuery(view, engine_sql.format(name_predicate=predicate), RL_MAX_ENGINE_ROWS)
-        for view, predicate in _ENGINE_NAME_PREDICATES.items()
+        view: SourceQuery(view, engine_sql.format(name_predicate=_engine_name_predicate(view)), RL_MAX_ENGINE_ROWS)
+        for view in engine_views
     }
     sources = {
         "core": SourceQuery("core", core_sql, RL_MAX_CORE_ROWS),
