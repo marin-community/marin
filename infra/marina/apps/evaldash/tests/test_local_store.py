@@ -460,7 +460,9 @@ def test_ingestor_surfaces_parse_failures(tmp_path):
     # the bad one on its prefix probe rather than dropping it silently -- what the Debug view shows.
     fixtures.build_fixtures(str(tmp_path))
     store = evaldash_app.MemoryRecordStore()
-    ingestor = evaldash_app.Ingestor(store, (str(tmp_path),), interval=999)
+    ingestor = evaldash_app.Ingestor(
+        store, (str(tmp_path),), interval=999, releases_prefix=str(tmp_path / "policy-releases")
+    )
 
     asyncio.run(ingestor.run_once())
 

@@ -31,7 +31,7 @@ from evalrecords.eval_measurements import (
     measurement_from_record,
     undeclared_metric_rows,
 )
-from evalrecords.eval_policy import POLICIES, record_policy_violations
+from evalrecords.eval_policy import POLICIES
 from evalrecords.eval_stats import (
     DEFAULT_EXCLUDE_FLAGS,
     DEFAULT_MIN_COVERAGE,
@@ -62,6 +62,7 @@ from evalrecords.historical_protocols import (
     historical_selection,
 )
 from evalrecords.metric_selection import PUBLICATION_METRIC_POLICY
+from evalrecords.policy_release import NO_RELEASES, ReleaseAdmission
 from evalrecords.records import EvalRunRecord, ResolvedEvaluationSelection, RunStatus
 from rigging.filesystem.step_status import STATUS_SUCCESS
 
@@ -446,10 +447,22 @@ class PanelMetadata(CohortOptions):
 
 
 class ScoredRecords:
-    """Select benchmark scores and read score history for one record snapshot."""
+    """Select benchmark scores and read score history for one record snapshot.
 
-    def __init__(self, records: list[EvalRunRecord], *, source: ScoredRecords | None = None) -> None:
+    ``admission`` decides which runs a verified cohort admits: a released version by its manifest and compliance
+    files, any other policy version by the policy's own rules.
+    """
+
+    def __init__(
+        self,
+        records: list[EvalRunRecord],
+        *,
+        admission: ReleaseAdmission = NO_RELEASES,
+        source: ScoredRecords | None = None,
+    ) -> None:
         self.records = records
+        self.admission = admission
+        self.verified_cohorts = (*POLICIES, *sorted(admission.releases))
         self._non_smoke = [record for record in records if not record.evaluation.name.endswith(SMOKE_SUFFIX)]
         self.metadata = run_metadata(self._non_smoke)
         self._measurements = (
@@ -465,7 +478,7 @@ class ScoredRecords:
         self._violations = (
             source._violations
             if source is not None
-            else {record.run_id: violations for record in records if (violations := record_policy_violations(record))}
+            else {record.run_id: violations for record in records if (violations := admission.violations(record))}
         )
         self._lock = Lock()
         self._smoke_measurements: dict[str, Measurement | None] = {}
@@ -473,7 +486,11 @@ class ScoredRecords:
         self._last_selection: tuple[SelectionRequest, _ScoreSelection] | None = None
 
     def without_models(self, excluded: frozenset[str]) -> ScoredRecords:
-        return ScoredRecords([record for record in self.records if record.model.name not in excluded], source=self)
+        return ScoredRecords(
+            [record for record in self.records if record.model.name not in excluded],
+            admission=self.admission,
+            source=self,
+        )
 
     def violations(self, record: EvalRunRecord) -> tuple[str, ...]:
         return self._violations.get(record.run_id, ())
@@ -493,7 +510,7 @@ class ScoredRecords:
             return self._smoke_measurements[record.run_id]
 
     def cohort_scores(self, version: str | None) -> _CohortScores:
-        policy = version if version in POLICIES else None
+        policy = version if version in self.verified_cohorts else None
         with self._lock:
             if policy not in self._cohort_scores:
                 # Historical runs may inherit a compatible setting from another version. Restrict
@@ -507,7 +524,7 @@ class ScoredRecords:
 
     @cached_property
     def cohort_options(self) -> CohortOptions:
-        return _cohort_options(self._non_smoke)
+        return _cohort_options(self._non_smoke, self.verified_cohorts)
 
     def select(self, request: SelectionRequest) -> _ScoreSelection:
         scores = self.cohort_scores(request.cohort_version)
@@ -539,7 +556,7 @@ class ScoredRecords:
     def policy_rejections(
         self, request: SelectionRequest, models: tuple[str, ...] | None = None
     ) -> list[PolicyRejection]:
-        if request.cohort_version not in POLICIES:
+        if request.cohort_version not in self.verified_cohorts:
             return []
         return [
             {
@@ -768,11 +785,11 @@ def build_run_facets(records: list[EvalRunRecord], statuses: Iterable[str]) -> d
     }
 
 
-def _cohort_options(eligible: list[EvalRunRecord]) -> CohortOptions:
-    versions = sorted(set(POLICIES) | {r.version for r in eligible if r.version})
+def _cohort_options(eligible: list[EvalRunRecord], verified_cohorts: tuple[str, ...]) -> CohortOptions:
+    versions = sorted(set(verified_cohorts) | {r.version for r in eligible if r.version})
     if any(r.version is None for r in eligible):
         versions.append(UNVERSIONED_COHORT)
-    return {"default_cohort": ALL_COHORTS, "verified_cohorts": list(POLICIES), "versions": versions}
+    return {"default_cohort": ALL_COHORTS, "verified_cohorts": list(verified_cohorts), "versions": versions}
 
 
 def build_meta(

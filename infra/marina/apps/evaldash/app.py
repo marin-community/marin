@@ -42,13 +42,13 @@ from enum import StrEnum
 from typing import Protocol
 
 import google.auth
-from evalrecords.eval_policy import record_policy_violations
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
     Completeness,
     MissingPolicy,
     SelectionRequest,
 )
+from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, ReleaseAdmission
 from evalrecords.records import (
     DEFAULT_SCAN_PREFIXES,
     EvalRunRecord,
@@ -100,6 +100,7 @@ from .metrics import (
     record_headline,
     run_metric_rows,
 )
+from .policy_admission import read_admission, read_releases
 from .record_reconciliation import VerificationSchedule, inspect_record_paths, step_status_for_record
 from .results_db import (
     catalog_generation,
@@ -139,6 +140,7 @@ DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
+RELEASES_PREFIX_ENV = "POLICY_RELEASES_PREFIX"
 STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
@@ -305,6 +307,7 @@ class EvaldashConfig:
 
     prefixes: tuple[str, ...]
     report_prefixes: tuple[str, ...]
+    releases_prefix: str
     store: StoreMode
     ingest_interval: float
     revalidate_after: float
@@ -328,6 +331,7 @@ class EvaldashConfig:
         return cls(
             prefixes=tuple(part.strip() for part in raw_prefixes.split(",") if part.strip()),
             report_prefixes=tuple(part.strip() for part in raw_report_prefixes.split(",") if part.strip()),
+            releases_prefix=environ.get(RELEASES_PREFIX_ENV, RELEASES_PREFIX),
             store=mode,
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
@@ -387,14 +391,15 @@ def _group_sibling_row(record: EvalRunRecord) -> dict:
 
 
 class _RecordSnapshot:
-    def __init__(self, records: list[EvalRunRecord]) -> None:
+    def __init__(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
         self.records = records
+        self.admission = admission
         self.by_id = {record.run_id: record for record in records}
         self.catalog = RunCatalog(records)
         self._metadata: PanelMetadata | None = None
         self._metadata_lock = threading.Lock()
-        self._scored: ScoredRecords | None = None
-        self._scored_without_archived: tuple[frozenset[str], ScoredRecords] | None = None
+        self._scored: dict[str | None, ScoredRecords] = {}
+        self._scored_without_archived: dict[str | None, tuple[frozenset[str], ScoredRecords]] = {}
         self._scored_lock = threading.Lock()
 
     def meta(self) -> PanelMetadata:
@@ -404,16 +409,20 @@ class _RecordSnapshot:
                 self._metadata = build_meta(self.records, scored=self.scored())
             return self._metadata.copy()
 
-    def scored(self, excluded_models: frozenset[str] = frozenset()) -> ScoredRecords:
+    def scored(self, version: str | None = None, excluded_models: frozenset[str] = frozenset()) -> ScoredRecords:
+        """Scores as ``version``'s cohort sees them: a released version scores its pinned runs from its manifest."""
+        released = version if version in self.admission.releases else None
         with self._scored_lock:
-            if self._scored is None:
-                self._scored = ScoredRecords(self.records)
+            if released not in self._scored:
+                records = self.records if released is None else self.admission.view(self.records, released)
+                self._scored[released] = ScoredRecords(records, admission=self.admission)
+            scored = self._scored[released]
             if not excluded_models:
-                return self._scored
-            filtered = self._scored_without_archived
+                return scored
+            filtered = self._scored_without_archived.get(released)
             if filtered is None or filtered[0] != excluded_models:
-                filtered = (excluded_models, self._scored.without_models(excluded_models))
-                self._scored_without_archived = filtered
+                filtered = (excluded_models, scored.without_models(excluded_models))
+                self._scored_without_archived[released] = filtered
             return filtered[1]
 
 
@@ -427,8 +436,8 @@ class RecordStore:
         self._archived: set[str] = set()
         self._lock = threading.Lock()
 
-    def _set_snapshot(self, records: list[EvalRunRecord]) -> None:
-        snapshot = _RecordSnapshot(records)
+    def _set_snapshot(self, records: list[EvalRunRecord], admission: ReleaseAdmission) -> None:
+        snapshot = _RecordSnapshot(records, admission)
         with self._lock:
             self._current = snapshot
 
@@ -447,10 +456,14 @@ class RecordStore:
             catalog_error=None,
         )
 
-    def refresh(self, records: list[EvalRunRecord]) -> None:
+    def admission(self) -> ReleaseAdmission:
+        """The released policy manifests and compliance files the snapshot admits runs by."""
+        return self._snapshot().admission
+
+    def refresh(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
         """Replace the direct-scan snapshot used by the local store."""
         records = [normalize_repeat_record(record) for record in _deduplicate_records(records)]
-        self._set_snapshot(records)
+        self._set_snapshot(records, admission)
         logger.info("memory store refreshed: %d records", len(records))
 
     def archived_models(self) -> set[str]:
@@ -483,9 +496,13 @@ class RecordStore:
 
     def launches_with_members(self, filters: CatalogFilters, limit: int) -> list[LaunchWithMembers]:
         """Return matching launches newest first, with eval members oldest first and available headline scores."""
-        launches = self._snapshot().catalog.matching_launches(filters)
+        snapshot = self._snapshot()
+        launches = snapshot.catalog.matching_launches(filters)
         return [
-            {**launch.row(), "evals": [_group_member(run.record) for run in reversed(launch.members)]}
+            {
+                **launch.row(),
+                "evals": [_group_member(run.record, snapshot.admission) for run in reversed(launch.members)],
+            }
             for launch in launches[:limit]
         ]
 
@@ -507,19 +524,20 @@ class RecordStore:
         """
         snapshot = self._snapshot()
         archived = frozenset(self.archived_models())
-        scored = snapshot.scored() if include_archived else snapshot.scored(archived)
+        version = request.cohort_version
+        scored = snapshot.scored(version) if include_archived else snapshot.scored(version, archived)
         return build_panel(scored.records, request, archived, aggregate, scored=scored)
 
     def comparison_models(self, request: SelectionRequest) -> ComparisonModels:
-        return comparison_models(self._snapshot().scored(), request)
+        return comparison_models(self._snapshot().scored(request.cohort_version), request)
 
     def comparison(self, request: SelectionRequest, models: tuple[str, ...]) -> dict:
         """Head-to-head difference intervals between named models, over the snapshot.
 
         Archived models are always in scope: naming a model is an explicit request for it.
         """
-        snapshot = self._snapshot()
-        return build_comparison(snapshot.records, request, models, scored=snapshot.scored())
+        scored = self._snapshot().scored(request.cohort_version)
+        return build_comparison(scored.records, request, models, scored=scored)
 
     def meta(self) -> PanelMetadata:
         metadata = self._snapshot().meta()
@@ -528,15 +546,15 @@ class RecordStore:
 
     def history(self, model: str, task: str, request: SelectionRequest) -> list[dict]:
         """Return recorded scores across versions under the selected policy admission rule."""
-        return self._snapshot().scored().history(model, task, request)
+        return self._snapshot().scored(request.cohort_version).history(model, task, request)
 
     def model_detail(self, model: str, request: SelectionRequest) -> dict | None:
         """One model's aggregated detail view: cohorts, per-eval history, and every run.
 
         ``None`` when the model has no records, so the route can answer 404.
         """
-        snapshot = self._snapshot()
-        return build_model_detail(snapshot.records, model, request, scored=snapshot.scored())
+        scored = self._snapshot().scored(request.cohort_version)
+        return build_model_detail(scored.records, model, request, scored=scored)
 
     def group_siblings(self, group_id: str, exclude_run_id: str) -> list[dict]:
         records = self._snapshot().records
@@ -580,7 +598,7 @@ class PgRecordStore(RecordStore):
         self._catalog_generation = snapshot.generation
         self._snapshot_updated_at = snapshot.updated_at
         self._catalog_error: str | None = None
-        self._set_snapshot(snapshot.records)
+        self._set_snapshot(snapshot.records, snapshot.admission)
 
     def store_info(self) -> StoreInfo:
         self.refresh_if_due()
@@ -602,7 +620,7 @@ class PgRecordStore(RecordStore):
         if generation <= current_generation:
             return
         snapshot = fetch_snapshot(self._engine)
-        current = _RecordSnapshot(snapshot.records)
+        current = _RecordSnapshot(snapshot.records, snapshot.admission)
         with self._lock:
             if snapshot.generation <= self._catalog_generation:
                 return
@@ -735,10 +753,11 @@ class Ingestor:
     concurrently — whichever arrives second waits for the first to finish, then runs its own pass.
     """
 
-    def __init__(self, store: RecordStore, prefixes: tuple[str, ...], interval: float) -> None:
+    def __init__(self, store: RecordStore, prefixes: tuple[str, ...], interval: float, releases_prefix: str) -> None:
         """Create an ingestor whose prefixes are ordered from highest to lowest precedence."""
         self._store = store
         self._prefixes = prefixes
+        self._releases_prefix = releases_prefix
         self.interval = interval
         self._lock = asyncio.Lock()
         self._probes = {prefix: PrefixProbe(prefix=prefix) for prefix in prefixes}
@@ -783,9 +802,23 @@ class Ingestor:
                 self._last_good[prefix] = found
                 self._record_cache[prefix] = scan.records_by_path
                 records.extend(found)
-            await asyncio.to_thread(self._store.refresh, records)
+            admission = await asyncio.to_thread(self._read_admission, records)
+            await asyncio.to_thread(self._store.refresh, records, admission)
             self.last_pass_time = _utcnow_iso()
             return tuple(failed_prefixes)
+
+    def _read_admission(self, records: list[EvalRunRecord]) -> ReleaseAdmission:
+        """Read released policy manifests and compliance files; keep the last admission if that fails."""
+        try:
+            return read_admission(
+                read_releases(self._releases_prefix),
+                lambda versions: [
+                    record for record in records if record.version is not None and record.version in versions
+                ],
+            )
+        except Exception:
+            logger.exception("ingest: reading policy releases failed; keeping the last admission")
+            return self._store.admission()
 
     async def run_loop(self) -> None:
         if not self._prefixes:
@@ -1011,14 +1044,14 @@ def _status_payload(store: RecordStore, ingestor: IngestorLike) -> dict:
     return {"store": asdict(store.store_info()), "ingest": ingestor.status()}
 
 
-def _run_headline(record: EvalRunRecord) -> dict | None:
+def _run_headline(record: EvalRunRecord, admission: ReleaseAdmission) -> dict | None:
     """Return an admitted run's primary grade, or None when it scored nothing or violates policy."""
-    if record_policy_violations(record):
+    if admission.violations(record):
         return None
     return record_headline(record)
 
 
-def _group_member(record: EvalRunRecord) -> LaunchMember:
+def _group_member(record: EvalRunRecord, admission: ReleaseAdmission) -> LaunchMember:
     """One eval within a launch: its identity, status, and headline score for the expanded group row."""
     return {
         "run_id": record.run_id,
@@ -1026,7 +1059,7 @@ def _group_member(record: EvalRunRecord) -> LaunchMember:
         "status": display_status(record),
         "step_status": record.step_status,
         "created_at": record.created_at,
-        "headline": _run_headline(record),
+        "headline": _run_headline(record, admission),
     }
 
 
@@ -1056,7 +1089,7 @@ def _ingestor_and_loop(
     if isinstance(store, PgRecordStore):
         ingestor = PostgresIngestor(store.engine, config.prefixes, config.ingest_interval, config.revalidate_after)
         return ingestor, None
-    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval)
+    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval, config.releases_prefix)
     return local_ingestor, local_ingestor.run_loop
 
 
@@ -1127,8 +1160,8 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
         return RunDetailResponse.model_validate(
             {
                 **record,
-                "headline": _run_headline(parsed),
-                "policy_violations": list(record_policy_violations(parsed)),
+                "headline": _run_headline(parsed, store.admission()),
+                "policy_violations": list(store.admission().violations(parsed)),
                 "metric_rows": run_metric_rows(parsed),
             }
         )

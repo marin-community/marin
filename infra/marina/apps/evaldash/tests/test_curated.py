@@ -312,7 +312,7 @@ def test_raw_ingestion_and_browser_choose_terminal_trials_without_counting_retri
     )
     write_record(raw_run, str(tmp_path))
     store = MemoryRecordStore()
-    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
+    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1, str(tmp_path / "policy-releases")).run_once()) == ()
     imported = store.get_record("run")
     assert imported is not None
     assert imported["metrics"]["colors"]["accuracy"] == 0.5
@@ -356,7 +356,7 @@ def test_a_best_of_trials_run_indexes_its_headline_and_browses_each_attempt(raw_
     )
     write_record(raw_run, str(tmp_path))
     store = MemoryRecordStore()
-    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
+    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1, str(tmp_path / "policy-releases")).run_once()) == ()
     imported = EvalRunRecord.model_validate(store.get_record("run"))
     assert imported.metrics["colors"]["accuracy"] == 0.5
 
@@ -511,7 +511,7 @@ def test_raw_import_counts_length_stops_of_scored_attempts_per_benchmark_and_gro
     )
     write_record(raw_run, str(tmp_path))
     store = MemoryRecordStore()
-    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
+    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1, str(tmp_path / "policy-releases")).run_once()) == ()
     imported = store.get_record("run")
     assert imported is not None
     assert {name: value for name, value in imported["metrics"]["colors"].items() if "length_stop" in name} == {
