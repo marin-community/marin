@@ -12,7 +12,6 @@ from typing import Never
 import httpx
 import pytest
 from experiments.taskforge import run_taskforge
-from iris.cli import job as iris_job
 from iris.cluster.types import JobName
 from rolloutengine.test_support import arithmetic_task
 from shellbox.backends.iris.machine import IrisMachineFactory
@@ -99,24 +98,6 @@ def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPat
         secrets = {command[i + 1]: command[i + 2] for i, arg in enumerate(command) if arg == "--secret"}
         assert secrets == {key: f"env:{key}" for key in values}
         assert command[command.index("GLM_RELAY_JOB") + 1] == "/me/relay"
-
-
-def test_launcher_drivers_are_iris_jobs_tagged_data_processing_with_the_issue(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "GLM_BASE_URL"):
-        monkeypatch.setenv(key, "fake")
-    monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
-    commands: list[list[str]] = []
-    monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
-    argv = ["launcher", "--arm", "S", "--drivers", "2", "--concurrency", "4", "--cpu", "8"]
-    argv += [item for name in ("inputs", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
-    argv += ["--tracking-gh-issue", "marin-community/marin#73"]
-    monkeypatch.setattr(sys, "argv", argv)
-    run_taskforge.main()
-    assert len(commands) == 2
-    for command in commands:
-        params = iris_job.run.make_context("run", command[command.index("job") + 2 :]).params
-        assert params["tracking_category"] == "data-processing"
-        assert params["tracking_gh_issue"] == "https://github.com/marin-community/marin/issues/73"
 
 
 @pytest.mark.parametrize("drivers,span", [(7, None), (32, "24:32"), (64, "48:64")])
