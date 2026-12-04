@@ -367,7 +367,7 @@ Resolved once when the kernel mounts the app, from the environment:
 | --- | --- | --- |
 | `RECORDS_PREFIXES` | the four roots above | Comma-separated record roots, highest precedence first. |
 | `PLAYGROUND_REPORT_PREFIXES` | the two report prefixes above | Comma-separated playground report roots. |
-| `POLICY_RELEASES_PREFIX` | `s3://marin-us-east-02a/marin/evals/policy-releases` | Released eval policy manifests. |
+| `POLICY_RELEASES_PREFIX` | `s3://marin-us-east-02a/marin/evals/policy-releases` for `postgres`, unset for `local` | Released eval policy manifests. |
 | `EVALDASH_STORE` | `postgres` | `local` serves from the record snapshot with no database. |
 | `EVALDASH_INGEST_INTERVAL` | `600` | Local-store polling cadence. Production uses the manifest's ten-minute schedule. |
 | `EVALDASH_INGEST_JOB` | unset | Full Cloud Run job resource queued by `POST /refresh`; Marina derives it from the manifest in production. |
