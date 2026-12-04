@@ -50,11 +50,14 @@ from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_
 from iris.cluster.redaction import redact_submit_argv
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
+    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     ResourceSpec,
+    gh_issue_url,
     gpu_device,
     tpu_device,
 )
@@ -76,6 +79,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_JOB_LIST_LIMIT = 50
 _SYSTEM_PRIORITY_NAME = "system"
 _SYSTEM_REASON_PATTERN = re.compile(r"\b(?:hero|finelog|iris)\b", re.IGNORECASE)
+_FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
 
 
 def _remote_client(ctx: click.Context) -> IrisClient:
@@ -235,6 +239,15 @@ def _validate_egress_allow(ctx: click.Context, param: click.Parameter, value: tu
     except ValueError as e:
         raise click.BadParameter(str(e)) from e
     return value
+
+
+def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return gh_issue_url(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from e
 
 
 def _find_closest(value: str, known: set[str]) -> str | None:
@@ -605,6 +618,8 @@ def run_iris_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Core job submission logic.
 
@@ -734,6 +749,8 @@ def run_iris_job(
         task_image=task_image,
         bundle_exclude=bundle_exclude,
         extra_bundle_includes=extra_bundle_includes,
+        tags=tags,
+        description=description,
     )
 
 
@@ -767,6 +784,8 @@ def _submit_and_wait_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Submit job and optionally wait for completion.
 
@@ -808,6 +827,8 @@ def _submit_and_wait_job(
         egress_allow=egress_allow,
         submit_argv=submit_argv,
         task_image=task_image,
+        tags=tags,
+        description=description,
     )
 
     logger.info(f"Job submitted: {job.job_id}")
@@ -994,7 +1015,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -1058,6 +1079,28 @@ Examples:
     ),
 )
 @click.option(
+    "--tracking-category",
+    type=click.Choice([category.value for category in JobCategory]),
+    default=None,
+    help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
+    + _FINELOG_NOTICE,
+)
+@click.option(
+    "--tracking-gh-issue",
+    type=str,
+    default=None,
+    callback=_normalize_gh_issue,
+    help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
+    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
+)
+@click.option(
+    "--description",
+    type=str,
+    default=None,
+    help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
+    "not inherit it. " + _FINELOG_NOTICE,
+)
+@click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
     help="Cancel the Job on Ctrl+C. Tunnel failures leave it running.",
@@ -1115,6 +1158,9 @@ def run(
     container_profile: str | None,
     egress_policy: str | None,
     egress_allow: tuple[str, ...],
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1189,6 +1235,12 @@ def run(
             dashboard_url=dashboard_url or None,
             bundle_exclude=bundle_exclude,
             extra_bundle_includes=include,
+            tags=(
+                job_pb2.JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
+                if tracking_category or tracking_gh_issue
+                else None
+            ),
+            description=description,
         )
     except Exception:
         bundle = ctx.obj.get("provider_bundle")
