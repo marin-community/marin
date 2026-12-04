@@ -10,7 +10,6 @@ from typing import Any, Optional
 
 import equinox as eqx
 import haliax as hax
-import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis
@@ -35,14 +34,15 @@ from levanter.data.text.datasets import LmDataConfig
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
-from levanter.models.loss import next_token_loss_weight
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
+from levanter.models.loss import next_token_loss_weight
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
+from levanter.utils.types import WeightedLossAux
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +88,8 @@ class TrainLmConfig:
     token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
     """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
     optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
-    Not for models that add an auxiliary loss, such as an MoE router loss: that loss covers all tokens
-    but would be weighted by supervised tokens too."""
+    Use this with next-token objectives. Auxiliary losses such as MoE router loss are also scaled
+    by the supervised-token weight."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -184,12 +184,6 @@ def _load_lm_model_from_configured_source(
     return model
 
 
-def _loss_weight_total(position_axis: str, example: LmExample) -> jax.Array:
-    """Total weight of the next-token loss, matching the loss's own last-position mask."""
-    Pos = example.loss_weight.resolve_axis(position_axis)
-    return hax.sum(next_token_loss_weight(Pos, example.loss_weight)).scalar()
-
-
 def main(config: TrainLmConfig):
     if isinstance(config.model, SnowballConfig) and config.model.router_dot_fp32:
         if config.trainer.field_dtype_overrides.get("router_bias") != jnp.dtype("float32"):
@@ -251,23 +245,19 @@ def main(config: TrainLmConfig):
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        if config.token_weighted_accumulation:
+            Pos = example.tokens.resolve_axis(model.Pos.name)
+            weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
+            return loss, WeightedLossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+        return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh
     # 2. Sets the axis mapping (for fsdp)
     # 3. Sets the global metrics tracker
     with (
-        Trainer(
-            config.trainer,
-            optimizer,
-            loss_function,
-            microbatch_weight_fn=(
-                functools.partial(_loss_weight_total, config.model.max_Pos.name)
-                if config.token_weighted_accumulation
-                else None
-            ),
-        ) as trainer,
+        Trainer(config.trainer, optimizer, loss_function) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):
         # randomness in jax is tightly controlled by "keys" which are the states of the random number generators

@@ -115,9 +115,9 @@ def test_train_lm_fp8():
         _assert_training_recorded(tmpdir)
 
 
-def test_train_lm_token_weighted_accumulation():
+def test_train_lm_token_weighted_accumulation(local_gpt2_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(

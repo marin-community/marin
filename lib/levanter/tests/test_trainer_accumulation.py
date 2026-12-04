@@ -1,6 +1,8 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import equinox as eqx
 import haliax as hax
 import jax
@@ -14,6 +16,7 @@ from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import TrainerState
 from levanter.utils.mesh import MeshConfig
+from levanter.utils.types import WeightedLossAux
 
 BF16_POLICY = "p=bf16,c=bf16"
 
@@ -91,16 +94,15 @@ class WeightedBatch(eqx.Module):
 def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     Batch = hax.Axis("batch", 4)
     values = jnp.asarray([1.0, 3.0, 5.0, 7.0])
-    # Unweighted accumulation would give the lightly weighted second microbatch a quarter of the step.
-    weights = jnp.asarray([1.0, 0.25, 2.0, 8.0])
+    # Include a fully masked microbatch and a fractionally weighted one.
+    weights = jnp.asarray([0.0, 0.25, 2.0, 8.0])
     batch = WeightedBatch(hax.named(values, Batch), hax.named(weights, Batch))
 
     def loss(model, batch, *, key=None):
         squared_error = (model - batch.values) ** 2
-        return hax.nn.loss.maybe_reduce_loss(squared_error, hax.mean, None, where=None, weight=batch.weights).scalar()
-
-    def weight(batch):
-        return hax.sum(batch.weights).scalar()
+        mean_loss = hax.nn.loss.maybe_reduce_loss(squared_error, hax.mean, None, where=None, weight=batch.weights)
+        metrics = {"max_squared_error": hax.max(squared_error).scalar()}
+        return mean_loss, WeightedLossAux(metrics, hax.sum(batch.weights).scalar())
 
     config = TrainerConfig(
         id="weighted-microbatches",
@@ -114,10 +116,14 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     )
     optimizer = optax.sgd(0.1)
     initial = jnp.asarray(2.0)
-    reference_loss = jnp.sum((initial - values) ** 2 * weights) / weights.sum()
+    squared_error = (initial - values) ** 2
+    reference_loss = jnp.sum(squared_error * weights) / weights.sum()
     reference_update = initial - 0.1 * jnp.sum(2 * (initial - values) * weights) / weights.sum()
-    with Trainer(config, optimizer, loss, add_default_hooks=False, microbatch_weight_fn=weight) as trainer:
+    with Trainer(config, optimizer, loss, add_default_hooks=False) as trainer:
         state = TrainerState.init(optimizer, initial, key=jax.random.key(0), mp=config.mp)
         info = trainer.train_step(state, batch)
+    trainer.tracker.finish()
     np.testing.assert_allclose(info.loss, reference_loss, rtol=1e-6)
     np.testing.assert_allclose(info.state.model, reference_update, rtol=1e-6)
+    metrics = json.loads((tmp_path / "eval_results.json").read_text())
+    assert metrics["train/max_squared_error"] == float(jnp.max(squared_error))
