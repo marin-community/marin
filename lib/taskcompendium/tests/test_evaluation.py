@@ -38,9 +38,11 @@ from taskcompendium.evaluation.spec import (
     LimitStage,
     Metric,
     MetricKind,
+    MiniSweAgent,
     OperationKind,
     OutputBudget,
     Sampling,
+    ShellAgent,
     SummaryKind,
     TaskGroup,
     TerminusAgent,
@@ -624,3 +626,12 @@ def test_agent_episode_publication_rejects_task_timeout_without_backstop(episode
     with pytest.raises((ValueError, ZephyrWorkerError)):
         publish((source, output, bad_recipe, protocol), tmp_path, episode_item)
     assert not (output / MANIFEST_FILENAME).exists()
+
+
+def test_agent_protocol_fingerprints_distinguish_default_harnesses(episode_corpus):
+    protocol = episode_corpus[3]
+    fingerprints = {
+        protocol.model_copy(update={"agent": EPISODE.model_copy(update={"harness": harness})}).fingerprint
+        for harness in (ShellAgent(), TerminusAgent(), MiniSweAgent())
+    }
+    assert len(fingerprints) == 3

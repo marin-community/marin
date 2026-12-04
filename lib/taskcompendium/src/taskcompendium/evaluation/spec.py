@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rltypes.execution import ExecutionLimits
 
-from taskcompendium.identity import semantic_fingerprint
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ConversationInput
 
 EVALUATION_SCHEMA_VERSION = 4
@@ -362,4 +362,4 @@ class EvaluationProtocol(EvaluationModel):
 
     @property
     def fingerprint(self) -> str:
-        return semantic_fingerprint(self)
+        return canonical_sha256(self.model_dump(mode="json"))

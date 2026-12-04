@@ -54,7 +54,6 @@ from rolloutengine.models import (
     RolloutInterrupted,
     TraceMode,
     TransitionCompleted,
-    effective_cleanup_timeout,
 )
 from rolloutengine.trace import _token_trace
 
@@ -665,7 +664,9 @@ async def harness_rollout(
     harness.check(task, limits)
     rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
     recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery)
-    cleanup = _Cleanup(effective_cleanup_timeout(limits))
+    if limits.cleanup_timeout is None:
+        raise ValueError("ExecutionLimits.cleanup_timeout must be explicit")
+    cleanup = _Cleanup(limits.cleanup_timeout)
     async with AsyncExitStack() as released, AsyncExitStack() as stopped:
         context = HarnessContext(
             task,

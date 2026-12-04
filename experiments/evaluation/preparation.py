@@ -49,7 +49,7 @@ from experiments.post_training.task_curation.source import RlDataSource
 
 # Bump when corpus contents change without a change to their identity, such as a new item field or value name, so
 # no region reuses a corpus that older code built under the same identity.
-EVALUATION_PIPELINE_VERSION = "2026.11.28"
+EVALUATION_PIPELINE_VERSION = "2026.12.04"
 
 
 @dataclass(frozen=True)
@@ -204,7 +204,7 @@ def prepare_evaluation(
         "resource_budget_bytes": dataset.recipe.resource_budget_bytes,
         "convert": callable_identity(dataset.recipe.convert),
         "item_builder": callable_identity(dataset.item_builder),
-        "protocol": dataset.protocol.model_dump(mode="json", exclude_defaults=True),
+        "protocol": dataset.protocol.model_dump(mode="json"),
         "protocol_name": dataset.protocol_name,
         "input_overrides": input_overrides_identity(dataset.recipe, options.inputs),
     }
