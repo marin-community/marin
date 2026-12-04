@@ -96,7 +96,7 @@ class Collection:
     website_head: str
 
 
-def changed(root: Path, base: str, head: str, prefix: str) -> list[str]:
+def added_or_modified(root: Path, base: str, head: str, prefix: str) -> list[str]:
     git(root, "merge-base", "--is-ancestor", base, head)
     files = git(root, "diff", "--name-only", "-z", "--diff-filter=AM", base, head, "--", prefix).rstrip("\0").split("\0")
     files = [path for path in files if path]
@@ -174,7 +174,7 @@ def collect(
     verify_commit(args.website, args.website_head)
 
     sources, skipped = [], []
-    for path in changed(args.logbooks, args.logbooks_base, args.logbooks_head, "index/"):
+    for path in added_or_modified(args.logbooks, args.logbooks_base, args.logbooks_head, "index/"):
         if not path.endswith(".md") or Path(path).name == "INDEX.md":
             continue
         text = blob(args.logbooks, args.logbooks_head, path)

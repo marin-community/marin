@@ -76,7 +76,7 @@ class PublicIssues:
         return issue
 
 
-def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
+def test_round_advances_after_reporting_invalid_entries_and_valid_proposals(tmp_path):
     logbooks, logbooks_mirror = public_mirror(tmp_path / "logbooks", REPOS[1])
     website, website_mirror = public_mirror(tmp_path / "website", REPOS[2])
     original = f"# Replay\n\n[Experiment]({MARIN_ISSUE}) measured 10 ms. [Notebook]({NOTEBOOK}).\n"
@@ -92,7 +92,7 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
     state = {"logbooks_head": base, "issues_through": START.isoformat()}
     config = {"params": {"logbooks": str(logbooks_mirror), "website": str(website_mirror)}, "state": state}
 
-    def editor(prompt: str, existing_note: str = NOTE) -> str:
+    def editor(prompt: str) -> str:
         data = json.loads(prompt.rsplit("\n\n", 1)[1])
         assert list(data["tasks"]) == [MARIN_ISSUE]
         task = data["tasks"][MARIN_ISSUE]
@@ -100,16 +100,18 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
         record = next(item for item in task["evidence"] if item["kind"] == "index")
         assert "10 ms" in record["previous_text"] and "9 ms" in record["text"]
         assert task["related_posts"][0]["url"] == NOTE
+        correction = {
+            "task": MARIN_ISSUE,
+            "action": "update",
+            "title": "Correct latency",
+            "summary": "The corrected measurement is 9 ms.",
+            "refs": [record["url"]],
+            "note_url": NOTE,
+        }
         return json.dumps(
             [
-                {
-                    "task": MARIN_ISSUE,
-                    "action": "update",
-                    "title": "Correct latency",
-                    "summary": "The corrected measurement is 9 ms.",
-                    "refs": [record["url"]],
-                    "note_url": existing_note,
-                },
+                dict(correction, note_url=NOTE.replace("replay", "unknown")),
+                correction,
                 {
                     "task": MARIN_ISSUE,
                     "action": "draft",
@@ -126,18 +128,22 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
 
     preview = review_round(config | {"dry_run": True}, NOW, PublicIssues(), unexpected_judge)
     assert "state" not in preview and preview["actions"] == [{"would": "evaluate", "note": MARIN_ISSUE}]
-    with pytest.raises(ValueError, match="invalid Research Note"):
-        review_round(config, NOW, PublicIssues(), lambda prompt: editor(prompt, NOTE.replace("replay", "unknown")))
+    with pytest.raises(json.JSONDecodeError):
+        review_round(config, NOW, PublicIssues(), lambda _prompt: "invalid JSON")
     report = review_round(config, NOW, PublicIssues(), editor)
-    *proposals, followup = report["actions"]
+    update, draft, rejected, followup = report["actions"]
+    proposals = [update, draft]
     assert [(action["action"], action["note_url"]) for action in proposals] == [
         ("update", NOTE),
         ("draft", None),
     ]
     assert proposals[0]["title"] in proposals[0]["note"]
+    assert (rejected["action"], rejected["entry"]) == ("rejected-recommendation", 1)
+    assert rejected["reason"]
     assert followup["action"] == "unavailable-evidence" and followup["note"] == NOTEBOOK
     assert report["state"]["logbooks_head"] == head
     assert report["state"]["issues_through"] == NOW.isoformat()
+    assert len(report["state"]["recent_proposals"]) == 2
     repeat = review_round(config | {"state": report["state"]}, NOW, PublicIssues(), unexpected_judge)
     assert repeat["actions"] == []
 

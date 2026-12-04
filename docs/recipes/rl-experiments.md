@@ -174,10 +174,11 @@ The run's artifact version identifies its storage format.
 - **Submit and wait.** Replace `--plan` with `--run` to submit an Iris coordinator. Add `--wait` to keep
   the terminal report in the current shell. A detached launch prints the path to its publication log.
   Use [Research Engineering](../dev-guide/research-engineering.md) for iterative
-  comparisons and record the run's Marina URL in its Logbooks issue. For a
-  one-off check, use its existing record if needed. Pass `--issue ISSUE_NUMBER`
-  only for a related issue in `marin-community/marin`. Retries of the same
-  native output inherit the issue stored for that output.
+  comparisons and record the run's Marina URL in its Logbooks issue. Pass
+  `--issue ISSUE_NUMBER` when a related `marin-community/marin` issue tracks
+  the run, including for a Logbooks-coordinated experiment. For a one-off
+  check, use its existing record if needed. Retries of the same native output
+  inherit the issue stored for that output.
 - **Resume.** Repeat the original `--run --wait` invocation from the same source and inputs.
   The executor reuses successful artifacts. When training resumes, either train-long preset loads its
   latest retained checkpoint and records the new attempt and parent checkpoint.

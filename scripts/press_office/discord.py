@@ -1,6 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Disabled Discord delivery prototype. The CLI can seed and preview only."""
+"""Build a Discord preview from the published Research Notes feed."""
 
 import argparse
 import fcntl
@@ -11,7 +11,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -103,8 +103,8 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("CREATE TABLE IF NOT EXISTS channels (channel TEXT PRIMARY KEY, seeded INTEGER NOT NULL)")
         db.execute(
-            "CREATE TABLE IF NOT EXISTS receipts (channel TEXT, url TEXT, status TEXT NOT NULL, "
-            "payload_hash TEXT, message_id TEXT, retry_at REAL, PRIMARY KEY(channel,url))"
+            "CREATE TABLE IF NOT EXISTS receipts ("
+            "channel TEXT, url TEXT, status TEXT NOT NULL, PRIMARY KEY(channel,url))"
         )
         db.commit()
         path.chmod(0o600)
@@ -148,76 +148,6 @@ def manifest(path: Path, channel: str, notes: list[Note], summaries: dict, sourc
         "receipts": receipts,
         "warning": "Delivery requires a deployed feed, opted-in channel, secret-store webhook and reviewed transport.",
     }
-
-
-@dataclass(frozen=True)
-class Response:
-    status: int
-    message_id: str = ""
-    retry_after: float = 0
-
-
-def deliver(
-    path: Path, channel: str, notes: list[Note], summaries: dict, send: Callable[[dict], Response], now: float
-) -> list[dict]:
-    """Exercise receipt transitions with an injected transport. No live transport is provided."""
-    outcomes = []
-    with channel_lock(path, channel), database(path) as db:
-        if not db.execute("SELECT 1 FROM channels WHERE channel=?", (channel,)).fetchone():
-            raise ValueError("seed the deployed publication set before delivery")
-        db.execute("UPDATE receipts SET status='uncertain' WHERE channel=? AND status='pending'", (channel,))
-        db.commit()
-        if db.execute(
-            "SELECT 1 FROM receipts WHERE channel=? AND status IN ('uncertain','blocked')", (channel,)
-        ).fetchone():
-            return [{"status": "stopped: reconcile channel receipts"}]
-        retry_at = db.execute(
-            "SELECT MAX(retry_at) FROM receipts WHERE channel=? AND status='retry'", (channel,)
-        ).fetchone()[0]
-        if retry_at is not None and retry_at > now:
-            return []
-        for note in notes:
-            old = db.execute("SELECT status FROM receipts WHERE channel=? AND url=?", (channel, note.url)).fetchone()
-            if old and old[0] in ("sent", "seeded"):
-                continue
-            if len(outcomes) >= 10:
-                break
-            body = payload(note, summaries)
-            db.execute(
-                "INSERT INTO receipts(channel,url,status,payload_hash) VALUES (?,?,'pending',?) "
-                "ON CONFLICT(channel,url) DO UPDATE SET status='pending',payload_hash=excluded.payload_hash",
-                (channel, note.url, digest(body)),
-            )
-            db.commit()
-            try:
-                response = send(body)
-            except OSError:
-                response = Response(0)
-            retry_at = None
-            if 200 <= response.status < 300 and response.message_id:
-                status = "sent"
-            elif response.status == 429 and response.retry_after > 0:
-                status, retry_at = "retry", now + response.retry_after
-            elif response.status in (400, 401, 403, 404):
-                status = "blocked"
-            else:
-                status = "uncertain"
-            db.execute(
-                "UPDATE receipts SET status=?,message_id=?,retry_at=? WHERE channel=? AND url=?",
-                (status, response.message_id or None, retry_at, channel, note.url),
-            )
-            db.commit()
-            outcomes.append(
-                {
-                    "url": note.url,
-                    "status": status,
-                    "message_id": response.message_id or None,
-                    "retry_at": retry_at,
-                }
-            )
-            if status != "sent":
-                break
-    return outcomes
 
 
 def main():

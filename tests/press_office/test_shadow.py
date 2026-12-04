@@ -3,14 +3,14 @@
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.press_office.discord import Note, Response, deliver, manifest, parse_feed, seed
+from scripts.press_office.discord import Note, manifest, parse_feed, seed
+from scripts.press_office.editorial import candidates
 from scripts.press_office.intake import evidence_for
 from scripts.press_office.public import digest
 
@@ -244,6 +244,33 @@ def test_outcome_protocol_and_consolidation_stay_on_hold(tmp_path):
     assert reasons[("marin-community/marin:issue:12240",)] == "hold: closure/consolidation is not an outcome"
 
 
+def test_mixed_issue_group_requires_completed_experiments_in_both_intakes(tmp_path):
+    data = snapshot()
+    completed = dict(
+        data["sources"][0],
+        id="marin:issue:101",
+        url="https://github.com/marin-community/marin/issues/101",
+        kind="issue",
+        state="closed",
+        state_reason="completed",
+        labels=["experiment"],
+    )
+    data["sources"] = [completed]
+    assert list(candidates(data)) == [ISSUE]
+    assert cli(tmp_path, data, approval(data))["queue"]
+
+    data["sources"].append(
+        dict(
+            completed,
+            id="marin:issue:102",
+            url="https://github.com/marin-community/marin/issues/102",
+            state_reason="not_planned",
+        )
+    )
+    assert candidates(data) == {}
+    assert cli(tmp_path, data, approval(data), output="mixed")["queue"] == []
+
+
 def test_unrelated_website_changes_do_not_requeue_a_finding(tmp_path):
     data = snapshot()
     decisions = approval(data)
@@ -273,75 +300,16 @@ def test_loom_register_does_not_require_mirrors_or_model(tmp_path):
     assert json.loads(result.stdout) == {"on": []}
 
 
-def test_discord_seed_replay_correction_and_backdated_new_url(tmp_path):
+def test_discord_preview_lists_new_urls_after_seeding_existing_notes(tmp_path):
     ledger = tmp_path / "receipts.sqlite"
-    old = [
-        Note(f"https://marin.community/research-notes/existing-{i}/", "Existing result", "Summary") for i in range(12)
-    ]
-    seed(ledger, "channel", old)
-    new = Note(NOTE, "A newly deployed older result @everyone", "Summary")
-    sent = []
-
-    def fake_webhook(body):
-        sent.append(body)
-        return Response(200, "1234567890")
-
-    first = deliver(ledger, "channel", [*old, new], {}, fake_webhook, 100)
-    assert first == [{"url": NOTE, "status": "sent", "message_id": "1234567890", "retry_at": None}]
-    assert sent[0]["allowed_mentions"] == {"parse": []}
-    assert deliver(ledger, "channel", [*old, Note(NOTE, "Correction", "Changed")], {}, fake_webhook, 110) == []
-    assert len(sent) == 1
-    preview = manifest(ledger, "channel", [*old, new], {}, "local-build-not-deployed")
-    assert preview["posts"] == [] and not preview["enabled"]
-
-
-@pytest.mark.parametrize(
-    "response,status",
-    [
-        (Response(429, retry_after=15), "retry"),
-        (Response(400), "blocked"),
-        (Response(401), "blocked"),
-        (Response(403), "blocked"),
-        (Response(404), "blocked"),
-        (Response(500), "uncertain"),
-        (Response(204), "uncertain"),
-    ],
-)
-def test_discord_send_failure_receipts_and_retry_after(tmp_path, response, status):
-    ledger = tmp_path / "receipts.sqlite"
-    seed(ledger, "channel", [])
-    notes = [Note(NOTE, "Title", "Description")]
-    assert deliver(ledger, "channel", notes, {}, lambda _: response, 100)[0]["status"] == status
-    posts = []
-
-    def fake(body):
-        posts.append(body)
-        return Response(200, "id")
-
-    again = deliver(ledger, "channel", notes, {}, fake, 110)
-    assert posts == []
-    if status == "retry":
-        assert again == []
-        assert deliver(ledger, "channel", notes, {}, fake, 115)[0]["status"] == "sent"
-    else:
-        assert manifest(ledger, "channel", notes, {}, "fixture")["receipts"][NOTE] == status
-
-
-def test_discord_ambiguous_timeout_and_crash_require_reconciliation(tmp_path):
-    ledger = tmp_path / "receipts.sqlite"
-    seed(ledger, "channel", [])
-
-    def timeout(_):
-        raise TimeoutError("webhook may have accepted request")
-
-    notes = [Note(NOTE, "Title", "Description")]
-    assert deliver(ledger, "channel", notes, {}, timeout, 100)[0]["status"] == "uncertain"
-    with sqlite3.connect(ledger) as db:
-        db.execute("UPDATE receipts SET status='pending'")
-    posts = []
-    deliver(ledger, "channel", notes, {}, posts.append, 101)
-    assert posts == []
-    assert manifest(ledger, "channel", notes, {}, "fixture")["receipts"][NOTE] == "uncertain"
+    existing_url = "https://marin.community/research-notes/existing/"
+    seed(ledger, "channel", [Note(existing_url, "Existing result", "Summary")])
+    notes = [Note(existing_url, "Edited result", "Summary"), Note(NOTE, "New result @everyone", "Summary")]
+    preview = manifest(ledger, "channel", notes, {}, "local-build-not-deployed")
+    assert [item["guid"] for item in preview["posts"]] == [NOTE]
+    assert preview["posts"][0]["payload"]["allowed_mentions"] == {"parse": []}
+    assert preview["receipts"] == {existing_url: "seeded"}
+    assert not preview["enabled"]
 
 
 def test_discord_feed_errors_do_not_create_or_advance_ledger(tmp_path):

@@ -34,11 +34,12 @@ collected evidence and include a pinned source when available. Read
 proposals in the watch's **Runs** history. Each includes a title, a short
 evidence summary, source links, and the target URL for a revision.
 
-Loom stores the cursor with the result after a successful round. A failed
-read, oversized batch, or invalid judgment leaves the cursor available for
-retry. To retry an oversized batch, lower `max_logbook_commits` or
-`issue_window_hours` in the watch parameters. An unavailable pinned notebook
-appears in the run history for editorial follow-up.
+Loom stores the cursor with the result after a successful round. Rejected
+recommendations appear with their reasons alongside accepted proposals. A
+failed read, oversized evidence batch, or unreadable judgment leaves the
+cursor available for retry. To retry an oversized batch, lower
+`max_logbook_commits` or `issue_window_hours` in the watch parameters. An
+unavailable pinned notebook appears in the run history for editorial follow-up.
 
 Copy `scripts/press_office/loom-watch.example.json`, set the mirror paths, and run
 `uv run --no-project python -m scripts.press_office watch --config round.json`
@@ -119,9 +120,8 @@ not a website article.
 
 ## Published feed and Discord preview
 
-The website supplies the published Research Notes feed independently of the
-editorial queue. The local Discord CLI produces a disabled manifest and can
-seed a per-channel receipt ledger. It has no live send transport.
+The Discord preview reads the published Research Notes feed and shows
+messages for URLs outside the channel's seeded publication set.
 
 ```sh
 uv run --no-project python -m scripts.press_office discord \
@@ -131,23 +131,9 @@ uv run --no-project python -m scripts.press_office discord \
   --output /srv/private/press-office/discord-preview.json
 ```
 
-After a website deployment, verify the canonical feed and linked public pages.
-Seed that public publication set with `--fetch-public-feed --seed` before any
-delivery. A subsequent executor needs an opted-in channel, a Discord admin
-with Manage Webhooks, a named owner, a channel-owned incoming webhook in the
-deployment secret store, and a reviewed transport. Start with a two-hour
-cadence and at most ten new URLs per run. Use the
-[Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
-with `wait=true` and disable mentions. Keep the URL and token out of logs.
-
-Receipt identity is the canonical URL within a channel. Backdated new URLs
-are eligible, and editing a sent note does not resend it. Persist a pending
-receipt before sending and the returned message ID on success. Respect
-Retry-After on 429. Stop on an ambiguous timeout, crash, 5xx, or success
-without a message ID. Reconcile the channel before retrying. A per-channel
-disable switch must pause delivery while retaining receipts. Revoke a
-compromised webhook. The prototype exercises these paths using a fake
-transport.
+Use `--fetch-public-feed --seed` to seed a channel from the deployed feed.
+The preview keys entries by canonical URL, so edits at seeded URLs stay
+outside the preview and new URLs appear even when they have an older date.
 
 ## Verify locally
 

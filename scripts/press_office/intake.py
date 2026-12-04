@@ -61,15 +61,23 @@ def evidence_for(source: dict, snapshot: dict) -> list[dict]:
     return list({record["url"]: record for record in evidence}.values())
 
 
+def source_hold_reason(sources: list[dict]) -> str | None:
+    """Require a Logbook index record or a group of completed Marin experiments."""
+    if any(source["kind"] == "index" for source in sources):
+        return None
+    if any(source.get("state") != "closed" or "experiment" not in source.get("labels", []) for source in sources):
+        return "fallback requires closed experiment label"
+    if any(source.get("state_reason") != "completed" for source in sources):
+        return "hold: closure/consolidation is not an outcome"
+    return None
+
+
 def hold_reason(sources: list[dict], evidence: list[dict], decision: dict, coverage: list[dict]) -> str | None:
     """Return the reason for withholding this finding, or None if it can enter the queue."""
     if not all(record.get("public") and allowed_url(record["url"]) for record in evidence):
         return "private or non-allowlisted evidence"
-    if not any(source["kind"] == "index" for source in sources):
-        if any(source.get("state") != "closed" or "experiment" not in source.get("labels", []) for source in sources):
-            return "fallback requires closed experiment label"
-        if any(source.get("state_reason") != "completed" for source in sources):
-            return "hold: closure/consolidation is not an outcome"
+    if reason := source_hold_reason(sources):
+        return reason
     if not all(decision.get(key) for key in PACKET_FIELDS) or decision.get("reviewed_evidence_digest") != digest(
         evidence
     ):

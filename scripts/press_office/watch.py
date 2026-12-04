@@ -61,11 +61,22 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
 
     recent = state.get("recent_proposals", [])
     proposals = []
+    actions = []
     if tasks:
         published = {story["url"] for story in snapshot["stories"] if story["published_note"]}
         output = judge(prompt_for(tasks, snapshot["stories"], recent))
-        proposals = [item for item in recommendations(output, tasks, published) if item not in recent]
-    actions = [{**item, "note": f"{item['title']} — {item['summary']}"} for item in proposals]
+        review = recommendations(output, tasks, published)
+        proposals = [item for item in review.proposals if item not in recent]
+        actions.extend({**item, "note": f"{item['title']} — {item['summary']}"} for item in proposals)
+        actions.extend(
+            {
+                "action": "rejected-recommendation",
+                "entry": rejection.entry,
+                "reason": rejection.reason,
+                "note": f"Entry {rejection.entry} — {rejection.reason}",
+            }
+            for rejection in review.rejected
+        )
     actions.extend(
         {"action": "unavailable-evidence", "note": url, "url": url} for url in snapshot["unavailable_evidence"]
     )

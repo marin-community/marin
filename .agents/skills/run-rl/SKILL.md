@@ -38,7 +38,8 @@ Map requests for a short loop, quick loop or long loop to the corresponding pres
    `WANDB_ENTITY` chooses the team, defaulting to `marin-community`.
    For `train-long-checkpoint-eval`, check the recipe's [Daytona requirements](../../../docs/recipes/rl-experiments.md#agentic-checkpoint-evaluation).
 5. Choose the record using [Record the experiment](#record-the-experiment).
-   Pass `--issue ISSUE_NUMBER` only for a supplied issue in `marin-community/marin`.
+   Pass `--issue ISSUE_NUMBER` for a supplied `marin-community/marin` issue that tracks the run.
+   A Logbooks-coordinated experiment can use a related Marin issue here.
    Replace `--plan` with `--run` to submit and add `--wait` for the final report.
    Use a background process and record its process and job IDs so a yielded tool call
    does not cause a second submission.
@@ -70,8 +71,9 @@ the target. Record the hypothesis, comparison, metrics, and links to the source
 and runs there. For a one-off check, use the existing issue, PR, or run report
 when one is needed.
 
-The runner's numeric `--issue` flag links to `marin-community/marin`. For a
-Logbooks record, omit that flag and record the run's Marina URL in the logbook.
+Record the run's Marina URL in the coordinating Logbooks issue. Use the
+runner's numeric `--issue` flag for a related `marin-community/marin` issue
+when it tracks the run.
 For an existing Marin issue, use
 `publish --preset PRESET --run-output PATH --attempt ID --issue NUMBER` to
 associate a stored attempt.

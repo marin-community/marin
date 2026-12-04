@@ -8,7 +8,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from scripts.press_office.intake import evidence_for, grouped_sources
+from scripts.press_office.intake import evidence_for, grouped_sources, source_hold_reason
 from scripts.press_office.public import LOGBOOK_ISSUE, MARIN_ISSUE, PIN_RE, allowed_url
 
 TRIAGE = Path(__file__).resolve().parents[2] / ".agents/skills/press-office/references/editorial-triage.md"
@@ -26,6 +26,18 @@ class Candidate:
     related_posts: list[dict]
 
 
+@dataclass(frozen=True)
+class RejectedRecommendation:
+    entry: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Review:
+    proposals: list[dict]
+    rejected: list[RejectedRecommendation]
+
+
 def excerpt(text: str) -> str:
     if len(text) <= MAX_TEXT:
         return text
@@ -37,15 +49,7 @@ def candidates(snapshot: dict) -> dict[str, Candidate]:
     """Group related inputs while retaining separate findings within a task."""
     result = {}
     for task, sources in grouped_sources(snapshot).items():
-        if not any(
-            source["kind"] == "index"
-            or (
-                source.get("state") == "closed"
-                and source.get("state_reason") == "completed"
-                and "experiment" in source.get("labels", [])
-            )
-            for source in sources
-        ):
+        if source_hold_reason(sources):
             continue
         records = {
             item["url"]: item
@@ -114,34 +118,50 @@ def prompt_for(tasks: dict[str, Candidate], stories: list[dict], recent: list[di
     return prompt
 
 
-def recommendations(output: str | None, tasks: dict[str, Candidate], published: set[str]) -> list[dict]:
-    """Accept only recommendations tied to collected evidence and known notes."""
+def validate_recommendation(item: object, tasks: dict[str, Candidate], published: set[str]) -> dict:
+    if not isinstance(item, dict) or "note_url" not in item:
+        raise ValueError("Expected a recommendation object with a note_url field")
+    task, action = item.get("task"), item.get("action")
+    title, summary, refs, note = item.get("title"), item.get("summary"), item.get("refs"), item["note_url"]
+    if not isinstance(task, str) or task not in tasks or action not in ("draft", "update"):
+        raise ValueError("Unknown task or action")
+    if (action == "update" and (not isinstance(note, str) or note not in published)) or (
+        action == "draft" and note is not None
+    ):
+        raise ValueError("Invalid Research Note target")
+    sources = {source["url"] for source in tasks[task].evidence}
+    if (
+        not isinstance(refs, list)
+        or not 1 <= len(refs) <= MAX_REFERENCES
+        or not all(isinstance(ref, str) and ref in sources for ref in refs)
+        or (any(PIN_RE.search(url) for url in sources) and not any(PIN_RE.search(ref) for ref in refs))
+    ):
+        raise ValueError("References must cite collected evidence and include available pinned evidence")
+    if not isinstance(title, str) or not isinstance(summary, str):
+        raise ValueError("Expected a title and summary")
+    if not (0 < len(title.strip()) <= MAX_TITLE and 0 < len(summary.strip()) <= MAX_SUMMARY):
+        raise ValueError("Title or summary is empty or too long")
+    return {"task": task, "action": action, "title": title, "summary": summary, "refs": refs, "note_url": note}
+
+
+def recommendations(output: str | None, tasks: dict[str, Candidate], published: set[str]) -> Review:
+    """Validate a judgment array and retain the outcome of each bounded entry."""
     if not output:
         raise ValueError("Loom returned no editorial judgment")
     items = json.loads(output)
-    if not isinstance(items, list) or len(items) > MAX_RECOMMENDATIONS:
-        raise ValueError("expected a bounded array of Press Office recommendations")
+    if not isinstance(items, list):
+        raise ValueError("expected an array of Press Office recommendations")
     proposals = []
-    for item in items:
-        task, action = item["task"], item["action"]
-        title, summary, refs, note = item["title"], item["summary"], item["refs"], item["note_url"]
-        if task not in tasks or action not in ("draft", "update"):
-            raise ValueError("recommendation contains an unknown task or action")
-        if (action == "update" and note not in published) or (action == "draft" and note is not None):
-            raise ValueError("recommendation references an invalid Research Note")
-        sources = {source["url"] for source in tasks[task].evidence}
-        if (
-            not isinstance(refs, list)
-            or not 1 <= len(refs) <= MAX_REFERENCES
-            or not all(isinstance(ref, str) and ref in sources for ref in refs)
-            or (any(PIN_RE.search(url) for url in sources) and not any(PIN_RE.search(ref) for ref in refs))
-        ):
-            raise ValueError("recommendation requires verified references and available pinned evidence")
-        if not isinstance(title, str) or not isinstance(summary, str):
-            raise ValueError("recommendation requires a title and summary")
-        if not (0 < len(title.strip()) <= MAX_TITLE and 0 < len(summary.strip()) <= MAX_SUMMARY):
-            raise ValueError("recommendation title or summary exceeds its bounds")
-        proposal = {"task": task, "action": action, "title": title, "summary": summary, "refs": refs, "note_url": note}
+    rejected = []
+    for entry, item in enumerate(items[:MAX_RECOMMENDATIONS], start=1):
+        try:
+            proposal = validate_recommendation(item, tasks, published)
+        except ValueError as error:
+            rejected.append(RejectedRecommendation(entry, str(error)))
+            continue
         if proposal not in proposals:
             proposals.append(proposal)
-    return proposals
+    if len(items) > MAX_RECOMMENDATIONS:
+        count = len(items) - MAX_RECOMMENDATIONS
+        rejected.append(RejectedRecommendation(MAX_RECOMMENDATIONS + 1, f"{count} entries exceed the review limit"))
+    return Review(proposals, rejected)
