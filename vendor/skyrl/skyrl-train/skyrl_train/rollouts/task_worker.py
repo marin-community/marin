@@ -59,7 +59,6 @@ from rolloutengine.models import (
 )
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
-from marinskyrl.image_preflight import preflight_from_config_async, registry_images
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.task_machine_factories import task_machine_factories
@@ -460,7 +459,6 @@ class TaskRolloutWorker:
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
-        preflight: Awaitable | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -472,7 +470,6 @@ class TaskRolloutWorker:
         self.chat_template_kwargs = dict(trajectory_runner_cfg.get("chat_template_kwargs", {}))
         self.agents = agents
         self.task_health_export = task_health_export
-        self.preflight = preflight
         self.archive = archive
         self.retry_wait = retry_wait
         self.retry = retry
@@ -733,8 +730,7 @@ class TaskRolloutWorker:
         return await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg, self.loop_judge)
 
     async def startup(self) -> None:
-        if self.preflight is not None:
-            await self.preflight
+        pass
 
     async def shutdown(self) -> None:
         """Cancel rollouts and release their machines before actor termination."""
@@ -817,7 +813,6 @@ class TaskRolloutWorkerSpec:
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
         factories = task_machine_factories(task_sessions)
-        preflight = preflight_from_config_async(task_sessions, registry_images(self.config))
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
         runtime = self.config.runtime
         export_path = str(self.config.trainer.export_path)
@@ -842,5 +837,4 @@ class TaskRolloutWorkerSpec:
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
-            preflight=preflight,
         )

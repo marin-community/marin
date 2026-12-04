@@ -105,13 +105,15 @@ FIVE_RELEASE_BATCH_MIX = BatchMix(
 # environments and get the default image_verifier shape (Daytona
 # 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
 # terminal_pivot grades through the deployed remote judge (.131's endpoint).
-# math_tir ran on the local backend until 2026-12-03, when the user replaced
-# it with POLARIS v6; its local-backend debugging lives in the separate
-# math-tir-local-debug lane (see #12489), so no local session is configured.
+# math_tir's private-image local session is gone with the family (its
+# debugging lives in the math-tir-local-debug lane, #12489), but the bare
+# local session stays: non-judge grader environments without a Docker image
+# (package_verifier, default backend local) still need the factory.
 _TASK_SESSIONS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
+            "local": {},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,
