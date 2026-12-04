@@ -13,6 +13,7 @@ from finestore.rl.rollouts import (
     GradeVerdict,
     GraderSource,
     TaskInputRow,
+    chat_template_arguments,
     iter_rollout_conversations,
     iter_rollouts,
     read_rollout,
@@ -464,6 +465,8 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
     assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
     assert json.loads(pending.invalid_message_json) == followup
+    # A malformed entry restores its original payload, so the wire form survives the round trip.
+    assert wire_messages(chat)[-1] == followup
     assert call.generation.prompt_token_ids == [1]
     assert reply.generation.prompt_token_ids == [1, 2, 3]
     assert reply.generation.response_token_ids == [4, 5, 6]
@@ -585,11 +588,8 @@ def test_archive_records_the_template_inputs_that_re_render_each_turn(tmp_path):
     wire = wire_messages(chat)
     turns = [(index, entry) for index, entry in enumerate(chat.messages) if entry.generation is not None]
     for (index, entry), rendered in zip(turns, (initial_ids, followup_ids), strict=True):
+        recorded_kwargs = chat_template_arguments(record.attempt, entry.generation)
         recorded_options = json.loads(entry.generation.request_options_json)
-        recorded_kwargs = {
-            **json.loads(record.attempt.chat_template_kwargs_json),
-            **recorded_options.get("chat_template_kwargs", {}),
-        }
         replay = tokenizer.encode(
             tokenizer.apply_chat_template(
                 wire[:index], tools=recorded_options["tools"], add_generation_prompt=True, tokenize=False, **recorded_kwargs

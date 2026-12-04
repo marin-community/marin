@@ -1,7 +1,6 @@
 """Project native rollout evidence into the FineStore exchange format."""
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -35,7 +34,13 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, ModelRequest
 from skyrl_gym.task_records import StepReward, step_reward
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, Outcome
+from taskcompendium.grading_result import (
+    GRADING_DURATION_SECONDS,
+    GRADING_FAILURE,
+    GradeResult,
+    Outcome,
+    scored_passed,
+)
 from taskcompendium.runtime.grading import ProcessDiagnostics
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
@@ -206,8 +211,8 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
 def _verdict(grade: GradeResult) -> GradeVerdict:
     """The grader's verdict, derived from the score when the grader reports no explicit pass/fail.
 
-    Follows taskforge's acceptance rule: a failed submission is a fail, and a graded score at full
-    credit passes within the same tolerances. Graders that set no score keep ``not_reported``.
+    Uses the shared acceptance rule, so a grade that score-passes also archives as a pass. Graders
+    that set no score keep ``not_reported`` rather than the rule's fail.
     """
     if grade.passed is not None:
         return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
@@ -215,12 +220,7 @@ def _verdict(grade: GradeResult) -> GradeVerdict:
         return GradeVerdict.FAIL
     if grade.status is not Outcome.GRADED or grade.reward is None:
         return GradeVerdict.NOT_REPORTED
-    return (
-        GradeVerdict.PASS
-        if grade.reward >= grade.score_max
-        or math.isclose(grade.reward, grade.score_max, rel_tol=1e-9, abs_tol=1e-9)
-        else GradeVerdict.FAIL
-    )
+    return GradeVerdict.PASS if scored_passed(grade) else GradeVerdict.FAIL
 
 
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:

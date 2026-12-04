@@ -3,6 +3,7 @@
 
 """Structured TaskCompendium grading outcomes."""
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -51,6 +52,26 @@ class GradeResult:
     score_min: float = 0.0
     score_max: float = 1.0
     verifier_setup_seconds: float = 0.0
+
+
+FULL_CREDIT_TOLERANCE = 1e-9
+"""Relative and absolute tolerance for treating a score as the task's full credit."""
+
+
+def scored_passed(grade: GradeResult) -> bool:
+    """The acceptance rule for a grade whose grader reported no explicit pass/fail.
+
+    A failed submission fails, an explicit grader verdict wins, and otherwise a score at the task's
+    full credit passes within ``FULL_CREDIT_TOLERANCE``. Graders that report no score fail.
+    """
+    if grade.status is Outcome.SUBMISSION_FAILURE:
+        return False
+    if grade.passed is not None:
+        return grade.passed
+    reward, score_max = grade.reward or 0.0, grade.score_max
+    return reward >= score_max or math.isclose(
+        reward, score_max, rel_tol=FULL_CREDIT_TOLERANCE, abs_tol=FULL_CREDIT_TOLERANCE
+    )
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(

@@ -273,17 +273,30 @@ class RolloutLog:
         self._store.close()
 
 
+def chat_template_arguments(attempt: RolloutAttempt, generation: ModelGeneration) -> dict[str, object]:
+    """The chat template arguments a turn's request carried: the runner's merged with the task's."""
+    runner: dict[str, object] = json.loads(attempt.chat_template_kwargs_json or "{}")
+    options = json.loads(generation.request_options_json)
+    task: dict[str, object] = options.get("chat_template_kwargs", {})
+    return {**runner, **task}
+
+
 def wire_messages(conversation: RolloutConversation) -> list[dict[str, object]]:
     """Rebuild the chat-server messages a transcript's turns answered, in order.
 
     Tool-call arguments decode from their JSON form, structured message content returns to its wire
     value, and the remaining recorded attributes restore, so a consumer can re-render each turn's
-    prompt with the recorded chat template arguments and tool schemas.
+    prompt with the recorded chat template arguments and tool schemas. A malformed entry restores
+    its original payload, which never had a validated chat form.
     """
-    return [_wire_message(entry.message) for entry in conversation.messages]
+    return [_wire_message(entry) for entry in conversation.messages]
 
 
-def _wire_message(message: ChatMessage) -> dict[str, object]:
+def _wire_message(entry: RolloutMessage) -> dict[str, object]:
+    if entry.message is None:
+        original: dict[str, object] = json.loads(entry.invalid_message_json or "{}")
+        return original
+    message = entry.message
     if message.attributes_json is not None:
         rebuilt: dict[str, object] = dict(json.loads(message.attributes_json))
     else:
