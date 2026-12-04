@@ -103,7 +103,7 @@ def test_grader_report_keeps_baseline_and_final_success_by_task_and_subset(tmp_p
     assert code["subset_id"] == "code"
     assert code["success_rate"] is None
     assert code["grading_failures"] == {"execution": 1}
-    assert code["verification_statuses"] == {"infra_error": 1, "unavailable": 1}
+    assert code["verification_statuses"] == {"error": 1, "unavailable": 1}
     assert math["subset_id"] == "math"
     assert math["data_sources"] == ["blend", "other"]
     assert math["attempted"] == 4
@@ -133,7 +133,7 @@ def test_grader_report_counts_a_grade_phase_failure_from_the_projected_identity(
     (subset,) = stats.summary()["subsets"]
     assert subset["grading_failures"] == {"execution": 1}
     assert subset["rollout_failures"] == {}
-    assert subset["verification_statuses"] == {"infra_error": 1}
+    assert subset["verification_statuses"] == {"error": 1}
 
 
 def test_grader_report_recovers_from_a_failed_write(tmp_path, monkeypatch):

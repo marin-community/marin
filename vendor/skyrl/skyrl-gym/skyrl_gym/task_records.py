@@ -51,13 +51,16 @@ def fold_grades(results: Sequence[GradeResult]) -> GradeResult:
         return GradeResult(Outcome.UNAVAILABLE, None, "The task produced no grade")
     if len(results) == 1 or results[-1].reward is None:
         return results[-1]
-    scored = [result.reward for result in results if result.reward is not None]
-    average = sum(scored) / len(scored)
+    scored = [result for result in results if result.reward is not None]
+    normalized = [
+        min(1.0, max(0.0, (result.reward - result.score_min) / (result.score_max - result.score_min)))
+        for result in scored
+    ]
     return GradeResult(
         Outcome.GRADED,
-        average,
-        passed=results[-1].passed,
-        diagnostics=dict(results[-1].diagnostics),
-        score_min=results[-1].score_min,
-        score_max=results[-1].score_max,
+        sum(normalized) / len(scored),
+        passed=all(
+            result.passed if result.passed is not None else score >= 1.0 for result, score in zip(scored, normalized)
+        ),
+        diagnostics={"steps": tuple(result.diagnostics for result in results), "num_scored_steps": len(scored)},
     )

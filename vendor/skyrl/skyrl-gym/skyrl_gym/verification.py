@@ -3,8 +3,9 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
-from rltypes.grading import GradeResult
+from rltypes.grading import GradeResult, Outcome
 from rltypes.rollouts import ModelTurn
 
 
@@ -19,6 +20,30 @@ def _normalize_finite(value: float, *, field_name: str) -> float:
 
 def _optional_finite(value: float | None, *, field_name: str) -> float | None:
     return None if value is None else _normalize_finite(value, field_name=field_name)
+
+
+def verification_status(grade: GradeResult) -> str:
+    """Map a GradeResult's Outcome to the persisted SkyRL verification status vocabulary."""
+    if grade.is_scored:
+        return "verified"
+    if grade.status is Outcome.SKIPPED:
+        return "skipped"
+    if grade.status is Outcome.UNAVAILABLE:
+        return "unavailable"
+    return "error"
+
+
+def persisted_verification(grade: GradeResult) -> dict[str, Any]:
+    """Serialize a GradeResult into the persisted SkyRL verification record shape."""
+    return {
+        "status": verification_status(grade),
+        "score": grade.reward,
+        "passed": grade.passed,
+        "reason": grade.error,
+        "diagnostics": dict(grade.diagnostics),
+        "score_min": grade.score_min,
+        "score_max": grade.score_max,
+    }
 
 
 def normalized_verifier_score(result: GradeResult) -> float:

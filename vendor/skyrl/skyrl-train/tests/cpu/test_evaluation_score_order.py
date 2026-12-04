@@ -242,7 +242,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     assert trace.task_id == named.task_id == task.id
     assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
     assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
-    assert (trace.verification.status, trace.verification.score) == ("graded", 1.0)
+    assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():

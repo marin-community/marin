@@ -43,7 +43,7 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
     NormalizedReward,
     aggregate_reward_shaping_components,
 )
-from rltypes.grading import GradeResult
+from skyrl_gym.verification import persisted_verification
 from skyrl_train.json_serialization import canonical_json_bytes, to_jsonable
 from skyrl_train.io import io
 
@@ -216,7 +216,7 @@ class TrajectoryRecord:
     reward: _RewardTrace
     disposition: _DispositionTrace
     verifier: VerifierTestCollection | None
-    verification_result: GradeResult | None
+    verification_result: dict[str, Any] | None
     metrics: dict[str, Any]
     provenance: _ProvenanceTrace
 
@@ -452,7 +452,10 @@ def build_trajectory_records(
             ),
             verifier=None if verifier_tests is None else verifier_tests[final_index],
             verification_result=(
-                output["verification_results"][final_index] if output.get("verification_results") is not None else None
+                persisted_verification(output["verification_results"][final_index])
+                if output.get("verification_results") is not None
+                and output["verification_results"][final_index] is not None
+                else None
             ),
             metrics=to_jsonable(output.get("rollout_metrics") or {}),
             provenance=_ProvenanceTrace(

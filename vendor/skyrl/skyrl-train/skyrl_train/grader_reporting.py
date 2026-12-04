@@ -21,6 +21,7 @@ from finestore.rl.rl_progress import (
 from loguru import logger
 from marinskyrl.resource_locator import join_resource_path
 from rltypes.rollouts import RolloutOperation
+from skyrl_gym.verification import verification_status
 
 from skyrl_train.io import io
 from skyrl_train.task_inputs import TrajectoryMetadata
@@ -108,7 +109,7 @@ class GraderStats:
             if result is None:
                 stats.statuses["missing"] += 1
                 continue
-            stats.statuses[result.status.value] += 1
+            stats.statuses[verification_status(result)] += 1
             if result.duration_seconds is not None:
                 stats.durations.append(result.duration_seconds)
             if result.failure is not None:
