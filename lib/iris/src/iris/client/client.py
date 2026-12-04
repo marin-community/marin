@@ -1076,7 +1076,10 @@ class IrisClient:
             else:
                 environment = EnvironmentSpec(env_vars=child_env, setup_scripts=parent_setup_scripts)
 
-            parent_constraints = list(job_info.constraints) if job_info else []
+            # The sandbox runtime is chosen per job, so a child does not inherit its parent's.
+            parent_constraints = (
+                [c for c in job_info.constraints if c.key != WellKnownAttribute.SANDBOX_RUNTIME] if job_info else []
+            )
             if constraints is None:
                 constraints = parent_constraints
             elif len(constraints) == 0:

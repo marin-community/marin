@@ -39,6 +39,9 @@ runtime on the host. The Daytona SDK and current Iris dependencies require
 Iris uses `CONTAINER_PROFILE_SANDBOX`: the cluster's sandbox runtime, no cluster
 environment, credentials or workspace bundle. `NetworkPolicy.ALLOW` permits public internet
 addresses; `DENY` denies external traffic. Neither grants cluster access.
+The runtime is gVisor unless `IrisMachineFactory(sandbox_runtime=SandboxRuntime.KATA)`
+requests Kata, which runs only on clusters whose config sets `kata_runtime_class`; see the Iris
+[sandbox runtime](../iris/docs/container-profiles.md#sandbox-runtime) rollout rule.
 
 Iris commands and file transfer use the existing `ExecInContainer` RPC and require
 `/bin/sh`, `base64`, `tar`, `head`, `tail` and `wc` in the task image.

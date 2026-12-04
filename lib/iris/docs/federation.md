@@ -86,8 +86,10 @@ bound on a burst against stale metrics.
 
 Routing constraints are the subset of constraints marked `routing=True` in
 `CONSTRAINT_REGISTRY` (`cluster/constraints.py`): `device-type`, `device-variant`,
-`preemptible`, `region`, `zone`. The router also matches `availability:<variant>`
-constraints from `--reserve`.
+`preemptible`, `region`, `zone`, `sandbox-runtime`. The router also matches
+`availability:<variant>` constraints from `--reserve`. A cluster pin overrides an
+unmatched shape, except `sandbox-runtime`, which the pinned peer must advertise
+([Sandbox runtime](container-profiles.md#sandbox-runtime)).
 
 Peers advertise configured accelerator variants, availability markers,
 preemptibility, and regions. A CPU job with `--reserve H100` can use an H100 peer

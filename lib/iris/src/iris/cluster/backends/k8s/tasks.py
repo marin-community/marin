@@ -42,8 +42,8 @@ from iris.cluster.backends.k8s.output_contract import (
     OUTPUT_RELEASE_PATH,
     output_uploader_environment,
 )
-from iris.cluster.config import EgressAllowlistConfig, NodeHealthConfig, TaskOutputPolicy
-from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint
+from iris.cluster.config import EgressAllowlistConfig, KubernetesProviderConfig, NodeHealthConfig, TaskOutputPolicy
+from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint, requested_sandbox_runtime
 from iris.cluster.controller.backend import (
     AutoscaleRequest,
     AutoscaleResult,
@@ -70,7 +70,6 @@ from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.node_agent.storage_health import reconcile_storage_health
 from iris.cluster.platforms.k8s.constants import (
     COREWEAVE_INTERRUPTABLE_TOLERATION,
-    DEFAULT_SANDBOX_RUNTIME_CLASS,
     DEFAULT_TASK_CACHE_DIR,
     EGRESS_LABEL,
     NVIDIA_GPU_RESOURCE,
@@ -151,7 +150,14 @@ from iris.cluster.stats.tables import (
     TaskEventSeverity,
     stats_timestamp,
 )
-from iris.cluster.types import AttemptUid, CoschedulingConfig, JobName, WellKnownAttribute, get_gpu_count
+from iris.cluster.types import (
+    AttemptUid,
+    CoschedulingConfig,
+    JobName,
+    SandboxRuntime,
+    WellKnownAttribute,
+    get_gpu_count,
+)
 from iris.preemption import SHUTDOWN_MARGIN, resolve_termination_grace
 from iris.resources.limits import ResourceLimitReason
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
@@ -647,7 +653,9 @@ class PodConfig:
     logship_image: str = ""
     cache_dir: str = DEFAULT_TASK_CACHE_DIR
     service_account: str = ""
-    sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
+    sandbox_runtime_classes: Mapping[SandboxRuntime, str] = field(
+        default_factory=lambda: KubernetesProviderConfig().sandbox_runtime_classes()
+    )
     host_network: bool = False
     controller_address: str | None = None
     managed_label: str = ""
@@ -989,6 +997,25 @@ def _validate_locality_groups(
         )
 
 
+def _sandbox_runtime_class(run_req: job_pb2.RunTaskRequest, config: PodConfig) -> str:
+    """The RuntimeClass for a sandboxed pod: the job's requested runtime, else gVisor.
+
+    Legacy GVISOR-profile pods always run under gVisor. A requested runtime that
+    this cluster no longer configures fails the task rather than falling back.
+    """
+    runtime = SandboxRuntime.GVISOR
+    if run_req.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        try:
+            requested = requested_sandbox_runtime([Constraint.from_proto(c) for c in run_req.constraints])
+        except ValueError as error:
+            raise PodManifestError(str(error)) from error
+        runtime = requested or SandboxRuntime.GVISOR
+    runtime_class = config.sandbox_runtime_classes.get(runtime)
+    if runtime_class is None:
+        raise PodManifestError(f"sandbox runtime {runtime} is not configured on this cluster")
+    return runtime_class
+
+
 def _uses_host_network(config: PodConfig, run_req: job_pb2.RunTaskRequest, network: TaskNetwork) -> bool:
     """Whether the task pod joins its node's network, when the cluster enables host networking.
 
@@ -1328,7 +1355,7 @@ def _build_pod_manifest(
     # The RuntimeClass isolates the pod; the container keeps the DEFAULT
     # securityContext (see _security_context).
     if run_req.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX):
-        spec["runtimeClassName"] = config.sandbox_runtime_class
+        spec["runtimeClassName"] = _sandbox_runtime_class(run_req, config)
     if not isolation.include_service_account:
         spec["automountServiceAccountToken"] = False
         spec["enableServiceLinks"] = False

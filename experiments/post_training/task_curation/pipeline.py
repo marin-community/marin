@@ -37,6 +37,7 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.inference.openai_batch import OpenAIBatchClient
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
@@ -378,6 +379,12 @@ class CampaignMachines:
                     "backend": factory.backend.value,
                     "factory": f"{type(factory).__module__}.{type(factory).__qualname__}",
                     "cpus": self.image_cpus,
+                    # Only an explicit runtime joins the identity, so default-runtime caches stay valid.
+                    **(
+                        {"sandbox_runtime": factory.sandbox_runtime.value}
+                        if isinstance(factory, IrisMachineFactory) and factory.sandbox_runtime is not None
+                        else {}
+                    ),
                 }
                 if factory is not None
                 else None

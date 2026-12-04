@@ -8,7 +8,7 @@ in [`job.proto`](../src/iris/rpc/job.proto):
 |---|---|---|
 | `CONTAINER_PROFILE_RESTRICTED` | `--container-profile CONTAINER_PROFILE_RESTRICTED` | Hardened: drops all Linux capabilities, blocks privilege escalation, keeps the default seccomp profile. No profiling cap. For untrusted/sandboxed workloads. |
 | `CONTAINER_PROFILE_DEFAULT` | default (or `--container-profile CONTAINER_PROFILE_DEFAULT`) | `SYS_PTRACE` for profiling (plus `SYS_RESOURCE` on TPU). The everyday training/eval pod. |
-| `CONTAINER_PROFILE_SANDBOX` | `--container-profile CONTAINER_PROFILE_SANDBOX` | For model-controlled workloads. Runs the whole container under the cluster's sandbox runtime: gVisor `runsc` on Docker workers; on Kubernetes, the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class` (default `gvisor`). The task receives only the job's own `env_vars` and Iris task identity: no cluster `task_env`, injected secrets, or object-store keys; no controller address or task token; no node-shared caches; no Kubernetes service account token. Its [egress policy](#egress-policy) defaults to `INTERNET` and cannot be `CLUSTER` or `ALLOWLIST`. The submitting client sends no workspace bundle and copies nothing from its own environment or a parent job's. **Not elevated.** CPU-only: accelerator requests are rejected. See [Sandbox jobs](#sandbox-jobs). |
+| `CONTAINER_PROFILE_SANDBOX` | `--container-profile CONTAINER_PROFILE_SANDBOX` | For model-controlled workloads. Runs the whole container under the cluster's sandbox runtime: gVisor `runsc` on Docker workers; on Kubernetes, the gVisor RuntimeClass `kubernetes_provider.sandbox_runtime_class`, or `kata_runtime_class` when the job requests Kata (see [Sandbox runtime](#sandbox-runtime)). The task receives only the job's own `env_vars` and Iris task identity: no cluster `task_env`, injected secrets, or object-store keys; no controller address or task token; no node-shared caches; no Kubernetes service account token. Its [egress policy](#egress-policy) defaults to `INTERNET` and cannot be `CLUSTER` or `ALLOWLIST`. The submitting client sends no workspace bundle and copies nothing from its own environment or a parent job's. **Not elevated.** CPU-only: accelerator requests are rejected. See [Sandbox jobs](#sandbox-jobs). |
 | `CONTAINER_PROFILE_DOCKER_ACCESS` | `--container-profile CONTAINER_PROFILE_DOCKER_ACCESS` | DEFAULT **plus** the host docker socket (`/var/run/docker.sock`) — lets the container drive the host Docker daemon to build images or run sibling containers. **Elevated.** |
 | `CONTAINER_PROFILE_PRIVILEGED` | `--container-profile CONTAINER_PROFILE_PRIVILEGED` | Full `--privileged` / `securityContext.privileged` with broad capabilities. Needed to run nested runtimes inside the container (e.g. a gVisor `runsc` sandbox). **Elevated.** |
 
@@ -18,8 +18,8 @@ in [`job.proto`](../src/iris/rpc/job.proto):
 ### Temporary compatibility for legacy gVisor clients
 
 `CONTAINER_PROFILE_GVISOR` (wire value 5) is temporarily accepted for running
-clients that predate `SANDBOX`. It uses the same sandbox runtime as `SANDBOX`
-and keeps the original behavior: workspace bundles, inherited environment, cluster credentials,
+clients that predate `SANDBOX`. It always runs under gVisor, the default
+`SANDBOX` runtime, and keeps the original behavior: workspace bundles, inherited environment, cluster credentials,
 shared caches, service account, and `CLUSTER` egress by default. On Kubernetes
 it uses CNI pod networking for cluster egress, even when GPU tasks use host
 networking, and keeps the log-shipper and output-uploader sidecars. It is CPU-only and
@@ -83,7 +83,7 @@ container is created.
 |---|---|
 | `RESTRICTED` | `capabilities.drop:[ALL]`, `allowPrivilegeEscalation:false`, `seccompProfile.type:RuntimeDefault` (not full PSS Restricted — `runAsNonRoot` is not forced) |
 | `DEFAULT` | `capabilities.add:[SYS_PTRACE (+SYS_RESOURCE on TPU)]` |
-| `SANDBOX` | DEFAULT `securityContext` (no privilege) plus `spec.runtimeClassName` set to the configured sandbox RuntimeClass (default `gvisor`) — the node RuntimeClass provides isolation, not the container context — and `automountServiceAccountToken: false`, no `serviceAccountName`, no ambient task credential volume, no cluster `task_env`, and no node cache `hostPath` mounts (cache paths stay in the container layer) |
+| `SANDBOX` | DEFAULT `securityContext` (no privilege) plus `spec.runtimeClassName` set to the RuntimeClass configured for the job's sandbox runtime (default gVisor) — the node RuntimeClass provides isolation, not the container context — and `automountServiceAccountToken: false`, no `serviceAccountName`, no ambient task credential volume, no cluster `task_env`, and no node cache `hostPath` mounts (cache paths stay in the container layer) |
 | `DOCKER_ACCESS` | **rejected** — k8s nodes run containerd, not dockerd, so there is no host docker socket. Use the docker worker backend, or `PRIVILEGED` with an in-pod runtime. |
 | `PRIVILEGED` | `privileged:true`, `allowPrivilegeEscalation:true`, plus the DEFAULT caps |
 
@@ -91,19 +91,35 @@ container is created.
 
 `SANDBOX` runs the **whole** container under the cluster's sandbox runtime. On
 Docker workers that is gVisor's `runsc` (docker `--runtime=runsc`). On Kubernetes
-it is the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`
-(default `gvisor`), whose handler the cluster provides. The worker/node's
+it is the RuntimeClass `kubernetes_provider.sandbox_runtime_class` names for
+gVisor, or `kata_runtime_class` for a Kata job; the cluster provides each handler. The worker/node's
 container runtime — running as root — builds the sandbox, so the container itself
 needs no privilege: in-container root gets the docker default capability set
 (`setuid`, `apt`, etc. work) while the sandbox runtime isolates the host. This
 makes it safe to hand out **without** the admin role, unlike `PRIVILEGED`.
 CPU-only: Iris rejects accelerator requests for SANDBOX at submit.
 
+A SANDBOX job runs under gVisor unless it requests Kata with a required
+`sandbox-runtime` constraint (`sandbox_runtime_constraint(SandboxRuntime.KATA)`).
+A Kubernetes backend advertises `sandbox-runtime` values for gVisor and, when
+`kata_runtime_class` is set, Kata; Docker workers advertise none and run gVisor
+only. Iris routes an unpinned Kata job only to a backend that advertises Kata and
+rejects it at submit when no reachable backend does. A Kata job pinned to a
+federation peer waits in the federation queue until that peer advertises Kata, or
+until its scheduling timeout expires; without a timeout it waits indefinitely. A
+child job does not inherit its parent's runtime.
+
+A controller that predates the constraint ignores it and runs gVisor. Deploy
+every controller that may receive a Kata job before submitting one, and drain
+Kata jobs before rolling a controller back to such a version. A controller image
+that predates `kata_runtime_class` also rejects a config that sets it; see
+[Sandbox runtime](coreweave.md#sandbox-runtime) for the two-deploy rollout.
+
 **Operator prerequisite:** the workers must have the sandbox runtime installed.
 On Docker-worker clusters, `runsc` is registered as a docker runtime named
 `runsc` in `/etc/docker/daemon.json` (worker bootstrap does this). On Kubernetes,
-the configured RuntimeClass and its node handler must exist; `iris cluster start`
-and `iris cluster controller restart` check for the class before they deploy the
+every configured RuntimeClass and its node handler must exist; `iris cluster start`
+and `iris cluster controller restart` check for each class before they deploy the
 controller. For CoreWeave, see [Sandbox runtime](coreweave.md#sandbox-runtime).
 
 To instead run an *inner* gVisor sandbox around an untrusted child image while

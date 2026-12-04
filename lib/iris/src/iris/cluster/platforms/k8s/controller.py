@@ -1030,9 +1030,9 @@ class K8sControllerProvider:
         if self._kubectl.get_json(K8sResource.ROLE_BINDINGS, TASK_SECRET_ROLE_NAME) is None:
             missing.append(f"RoleBinding/{self._namespace}/{TASK_SECRET_ROLE_NAME}")
 
-        runtime_class = config.kubernetes_provider.sandbox_runtime_class
-        if self._kubectl.get_json(K8sResource.RUNTIME_CLASSES, runtime_class) is None:
-            missing.append(f"RuntimeClass/{runtime_class} (provided by CoreWeave, not by pulumi up)")
+        for runtime_class in sorted(set(config.kubernetes_provider.sandbox_runtime_classes().values())):
+            if self._kubectl.get_json(K8sResource.RUNTIME_CLASSES, runtime_class) is None:
+                missing.append(f"RuntimeClass/{runtime_class} (provided by CoreWeave, not by pulumi up)")
 
         label_prefix = config.platform.label_prefix
         for name, sg in config.scale_groups.items():

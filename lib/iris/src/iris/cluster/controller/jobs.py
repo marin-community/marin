@@ -24,6 +24,7 @@ from iris.cluster.constraints import (
     cluster_directive,
     constraints_from_resources,
     merge_constraints,
+    requested_sandbox_runtime,
     validate_tpu_request,
 )
 from iris.cluster.controller import ops, reads, writes
@@ -31,6 +32,7 @@ from iris.cluster.controller.auth import ADMIN_ROLE, TASK_ROLE, ControllerAuth, 
 from iris.cluster.controller.autoscaler.status import PendingHint
 from iris.cluster.controller.backend import (
     BackendCapability,
+    BackendDescriptor,
     BackendKind,
     BackendObservation,
     EgressAllowlistMode,
@@ -59,6 +61,7 @@ from iris.cluster.types import (
     CoschedulingConfig,
     JobCategory,
     JobName,
+    WellKnownAttribute,
     is_federated,
     is_job_finished,
 )
@@ -684,6 +687,12 @@ def _validate_launch_profile(
             "SANDBOX and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
             "or TPU into the sandbox runtime. Use the default or privileged profile for accelerator tasks.",
         )
+    try:
+        sandbox_runtime = requested_sandbox_runtime([Constraint.from_proto(c) for c in request.constraints])
+    except ValueError as e:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(e)) from e
+    if sandbox_runtime is not None and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        raise ConnectError(Code.INVALID_ARGUMENT, "A sandbox-runtime constraint requires container profile sandbox")
     if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX and (request.bundle_blob or request.bundle_id):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
@@ -696,6 +705,22 @@ def _validate_launch_profile(
             "Job %s uses deprecated CONTAINER_PROFILE_GVISOR; upgrade the submitter to SANDBOX",
             launch.job_id.to_wire(),
         )
+
+
+def _sandbox_runtime_unavailable(
+    request: controller_pb2.Controller.LaunchJobRequest, descriptor: BackendDescriptor
+) -> str | None:
+    """Why ``descriptor``'s backend cannot run the requested sandbox runtime, or None.
+
+    Assumes ``_validate_launch_profile`` accepted the request's constraints.
+    """
+    runtime = requested_sandbox_runtime([Constraint.from_proto(c) for c in request.constraints])
+    if runtime is None:
+        return None
+    offered = descriptor.advertised_attributes.get(WellKnownAttribute.SANDBOX_RUNTIME, frozenset())
+    if runtime in offered:
+        return None
+    return f"this cluster does not offer sandbox runtime {runtime} (offers: {sorted(offered) or 'none'})"
 
 
 def _validate_egress(request: controller_pb2.Controller.LaunchJobRequest) -> None:
@@ -940,7 +965,7 @@ def _plan_launch(
             replicas=request.replicas if request.HasField("coscheduling") else None,
             resources=request.resources,
         )
-    )
+    ) or _sandbox_runtime_unavailable(request, dependencies.runtime.backend.descriptor)
     if launch.received_handoff:
         plan = SubmitPlan(SubmitDisposition.LOCAL)
     else:
@@ -1027,6 +1052,11 @@ def launch_job(
     request = _inject_resource_constraints(request)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
+        # Rechecked here for an inbound handoff, which skips the routing decision above. The
+        # parent retries a FAILED_PRECONDITION handoff, so refuse it with a terminal code.
+        if runtime_error := _sandbox_runtime_unavailable(request, dependencies.runtime.backend.descriptor):
+            code = Code.INVALID_ARGUMENT if launch.received_handoff else Code.FAILED_PRECONDITION
+            raise ConnectError(code, f"Job {launch.job_id} is unschedulable: {runtime_error}")
         _resolve_egress(dependencies, request, launch)
         if request.coscheduling.group_sizes and dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
             raise ConnectError(Code.INVALID_ARGUMENT, "coscheduling group_sizes requires the Kubernetes backend")

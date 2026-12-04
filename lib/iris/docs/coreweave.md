@@ -375,7 +375,8 @@ their Kubernetes service account inside the cluster.
 | `kubernetes_provider.controller_address` | In-cluster controller address injected into task Pods. |
 | `kubernetes_provider.kueue.cluster_queue` | Pulumi-owned ClusterQueue to which Iris binds its LocalQueue. This is required. |
 | `kubernetes_provider.kueue.topologies` | Optional `group_by` to CoreWeave node-label mappings. |
-| `kubernetes_provider.sandbox_runtime_class` | RuntimeClass for SANDBOX pods; defaults to `gvisor`. See [Sandbox runtime](#sandbox-runtime). |
+| `kubernetes_provider.sandbox_runtime_class` | gVisor RuntimeClass for SANDBOX pods, the default runtime; defaults to `gvisor`. See [Sandbox runtime](#sandbox-runtime). |
+| `kubernetes_provider.kata_runtime_class` | RuntimeClass for SANDBOX jobs that request Kata; unset means the cluster does not offer Kata. |
 
 An empty `kubernetes_provider.kubeconfig` means in-cluster authentication. That
 is the normal CoreWeave controller configuration.
@@ -639,10 +640,25 @@ guide](../../../infra/pulumi/README.md) for infrastructure, and
 
 ### Sandbox runtime
 
-SANDBOX pods use the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`;
-CoreWeave owns these classes and their handlers. Every CoreWeave cluster uses the
-`gvisor` class, which CoreWeave has deprecated;
-[#11343](https://github.com/marin-community/marin/issues/11343) tracks its replacement.
+SANDBOX pods run under the RuntimeClass `kubernetes_provider.sandbox_runtime_class`
+(`gvisor`) unless the job requests Kata
+([Sandbox runtime](container-profiles.md#sandbox-runtime)); CoreWeave owns these
+classes and their handlers. CoreWeave has
+[deprecated](https://docs.coreweave.com/products/cks/container-runtimes/reference)
+its gVisor handlers; Kata is the other sandbox runtime it documents.
+A cluster offers Kata when its config sets `kata_runtime_class: cw-kata-qemu`.
+That class's nodeSelector admits only the nodes CoreWeave labels for it, and it
+declares 2 GiB of pod memory overhead, which Kueue includes in the job's resource
+accounting. On `cw-us-east-02a` and `cw-us-east-08a` the labelled nodes are
+currently their CPU pools; `cw-rno2a` and `cw-us-west-04a` currently have no
+Kata-labelled CPU node.
+
+A controller image that predates `kata_runtime_class` rejects a config that sets
+it, and an automatic rollback restarts the previous image with the new config. Enable
+Kata in two deploys: first deploy a controller image that supports the field with
+`kata_runtime_class` omitted and confirm it is healthy, then add the field in a
+separate config change. To roll an opted-in cluster back past the field, remove it
+from the config first.
 
 ## Source map
 

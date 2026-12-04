@@ -46,6 +46,7 @@ from iris.cluster.types import (
     AVAILABILITY_PREFIX,
     AcceleratorType,
     CapacityType,
+    SandboxRuntime,
     WellKnownAttribute,
     availability_key,
 )
@@ -362,6 +363,40 @@ def zone_constraint(zone: str) -> Constraint:
     if not zone:
         raise ValueError("zone must be non-empty")
     return Constraint.create(key=WellKnownAttribute.ZONE, op=ConstraintOp.EQ, value=zone)
+
+
+# Runtimes a sandbox job may request; a job with no sandbox-runtime constraint runs under gVisor.
+SELECTABLE_SANDBOX_RUNTIMES = frozenset({SandboxRuntime.KATA})
+
+
+def sandbox_runtime_constraint(runtime: SandboxRuntime) -> Constraint:
+    """Hard constraint running a ``CONTAINER_PROFILE_SANDBOX`` job under ``runtime`` instead of gVisor."""
+    if runtime not in SELECTABLE_SANDBOX_RUNTIMES:
+        raise ValueError(f"sandbox runtime {runtime!r} cannot be requested; omit the constraint for gVisor")
+    return Constraint.create(key=WellKnownAttribute.SANDBOX_RUNTIME, op=ConstraintOp.EQ, value=runtime.value)
+
+
+def requested_sandbox_runtime(constraints: Sequence[Constraint]) -> SandboxRuntime | None:
+    """The sandbox runtime ``constraints`` request, or ``None`` for the default.
+
+    Raises:
+        ValueError: Unless the request is at most one hard EQ constraint naming a selectable runtime.
+    """
+    requested = [c for c in constraints if c.key == WellKnownAttribute.SANDBOX_RUNTIME]
+    if not requested:
+        return None
+    if len(requested) > 1:
+        raise ValueError("a job may carry at most one sandbox-runtime constraint")
+    (constraint,) = requested
+    if constraint.op != ConstraintOp.EQ or constraint.mode != job_pb2.CONSTRAINT_MODE_REQUIRED:
+        raise ValueError("the sandbox-runtime constraint must be a required EQ constraint")
+    value = constraint.values[0].value
+    if value not in SELECTABLE_SANDBOX_RUNTIMES:
+        raise ValueError(
+            f"sandbox-runtime must be one of {sorted(SELECTABLE_SANDBOX_RUNTIMES)}, got {value!r}; "
+            "omit the constraint for gVisor"
+        )
+    return SandboxRuntime(value)
 
 
 def is_availability_key(key: str) -> bool:
@@ -728,6 +763,16 @@ _register(
 _register(
     ConstraintDescriptor(
         key="zone", kind=ConstraintKind.TAG, python_type=str, allowed_ops=_EQ_IN, canonical=True, routing=True
+    )
+)
+_register(
+    ConstraintDescriptor(
+        key=WellKnownAttribute.SANDBOX_RUNTIME,
+        kind=ConstraintKind.TAG,
+        python_type=str,
+        allowed_ops=_EQ_ONLY,
+        canonical=True,
+        routing=True,
     )
 )
 _register(

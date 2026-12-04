@@ -48,6 +48,7 @@ from iris.cluster.types import (
     AcceleratorType,
     CapacityType,
     GcpSliceMode,
+    SandboxRuntime,
     WellKnownAttribute,
     availability_key,
     parse_memory_string,
@@ -738,7 +739,12 @@ class KubernetesProviderConfig(_Config):
     kubeconfig: str = ""  # empty = in-cluster auth
     kube_context: str = ""  # kubeconfig context to bind to; empty = the file's current-context
     service_account: str = ""
+    # RuntimeClass for gVisor, the default sandbox runtime.
     sandbox_runtime_class: str = Field(default=DEFAULT_SANDBOX_RUNTIME_CLASS, min_length=1)
+    # RuntimeClass for Kata, which a sandbox job requests with a sandbox-runtime=kata
+    # constraint. None means this cluster does not offer Kata. Optional, so a cluster
+    # without Kata serializes the same config as before the field existed.
+    kata_runtime_class: str | None = Field(default=None, min_length=1)
     host_network: bool = False
     cache_dir: str = ""  # hostPath base for cache mounts (default: "/cache")
     cache_max_age: DurationField | None = None  # enables cache reclamation
@@ -752,6 +758,13 @@ class KubernetesProviderConfig(_Config):
     priority_classes: dict[str, str] = Field(default_factory=dict)  # band -> PriorityClass
     # Absent on a cluster without Cilium, which then runs EGRESS_POLICY_ALLOWLIST jobs on the cluster network.
     cilium: CiliumConfig | None = None
+
+    def sandbox_runtime_classes(self) -> dict[SandboxRuntime, str]:
+        """The RuntimeClass of each sandbox runtime this cluster offers."""
+        classes = {SandboxRuntime.GVISOR: self.sandbox_runtime_class}
+        if self.kata_runtime_class is not None:
+            classes[SandboxRuntime.KATA] = self.kata_runtime_class
+        return classes
 
     @field_validator("service_cidr")
     @classmethod
@@ -1394,12 +1407,20 @@ def _scale_group_resource_attributes(scale_groups: Mapping[str, ScaleGroupConfig
     return derived
 
 
+def _sandbox_runtime_attributes(config: IrisClusterConfig) -> dict[str, set[str]]:
+    """The sandbox runtimes a Kubernetes backend can run; a worker backend advertises none."""
+    if config.kubernetes_provider is None:
+        return {}
+    return {WellKnownAttribute.SANDBOX_RUNTIME.value: set(config.kubernetes_provider.sandbox_runtime_classes())}
+
+
 def backend_attribute_sets(config: IrisClusterConfig) -> dict[str, set[str]]:
-    """Derive the configured resource and region attributes for federation peers."""
+    """Derive the configured resource, region and sandbox-runtime attributes for federation peers."""
     attributes: dict[str, set[str]] = {}
     for derived in (
         _scale_group_resource_attributes(config.scale_groups),
         _scale_group_region_attributes(config.scale_groups),
+        _sandbox_runtime_attributes(config),
     ):
         for key, values in derived.items():
             attributes.setdefault(key, set()).update(values)

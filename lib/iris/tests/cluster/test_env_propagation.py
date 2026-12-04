@@ -16,8 +16,14 @@ from unittest.mock import patch
 import pytest
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
-from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, any_region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
+from iris.cluster.constraints import (
+    Constraint,
+    ConstraintOp,
+    WellKnownAttribute,
+    any_region_constraint,
+    sandbox_runtime_constraint,
+)
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec, SandboxRuntime
 from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
 from rigging.secrets import SecretBehavior
@@ -220,6 +226,24 @@ def test_child_job_inherits_parent_constraints(capturing_client, parent_context)
     assert any(
         c.key == WellKnownAttribute.PREEMPTIBLE and c.value.string_value == "true" for c in stub.captured_constraints
     )
+
+
+def test_child_job_does_not_inherit_parent_sandbox_runtime(capturing_client, parent_context):
+    """A Kata sandbox's child runs under the default runtime unless it requests one itself."""
+    client, stub = capturing_client
+    parent_constraints = [
+        Constraint.create(key=WellKnownAttribute.REGION, op=ConstraintOp.EQ, value="us-west4"),
+        sandbox_runtime_constraint(SandboxRuntime.KATA),
+    ]
+
+    set_job_info(_parent_job_info({}, constraints=parent_constraints))
+    try:
+        with iris_ctx_scope(parent_context):
+            client.submit(Entrypoint.from_callable(dummy_entrypoint), "child-runtime", ResourceSpec(cpu=1, memory="1g"))
+    finally:
+        set_job_info(None)
+
+    assert [c.key for c in stub.captured_constraints] == [WellKnownAttribute.REGION]
 
 
 def test_child_explicit_constraints_override_parent(capturing_client, parent_context):

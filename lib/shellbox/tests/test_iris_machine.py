@@ -27,7 +27,7 @@ pytest.importorskip("iris")
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, SandboxRuntime
 from iris.resources.state import TaskState
 from iris.rpc import job_pb2
 from iris.rpc.async_adapter import BoundedThreadExecutor
@@ -519,6 +519,24 @@ def test_network_policy_selects_the_egress_policy(monkeypatch, network, egress):
 
     assert client.submitted["container_profile"] == job_pb2.CONTAINER_PROFILE_SANDBOX
     assert client.submitted["egress_policy"] == egress
+
+
+@pytest.mark.parametrize(
+    ("runtime", "expected"),
+    [(None, []), (SandboxRuntime.KATA, [("sandbox-runtime", job_pb2.CONSTRAINT_OP_EQ, "kata")])],
+)
+def test_sandbox_runtime_selects_the_job_constraint(monkeypatch, runtime, expected):
+    client = RecordingClient()
+    monkeypatch.setattr(iris_backend, "connect_controller", lambda **_: LocalEndpoint())
+    monkeypatch.setattr(iris_backend.IrisClient, "remote", lambda *_, **__: client)
+    monkeypatch.setattr(iris_backend, "ControllerServiceClientSync", lambda **_: LocalRpc())
+    factory = IrisMachineFactory(controller_url="http://controller", sandbox_runtime=runtime)
+
+    with pytest.raises(SubmissionRecorded):
+        asyncio.run(factory.create(MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir="/tmp")))
+
+    wire = [c.to_proto() for c in client.submitted["constraints"] or []]
+    assert [(c.key, c.op, c.value.string_value) for c in wire] == expected
 
 
 @pytest.mark.parametrize("task_missing", [False, True])

@@ -239,14 +239,15 @@ def _seed_prerequisites(k8s: InMemoryK8sService, cluster_config: IrisClusterConf
     k8s.apply_json(cluster_role_binding_manifest(role_name, namespace, service_account))
     k8s.apply_json(task_secret_role_manifest(namespace))
     k8s.apply_json(task_secret_binding_manifest(namespace, service_account))
-    k8s.apply_json(
-        {
-            "apiVersion": "node.k8s.io/v1",
-            "kind": "RuntimeClass",
-            "metadata": {"name": cluster_config.kubernetes_provider.sandbox_runtime_class},
-            "handler": "runsc",
-        }
-    )
+    for runtime_class in cluster_config.kubernetes_provider.sandbox_runtime_classes().values():
+        k8s.apply_json(
+            {
+                "apiVersion": "node.k8s.io/v1",
+                "kind": "RuntimeClass",
+                "metadata": {"name": runtime_class},
+                "handler": runtime_class,
+            }
+        )
 
     for name, sg in cluster_config.scale_groups.items():
         cw = sg.slice_template.coreweave if sg.slice_template is not None else None
@@ -867,14 +868,14 @@ def test_verify_prerequisites_reports_missing_cluster_queue_flavor():
     provider.shutdown()
 
 
-def test_verify_prerequisites_reports_missing_configured_runtime_class():
+def test_verify_prerequisites_reports_missing_optional_runtime_class():
     provider, k8s = _make_provider()
     cluster_config = _make_cluster_config()
-    cluster_config.kubernetes_provider.sandbox_runtime_class = "iris-gvisor-cpu"
+    cluster_config.kubernetes_provider.kata_runtime_class = "cw-kata-qemu"
     _seed_prerequisites(k8s, cluster_config)
-    k8s.delete(K8sResource.RUNTIME_CLASSES, "iris-gvisor-cpu")
+    k8s.delete(K8sResource.RUNTIME_CLASSES, "cw-kata-qemu")
 
-    with pytest.raises(PrerequisitesNotProvisionedError, match="RuntimeClass/iris-gvisor-cpu"):
+    with pytest.raises(PrerequisitesNotProvisionedError, match="RuntimeClass/cw-kata-qemu"):
         provider.verify_prerequisites(cluster_config)
     provider.shutdown()
 
