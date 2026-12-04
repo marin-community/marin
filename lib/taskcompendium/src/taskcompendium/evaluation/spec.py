@@ -128,11 +128,12 @@ class ChoiceLikelihood(EvaluationModel):
             return self.terms
         if single_token is None or len(single_token) != len(self.requests):
             raise ValueError("Pooled choice terms require a single-token flag for every request")
+        flags: Sequence[bool] = single_token
 
         def kept(group: tuple[int, ...]) -> tuple[int, ...]:
             if len(group) == 1:
                 return group
-            members = tuple(index for index in group if single_token[index])
+            members = tuple(index for index in group if flags[index])
             if not members:
                 spellings = [self.requests[index].continuation for index in group]
                 raise UnscorableChoice(f"No pooled continuation in {spellings!r} encodes as one token")
