@@ -17,14 +17,17 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     GradingAttempt,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
     grader_environment,
     verifyit_spec,
 )
+from taskcompendium.pipeline.answer_contract import answer_contract_check
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.models import (
+    CheckStatus,
     ImportFailureKind,
     ImportRejection,
     NormalizedTask,
@@ -495,6 +498,37 @@ def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
     assert "\\boxed" not in prompt
     assert "Solve the following problem step by step." in prompt
     assert question in prompt
+
+
+def test_openqa_declares_the_stated_format_when_the_row_keeps_its_own_contract():
+    """A row that states boxed, letter-marker, or tag demands keeps its text and declares it (marin#12707).
+
+    The science rows restate their answer contract in one-off phrasings no phrase table can
+    cover, so conversion must not append a plain-text instruction beside the row's own rule.
+    """
+    question = "Determine the net force on a hemisphere of a uniformly charged conducting sphere."
+    instruction = (
+        "You are answering an open-ended science question. Work through it and return your full answer in the "
+        "assistant response. Put your FINAL answer at the end of the response, enclosed in `\\boxed{...}` exactly "
+        "as the question instructs — a grader will extract the boxed answer and compare it for scientific "
+        "equivalence against a reference answer.\n\n"
+        "---\n\n"
+        "Solve the following problem step by step.\n\n"
+        f"{question}\n\n"
+        "Put your final answer in \\boxed{}."
+    )
+    data = {"reference_answer": "3Q²/64πε₀R²", "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("science-openqa", row)
+    assert isinstance(task.answer_format, StatedFormat)
+    assert answer_contract_check(task).status is CheckStatus.PASS
+    assert "Put your final answer in \\boxed{}." in prompt_of(task)
 
 
 @pytest.mark.parametrize(

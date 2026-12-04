@@ -17,7 +17,7 @@ from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -32,7 +32,6 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 MCQA_CONFIG = "laion__nemotron-gym-knowledge-mcqa-v2"
 
 OPENQA_REWRITE_REASON = "Replace source response-file delivery with the assistant response convention"
-OPENQA_FORMAT_REASON = "Drop the source's boxed-answer demand so the judge sees plain prose (marin#12713)"
 MCQA_REWRITE_REASON = "Replace the source's answer-file wrapper with a request for one option letter"
 OPENQA_DELIVERY = (
     (
@@ -141,7 +140,15 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
     prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
     task = conversation_task(row, events=(prompt,), package=package)
     subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
-    task = task.model_copy(update={"tags": ("qa", "openqa", "judge", "reference", "nemotron", subject)})
+    # The source rows state their own answer contract in many one-off phrasings (boxed,
+    # letter markers, XML tags); the semantic judge reads the whole reply, so the row's
+    # own text owns the format and no instruction is appended beside it (marin#12707).
+    task = task.model_copy(
+        update={
+            "answer_format": StatedFormat(),
+            "tags": ("qa", "openqa", "judge", "reference", "nemotron", subject),
+        }
+    )
     return rewritten_task(task, original=instruction, reason=OPENQA_REWRITE_REASON)
 
 
@@ -287,10 +294,11 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     name=name,
                     source=tasktrove_source(config),
                     convert=TaskTroveConverter(config, convert_openqa),
-                    # Conversion drops the source's boxed-answer demand so the judge sees
-                    # plain prose. The check's letter-marker pattern previously matched
-                    # prose ("a positive integer") as a demand.
-                    version="6",
+                    # The rows state their own answer contract (boxed, letter markers, XML
+                    # tags in one-off phrasings); StatedFormat appends no instruction beside
+                    # it. The delivery table still moves file delivery into the reply
+                    # (marin#12713).
+                    version="7",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,
                     grader=GRADER_PACKAGES,
