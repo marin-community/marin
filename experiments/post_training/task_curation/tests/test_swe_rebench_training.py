@@ -52,7 +52,7 @@ VERIFIER = b"run_tests.py && printf 1 > /logs/verifier/reward.txt\n"
 BASE_IMAGE = "ghcr.io/open-athena/swe-rebench-python-base@sha256:" + "b" * 64
 
 # The hardened package's declared profile: the shared-source contract's agent uid,
-# its 1800s bootstrap deadline, and the released verifier/agent budgets.
+# its 3600s bootstrap deadline, and the released verifier/agent budgets.
 TASK_TOML = f"""
 [metadata]
 tags = ["swe-rebench", "swe-rebench-v2.1"]
@@ -76,7 +76,7 @@ workdir = "/testbed"
 
 [environment.setup]
 command = "{BOOTSTRAP}"
-timeout_sec = 1800.0
+timeout_sec = 3600.0
 """.encode()
 
 

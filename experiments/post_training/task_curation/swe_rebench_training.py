@@ -19,10 +19,13 @@ SWE_REBENCH_DATASET = "ibragim-bad/SWE-rebench-V2.1"
 
 # The sealed release's declared execution profile (swe_rebench_v2/convert.py): the
 # fidelity gate passed every admitted row at 4 CPUs / 8 GiB / 10 GiB with network
-# allow, the hardened package's setup bootstrap declares 1800 s, and the agent
-# runs as the integrity contract's uid 10001 so the protected grading root stays
-# unreachable. The verifier runs as root (the controller self-drops to grader
-# uid 10002) and keeps the package's own 2400 s deadline.
+# allow, and the agent runs as the integrity contract's uid 10001 so the
+# protected grading root stays unreachable. The published task.toml declares its
+# environment bootstrap at 3600 s (the shared bootstrap controller runs inside
+# that budget), so both the conversion's job settings and the machine that runs
+# the commands must allow the full declared budget. The verifier runs as root
+# (the controller self-drops to grader uid 10002) and keeps the package's own
+# 2400 s deadline.
 SWE_REBENCH_MACHINE = MachineRuntimeSpec(
     backend=Backend.DAYTONA,
     network=NetworkPolicy.ALLOW,
@@ -31,7 +34,7 @@ SWE_REBENCH_MACHINE = MachineRuntimeSpec(
     storage_mb=10240,
     gpus=0,
     user="10001",
-    startup_timeout=1800,
+    startup_timeout=3600,
     cleanup_timeout=120,
 )
 

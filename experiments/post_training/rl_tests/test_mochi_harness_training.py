@@ -63,7 +63,7 @@ def _swe_task():
             b'[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n'
             b"[environment]\ncpus = 4\nmemory_mb = 8192\nstorage_mb = 10240\n"
             b'allow_internet = true\nworkdir = "/testbed"\n'
-            b'[environment.setup]\ncommand = "touch /testbed/setup"\ntimeout_sec = 1800.0\n'
+            b'[environment.setup]\ncommand = "touch /testbed/setup"\ntimeout_sec = 3600.0\n'
         ),
         "environment/Dockerfile": (
             ("FROM ghcr.io/open-athena/swe-rebench-python-base@sha256:" + "b" * 64 + "\nWORKDIR /testbed\n").encode()

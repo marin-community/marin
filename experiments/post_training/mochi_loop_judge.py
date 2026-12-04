@@ -196,6 +196,9 @@ _TASK_SESSIONS = RecipePatch(
                     # protected grading root, while the verifier's root view
                     # (the runtime strips the user override for grading) keeps
                     # the controller's own grader-uid drop authoritative.
+                    # startup_timeout bounds every setup command the published
+                    # task.toml declares at 3600s (its bootstrap controller runs
+                    # inside that budget), so the machine must allow it.
                     "ibragim-bad/SWE-rebench-V2.1": {
                         "backend": "daytona",
                         "cpus": 4,
@@ -204,7 +207,7 @@ _TASK_SESSIONS = RecipePatch(
                         "gpus": 0,
                         "network": "allow",
                         "user": "10001",
-                        "startup_timeout": 1800,
+                        "startup_timeout": 3600,
                         "cleanup_timeout": 120,
                     },
                 },
