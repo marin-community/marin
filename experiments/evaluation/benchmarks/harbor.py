@@ -3,12 +3,11 @@
 
 """Harbor task packages as agent-episode evaluation corpora.
 
-A declaration pins a package source, a grading rule, the agent and its token limits. Each package
-lowers to a TaskSpec through ``taskcompendium.importers.harbor``; the package's own timeouts,
-resources and network policy become the task's ``default_limits`` and ``default_resources``. A source's ``JobSettings``
-replace a package's timeouts or storage, as a Harbor job's overrides do, and can install an agent,
-such as Pi, that the package's image lacks. Container images are pinned by a
-checked-in lock, ``harbor_images/<lock>.json``, so a rebuild lowers the same images. Datasets whose
+A declaration pins a package source, a grading rule, the agent and its token limits.
+``taskcompendium.importers.harbor`` lowers each package's timeouts, resources and network policy
+to the task's ``default_limits`` and ``default_resources``. A source's ``JobSettings`` can
+override package timeouts and storage and install agents such as Pi. The checked-in
+``harbor_images/<lock>.json`` pins container images across rebuilds. Datasets whose
 packages name the same images share a lock. Refresh a lock after changing a source revision::
 
     uv run python -m experiments.evaluation.benchmarks.agentic lock <lock>
@@ -173,8 +172,7 @@ class HarborConversion:
                     image_digests=self.image_digests,
                     job=job,
                 )
-                # The task carries the agent's size as the job sets it, which the package's own config does not.
-                # A graded answer file runs no verifier machine, whatever size the package declares.
+                # Compare against the agent size after job overrides. Answer-file grading uses no verifier machine.
                 if grader_environment(task.grader) is not None:
                     config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
                     require_agent_sized_verifier(config, task.default_resources)
