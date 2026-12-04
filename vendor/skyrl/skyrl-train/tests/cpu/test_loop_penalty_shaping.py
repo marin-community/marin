@@ -139,6 +139,17 @@ def test_missing_evidence_messages_raise():
         shape_trajectory_rewards(batch, base_config())
 
 
+def test_absent_evidence_messages_are_fine_when_penalty_is_zero():
+    # Minimal hand-built batches — for example the reasoning-span tests — carry no
+    # evidence; the derivation must not force the field on paths that never charge.
+    config = base_config()
+    config["loop"]["penalty"] = 0.0
+    batch = make_batch([0])
+    del batch["evidence_messages"]
+    shape_trajectory_rewards(batch, config)
+    assert batch["reward_shaping_components"][0]["loop"] == 0.0
+
+
 def test_non_termination_charges_a_failed_timeout():
     batch = make_batch([0], stop_reasons=["total_turn_timeout"])
     batch["response_ids"] = [list(range(96))]

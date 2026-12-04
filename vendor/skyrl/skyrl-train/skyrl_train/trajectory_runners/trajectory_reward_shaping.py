@@ -510,11 +510,20 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
     evidence_messages = output.get("evidence_messages")
-    if evidence_messages is None or len(evidence_messages) != batch_size:
+    if evidence_messages is not None and len(evidence_messages) != batch_size:
         raise ValueError("evidence_messages must have one entry per generated row")
-    identities = [
-        None if messages is None else action_identities(messages) for messages in evidence_messages
-    ]
+    if config.loop.penalty > 0 and (
+        evidence_messages is None or any(messages is None for messages in evidence_messages)
+    ):
+        raise ValueError(
+            "loop.penalty requires evidence_messages with one message list per generated row; "
+            "the shaping path derives each row's acting assistant turns from them"
+        )
+    identities = (
+        [None] * batch_size
+        if evidence_messages is None
+        else [None if messages is None else action_identities(messages) for messages in evidence_messages]
+    )
 
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
