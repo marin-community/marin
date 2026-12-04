@@ -246,37 +246,16 @@ def test_unrelated_website_changes_do_not_requeue_a_finding(tmp_path):
     assert result["skips"][0]["existing_story"] == NOTE
 
 
-def test_loom_script_round_contract_and_repeat(tmp_path):
-    data = snapshot()
-    (tmp_path / "snapshot.json").write_text(json.dumps(data))
-    (tmp_path / "decisions.json").write_text(json.dumps(approval(data)))
-    config = {
-        "mode": "run",
-        "dry_run": True,
-        "state": {},
-        "params": {
-            "snapshot": str(tmp_path / "snapshot.json"),
-            "decisions": str(tmp_path / "decisions.json"),
-            "output": str(tmp_path / "watch"),
-            "cap": 3,
-        },
-    }
-    (tmp_path / "round.json").write_text(json.dumps(config))
-    first = json.loads(command("watch", "--config", tmp_path / "round.json").stdout)
-    assert first["outcome"] == "ok" and first["actions"] == []
-    report = json.loads(Path(first["state"]["report"]).read_text())
-    assert report["queue"][0]["finding_id"] == "synthetic-latency"
-    repeat = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/press_office/loom_program.py")],
+def test_loom_register_does_not_require_mirrors_or_model(tmp_path):
+    result = subprocess.run(
+        [str(ROOT / "scripts/press_office/loom_program.py")],
         cwd=tmp_path,
         text=True,
         capture_output=True,
         check=True,
-        env={**os.environ, "WEAVER_WATCH": json.dumps(config), "LOOM_TOKEN": "fake-unused-credential"},
+        env={**os.environ, "WEAVER_WATCH_MODE": "register"},
     )
-    second = json.loads(repeat.stdout)
-    assert second["actions"] == []
-    assert json.loads(Path(second["state"]["report"]).read_text())["queue"] == []
+    assert json.loads(result.stdout) == {"on": []}
 
 
 def test_discord_seed_replay_correction_and_backdated_new_url(tmp_path):

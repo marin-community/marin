@@ -1,40 +1,103 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Loom script-round adapter for a maintainer-admitted immutable input batch."""
+
+"""Discover and assess new editorial candidates in a scheduled Loom round."""
 
 import argparse
 import json
 import os
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scripts.press_office.intake import run
+from scripts.press_office.collect import Collection, IssueWindow, collect, git, verify_origin
+from scripts.press_office.editorial import candidates, prompt_for, recommendations
+from scripts.press_office.public import REPOS, PublicGitHub
+
+MAIN = "refs/remotes/origin/main"
+MAX_LOGBOOK_COMMITS = 8
+ISSUE_INTERVAL = timedelta(days=1)
+INITIAL_LOOKBACK = timedelta(days=1)
+RECENT_PROPOSALS = 24
 
 
-def main():
+def refresh(root: Path, repo: str) -> str:
+    """Fetch a fast-forward public main into a local read-only-source mirror."""
+    verify_origin(root, repo)
+    git(root, "fetch", "--no-tags", "--no-recurse-submodules", "origin", f"refs/heads/main:{MAIN}")
+    return git(root, "rev-parse", MAIN).strip()
+
+
+def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Callable[[str], str | None]) -> dict:
+    """Discover an input batch and return the result and new cursor for Loom to commit."""
+    if config.get("mode") == "register":
+        return {"on": []}
+    params, state = config["params"], config.get("state") or {}
+    logbooks, website = Path(params["logbooks"]), Path(params["website"])
+    logbooks_tip = refresh(logbooks, REPOS[1])
+    website_tip = refresh(website, REPOS[2])
+
+    start = datetime.fromisoformat(state["issues_through"]) if "issues_through" in state else now - INITIAL_LOOKBACK
+    end = min(start + ISSUE_INTERVAL, now)
+    window = IssueWindow(start, end) if start < end else None
+    base = state.get("logbooks_head")
+    if base is None:
+        before = (now - INITIAL_LOOKBACK).isoformat()
+        base = git(logbooks, "rev-list", "--first-parent", "-1", f"--before={before}", logbooks_tip).strip()
+        if not base:
+            base = git(logbooks, "rev-list", "--first-parent", "--max-parents=0", logbooks_tip).strip()
+    commits = git(logbooks, "rev-list", "--first-parent", "--reverse", f"{base}..{logbooks_tip}").splitlines()
+    head = commits[:MAX_LOGBOOK_COMMITS][-1] if commits else base
+    snapshot = collect(Collection(logbooks, base, head, website, website_tip), client, window=window)
+    tasks = candidates(snapshot)
+    if config.get("dry_run"):
+        return {
+            "outcome": "noop",
+            "summary": f"Discovered {len(tasks)} tasks for editorial review.",
+            "actions": [{"would": "evaluate", "task": task} for task in tasks],
+        }
+
+    recent = state.get("recent_proposals", [])
+    proposals = []
+    if tasks:
+        published = {story["url"] for story in snapshot["stories"] if story["published_note"]}
+        output = judge(prompt_for(tasks, snapshot["stories"], recent))
+        proposals = [item for item in recommendations(output, tasks, published) if item not in recent]
+    return {
+        "outcome": "ok" if proposals else "noop",
+        "summary": f"Reviewed {len(tasks)} tasks and proposed {len(proposals)} Research Notes or updates.",
+        "actions": proposals,
+        "state": {
+            "logbooks_head": head,
+            "issues_through": (end if window else start).isoformat(),
+            "recent_proposals": (recent + proposals)[-RECENT_PROPOSALS:],
+        },
+    }
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="Replay Loom WEAVER_WATCH configuration locally")
+    parser.add_argument("--config", type=Path, help="Replay a dry-run configuration locally")
     args = parser.parse_args()
-    config = json.loads(args.config.read_text() if args.config else os.environ["WEAVER_WATCH"])
-    if config["mode"] == "register":
+    if os.environ.get("WEAVER_WATCH_MODE") == "register":
         print(json.dumps({"on": []}))
         return
-    params = config["params"]
-    snapshot_path = Path(params["snapshot"])
-    output = Path(params["output"])
-    report = run(snapshot_path, Path(params["decisions"]), output, params.get("cap", 3), 0)
-    print(
-        json.dumps(
-            {
-                "outcome": "ok",
-                "summary": (
-                    f"Shadow: {len(report['queue'])} candidates, {len(report['skips'])} skips, "
-                    f"{len(report['deferred'])} deferred; {report['report']}"
-                ),
-                "actions": [],
-                "state": {"input_revision": report["input_revision"], "report": report["report"]},
-            }
-        )
-    )
+    config = json.loads(args.config.read_text() if args.config else os.environ["WEAVER_WATCH"])
+    if config.get("mode") == "register":
+        print(json.dumps({"on": []}))
+        return
+    if args.config and not config.get("dry_run"):
+        parser.error("local configuration replay requires dry_run")
+
+    def judge(prompt: str) -> str | None:
+        # Loom supplies this client only inside a deployed script watch.
+        from weaver_loom import Round  # noqa: PLC0415
+
+        watch = Round(config)
+        return watch.client.agent(prompt, model=watch.model, effort=watch.effort)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    print(json.dumps(review_round(config, now, PublicGitHub(), judge)))
 
 
 if __name__ == "__main__":

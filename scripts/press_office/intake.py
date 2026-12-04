@@ -11,20 +11,40 @@ from pathlib import Path
 from scripts.press_office.public import PIN_RE, allowed_url, digest, write_json
 
 LOGBOOK_ISSUE = re.compile(r"https://github.com/marin-community/marin-logbooks/issues/\d+$")
+MARIN_ISSUE = re.compile(r"https://github.com/marin-community/marin/issues/\d+$")
 MAX_SEEN = 10_000
 MAX_REPLAY = 100
 PACKET_FIELDS = ("question", "takeaway", "baseline", "outcome", "measured_revision", "caveats", "refs", "topic")
 
 
 def canonical(source: dict) -> str:
-    candidates = sorted({url for url in source.get("links", []) if LOGBOOK_ISSUE.fullmatch(url)})
-    return candidates[0] if len(candidates) == 1 else source["url"]
+    urls = {source["url"], *source.get("links", [])}
+    logbooks = {url for url in urls if LOGBOOK_ISSUE.fullmatch(url)}
+    if len(logbooks) == 1:
+        return logbooks.pop()
+    if MARIN_ISSUE.fullmatch(source["url"]):
+        return source["url"]
+    marin = {url for url in urls if MARIN_ISSUE.fullmatch(url)}
+    if len(marin) == 1:
+        return marin.pop()
+    return source["id"]
+
+
+def grouped_sources(snapshot: dict) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for source in snapshot["sources"]:
+        if source["kind"] in ("index", "issue"):
+            groups.setdefault(canonical(source), []).append(source)
+    return {
+        group: sorted(sources, key=lambda source: (source["kind"] != "index", source["id"]))
+        for group, sources in groups.items()
+    }
 
 
 def evidence_for(source: dict, snapshot: dict) -> list[dict]:
     evidence = [source]
     records = snapshot["evidence"]
-    for url in source.get("links", []):
+    for url in [*source.get("links", []), *source.get("previous_links", [])]:
         if url in records:
             record = records[url]
             evidence.append(record)
@@ -80,10 +100,7 @@ def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int
         "skips": list(snapshot.get("collection_skips", [])),
         "deferred": [],
     }
-    groups: dict[str, list[dict]] = {}
-    for source in snapshot["sources"]:
-        if source["kind"] in ("index", "issue"):
-            groups.setdefault(canonical(source), []).append(source)
+    groups = grouped_sources(snapshot)
     ordered = sorted(
         groups,
         key=lambda group: (
@@ -93,7 +110,7 @@ def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int
         ),
     )
     for group in ordered:
-        sources = sorted(groups[group], key=lambda source: (source["kind"] != "index", source["id"]))
+        sources = groups[group]
         evidence = list({item["url"]: item for source in sources for item in evidence_for(source, snapshot)}.values())
         decision = decisions.get("findings", {}).get(group, {})
         finding_id = decision.get("finding_id", "finding-" + digest(group)[:20])
@@ -114,6 +131,7 @@ def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int
                 if item.get("public") and allowed_url(item["url"])
             ],
             "input_revision": snapshot["revision"],
+            "evidence_digest": digest(evidence),
         }
         if seen.get(finding_id) == fingerprint:
             if replay == 0:

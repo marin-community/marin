@@ -2,10 +2,8 @@
   "mode": "run",
   "dry_run": true,
   "params": {
-    "snapshot": "/srv/private/press-office/batch.json",
-    "decisions": "/srv/private/press-office/decisions.json",
-    "output": "/srv/private/press-office/shadow",
-    "cap": 3
+    "logbooks": "/srv/public/marin-logbooks.git",
+    "website": "/srv/public/marin-community.github.io.git"
   },
   "state": {}
 }

@@ -1,23 +1,61 @@
-# Press Office shadow intake
+# Press Office intake
 
-The shadow runner collects pinned public evidence and returns a bounded queue
-of reviewed findings. It writes local reports and receipts. The
-[Press Office skill](https://github.com/marin-community/marin/blob/main/.agents/skills/press-office/SKILL.md) governs writing
-and review. Publication is an editor's decision.
+The Loom watch finds changed Logbooks task records and closed Marin experiment
+issues. It compares new findings with the website's Research Notes and posts.
+Its run history records proposals to draft a new note or update a specific
+published note. The
+[Press Office skill](https://github.com/marin-community/marin/blob/main/.agents/skills/press-office/SKILL.md)
+governs selection, writing, and review. An editor decides what to draft and publish.
 
-## Collect and review a batch
+## Scheduled discovery
+
+The disabled `press-office` watch runs every six hours when enabled. Install
+the reviewed Marin checkout at `/opt/marin-press-office` and provision Git
+mirrors writable by the script runner.
+
+```sh
+git clone --bare --single-branch --branch main https://github.com/marin-community/marin-logbooks.git /srv/public/marin-logbooks.git
+git clone --bare --single-branch --branch main https://github.com/marin-community/marin-community.github.io.git /srv/public/marin-community.github.io.git
+```
+
+The first round scans the previous day. Later rounds start at the last
+successful Logbooks commit and Marin issue update timestamp. Each round
+checks up to eight Logbooks main commits and one day of issue updates.
+Refreshing `INDEX.md` alone adds no candidate. The watch compares previous and
+current task records, follows pinned Markdown notebooks, and groups sources
+that reference the same task.
+
+Loom judges bounded public evidence, related website text, the website
+catalogue, and recent recommendations. Several findings from a single task
+can qualify. An update must name a published Research Note URL. Proposals cite
+collected evidence and include a pinned source when available. Read
+proposals in the watch's **Runs** history. Each includes a title, a short
+evidence summary, source links, and the target URL for a revision.
+
+Loom stores the cursor with the result after a successful round. A failed
+read, oversized batch, or invalid judgment leaves the cursor available for
+retry. If a range exceeds the input bounds, use the manual collector to
+review smaller pinned ranges before moving the watch state.
+
+Copy `scripts/press_office/loom-watch.example.json`, set the mirror paths, and run
+`uv run --no-project python -m scripts.press_office watch --config round.json`
+to preview discovery. The preview reads public inputs without calling the
+model or returning a new cursor. Enable the watch with the
+[Loom deployment procedure](https://github.com/marin-community/marin/blob/main/infra/loom/README.md#scheduled-watches)
+after verifying the preview.
+
+## Review a pinned batch manually
 
 Run from a Marin checkout using Python 3.12 or newer. The runner uses the
 standard library. It preserves platform networking settings and strips
-ambient credentials from its child environment. Use public Marin, Logbooks,
-and website checkouts and pass the full commit SHAs for the review.
+ambient credentials from Git subprocesses. Use public Logbooks and website
+checkouts with full commit SHAs for the review.
 
 ```sh
 uv run --no-project python -m scripts.press_office collect \
-  --marin /srv/public/marin --marin-head "$MARIN_HEAD" \
-  --logbooks /srv/public/marin-logbooks --logbooks-base "$LOGBOOKS_BASE" \
+  --logbooks /srv/public/marin-logbooks.git --logbooks-base "$LOGBOOKS_BASE" \
   --logbooks-head "$LOGBOOKS_MERGE" \
-  --website /srv/public/marin-community.github.io --website-head "$WEBSITE_HEAD" \
+  --website /srv/public/marin-community.github.io.git --website-head "$WEBSITE_HEAD" \
   --since 2026-12-01T08:00:00Z --until 2026-12-01T10:00:00Z \
   --output /srv/private/press-office/batch.json
 
@@ -44,20 +82,19 @@ an item is public.
 Bounds are 14 days, 12 issue threads, 100 comments per thread, 100 combined
 input records, 12 pinned notebook links and 55 API requests. On read failure or
 possible truncation, narrow the range and retry. An incomplete run leaves the
-previous snapshot intact. Acquisition of new pinned batches and cursor
-advancement are separate from this prototype.
+previous snapshot intact.
 
 ## Editorial decisions and replay
 
 Start with `scripts/press_office/decisions.example.json`. Entries in
-`findings` are keyed by canonical Logbooks issue URL or fallback Marin issue
-URL. Supply a stable `finding_id`, `question`, `takeaway`, `baseline`,
+`findings` are keyed by the Logbooks issue URL, Marin issue URL, or
+revision-free source ID, in that order. Supply a stable `finding_id`,
+`question`, `takeaway`, `baseline`,
 `outcome`, full `measured_revision`, `caveats`, `refs`, and a `topic` of
 `engineering`, `modeling`, or `data`. Use verified references, including a
-pinned source. Supply `reviewed_evidence_digest` from the canonical JSON
-evidence array in `scripts.press_office.intake.evidence_for`; for a grouped
-record use the ordered union of its sources and linked records. For negative
-results supply and substantiate the Press Office rationale.
+pinned source. Copy the report row's `evidence_digest` to
+`reviewed_evidence_digest` after checking the evidence. For negative results,
+supply and substantiate the Press Office rationale.
 
 Use `coverage` entries with `finding_id`, `kind` (`human-report`, `draft`, or
 `published`), and an allowlisted `url`. A report already covering the finding
@@ -75,45 +112,6 @@ same snapshot and decisions. Unchanged revisions are suppressed unless
 explicitly requested with `--replay N` (up to 100). Keep report and state
 backups together. Each output item is an evidence packet for editorial review,
 not a website article.
-
-## Loom deployment proposal
-
-The current Loom scheduler supports Python script watches. Replay a script
-round with `python -m scripts.press_office watch --config round.json`. Use
-`scripts/press_office/loom-watch.example.json` for the envelope and
-`loom_program.py` for the absolute-path program. Only the counts and report
-path enter the scheduler log. Store packets and decisions outside public
-Actions artifacts.
-
-For an approved shadow trial, install the reviewed pinned checkout read-only
-at `/opt/marin-press-office`. Use a dedicated unprivileged UID, public network
-access, no secret mounts or write tokens, and a private `0700` data directory.
-Confirm filesystem isolation from the Loom service and its credentials.
-Register the following under `marin-loom:watches` only after operator review.
-
-```yaml
-press-office-shadow:
-  enabled: false
-  cron: "0 10 * * 1-5"
-  timezone: UTC
-  runTimeoutSeconds: 300
-  program: /opt/marin-press-office/scripts/press_office/loom_program.py
-  profile: watch
-  capabilities: [observe]
-  scope: {}
-  params:
-    snapshot: /srv/private/press-office/batch.json
-    decisions: /srv/private/press-office/decisions.json
-    output: /srv/private/press-office/shadow
-    cap: 3
-```
-
-A Marin/Loom operator approves the code, owner, isolation, retention and batch
-admission before any rollout. Use the existing Loom deployment procedure.
-Pause the named watch to stop it. Retain receipts and reports and restore
-them together when rolling back to an earlier approved revision. This
-proposal uses a weekday review cadence. The admitted batch remains fixed
-until replaced by a maintainer or a reviewed acquisition process.
 
 ## Published feed and Discord preview
 

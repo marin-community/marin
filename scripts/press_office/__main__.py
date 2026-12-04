@@ -14,13 +14,14 @@ SHADOW_ENV = {
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0",
 }
+WATCH_ENV = ("WEAVER_API", "WEAVER_WATCH", "WEAVER_WATCH_MODE", "PYTHONPATH", "LOOM_TOKEN")
 
 
 def main():
     watch_run = len(sys.argv) > 1 and sys.argv[1] == "watch"
     passthrough = {*NETWORK_ENV, "LC_CTYPE"}
     if watch_run:
-        passthrough.add("WEAVER_WATCH")
+        passthrough.update(WATCH_ENV)
     clean = {name: os.environ[name] for name in passthrough if name in os.environ} | SHADOW_ENV
     if dict(os.environ) != clean:
         os.execve(sys.executable, [sys.executable, "-m", "scripts.press_office", *sys.argv[1:]], clean)
