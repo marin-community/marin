@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
-_EXCHANGE_KEYS = ("role", "content", "tool_calls", "tool_call_id")
+_SENT_KEYS = ("role", "content", "tool_calls", "tool_call_id")
 
 
 def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -44,9 +44,9 @@ def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
     return {len(step["messages"]) - 1: step.get("turn") or {} for step in conversation.get("steps") or ()}
 
 
-def _exchange(message: Mapping[str, Any]) -> tuple[Any, ...]:
+def _sent(message: Mapping[str, Any]) -> tuple[Any, ...]:
     """What a message says, apart from fields a harness adds when it sends the message back."""
-    return tuple(message.get(key) for key in _EXCHANGE_KEYS)
+    return tuple(message.get(key) for key in _SENT_KEYS)
 
 
 def _restated(earlier: Sequence[Mapping[str, Any]], messages: Sequence[Mapping[str, Any]]) -> int:
@@ -58,7 +58,7 @@ def _restated(earlier: Sequence[Mapping[str, Any]], messages: Sequence[Mapping[s
     """
     shared = 0
     for before, after in zip(earlier, messages, strict=False):
-        if _exchange(before) != _exchange(after):
+        if _sent(before) != _sent(after):
             break
         shared += 1
     return shared if earlier and shared >= len(earlier) - 1 else 0
