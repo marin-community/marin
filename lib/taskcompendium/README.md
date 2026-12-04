@@ -348,6 +348,8 @@ The runtime presents the source turns and function definitions and retains the f
 
 A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
 
+When `workspace_task` builds a `pytest` grader, it adds import names from declared Python output files under the verifier workspace to the stored `candidate_modules`. For example, `/app/calculator.py` declares `calculator` when the workspace is `/app`. A pytest collection failure attributable to missing candidate modules scores zero. A missing grader dependency still yields `invalid_task`. For directory captures such as `/app`, name the expected modules in `candidate_modules`.
+
 A `ScriptGrader` declares:
 
 | Field | Meaning |
@@ -424,6 +426,8 @@ A `text`, `number`, `json`, or `native_action` task must use a format that carri
 Answer formats preserve the task's advertised functions. `AnswerCall` adds `submit_answer` with an answer string. `FinalAction(require_call=True)` requires a call, and `FinalAction(max_calls=1)` limits the submission to one call. Missing required calls and excessive call counts are `submission_failure` with reward `0.0`.
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
+
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
 
 ## Optional terminal ejection
 
