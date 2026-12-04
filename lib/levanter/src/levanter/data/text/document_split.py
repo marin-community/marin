@@ -29,10 +29,23 @@ def heldout_document_mask(cache: TreeCache[dict], fraction: float) -> np.ndarray
     """Return a boolean mask over the cache's documents, True for held-out (validation) documents.
 
     A document is held out when the keyed hash of its contents, read as a number in [0, 1), is below
-    ``fraction``. The hash covers every field of the document in sorted field order.
+    ``fraction``. The hash covers every field of the document in sorted field order. Training and validation
+    datasets ask for the same mask, so it is computed once per cache directory, row count, and fraction.
     """
     if not 0 < fraction < 1:
         raise ValueError(f"Held-out document fraction must be in (0, 1), got {fraction}")
+    key = (cache.cache_dir, len(cache), fraction)
+    if key not in _HELDOUT_MASKS:
+        mask = _compute_heldout_mask(cache, fraction)
+        mask.flags.writeable = False
+        _HELDOUT_MASKS[key] = mask
+    return _HELDOUT_MASKS[key]
+
+
+_HELDOUT_MASKS: dict[tuple[str, int, float], np.ndarray] = {}
+
+
+def _compute_heldout_mask(cache: TreeCache[dict], fraction: float) -> np.ndarray:
     stores = _sorted_field_stores(cache.jagged_array_tree())
     offsets = [_document_offsets(store) for store in stores]
     num_documents = len(offsets[0]) - 1

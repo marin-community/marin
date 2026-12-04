@@ -954,7 +954,8 @@ class LmDataConfig:
     when other documents are added, removed, or reordered, and identical documents stay together. Train and
     validation pack only their own documents. Unlike ``num_validation_sequences``, which takes a sequence count
     after packing, the held-out size varies with the data. The component must keep documents whole: a packed or
-    chat format, or a prebuilt cache whose rows are documents. Hashing reads the component's whole cache.
+    chat format, or a prebuilt cache whose rows are documents. Hashing reads the component's whole cache once per
+    process.
     """
     prior_context_phases: list[ContextPhaseConfig] = field(default_factory=list)
     """Earlier context phases of the run, oldest first, each at a different sequence length than the next. When
@@ -1127,6 +1128,9 @@ class LmDataConfig:
                     raise ValueError(f"No cache available for component {name} in {split} split")
                 continue
 
+            documents = None
+            if split == "train" and name in (self.validation_document_fraction or {}):
+                documents = np.flatnonzero(~heldout_document_mask(cache, self.validation_document_fraction[name]))
             datasets[name] = dataset_for_component(
                 component,
                 Pos,
@@ -1134,6 +1138,7 @@ class LmDataConfig:
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
                 remainder="pad" if split == "validation" else "drop",
+                documents=documents,
             )
 
         return datasets
@@ -1303,9 +1308,6 @@ class LmDataConfig:
     ) -> tuple[dict[str, AsyncDataset[GrugLmExample]], dict[str, TreeCache[dict]]]:
         doc_caches = self.build_caches("train")
         datasets = self.build_token_datasets(doc_caches, Pos, split="train")
-        for name, ds in self._document_split_datasets(doc_caches, Pos, heldout=False).items():
-            if name in datasets:
-                datasets[name] = ds
 
         if self.num_validation_sequences is not None:
             for name, ds in datasets.items():
@@ -1373,7 +1375,7 @@ class LmDataConfig:
 
         if self.validation_document_fraction is not None or self.num_validation_sequences is not None:
             train_doc_caches = self.build_caches("train")
-            validation_datasets.update(self._document_split_datasets(train_doc_caches, Pos, heldout=True))
+            validation_datasets.update(self._heldout_document_datasets(train_doc_caches, Pos))
 
         if self.num_validation_sequences is not None:
             train_datasets = self.build_token_datasets(train_doc_caches, Pos, split="train")
@@ -1386,24 +1388,23 @@ class LmDataConfig:
 
         return validation_datasets
 
-    def _document_split_datasets(
-        self, caches: Mapping[str, TreeCache[dict]], Pos: Axis, *, heldout: bool
+    def _heldout_document_datasets(
+        self, caches: Mapping[str, TreeCache[dict]], Pos: Axis
     ) -> dict[str, AsyncDataset[GrugLmExample]]:
-        """Datasets of each ``validation_document_fraction`` component's held-out or training documents."""
+        """Validation datasets of each ``validation_document_fraction`` component's held-out documents."""
         datasets: dict[str, AsyncDataset[GrugLmExample]] = {}
         for name, fraction in (self.validation_document_fraction or {}).items():
             component = self.components[name]
             assert isinstance(component, DatasetComponent)
             cache = caches[name]
-            heldout_mask = heldout_document_mask(cache, fraction)
             datasets[name] = dataset_for_component(
                 component,
                 Pos,
                 cache,
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
-                remainder="pad" if heldout else "drop",
-                documents=np.flatnonzero(heldout_mask if heldout else ~heldout_mask),
+                remainder="pad",
+                documents=np.flatnonzero(heldout_document_mask(cache, fraction)),
             )
         return datasets
 
