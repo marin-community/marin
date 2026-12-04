@@ -258,7 +258,7 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
         if error.category == "context_overflow":
             exception_type = CONTEXT_LENGTH_EXCEEDED_ERROR
         diagnostics.update(error_category=error.category, request_id=error.request_id, status_code=error.status_code)
-    if interruption.grade.failure == GradingFailure.TIMEOUT:
+    if interruption.grade.failure in (GradingFailure.TIMEOUT, GradingFailure.VERIFIER_DEADLINE):
         # The engine may attempt verification after a model failure. The verifier
         # timeout determines whether pass-through can retain a scored rollout.
         exception_type = VERIFIER_TIMEOUT_ERROR
