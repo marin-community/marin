@@ -142,14 +142,6 @@ class _StubConnection:
             raise ConnectionError("peer unreachable")
         return list(self.backends)
 
-    def federation_sync(
-        self, request: controller_pb2.Controller.FederationSyncRequest
-    ) -> controller_pb2.Controller.FederationSyncResponse:
-        del request
-        if self.fail:
-            raise ConnectionError("peer unreachable")
-        return controller_pb2.Controller.FederationSyncResponse()
-
     def shutdown(self) -> None:
         self.shutdown_count += 1
 
@@ -193,10 +185,6 @@ def test_list_peers_view_surfaces_heartbeat_backends():
     assert forwarded.worker_count == 3
     assert summary.last_contact_ms > 0
     assert summary.last_sync_ms == 0
-
-    peer.federation_sync(controller_pb2.Controller.FederationSyncRequest(requester_id="marin"))
-    (synced_summary,) = manager.peer_summaries()
-    assert synced_summary.last_sync_ms > 0
 
 
 def _availability_backend(backend_id: str, version: int) -> controller_pb2.Controller.BackendSummary:

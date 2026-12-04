@@ -273,10 +273,12 @@ class FederationPeer:
         self, request: controller_pb2.Controller.FederationSyncRequest
     ) -> controller_pb2.Controller.FederationSyncResponse:
         """Run one delta-sync round against the peer."""
-        response = self._connection.federation_sync(request)
+        return self._connection.federation_sync(request)
+
+    def record_sync(self) -> None:
+        """Record a completed delta-sync round for this peer."""
         with self._lock:
             self._last_sync_ms = Timestamp.now().epoch_ms()
-        return response
 
     def last_sync_ms(self) -> int:
         """Epoch ms of the latest successful ``FederationSync`` RPC, or 0 if never synced."""

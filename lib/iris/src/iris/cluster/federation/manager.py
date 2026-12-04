@@ -541,6 +541,7 @@ class FederationManager:
             cursor_stale=response.cursor_stale,
             endpoints=list(response.endpoints),
         )
+        peer.record_sync()
 
     # -- helpers -------------------------------------------------------------
 
