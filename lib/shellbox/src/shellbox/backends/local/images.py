@@ -21,6 +21,8 @@ from pathlib import Path, PurePosixPath
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config
 
+IMAGE_CACHE_HOME_SUBDIR = ".cache/shellbox/images"
+UNPACK_CACHE_SUBDIR = "rootfs-cache"
 UNPACK_LOCK_PREFIX = "unpack-"
 """Digest-keyed unpack lock files, one per distinct image, beside the cached rootfs trees."""
 UNPACK_TREE_PREFIX = "rootfs-"
@@ -179,8 +181,8 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
 def clone_rootfs(source: Path, target: Path) -> Path:
     """Clone a cached rootfs tree into a private writable ``target`` directory.
 
-    Uses reflink copies when the filesystem supports them — the unpack cache and
-    the clone destination usually share one — falling back to plain copies.
+    Uses reflinks when the source and target share a filesystem that supports
+    them. Otherwise it copies the tree.
     The caller owns and removes ``target``.
     """
     if target.exists() or target.is_symlink():
