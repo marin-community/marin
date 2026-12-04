@@ -312,6 +312,14 @@ def test_fray_job_tags_reach_iris_as_given():
     assert fake_iris.submit.call_args_list[0].kwargs["description"] == "Made-up serving note."
 
 
+def test_actor_group_can_disable_iris_preemption_retries():
+    client, iris = _recording_iris_client()
+
+    client.create_actor_group(_DummyActor, name="coordinator", count=1, actor_config=ActorConfig(max_restarts=0))
+
+    assert iris.submit.call_args.kwargs["max_retries_preemption"] == 0
+
+
 class TestImagePlumbing:
     def test_create_actor_group_passes_task_image_to_iris(self):
         """resources.image must reach the underlying iris.submit() call as task_image."""
