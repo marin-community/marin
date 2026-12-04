@@ -926,7 +926,7 @@ class StatedFormat(BaseAnswerFormat):
     kind: Literal["stated_format"] = "stated_format"
     submission_types = (TextSubmission,)
 
-    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+    def extract(self, attempt: GradingAttempt) -> TextSubmission:
         return TextSubmission(_text_answer(attempt.conversation.events[-1]))
 
 
