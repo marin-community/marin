@@ -70,6 +70,7 @@ GATE_REVISION = "2026.11.25"
 CONTROL_COUNT = 5
 GATE_REPORT_FILENAME = "gate_report.json"
 GATE_MARKDOWN_FILENAME = "gate_report.md"
+LAUNCH_COMPOSE_TIMEOUT_OPTION = "--compose-timeout"
 DEFAULT_LAUNCH_COMPOSE_TIMEOUT = 600
 _NATIVE_COMPARISON_COMPOSE_TIMEOUT = 120
 _NATIVE_PREPARATION_TIMEOUT = 300
@@ -799,6 +800,24 @@ class _NativeComposeTimeout(InvalidComparison):
     """The native compose subprocess exceeded its deadline."""
 
 
+def _native_progress_reporter(
+    progress: Path, operation: str, started: float, emit: Callable[[str], None]
+) -> Callable[[], None]:
+    last_stage = ""
+    last_report = started
+
+    def report_stage() -> None:
+        nonlocal last_stage, last_report
+        stage = progress.read_text().strip() if progress.exists() else operation
+        now = monotonic()
+        if stage != last_stage or now - last_report >= _NATIVE_PROGRESS_INTERVAL:
+            emit(f"{stage} ({now - started:.1f} s elapsed)")
+            last_stage, last_report = stage, now
+
+    report_stage()
+    return report_stage
+
+
 def _native_config(operation: str, *args: str, timeout: float, report_progress: Callable[[str], None] | None):
     checkout = skyrl_project_root()
     preparation = "Prepare SkyRL CPU environment"
@@ -815,24 +834,13 @@ def _native_config(operation: str, *args: str, timeout: float, report_progress: 
         command = [str(interpreter), "-I", "-m", _NATIVE_CONFIG_MODULE]
         command += ["--checkout", str(checkout), "--progress-file", str(progress), *args]
         started = monotonic()
-        last_stage = ""
-        last_report = started
-
-        def report_stage() -> None:
-            nonlocal last_stage, last_report
-            assert report_progress is not None
-            stage = progress.read_text().strip() if progress.exists() else operation
-            now = monotonic()
-            if stage != last_stage or now - last_report >= _NATIVE_PROGRESS_INTERVAL:
-                report_progress(f"{stage} ({now - started:.1f} s elapsed)")
-                last_stage, last_report = stage, now
-
-        if report_progress is not None:
-            report_stage()
+        on_poll = (
+            _native_progress_reporter(progress, operation, started, report_progress)
+            if report_progress is not None
+            else None
+        )
         try:
-            result = run_skyrl_cpu(
-                command, timeout=timeout, on_poll=report_stage if report_progress is not None else None
-            )
+            result = run_skyrl_cpu(command, timeout=timeout, on_poll=on_poll)
             result.check_returncode()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             failure = _NativeComposeTimeout if isinstance(error, subprocess.TimeoutExpired) else InvalidComparison
@@ -912,7 +920,9 @@ def validated_preset_config(
                 report_progress=partial(click.echo, err=True),
             )
         except _NativeComposeTimeout as error:
-            raise InvalidComparison(f"{error} Increase --compose-timeout SECONDS to allow more time.") from error
+            raise InvalidComparison(
+                f"{error} Increase {LAUNCH_COMPOSE_TIMEOUT_OPTION} SECONDS to allow more time."
+            ) from error
     return nominal_config
 
 

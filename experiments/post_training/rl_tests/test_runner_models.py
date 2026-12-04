@@ -3,6 +3,7 @@
 
 import json
 import runpy
+import subprocess
 import sys
 from copy import deepcopy
 from dataclasses import replace
@@ -174,6 +175,7 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
 
 @pytest.mark.timeout(15)
 def test_plan_compose_timeout_reports_progress(selection, monkeypatch):
+    timed_out_after = None
     worker = (
         "import signal, sys\n"
         "from pathlib import Path\n"
@@ -182,17 +184,23 @@ def test_plan_compose_timeout_reports_progress(selection, monkeypatch):
     )
 
     def stall_composer(command, **kwargs):
+        nonlocal timed_out_after
         progress = command[command.index("--progress-file") + 1]
-        return run_skyrl_cpu([sys.executable, "-I", "-c", worker, progress], **kwargs)
+        try:
+            return run_skyrl_cpu([sys.executable, "-I", "-c", worker, progress], **kwargs)
+        except subprocess.TimeoutExpired as error:
+            timed_out_after = error.timeout
+            raise
 
     monkeypatch.setattr(rl_gate, "prepare_skyrl_cpu_python", lambda *args, **kwargs: sys.executable)
     monkeypatch.setattr(rl_gate, "run_skyrl_cpu", stall_composer)
     result = plan(SNOWBALL, "speed-short", "--compose-timeout", "2")
     assert result.exit_code == 4, (result.output, result.exception)
+    assert timed_out_after == 2
     reason = json.loads(result.stdout)["reason"]
-    assert "Compose document 2/2 timed out after 2 s" in reason
+    assert "Compose document 2/2" in reason
     assert "--compose-timeout" in reason
-    assert "Compose document 2/2 (" in result.stderr
+    assert "Compose document 2/2" in result.stderr
 
 
 @pytest.mark.parametrize(

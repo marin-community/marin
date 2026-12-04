@@ -1014,7 +1014,7 @@ def command(
     )
     @click.option("--plan", is_flag=True, help="Print the plan without submission (the default).")
     @click.option(
-        "--compose-timeout",
+        rl_gate.LAUNCH_COMPOSE_TIMEOUT_OPTION,
         type=click.IntRange(min=1),
         default=rl_gate.DEFAULT_LAUNCH_COMPOSE_TIMEOUT,
         show_default=True,

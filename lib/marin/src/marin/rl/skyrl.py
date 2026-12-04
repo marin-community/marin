@@ -933,7 +933,10 @@ def run_skyrl_cpu(
     stream_stderr: bool = False,
     on_poll: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a SkyRL CPU process in its own group, polling for diagnostics and optional progress."""
+    """Run a SkyRL CPU process in its own group and preserve diagnostic output.
+
+    Call ``on_poll`` after each diagnostic poll while waiting for the subprocess.
+    """
     environment = skyrl_cpu_environment(env_vars)
     deadline = None if timeout is None else monotonic() + timeout
     with (
