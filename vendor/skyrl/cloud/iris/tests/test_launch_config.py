@@ -1309,6 +1309,84 @@ def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="context_budget"):
         load_launch_config(path)
+    raw = raw_launch_config()
+    raw["runtime"]["entrypoint"] = ""
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    loaded = load_launch_config(path)
+    resolved = tmp_path / "resolved.yaml"
+    OmegaConf.save(loaded, resolved)
+    assert OmegaConf.to_container(load_launch_config(resolved), resolve=True) == OmegaConf.to_container(
+        loaded, resolve=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "error"),
+    [
+        pytest.param(None, "loop_judge is enabled but no judge endpoint resolves", id="enabled-without-endpoint"),
+        pytest.param(
+            {"base_url": "https://judge.invalid/v1", "api_key_env": ""},
+            "needs both base_url and api_key_env",
+            id="endpoint-without-key-env",
+        ),
+    ],
+)
+def test_launch_preflights_loop_judge_endpoint(tmp_path, monkeypatch, endpoint, error):
+    calls = []
+
+    def probe(spec, messages, connection):
+        calls.append((spec.model, connection.base_url))
+        from verifyit.grade import GradingInfraError
+
+        raise GradingInfraError("endpoint unreachable")
+
+    monkeypatch.setattr("verifyit.modes.grade_judge.judge_reply", probe)
+    monkeypatch.delenv("VERIFYIT_JUDGE_BASE_URL", raising=False)
+    raw = raw_launch_config()
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    raw["skyrl"]["environment"] = {"task_sessions": {"local": {}, "task_spec": {}}}
+    loop_judge = {"enabled": True, "penalty": 1.0, "reward_floor": -2.0, "max_concurrent": 4, "trace_root": "s3://t"}
+    if endpoint is not None:
+        loop_judge["judge_endpoint"] = endpoint
+    raw["skyrl"]["generator"]["loop_judge"] = loop_judge
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match=error):
+        load_launch_config(path)
+
+
+def test_launch_loop_judge_probe_verifies_the_endpoint_once(tmp_path, monkeypatch):
+    calls = []
+
+    def probe(spec, messages, connection):
+        calls.append((spec.model, connection.base_url, len(messages)))
+        from verifyit.modes.grade_judge import JudgeReply
+
+        return JudgeReply("ready", {})
+
+    monkeypatch.setattr("verifyit.modes.grade_judge.judge_reply", probe)
+    monkeypatch.delenv("VERIFYIT_JUDGE_BASE_URL", raising=False)
+    raw = raw_launch_config()
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    raw["skyrl"]["environment"] = {"task_sessions": {"local": {}, "task_spec": {}}}
+    raw["skyrl"]["generator"]["loop_judge"] = {
+        "enabled": True,
+        "penalty": 1.0,
+        "reward_floor": -2.0,
+        "max_concurrent": 4,
+        "trace_root": "s3://t",
+        "judge_endpoint": {
+            "base_url": "https://judge.example/v1",
+            "api_key_env": "JUDGE_PROBE_KEY",
+            "model": "fixture-judge",
+        },
+    }
+    monkeypatch.setenv("JUDGE_PROBE_KEY", "probe-key")
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    load_launch_config(path)
+    assert calls == [("fixture-judge", "https://judge.example/v1", 1)]
 
 
 @pytest.mark.parametrize(

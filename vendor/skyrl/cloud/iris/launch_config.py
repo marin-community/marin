@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 from collections import Counter
 from dataclasses import dataclass, field
@@ -325,6 +326,7 @@ def load_launch_config(path: Path) -> DictConfig:
         if config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TASKCOMPENDIUM]:
             _validate_launch_task_providers(OmegaConf.to_container(config.inputs, resolve=True))
             _validate_launch_task_machines(config)
+            _validate_launch_loop_judge(config)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -493,6 +495,69 @@ def _validate_launch_task_machines(config: DictConfig) -> None:
             f"{detail}. Configure the backend's task session (a bare entry enables the factory) "
             "or curate the rows."
         )
+
+
+def _validate_launch_loop_judge(config: DictConfig) -> None:
+    """Check that an enabled trainer-side loop judge resolves an endpoint before rollout engines start.
+
+    The loop judge runs in the task worker, outside the grading child where the environment
+    contract injects ``VERIFYIT_JUDGE_*``. Without an explicit ``loop_judge.judge_endpoint`` or
+    the environment fallback, every judge call fails closed with no endpoint — pair 9's treatment
+    ran this way for hours before the metrics exposed it. The plan fails instead, and one live
+    probe call verifies the endpoint answers, mirroring the provider preflight.
+    """
+    generator = OmegaConf.to_container(config.skyrl.generator, resolve=True)
+    loop_judge = (generator or {}).get("loop_judge") or {}
+    if not loop_judge.get("enabled"):
+        return
+    endpoint = loop_judge.get("judge_endpoint") or {}
+    base_url = (endpoint.get("base_url") or "").strip()
+    api_key_env = (endpoint.get("api_key_env") or "").strip()
+    if (base_url or api_key_env or (endpoint.get("model") or "").strip()) and not (base_url and api_key_env):
+        raise ValueError("loop_judge.judge_endpoint needs both base_url and api_key_env when set")
+    if not base_url:
+        base_url = os.environ.get("VERIFYIT_JUDGE_BASE_URL", "").strip()
+    if not base_url:
+        raise ValueError(
+            "loop_judge is enabled but no judge endpoint resolves: set loop_judge.judge_endpoint "
+            "(base_url, api_key_env) or export VERIFYIT_JUDGE_BASE_URL on the launch host"
+        )
+    api_key = os.environ.get(api_key_env) if api_key_env else None
+    if api_key_env and not api_key:
+        raise ValueError(
+            f"loop_judge.judge_endpoint.api_key_env {api_key_env!r} is not set on the launch host; "
+            "the plan-time probe cannot authenticate"
+        )
+    from verifyit.modes.grade_judge import JudgeConnection, judge_reply  # noqa: PLC0415
+    from verifyit.spec import JudgeSamplingParams, JudgeSpec  # noqa: PLC0415
+
+    connection = JudgeConnection(
+        base_url=base_url,
+        api_key=api_key or os.environ.get("VERIFYIT_JUDGE_API_KEY") or "unused",
+        default_model=(endpoint.get("model") or "").strip() or None,
+    )
+    probe = JudgeSpec(
+        rubric="checklist",
+        criteria=("probe",),
+        model=connection.default_model or "zai-org/GLM-5.3-Flash",
+        sampling=JudgeSamplingParams(),
+        reasoning_effort="low",
+        max_completion_tokens=32,
+        request_timeout=60.0,
+        transport_attempts=2,
+        transport_budget=120.0,
+    )
+    try:
+        reply = judge_reply(probe, [{"role": "user", "content": "Reply with the single word: ready"}], connection)
+    except Exception as error:
+        from rigging.redaction import redact_string  # noqa: PLC0415
+
+        raise ValueError(
+            f"loop_judge is enabled but its endpoint did not answer the plan-time probe ({base_url}): "
+            f"{type(error).__name__}: {redact_string(str(error))}"
+        ) from error
+    if not (reply.text or "").strip():
+        raise ValueError(f"loop_judge endpoint probe returned an empty reply from {base_url}")
 
 
 def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:

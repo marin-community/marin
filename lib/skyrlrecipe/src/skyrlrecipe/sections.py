@@ -676,6 +676,12 @@ class SamplingParams(Section):
     min_tokens: NonNegativeInt = unset_field()
 
 
+class JudgeEndpoint(Section):
+    base_url: str = field("")
+    api_key_env: str = field("")
+    model: str = field("")
+
+
 class LoopJudge(Section):
     enabled: bool = field(False)
     penalty: int | float = field(1.0)
@@ -683,6 +689,9 @@ class LoopJudge(Section):
     "Terminal-reward floor for judged failed rows; 0 disables the floor."
     max_concurrent: int = field(4)
     trace_root: str = field("")
+    judge_endpoint: JudgeEndpoint = Field(default_factory=JudgeEndpoint)
+    """Config-shaped judge connection for the trainer-side loop judge. Empty falls back to VERIFYIT_JUDGE_*; the task
+    worker needs one of the two when enabled."""
 
 
 class Loop(Section):

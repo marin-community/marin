@@ -52,6 +52,11 @@ def test_arms_share_one_protocol_and_differ_only_in_the_judge():
         "reward_floor": -2.0,
         "max_concurrent": 4,
         "trace_root": "",
+        "judge_endpoint": {
+            "base_url": "https://api.together.xyz/v1",
+            "api_key_env": "TOGETHER_API_KEY",
+            "model": "zai-org/GLM-5.3-Flash",
+        },
     }
     assert control == treatment
 

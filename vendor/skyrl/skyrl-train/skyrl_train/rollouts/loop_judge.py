@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 from time import monotonic
@@ -16,6 +17,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from rigging.redaction import redact_string
 from marinskyrl.resource_locator import join_resource_path
 from verifyit.judge_contract import validated_judge_spec
+from verifyit.modes.grade_judge import JudgeConnection
 from skyrl_train.metric_names import LOOP_JUDGE_METRIC_PREFIX as METRIC_PREFIX
 from skyrl_gym.verification import VerificationStatus
 from transformers import PreTrainedTokenizerBase
@@ -43,6 +45,26 @@ TASK_LIMIT = 20_000
 
 
 @dataclass(frozen=True)
+class JudgeEndpointConfig:
+    """Config-shaped judge connection; the API key resolves from an environment variable."""
+
+    base_url: str = ""
+    api_key_env: str = ""
+    model: str = ""
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any] | None) -> "JudgeEndpointConfig | None":
+        if not values:
+            return None
+        config = cls(**values)
+        if not config.base_url and not config.api_key_env and not config.model:
+            return None
+        if not config.base_url or not config.api_key_env:
+            raise ValueError("loop_judge.judge_endpoint needs both base_url and api_key_env when set")
+        return config
+
+
+@dataclass(frozen=True)
 class LoopJudgeConfig:
     enabled: bool = False
     penalty: float = 1.0
@@ -50,16 +72,23 @@ class LoopJudgeConfig:
     "Terminal-reward floor for judged failed rows; the shaping stack cannot push below it."
     max_concurrent: int = 4
     trace_root: str = ""
+    judge_endpoint: JudgeEndpointConfig | None = None
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> "LoopJudgeConfig":
-        config = cls(**values)
+        endpoint = JudgeEndpointConfig.from_mapping(values.get("judge_endpoint"))
+        config = cls(**{key: value for key, value in values.items() if key != "judge_endpoint"}, judge_endpoint=endpoint)
         if not math.isfinite(config.penalty) or config.penalty < 0 or config.max_concurrent < 1:
             raise ValueError("loop_judge needs a finite nonnegative penalty and positive concurrency")
         if not math.isfinite(config.reward_floor) or config.reward_floor > 0:
             raise ValueError("loop_judge.reward_floor must be a finite nonpositive number")
         if config.enabled and not config.trace_root:
             raise ValueError("loop_judge.trace_root is required when judging is enabled")
+        if config.enabled and endpoint is None and not (os.environ.get("VERIFYIT_JUDGE_BASE_URL", "").strip()):
+            raise ValueError(
+                "loop_judge is enabled but no judge endpoint resolves: set loop_judge.judge_endpoint "
+                "(base_url, api_key_env) or export VERIFYIT_JUDGE_BASE_URL in the task worker"
+            )
         return config
 
 
@@ -160,6 +189,25 @@ def parse_loop_verdict(text: str) -> LoopVerdict:
     return LoopVerdict(*categories)
 
 
+def _judge_connection(endpoint: JudgeEndpointConfig | None, default_model: str) -> JudgeConnection | None:
+    """Resolve the config-shaped judge connection; the key comes from the environment.
+
+    The task worker runs outside the grading child, so the contract injects no
+    ``VERIFYIT_JUDGE_*`` there. An explicit endpoint resolves here; otherwise the
+    connection stays ``None`` and verifyit's environment fallback applies.
+    """
+    if endpoint is None:
+        return None
+    api_key = os.environ.get(endpoint.api_key_env)
+    if not api_key:
+        raise RuntimeError(
+            f"loop_judge.judge_endpoint.api_key_env {endpoint.api_key_env!r} is not set in the task worker"
+        )
+    return JudgeConnection(
+        base_url=endpoint.base_url, api_key=api_key, default_model=endpoint.model or default_model
+    )
+
+
 @dataclass(frozen=True)
 class _JudgeFailure(Exception):
     """Internal carrier for the fail-closed cause of a judge attempt."""
@@ -172,7 +220,9 @@ def _fail_closed(cause: str, exception: Exception) -> _JudgeFailure:
     return _JudgeFailure(cause, exception)
 
 
-async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeResult:
+async def call_loop_judge(
+    spec: JudgeSpec, messages: list[ChatCompletionMessageParam], connection: JudgeConnection | None = None
+) -> JudgeResult:
     """Convert provider or parser failures to recorded, non-charging results."""
     started = monotonic()
     verdict = None
@@ -181,7 +231,7 @@ async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageP
     error = None
     try:
         try:
-            reply = await asyncio.to_thread(judge_reply, spec, messages)
+            reply = await asyncio.to_thread(judge_reply, spec, messages, connection)
         except Exception as exception:
             # Provider/transport failures (including GradingInfraError from judge_reply's
             # transport and deserialization paths) are delivery failures.
@@ -219,6 +269,7 @@ class LoopJudgeCallback:
         self.config = config
         self.tokenizer = tokenizer
         self.slots = asyncio.Semaphore(config.max_concurrent)
+        self.connection = _judge_connection(config.judge_endpoint, MODEL)
         rubric = Path(__file__).with_name("loop_judge_rubric.md").read_bytes()
         if hashlib.sha256(rubric).hexdigest() != RUBRIC_SHA256:
             raise ValueError("loop-judge rubric differs from the validated rubric")
@@ -229,7 +280,7 @@ class LoopJudgeCallback:
         self.spec = JudgeSpec(
             rubric="checklist",
             criteria=("trace verdict",),
-            model=MODEL,
+            model=(self.connection.default_model if self.connection is not None else MODEL),
             sampling=JudgeSamplingParams(),
             reasoning_effort="low",
             max_completion_tokens=8192,
@@ -321,7 +372,7 @@ class LoopJudgeCallback:
             self.config.trace_root, batch.training_phase, str(batch.global_step), f"{uuid4().hex}.json"
         )
         await asyncio.to_thread(write_judge_trace, path, trace)
-        result = await call_loop_judge(self.spec, messages)
+        result = await call_loop_judge(self.spec, messages, self.connection)
         flagged = result.verdict is not None and result.verdict.flagged
         penalty = -self.config.penalty if flagged and batch.training_phase == "train" else 0.0
         await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))

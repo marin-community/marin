@@ -9,7 +9,13 @@ import pytest
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch
-from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
+from skyrl_train.rollouts.loop_judge import (
+    JudgeEndpointConfig,
+    LoopJudgeCallback,
+    LoopJudgeConfig,
+    METRIC_PREFIX,
+    judge_context,
+)
 from skyrl_train.trajectory_runners.types import BatchMetadata, PreferenceRequestBatch, TrajectoryID
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from verifyit.modes.grade_judge import JudgeReply
@@ -72,7 +78,7 @@ async def test_passes_masked_and_unverified_rollouts_are_never_judged(tmp_path, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("token_rewards", [False, True])
 async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path, monkeypatch, token_rewards):
-    def reply(spec, messages):
+    def reply(spec, messages, connection=None):
         assert spec.sampling.temperature is None
         assert spec.reasoning_effort == "low"
         return JudgeReply(
@@ -227,3 +233,78 @@ def test_replay_context_preserves_reasoning_and_exact_head_tail_policy():
     assert "[... middle elided for length ...]" in context
     assert "tail\n" in context
     assert context.endswith("=== VERIFIER OUTPUT ===\nnone\n")
+
+
+def test_enabled_config_requires_a_resolvable_endpoint(monkeypatch, tmp_path):
+    monkeypatch.delenv("VERIFYIT_JUDGE_BASE_URL", raising=False)
+    values = {"enabled": True, "penalty": 1.0, "reward_floor": -2.0, "trace_root": str(tmp_path)}
+    with pytest.raises(ValueError, match="no judge endpoint resolves"):
+        LoopJudgeConfig.from_mapping(values)
+    monkeypatch.setenv("VERIFYIT_JUDGE_BASE_URL", "https://judge.example/v1")
+    assert LoopJudgeConfig.from_mapping(values).enabled
+
+
+def test_endpoint_config_needs_base_url_and_key_env():
+    with pytest.raises(ValueError, match="needs both base_url and api_key_env"):
+        JudgeEndpointConfig.from_mapping({"base_url": "https://judge.example/v1"})
+    assert JudgeEndpointConfig.from_mapping({}) is None
+    assert JudgeEndpointConfig.from_mapping(
+        {"base_url": "", "api_key_env": "", "model": ""}
+    ) is None
+
+
+def test_callback_resolves_the_configured_endpoint_connection(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOOP_JUDGE_TEST_KEY", "fixture-key")
+    seen = {}
+
+    def reply(spec, messages, connection):
+        seen["model"] = spec.model
+        seen["base_url"] = connection.base_url
+        seen["key"] = connection.api_key
+        return JudgeReply(json.dumps(verdict(looping=True)), {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", reply)
+    callback = LoopJudgeCallback(
+        LoopJudgeConfig.from_mapping(
+            {
+                "enabled": True,
+                "penalty": 1.0,
+                "reward_floor": -2.0,
+                "trace_root": str(tmp_path),
+                "judge_endpoint": {
+                    "base_url": "https://judge.example/v1",
+                    "api_key_env": "LOOP_JUDGE_TEST_KEY",
+                    "model": "fixture-judge",
+                },
+            }
+        ),
+        Tokenizer(),
+    )
+    request, output = batch([0.0])
+    asyncio.run(finalize_trajectory_batch(request, output, {}, callback))
+    assert seen == {
+        "model": "fixture-judge",
+        "base_url": "https://judge.example/v1",
+        "key": "fixture-key",
+    }
+    assert output["reward_shaping_components"][0]["loop_judge"] == -1.0
+
+
+def test_callback_fails_fast_when_the_key_env_is_missing(monkeypatch, tmp_path):
+    monkeypatch.delenv("LOOP_JUDGE_TEST_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="LOOP_JUDGE_TEST_KEY"):
+        LoopJudgeCallback(
+            LoopJudgeConfig.from_mapping(
+                {
+                    "enabled": True,
+                    "penalty": 1.0,
+                    "reward_floor": -2.0,
+                    "trace_root": str(tmp_path),
+                    "judge_endpoint": {
+                        "base_url": "https://judge.example/v1",
+                        "api_key_env": "LOOP_JUDGE_TEST_KEY",
+                    },
+                }
+            ),
+            Tokenizer(),
+        )
