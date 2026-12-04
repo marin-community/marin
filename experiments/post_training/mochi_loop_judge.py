@@ -83,24 +83,25 @@ _ROLE_PLAN = SkyRLRolePlan(
     entrypoint="taskcompendium",
 )
 
-# The five-release selection (#105): one family per pinned release, built by the
+# The six-family selection (#105 mix v2): one family per pinned release, built by the
 # task-selection step from the recipe in experiments/post_training/task_curation/
 # recipes. Both arms consume the identical selection, supplied at run time via
 # --tasks; the selection name is pinned once it is published.
 _SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.6"
 
-# The five-release selection (#105): one family per release, exact shares per
-# training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
-# three-family fractions are exact, the last family takes the remainder.
-# POLARIS v6 replaced math_tir at its 13/64 share on 2026-12-03 (user directive);
-# the local-backend debugging math_tir carried lives in the math-tir-local-debug lane.
-FIVE_RELEASE_BATCH_MIX = BatchMix(
+# The six-family selection (#105 mix v2): exact shares per training update.
+# 11/11/11/11/10/10 groups at train_batch_size 64 sum to 64; the 11s are exact
+# fractions, the 10s are the remainder the last two families take. math_tir
+# returns with #12862's local backend (GHCR image preflight) and the fixed
+# calibforge; POLARIS v7 replaces v6.
+SIX_FAMILY_BATCH_MIX = BatchMix(
     {
-        "calibforge": Fraction(13, 64),
-        "curriculum_easy": Fraction(13, 64),
-        "polaris": Fraction(13, 64),
-        "reasoning_gym": Fraction(13, 64),
-        "terminal_pivot": Fraction(12, 64),
+        "calibforge": Fraction(11, 64),
+        "curriculum_easy": Fraction(11, 64),
+        "math_tir": Fraction(11, 64),
+        "polaris": Fraction(11, 64),
+        "reasoning_gym": Fraction(10, 64),
+        "terminal_pivot": Fraction(10, 64),
     }
 )
 
@@ -109,15 +110,23 @@ FIVE_RELEASE_BATCH_MIX = BatchMix(
 # environments and get the default image_verifier shape (Daytona
 # 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
 # terminal_pivot grades through the deployed remote judge (.131's endpoint).
-# math_tir's private-image local session is gone with the family (its
-# debugging lives in the math-tir-local-debug lane, #12489), but the bare
-# local session stays: non-judge grader environments without a Docker image
-# (package_verifier, default backend local) still need the factory.
+# math_tir returns on the local backend: its digest-pinned private image is
+# warmed by the launch-time image preflight (#12862), and the bare local
+# session entry also provides the factory for non-judge grader environments
+# without a Docker image (package_verifier, default backend local).
 _TASK_SESSIONS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
-            "local": {},
+            # math_tir's rows pin a private ghcr.io image; the local backend's
+            # skopeo pull needs the read-only GHCR credential as an authfile.
+            # image_preflight warms that image into each rollout node's on-disk
+            # cache before any task start, so the first math_tir task does not
+            # pay the 5.8 GiB pull inside its 600s start budget (failure #8).
+            "local": {
+                "registry_pull_token_env": "GH_GHCR_PULL",
+                "image_preflight": {"max_pull_attempts": 3, "stall_seconds": 300},
+            },
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,
@@ -415,7 +424,7 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         evaluations=(),
         # terminal_pivot's remote-judge training tasks are admitted explicitly (#105).
         admits_judged_training=True,
-        batch_mix=FIVE_RELEASE_BATCH_MIX,
+        batch_mix=SIX_FAMILY_BATCH_MIX,
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
         wandb_entity="marin-community",
