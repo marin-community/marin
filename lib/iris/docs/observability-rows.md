@@ -107,7 +107,8 @@ the other time columns are timestamps. An attempt is `attempt_uid`, and it
 carries the job key plus `(task_id, attempt_id)`. `node_name` (Kubernetes) or
 `worker_id` (worker VMs) places an attempt on a machine.
 
-Join `iris.task_event` to attempts on `(cluster, task_id, attempt_id, attempt_uid)`.
+Join `iris.task_event` to attempts on `(cluster, task_id, attempt_id)`, and on
+`attempt_uid` where it is set: it is empty or NULL in some rows.
 For `iris.task`, keep `(cluster, task_id, attempt_id)` as equality keys so
 DataFusion can hash on all three. Match `attempt_uid` when the sample carries
 one. For samples with a NULL UID, bound `ts` by the attempt's lifetime because

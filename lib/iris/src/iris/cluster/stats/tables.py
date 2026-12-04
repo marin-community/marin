@@ -398,7 +398,8 @@ class IrisTask:
 class IrisTaskAttempt:
     """A snapshot of one controller ``task_attempts`` row, written when the attempt changes.
 
-    Join ``iris.task_event`` on ``(cluster, task_id, attempt_id, attempt_uid)``.
+    Join ``iris.task_event`` on ``(cluster, task_id, attempt_id)``, and on
+    ``attempt_uid`` where it is set: it is empty or NULL in some rows.
     For ``iris.task``, join on ``(cluster, task_id, attempt_id)`` and require a
     matching ``attempt_uid`` or a NULL sample UID with ``ts`` inside the
     attempt's lifetime.
