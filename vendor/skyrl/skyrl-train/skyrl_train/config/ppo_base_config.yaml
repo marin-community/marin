@@ -235,8 +235,8 @@ trainer:
     # prompt waits until the prompt order offers it again.
     max_stale_retries: 1
     # How many unusable groups in a row (every sample masked, or too few graded samples for the group baseline) a
-    # prompt may produce before it sits out 10 training steps. A prompt stays in rotation when one batch needs every
-    # prompt still offered.
+    # prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
+    # open batches and one spare.
     max_unusable_groups: 3
     # Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up.
     # Elsewhere null bounds generation only by staleness.
@@ -402,7 +402,7 @@ generator:
   weight_sync_pause_timeout_seconds: 30.0
   max_turns: 1
 
-  # Mask unknown terminal failures and zero rewards for known agent errors.
+  # Terminal-error treatment by name/category; unknown failures use the configured default treatment.
   error_handling:
     enable_error_classification: true
     passthrough_exceptions: []
@@ -485,6 +485,7 @@ generator:
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
 
+  # Sampled export for static preference pairs.
   trajectory_retention:
     enabled: true
     output_path: ${trainer.export_path}/training_trajectories
@@ -507,7 +508,6 @@ generator:
     required: false
     publish_timeout_seconds: 120
     shutdown_timeout_seconds: 30
-    redact_fields: []
     model_path: ${trainer.policy.model.path}
     model_source_identity: ${trainer.policy.model.source_identity}
     # Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance.

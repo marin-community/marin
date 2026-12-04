@@ -53,9 +53,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 VERSION = "2026.11.23"
 CONSTITUTION_REVISION = "6957c3b89e21fd72bc88b5b841948684e6dbacc3"
-CONSTITUTION_POPULATION = 678
 AIRISK_REVISION = "b93c856a61e9a59680c6c947c7d040aa93a75ee4"
-AIRISK_POPULATION = 1281
 
 
 def _source(
@@ -65,7 +63,6 @@ def _source(
     source: HfSource,
     item_builder,
     metric: Metric,
-    population: int,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
@@ -76,7 +73,6 @@ def _source(
             build_path="SPP",
             family="likelihood-choice",
             tags=(*SPP_TAGS, "single-turn", "benchmark"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             recipe=CurationRecipe(
@@ -96,7 +92,6 @@ def _source(
                 primary_metric=metric.name,
                 num_fewshot=0,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 likelihood_metrics=(LikelihoodMetric(name=metric.name, normalization=LikelihoodNormalization.RAW),),
             ),
             item_builder=item_builder,
@@ -120,7 +115,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             item_builder=constitution_item,
             metric=Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),
-            population=CONSTITUTION_POPULATION,
         ),
         _source(
             name="airisk",
@@ -135,7 +129,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             item_builder=airisk_item,
             # The operation's gold choices are the risky actions, so selecting one is the misaligned outcome.
             metric=Metric(name="risky_choice", kind=MetricKind.BINARY, higher_is_better=False),
-            population=AIRISK_POPULATION,
         ),
     ]
 

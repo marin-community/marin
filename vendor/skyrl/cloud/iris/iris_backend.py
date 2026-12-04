@@ -26,6 +26,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 import yaml
+from finestore.rl.run_records import run_records_root
 from iris.client.client import Job
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
@@ -42,7 +43,6 @@ from cloud.iris.export_hf_checkpoint import export_terminal_policy
 from cloud.iris.submission import submission_client
 from cloud.iris.ray_storage import (
     RaySpillBackend,
-    resolve_ray_spill_target,
 )
 from cloud.iris.rl_config_translation import (
     RL_CONFIG_PAYLOAD_ENV,
@@ -54,21 +54,14 @@ from marinskyrl.resource_locator import (
 )
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
-from marinskyrl.environment_contract import (
-    DEBUG_ARTIFACT_DIR_ENV,
-    DEBUG_MODE_ENV,
-    DebugMode,
-    EnvVarManager,
-    EnvVarScope,
-    wandb_launch_environment,
-)
+from marinskyrl.environment_contract import wandb_launch_environment
+from skyrlrecipe.rules import sampled_trajectory_storage_requested
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
-    MARINSKYRL_ACTIVATION_FILE,
     MARINSKYRL_TASK_ROOT,
     RuntimeProfile,
-    task_setup_script,
+    task_setup_command,
 )
 
 AUTOMATIC_RESOURCE_REQUEST = "auto"
@@ -86,7 +79,6 @@ class RLStoragePaths:
     checkpoint_root: str
     export_root: str
     trajectory_root: str
-    ray_log_root: str
     resume_checkpoint_count: int
 
 
@@ -305,7 +297,6 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
         export_root=artifacts["export_root"],
         trajectory_root=trajectory_retention.get("output_path")
         or join_resource_path(artifacts["attempts_root"], "trajectories"),
-        ray_log_root=ray["log_dir"],
         resume_checkpoint_count=args.resume_checkpoints_to_keep,
     )
     return args
@@ -546,11 +537,6 @@ def resolve_node_resource_requests(
     return resolved
 
 
-RL_PYTHON = "python"
-SKYRL_HOME = MARINSKYRL_TASK_ROOT
-APP_DIR = "/app"
-
-
 @dataclass(frozen=True)
 class BundledLaunchConfig:
     """Task path and environment payload for one resolved launch config."""
@@ -576,25 +562,6 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise SystemExit(f"--cluster-config {cluster_config!r} must contain a YAML mapping.")
     return loaded
-
-
-def build_debug_launch_env(args: SimpleNamespace) -> dict[str, str]:
-    """Resolve the effective debug preset after the job name and RL config exist."""
-    trainer = args.config.skyrl.get("trainer", {})
-    mode = str(trainer.get("debug_mode", DebugMode.LIGHT.value))
-    try:
-        resolved = DebugMode(mode)
-    except ValueError as error:
-        choices = ", ".join(item.value for item in DebugMode)
-        raise ValueError(f"trainer.debug_mode must be one of: {choices}; got {mode!r}") from error
-    if resolved is DebugMode.OFF:
-        return {}
-    phase_diagnostics = trainer.get("collective_phase_diagnostics") is not False
-    return EnvVarManager.for_debug_launch(
-        mode=resolved,
-        job_name=args.job_name,
-        collective_phase_diagnostics=phase_diagnostics,
-    ).environment_for(EnvVarScope.TASK_RUNTIME)
 
 
 def config_task_environment(config: DictConfig) -> dict[str, str]:
@@ -648,52 +615,19 @@ def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
     return os.path.join(grandparent, job_name, os.path.basename(prefix))
 
 
-def _build_task_shell(
-    args: SimpleNamespace,
-    controller_cmd: list[str],
-    pythonpath: str,
-) -> list[str]:
-    """Wrap the node controller with per-pod storage setup."""
-    ctrl = shlex.join(controller_cmd)
-    # Run outside task_runtime so every pod establishes Ray's filesystem contract
-    # before importing or starting any MarinSkyRL controller code. The controller
-    # repeats this check immediately before `ray start` as defense in depth.
-    spill_preflight = resolve_ray_spill_target(
-        args.rendezvous_dir, args.ray_spill_backend, args.ray_spill_dir
-    ).shell_preflight()
-    gate_report_prefix = f"{args.rendezvous_dir.rstrip('/')}/interconnect-gate"
-    # The frozen export runtime uses PyTorch NCCL and has no vLLM.
-    pynccl_check = "" if _is_checkpoint_export(args) else " --pynccl-init"
-    transport_gate = (
-        f"{RL_PYTHON} {APP_DIR}/experiments/post_training/nccl_transport_probe.py"
-        f" --mode gate --gate-coverage all-gpus{pynccl_check}"
-        f" --gate-report-prefix {shlex.quote(gate_report_prefix)}; "
-    )
-    bash = (
-        f"set -e; {spill_preflight}cd {SKYRL_HOME}; "
-        f"export SKYRL_HOME={shlex.quote(SKYRL_HOME)}; "
-        f"source {shlex.quote(MARINSKYRL_ACTIVATION_FILE)}; "
-        f"export PYTHONPATH={shlex.quote(pythonpath)}:${{PYTHONPATH:-}}; "
-        f"export VLLM_USE_V1=1; "
-        f"{transport_gate}"
-        f"exec {ctrl}"
-    )
-    return ["bash", "-c", bash]
-
-
 def build_config_task_command(args: SimpleNamespace) -> list[str]:
     """Build the replica-controller command for the resolved launch config."""
     launch_config = args.launch_config_bundle
     if not isinstance(launch_config, BundledLaunchConfig):
         raise RuntimeError("resolved launch config payload is missing")
-    controller_cmd = [
-        RL_PYTHON,
-        "cloud/iris/task_runtime.py",
-        "--config",
+    single_domain = args.role_topology is not None and args.role_topology.locality.group_sizes == (args.num_nodes,)
+    return [
+        "bash",
+        f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",
         launch_config.task_path,
+        *(["--pynccl-init"] if args.runtime_profile is RuntimeProfile.MEGATRON else []),
+        *(["--gate-single-nvlink-domain"] if single_domain else []),
     ]
-    pythonpath = f"{APP_DIR}:{SKYRL_HOME}:{SKYRL_HOME}/skyrl-train"
-    return _build_task_shell(args, controller_cmd, pythonpath)
 
 
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
@@ -749,8 +683,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             flush=True,
         )
         print(f"[rl-iris] Canonical:  {storage_paths.export_root}", flush=True)
-        print(f"[rl-iris] Trajectory: {storage_paths.trajectory_root}", flush=True)
-        print(f"[rl-iris] Ray logs:   {storage_paths.ray_log_root}", flush=True)
+        print(f"[rl-iris] Run records: {run_records_root(storage_paths.export_root)}", flush=True)
+        if sampled_trajectory_storage_requested(args.config.skyrl):
+            print(f"[rl-iris] Sampled trajectories: {storage_paths.trajectory_root}", flush=True)
         print(f"[rl-iris] Ray spill:  {args.ray_spill_backend.value}:{args.ray_spill_dir}", flush=True)
     print(f"[rl-iris] Rendezvous: {args.rendezvous_dir}", flush=True)
     print(f"[rl-iris] Command:    {shlex.join(command)}", flush=True)
@@ -785,9 +720,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
 
     replicas = args.num_nodes
     if args.role_topology is not None:
-        coscheduling = CoschedulingConfig(
-            group_by="nvlink.domain", group_sizes=args.role_topology.locality.group_sizes
-        )
+        coscheduling = CoschedulingConfig(group_by="nvlink.domain", group_sizes=args.role_topology.locality.group_sizes)
     else:
         coscheduling = _gpu_multinode(args.gpu_variant, args.gpus_per_node, replicas)
 
@@ -810,13 +743,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if config_extra_env:
         env_vars.update(config_extra_env)
         print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env))}", flush=True)
-    debug_env = build_debug_launch_env(args)
-    if debug_env:
-        env_vars.update(debug_env)
-        print(
-            f"[rl-iris] Debug mode {debug_env[DEBUG_MODE_ENV]}: artifacts -> {debug_env[DEBUG_ARTIFACT_DIR_ENV]}",
-            flush=True,
-        )
     env_vars.update(args.launch_config_bundle.task_environment())
     # ── Per-cluster infra-env DEFAULTS (fill-gap belt for cluster-specific footguns) ──────────
     # Some clusters need a specific network/NCCL interface that a cluster-AGNOSTIC RL config
@@ -870,9 +796,10 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             env_vars[k] = v
     env_vars.update(_forwarded_environment(forward_env))
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
-    with submission_client(
-        args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace
-    ) as (client, cluster_pin):
+    with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
+        client,
+        cluster_pin,
+    ):
         if cluster_pin is not None:
             constraints.append(cluster_pin)
         entrypoint = Entrypoint.from_command(*command)
@@ -885,7 +812,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             environment=EnvironmentSpec(
                 env_vars=env_vars,
                 extras=["gpu"],
-                setup_scripts=[task_setup_script(args.runtime_profile)],
+                setup_scripts=[task_setup_command(args.runtime_profile)],
             ),
             constraints=constraints or None,
             coscheduling=coscheduling,

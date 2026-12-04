@@ -51,10 +51,13 @@ from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
 from iris.cluster.types import (
+    GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,
+    MAX_JOB_DESCRIPTION_CHARS,
     TERMINAL_JOB_STATES,
     USER_JOB_STATES,
     CoschedulingConfig,
+    JobCategory,
     JobName,
     is_federated,
     is_job_finished,
@@ -502,6 +505,22 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
             raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     if not request.name:
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
+    if request.tags.category and request.tags.category not in JobCategory:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job tag category {request.tags.category!r} is not one of {', '.join(JobCategory)}",
+        )
+    if len(request.description) > MAX_JOB_DESCRIPTION_CHARS:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job description has {len(request.description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}",
+        )
+    if request.tags.gh_issue and not GH_ISSUE_URL.fullmatch(request.tags.gh_issue):
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job tag gh_issue {request.tags.gh_issue!r} is not https://github.com/<owner>/<repo>/issues/<n> "
+            "with a lowercase owner and repository",
+        )
     if request.HasField("coscheduling"):
         try:
             CoschedulingConfig(
@@ -599,19 +618,18 @@ def _resolve_launch_priority(
     if request.priority_band == job_pb2.PRIORITY_BAND_INHERIT and launch.job_id.parent is not None:
         with dependencies.db.read_snapshot() as snapshot:
             inherited_band = reads.get_priority_bands(snapshot, [launch.job_id.parent])[launch.job_id.parent]
-    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band)
+    max_band = dependencies.budgets.snapshot().user(launch.budget_user).max_band
+    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band, max_band)
     request.priority_band = band
     if launch.received_handoff and (
         not dependencies.budgets.parent_id or request.federation.requester_id == dependencies.budgets.parent_id
     ):
         return band
-    budget_context = dependencies.budgets.snapshot()
     if band in ADMIN_PRIORITY_BAND_VALUES and dependencies.auth.provider and not launch.received_handoff:
         parent = _task_caller_parent(dependencies, launch.job_id)
         if parent is None or priority_band_rank(band) < priority_band_rank(int(parent.priority_band)):
             authorize(AuthzAction.MANAGE_BUDGETS)
         return band
-    max_band = budget_context.user(launch.budget_user).max_band
     if priority_band_rank(band) < priority_band_rank(max_band):
         raise ConnectError(
             Code.PERMISSION_DENIED,

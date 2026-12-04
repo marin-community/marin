@@ -19,17 +19,29 @@ from taskcompendium.importers.harbor.package import JobSettings
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
+    TMUX_INSTALL,
     HarborDataset,
+    PackageCopy,
     PackageEdit,
     github_packages,
     harbor_source,
     huggingface_packages,
     lock_images,
+    patch_apply_step,
+    patch_collect_command,
     pi_install,
+    workspace_tree_command,
 )
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
+from experiments.evaluation.benchmarks.swebench_pro import (
+    SWEBENCH_PRO_DATASETS,
+    SWEBENCH_PRO_JOB,
+    SWEBENCH_PRO_MAX_INPUT_TOKENS,
+    SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
+)
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import HarborHubSource
@@ -41,6 +53,8 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
+# Bump this version when package edits change how the agent runs or is graded.
+SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -50,7 +64,6 @@ TERMINAL_BENCH_2 = HarborDataset(
     title="Terminal-Bench 2.0",
     source=huggingface_packages("DCAgent2/terminal_bench_2", "693231ec029249e7c91ed2e414bcc9c45d7cd879"),
     version=VERSION,
-    count=89,
     attempt_timeout=TERMINAL_BENCH_ATTEMPT_TIMEOUT,
 )
 SWEBENCH_VERIFIED = HarborDataset(
@@ -59,7 +72,6 @@ SWEBENCH_VERIFIED = HarborDataset(
     title="SWE-bench Verified",
     source=huggingface_packages("DCAgent/swebench-verified", "0e4345c345395a3371f0b79d891a59fdbf74e9a8"),
     version=VERSION,
-    count=500,
 )
 SWEBENCH_VERIFIED_100 = HarborDataset(
     recipe="swebench-verified-100",
@@ -69,7 +81,6 @@ SWEBENCH_VERIFIED_100 = HarborDataset(
         "DCAgent2/swebench-verified-random-100-folders", "0c553bd6d05d451907afb8db31dba84759ccc993"
     ),
     version=VERSION,
-    count=100,
     images=SWEBENCH_VERIFIED.recipe,
 )
 OT_TBLITE = HarborDataset(
@@ -78,7 +89,6 @@ OT_TBLITE = HarborDataset(
     title="OpenThoughts-TBLite",
     source=huggingface_packages("DCAgent/dev_set_v2", "377118ff3031c934f5a647ae2c425eb74eef3b21"),
     version=VERSION,
-    count=100,
 )
 BFCL_PARITY = HarborDataset(
     recipe="bfcl-parity",
@@ -86,7 +96,6 @@ BFCL_PARITY = HarborDataset(
     title="BFCL parity",
     source=huggingface_packages("DCAgent2/bfcl-parity", "c43075f07c969fa30658d28f7f48c3bc9f2b02b2"),
     version=VERSION,
-    count=123,
 )
 GAIA = HarborDataset(
     recipe="gaia",
@@ -94,7 +103,6 @@ GAIA = HarborDataset(
     title="GAIA",
     source=huggingface_packages("DCAgent/gaia_127", "55a2fa83dfaaba08f95e6a8f07fb2edfa4353856"),
     version=VERSION,
-    count=127,
 )
 AIDER_POLYGLOT = HarborDataset(
     recipe="aider-polyglot",
@@ -102,7 +110,6 @@ AIDER_POLYGLOT = HarborDataset(
     title="Aider polyglot",
     source=huggingface_packages("DCAgent2/aider_polyglot", "6d5c1dcdc69752027347bc25b524b70b771404c7"),
     version=VERSION,
-    count=225,
 )
 OPENAI_SDK = "openai==2.24.0"
 # FinanceAgent's retrieve_information tool calls its model through LiteLLM, which has had compromised
@@ -146,7 +153,6 @@ FINANCEAGENT = HarborDataset(
     title="FinanceAgent",
     source=huggingface_packages("DCAgent/financeagent_terminal", "86f788bc2fe544de818f26a71e7f91c247dd39e9"),
     version=JUDGED_VERSION,
-    count=50,
     rule=financeagent_answer,
     requires_judge=True,
     edits=FINANCEAGENT_EDITS,
@@ -157,7 +163,6 @@ MEDAGENTBENCH = HarborDataset(
     title="MedAgentBench",
     source=huggingface_packages("DCAgent/medagentbench", "d25e5bd284ebdd812c21a6430598e9d7a73589ec"),
     version=VERSION,
-    count=300,
 )
 AIME_AGENT = HarborDataset(
     recipe="aime-agent",
@@ -171,7 +176,6 @@ AIME_AGENT = HarborDataset(
         root="datasets/aime",
     ),
     version=VERSION,
-    count=60,
 )
 SIMPLEQA_AGENT = HarborDataset(
     recipe="simpleqa-agent",
@@ -185,7 +189,6 @@ SIMPLEQA_AGENT = HarborDataset(
         root="datasets/simpleqa",
     ),
     version=JUDGED_VERSION,
-    count=4326,
     rule=simpleqa_answer,
     requires_judge=True,
 )
@@ -200,7 +203,6 @@ TERMINAL_BENCH_2_1 = HarborDataset(
         read=package_rows,
     ),
     version=VERSION,
-    count=89,
     attempt_timeout=TERMINAL_BENCH_ATTEMPT_TIMEOUT,
 )
 LONG_MAX_INPUT_TOKENS = 65536
@@ -208,11 +210,14 @@ LONG_MAX_OUTPUT_TOKENS = 16384
 """The context and reply limits of the Terminal-Bench 2.1 and BixBench policies."""
 # The 2026-09-25 evaluation campaign's Harbor policies, which ran datasets of marin-community/harbor@38742b0f's
 # registry.json. Each gives the agent 1,800 seconds and the verifier 300, whatever the package sets.
+BIXBENCH_STORAGE_MB = 10240
 CAMPAIGN_JOB = JobSettings(agent_timeout=1800, verifier_timeout=300)
 CAMPAIGN_TRIALS = 3
 """The trials of the campaign's Terminal-Bench policies."""
 CAMPAIGN_PROTOCOL = "campaign-2026-09-25"
 """The protocol of a campaign policy whose agent is also the benchmark's default protocol."""
+PACKAGE_TIMEOUTS_PROTOCOL = "package-timeouts"
+"""A campaign policy's agent, limits and trials, with each package's own agent and verifier time limits."""
 CAMPAIGN_MAX_INPUT_TOKENS = 32768
 CAMPAIGN_PI = PiAgent(version="0.87.0", setup_timeout=360)
 TERMINAL_BENCH_2_1_3TRIAL = replace(
@@ -233,7 +238,6 @@ OT_TBLITE_3TRIAL = HarborDataset(
         root="",
     ),
     version=VERSION,
-    count=100,
     images=OT_TBLITE.recipe,
 )
 DS_1000_MINI_200_PACKAGES = frozenset(
@@ -249,6 +253,49 @@ DS_1000_MINI_200_PACKAGES = frozenset(
     """.split()
 )
 """Registry ds-1000@mini-200: a seeded random 200 of DS-1000's 1,000 problems."""
+DS_1000_INSTRUCTION_END = "- Hidden tests evaluate the submitted file after the agent exits.\n"
+DS_1000_AGENT_LIMIT = "[agent]\ntimeout_sec = 900\n"
+"""The packages' last table; none declares an ``[environment]``."""
+DS_1000_RUN_NOTE = (
+    "Your file is run after the setup code shown above, with that code's variables already set to the test inputs;"
+    " do not redefine them. Write only the code that follows `BEGIN SOLUTION`; where the prompt gives a function"
+    " header, write only its body, indented as it would be inside that function."
+)
+SEABORN_DATA_REVISION = "71e2436a092d714350de0fc409ca8a8714e7e78f"
+SEABORN_DATA_SHA256 = {
+    "exercise": "d67ff5896d7d262bba3ec0bd7a8db410e56afc96a0436e08dfe53016d5f1e4e6",
+    "penguins": "e07636bd8af74260099ea2f8678e2eabbf35def579940cc76f67061ee16c06c1",
+    "tips": "e54cc4d2ce1bff65d32ca60b3e4b802e06bde1d7e7caf6f796f6bf7370e863b0",
+}
+"""The seaborn sample datasets that DS-1000 problems load with ``sns.load_dataset``, pinned by content."""
+SEABORN_DATA = "/opt/seaborn-data"
+DS_1000_SEABORN_DATA = (
+    f"ENV SEABORN_DATA={SEABORN_DATA}\n"
+    f"RUN mkdir -p {SEABORN_DATA} && cd {SEABORN_DATA}"
+    + "".join(
+        f" && curl -fsSL -o {name}.csv"
+        f" https://raw.githubusercontent.com/mwaskom/seaborn-data/{SEABORN_DATA_REVISION}/{name}.csv"
+        f" && echo '{sha256}  {name}.csv' | sha256sum -c -"
+        for name, sha256 in SEABORN_DATA_SHA256.items()
+    )
+    + "\n"
+)
+"""Dockerfile instructions that store the datasets where seaborn reads them before it would download them."""
+# DS-1000's grader runs each problem's hidden setup code and then the agent's solution.py, as DS-1000 runs a
+# completion. The packages' instructions keep DS-1000's prompt but ask for a file without saying how it runs, so
+# this edit appends that. A change to these edits bumps DS_1000_MINI_200's version.
+DS_1000_EDITS = (
+    PackageEdit(
+        "instruction.md",
+        DS_1000_INSTRUCTION_END,
+        f"{DS_1000_INSTRUCTION_END}\n## How your file is run\n{DS_1000_RUN_NOTE}\n",
+    ),
+    # DS-1000 grades on the agent's machine and needs no network; offline, the agent cannot fetch the benchmark's
+    # reference solutions, which the image's `datasets` library could otherwise download from the Hub.
+    PackageEdit("task.toml", DS_1000_AGENT_LIMIT, f"{DS_1000_AGENT_LIMIT}\n[environment]\nallow_internet = false\n"),
+    # Seven problems load seaborn sample datasets, which seaborn downloads unless they are already on disk.
+    PackageEdit("environment/Dockerfile", "WORKDIR /workspace\n", f"{DS_1000_SEABORN_DATA}WORKDIR /workspace\n"),
+)
 DS_1000_MINI_200 = HarborDataset(
     recipe="ds-1000-mini-200",
     benchmark="ds-1000",
@@ -260,8 +307,8 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.25",
-    count=200,
+    version="2026.12.02",
+    edits=DS_1000_EDITS,
 )
 BFCL_PARITY_PI = HarborDataset(
     recipe="bfcl-parity-1.0-pi",
@@ -275,7 +322,6 @@ BFCL_PARITY_PI = HarborDataset(
         root="datasets/bfcl_parity",
     ),
     version=VERSION,
-    count=123,
     images=BFCL_PARITY.recipe,
 )
 BIXBENCH = HarborDataset(
@@ -290,7 +336,6 @@ BIXBENCH = HarborDataset(
         root="datasets/bixbench-cli-marin-corrections-1",
     ),
     version=JUDGED_VERSION,
-    count=205,
     rule=bixbench_answer,
     requires_judge=True,
 )
@@ -307,8 +352,163 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
         root="datasets/swebench-verified",
     ),
     version=VERSION,
-    count=500,
     images=SWEBENCH_VERIFIED.recipe,
+)
+SWEBENCH_WORKSPACE = "/testbed"
+SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
+SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
+SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
+# The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
+# machine from the same image, with the network they need to install their log parser, which receives the agent's
+# changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
+# leaves untracked apply to the verifier's identical copy of them.
+SWEBENCH_MULTILINGUAL_EDITS = (
+    PackageCopy("environment/Dockerfile", "tests/Dockerfile"),
+    PackageEdit(
+        "environment/Dockerfile",
+        "RUN mkdir -p /logs\n",
+        "RUN mkdir -p /logs\n" f"RUN {workspace_tree_command(SWEBENCH_WORKSPACE)}\n",
+    ),
+    PackageEdit(
+        "task.toml",
+        SWEBENCH_ENVIRONMENT,
+        SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
+        + "allow_internet = true\n\n"
+        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = {COLLECT_TIMEOUT}\n\n"
+        + SWEBENCH_ENVIRONMENT
+        + "allow_internet = false\n",
+    ),
+    PackageEdit(
+        "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
+    ),
+)
+SWEBENCH_MULTILINGUAL = HarborDataset(
+    recipe="swebench-multilingual",
+    benchmark="swebench-multilingual",
+    title="SWE-bench Multilingual",
+    # Registry swebench_multilingual@1.0, which pins tokio-rs__tokio-4384 at this commit and the other packages
+    # at its ancestor 61366953; between them only that package's tests/test.sh changes in this dataset.
+    source=github_packages(
+        "laude-institute/harbor-datasets",
+        "19fb29e2b4d1e24615f620541b1a91461c00f5c5",
+        "acf34269d8d282fc2fba779f973ef4cd0cf80c9745076294cbfc128601574325",
+        root="datasets/swebench_multilingual",
+    ),
+    version=SWEBENCH_MULTILINGUAL_VERSION,
+    edits=SWEBENCH_MULTILINGUAL_EDITS,
+)
+SWEBENCH_MULTILINGUAL_100_PACKAGES = frozenset(
+    {
+        "apache__druid-16875",
+        "apache__lucene-11760",
+        "apache__lucene-12022",
+        "apache__lucene-12196",
+        "apache__lucene-12212",
+        "apache__lucene-13170",
+        "apache__lucene-13494",
+        "astral-sh__ruff-15394",
+        "astral-sh__ruff-15543",
+        "axios__axios-5892",
+        "babel__babel-14532",
+        "babel__babel-15445",
+        "babel__babel-16130",
+        "briannesbitt__carbon-2665",
+        "briannesbitt__carbon-3041",
+        "briannesbitt__carbon-3073",
+        "caddyserver__caddy-6051",
+        "caddyserver__caddy-6115",
+        "caddyserver__caddy-6350",
+        "faker-ruby__faker-2705",
+        "fastlane__fastlane-20975",
+        "fluent__fluentd-3608",
+        "fluent__fluentd-3640",
+        "fluent__fluentd-3917",
+        "fluent__fluentd-4311",
+        "fmtlib__fmt-1683",
+        "fmtlib__fmt-3248",
+        "fmtlib__fmt-3729",
+        "fmtlib__fmt-3901",
+        "gin-gonic__gin-3227",
+        "gin-gonic__gin-3741",
+        "gohugoio__hugo-12448",
+        "gohugoio__hugo-12562",
+        "google__gson-1100",
+        "hashicorp__terraform-34814",
+        "hashicorp__terraform-35543",
+        "hashicorp__terraform-35611",
+        "jekyll__jekyll-8167",
+        "jekyll__jekyll-9141",
+        "jordansissel__fpm-1850",
+        "jqlang__jq-2235",
+        "jqlang__jq-2681",
+        "jqlang__jq-2750",
+        "jqlang__jq-2839",
+        "laravel__framework-46234",
+        "laravel__framework-48573",
+        "laravel__framework-51195",
+        "laravel__framework-53206",
+        "laravel__framework-53914",
+        "micropython__micropython-10095",
+        "micropython__micropython-12158",
+        "micropython__micropython-13039",
+        "mrdoob__three.js-25687",
+        "mrdoob__three.js-26589",
+        "nushell__nushell-13246",
+        "nushell__nushell-13605",
+        "nushell__nushell-13831",
+        "php-cs-fixer__php-cs-fixer-7635",
+        "php-cs-fixer__php-cs-fixer-7663",
+        "php-cs-fixer__php-cs-fixer-8331",
+        "php-cs-fixer__php-cs-fixer-8367",
+        "phpoffice__phpspreadsheet-4214",
+        "phpoffice__phpspreadsheet-4313",
+        "preactjs__preact-2757",
+        "preactjs__preact-2896",
+        "preactjs__preact-3763",
+        "preactjs__preact-4182",
+        "preactjs__preact-4245",
+        "preactjs__preact-4316",
+        "projectlombok__lombok-3350",
+        "projectlombok__lombok-3371",
+        "projectlombok__lombok-3422",
+        "projectlombok__lombok-3479",
+        "projectlombok__lombok-3571",
+        "projectlombok__lombok-3602",
+        "projectlombok__lombok-3674",
+        "prometheus__prometheus-12874",
+        "prometheus__prometheus-13845",
+        "prometheus__prometheus-14861",
+        "prometheus__prometheus-9248",
+        "redis__redis-13338",
+        "redis__redis-9733",
+        "rubocop__rubocop-13362",
+        "rubocop__rubocop-13424",
+        "rubocop__rubocop-13503",
+        "rubocop__rubocop-13560",
+        "rubocop__rubocop-13668",
+        "rubocop__rubocop-13705",
+        "sharkdp__bat-2650",
+        "sharkdp__bat-3108",
+        "sharkdp__bat-562",
+        "tokio-rs__axum-1119",
+        "tokio-rs__axum-691",
+        "tokio-rs__tokio-4898",
+        "tokio-rs__tokio-6551",
+        "uutils__coreutils-6377",
+        "uutils__coreutils-6690",
+        "valkey-io__valkey-1842",
+        "vuejs__core-11589",
+        "vuejs__core-11739",
+    }
+)
+"""100 packages drawn at random within each language, in proportion to its share of the 300."""
+SWEBENCH_MULTILINGUAL_100 = replace(
+    SWEBENCH_MULTILINGUAL,
+    recipe="swebench-multilingual-100",
+    benchmark="swebench-multilingual-100",
+    title="SWE-bench Multilingual, stratified 100",
+    source=replace(SWEBENCH_MULTILINGUAL.source, packages=SWEBENCH_MULTILINGUAL_100_PACKAGES),
+    images=SWEBENCH_MULTILINGUAL.recipe,
 )
 BIXBENCH_PI = PiAgent(version="0.87.1", setup_timeout=360, compaction_reserve_tokens=2 * LONG_MAX_OUTPUT_TOKENS)
 """The campaign's ``pi-65k-16k`` profile, whose reserve is twice the per-reply limit, at the Pi its runs installed."""
@@ -340,6 +540,9 @@ HARBOR_DATASETS = {
         BFCL_PARITY_PI,
         BIXBENCH,
         SWEBENCH_VERIFIED_MINI_SWE,
+        SWEBENCH_MULTILINGUAL,
+        SWEBENCH_MULTILINGUAL_100,
+        *SWEBENCH_PRO_DATASETS,
     )
 }
 
@@ -375,7 +578,50 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=CAMPAIGN_JOB,
             protocol=CAMPAIGN_PROTOCOL,
         ),
-        harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
+        harbor_source(
+            TERMINAL_BENCH_2_1_3TRIAL,
+            terminus,
+            max_input_tokens=LONG_MAX_INPUT_TOKENS,
+            max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+        ),
+        # tmux in the image: some task images lack it, and Terminus 2's install at startup needs the network.
+        harbor_source(
+            OT_TBLITE_3TRIAL,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        # Match Harbor's 16,384-token reply limit and install tmux before the agent goes offline.
+        *(
+            harbor_source(
+                dataset,
+                terminus,
+                max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+                job=JobSettings(agent_install=TMUX_INSTALL),
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_input_tokens=SWEBENCH_PRO_MAX_INPUT_TOKENS,
+                max_output_tokens=SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
+                job=SWEBENCH_PRO_JOB,
+            )
+            for dataset in SWEBENCH_PRO_DATASETS
+        ),
+        # tmux in the image because DS-1000's agent machine is offline.
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            job=replace(CAMPAIGN_JOB, agent_install=TMUX_INSTALL),
+        ),
         harbor_source(
             BFCL_PARITY_PI,
             CAMPAIGN_PI,
@@ -384,18 +630,41 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=pi_install(CAMPAIGN_PI)),
         ),
         harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        harbor_source(
+            BFCL_PARITY_PI,
+            CAMPAIGN_PI,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            max_output_tokens=PI_MAX_OUTPUT_TOKENS,
+            job=JobSettings(agent_install=pi_install(CAMPAIGN_PI)),
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+        ),
+        harbor_source(
             BIXBENCH,
             BIXBENCH_PI,
             max_input_tokens=LONG_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
+        ),
+        harbor_source(
+            BIXBENCH,
+            BIXBENCH_PI,
+            max_input_tokens=LONG_MAX_INPUT_TOKENS,
+            max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+            job=JobSettings(storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
         harbor_source(
             BIXBENCH,
             BIXBENCH_PI_32K,
             max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI_32K)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI_32K)),
             protocol=BIXBENCH_32K_PROTOCOL,
         ),
     ]

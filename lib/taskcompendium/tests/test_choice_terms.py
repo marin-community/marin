@@ -33,7 +33,6 @@ PROTOCOL = EvaluationProtocol(
     metrics=(Metric(name="acc", kind=MetricKind.BINARY, higher_is_better=True),),
     primary_metric="acc",
     summary=SummaryKind.MEAN,
-    expected_population=1,
     likelihood_metrics=(LikelihoodMetric(name="acc", normalization=LikelihoodNormalization.RAW),),
 )
 

@@ -7,6 +7,7 @@ from functools import partial
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Any
 
 import pyarrow as pa
@@ -48,11 +49,13 @@ from skyrl_train.dataset.prepared_tasks import (
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
+from finestore.rl.rollouts import TaskInputRow
 from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_EVALUATION_IDENTITY = "task_evaluation_identity"
+TASK_INPUT_ROW = "_skyrl_task_input_row"
 TASK_SCHEMA = pa.schema([pa.field(TASK_ROLLOUT_COLUMN, pa.string(), nullable=False)])
 PARQUET_BATCH_SIZE = 1024
 
@@ -88,6 +91,29 @@ def task_prompt(lowered: TaskRolloutSpec) -> dict:
 class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
 
+    _input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({})
+
+    def _attach_input_rows(self, source: str, dataset: Dataset) -> Dataset:
+        uri, identity = self._input_artifacts.get(source, (source, None))
+        count = len(dataset)
+        positions = pa.StructArray.from_arrays(
+            [
+                pa.repeat(uri, count),
+                pa.array(range(count), type=pa.int64()),
+                pa.repeat(pa.scalar(identity, type=pa.string()), count),
+            ],
+            names=["uri", "index", "identity"],
+        )
+        return dataset.add_column(TASK_INPUT_ROW, positions)
+
+    def _read_and_prepare_rows(self) -> Dataset:
+        def prepare_source(source: str, dataset: Dataset) -> Dataset:
+            if self._prepare_source is not None:
+                dataset = self._prepare_source(source, dataset)
+            return self._attach_input_rows(source, dataset)
+
+        return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
+
     def prepare_dataset(self, dataset):
         return dataset.map(
             _stored_task_prompt, num_proc=dataset_num_proc(len(dataset), self.num_workers)
@@ -116,6 +142,14 @@ class TaskDataset(PromptDataset):
                 if ultra is not None and "blend" in ultra and "agent" in ultra
                 else ()
             )
+            stored_identity = extras.get(TASK_EVALUATION_IDENTITY)
+            identity = TaskEvaluationIdentity.model_validate_json(stored_identity) if stored_identity else None
+            input_row = extras.get(TASK_INPUT_ROW)
+            subset = (
+                identity.strata.source
+                if identity is not None and identity.panel_name is not None
+                else task_subset(lowered.task)
+            )
             inputs.append(
                 {
                     "uid": uid,
@@ -128,14 +162,11 @@ class TaskDataset(PromptDataset):
                             teacher_route=extras.get("teacher_route"),
                             metric_tags=metric_tags,
                             task_id=lowered.task.id,
-                            subset_id=task_subset(lowered.task),
-                            evaluation_identity=(
-                                TaskEvaluationIdentity.model_validate_json(extras[TASK_EVALUATION_IDENTITY])
-                                if extras.get(TASK_EVALUATION_IDENTITY) is not None
-                                else None
-                            ),
+                            subset_id=subset,
+                            evaluation_identity=identity,
                         ),
                         group_grader=task_group_grader(lowered),
+                        input_row=None if input_row is None else TaskInputRow.model_validate(input_row),
                     ),
                 }
             )
@@ -298,9 +329,11 @@ class SourceTaskDataset(TaskDataset):
         num_workers: int = 8,
         chat_template_kwargs: dict | None = None,
         prepared_cache: PreparedTaskCacheSource | None = None,
+        input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({}),
     ):
         self.environment_configs = environment_configs
         self.prepared_cache = prepared_cache
+        self._input_artifacts = input_artifacts
         identities: dict[str, TaskEvaluationIdentity | None] = {}
 
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
@@ -318,7 +351,7 @@ class SourceTaskDataset(TaskDataset):
                 task_id = task["id"]
                 identity = task_evaluation_identity(task, selection)
                 if selection is not None and TASK_SPEC_COLUMN in row:
-                    carried = {key: row[key] for key in TaskStrata.model_fields if key in row}
+                    carried = {key: row[key] for key in TaskStrata.model_fields if row.get(key) is not None}
                     if carried != identity.strata.model_dump(include=set(carried)):
                         raise ValueError(f"training row strata differ from selection manifest: {task_id}")
                 if task_id in identities and identities[task_id] != identity:
@@ -383,7 +416,7 @@ class SourceTaskDataset(TaskDataset):
         else:
             logger.info("Prepared task cache hit: {}", path)
         self._prepared_directory = directory
-        return prepared
+        return self._attach_input_rows(cache.path, prepared)
 
     def _prepare_cached_rows(self, arrow_path: Path) -> Dataset:
         source = read_prompt_files(self.datasets, prepare_source=self._prepare_source)
@@ -423,10 +456,8 @@ class SourceTaskDataset(TaskDataset):
         self, dataset: Dataset, mapper: Callable[[dict, int], dict], *, cache_file_name: str | None = None
     ) -> Dataset:
         def prepare(row: dict, index: int) -> dict:
-            carrier = row.get(TASK_EVALUATION_IDENTITY)
-            result = mapper({key: value for key, value in row.items() if key != TASK_EVALUATION_IDENTITY}, index)
-            result[TASK_EVALUATION_IDENTITY] = carrier
-            return result
+            provenance = {key: row.pop(key) for key in (TASK_EVALUATION_IDENTITY, TASK_INPUT_ROW) if key in row}
+            return {**mapper(row, index), **provenance}
 
         return dataset.map(
             prepare,

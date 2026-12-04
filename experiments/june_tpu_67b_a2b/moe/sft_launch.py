@@ -209,6 +209,8 @@ class GrugModel:
     ) -> GrugMoeSFTConfig:
         if spec.xla_flags:
             raise ValueError("GrugModel does not accept SFTSpec.xla_flags")
+        if spec.field_dtype_overrides:
+            raise ValueError("GrugModel does not accept SFTSpec.field_dtype_overrides")
         if spec.per_device_parallelism != -1:
             raise ValueError("GrugModel takes per_device_parallelism from the model source")
         if spec.timeout is not None:
