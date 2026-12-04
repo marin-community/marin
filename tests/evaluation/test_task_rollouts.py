@@ -2194,7 +2194,7 @@ class StuckGraderFactory(ShellSimMachineFactory):
     [
         ("hang", ["submission_failure"], ["verifier_deadline"]),
         ("command-timeout", ["submission_failure"], ["grader_timeout"]),
-        ("machine-lost", ["infra_error", "graded"], [None, None]),
+        ("machine-lost", ["infra_error", "graded"], ["execution", None]),
         ("setup-timeout", ["infra_error", "graded"], ["timeout", None]),
     ],
 )

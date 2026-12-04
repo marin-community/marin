@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
-from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
 from verifyit.spec import SchemaFormat
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -88,19 +88,17 @@ def test_failed_control_retains_runtime_diagnostics_in_saved_checks(outcome, sta
 
 def test_failed_control_keeps_grader_exit_code_and_output_tails():
     stderr = "Traceback from the first import\n" + "frame\n" * 500 + "ModuleNotFoundError: No module named 'skyrl_gym'"
-    diagnostics = {
-        "stdout": "grading started",
-        "stderr": stderr,
-        "exit_code": 1,
-        "stdout_truncated": False,
-        "stderr_truncated": False,
-    }
+    process = GraderProcess(
+        stdout=CapturedStream(text="grading started", truncated=False),
+        stderr=CapturedStream(text=stderr, truncated=False),
+        exit_code=1,
+    )
     failed = GradeResult(
         Outcome.INFRA_ERROR,
         None,
         "Grader did not write a reward file",
-        diagnostics=diagnostics,
         failure=GradingFailure.MISSING_REWARD,
+        process=process,
     )
     check = control_result(failed, "golden", 1.0)
     assert check.status == CheckStatus.INFRA_ERROR
@@ -109,7 +107,7 @@ def test_failed_control_keeps_grader_exit_code_and_output_tails():
     assert stderr[-DIAGNOSTIC_TAIL_CHARS:] in check.detail
     assert "Traceback from the first import" not in check.detail
 
-    passed = control_result(GradeResult(Outcome.GRADED, 1.0, diagnostics=diagnostics), "golden", 1.0)
+    passed = control_result(GradeResult(Outcome.GRADED, 1.0, process=process), "golden", 1.0)
     assert passed.status == CheckStatus.PASS
     assert "skyrl_gym" not in passed.detail
 

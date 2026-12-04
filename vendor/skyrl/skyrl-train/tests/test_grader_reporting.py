@@ -9,12 +9,7 @@ from omegaconf import OmegaConf
 from rltypes.task_errors import ErrorIdentity
 from rolloutengine.models import RolloutOperation
 from skyrl_gym.verification import VerificationResult
-from rltypes.grading import (
-    GRADING_DURATION_SECONDS,
-    GRADING_FAILURE,
-    GradeResult,
-    Outcome,
-)
+from rltypes.grading import GradeResult, Outcome
 
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy
 from skyrl_train.grader_reporting import GraderStats, write_grader_report
@@ -78,14 +73,10 @@ def test_grader_report_keeps_baseline_and_final_success_by_task_and_subset(tmp_p
         is_last_step=[False, True, True, True, True, True],
         verification_results=[
             VerificationResult.verified(1.0, passed=True),
-            VerificationResult.verified(1.0, passed=True, diagnostics={GRADING_DURATION_SECONDS: 1.0}),
-            VerificationResult.verified(0.7, passed=False, diagnostics={GRADING_DURATION_SECONDS: 3.0}),
-            VerificationResult.error(
-                "timeout", diagnostics={GRADING_DURATION_SECONDS: 9.0, GRADING_FAILURE: "timeout"}
-            ),
-            VerificationResult.error(
-                "worker error", diagnostics={GRADING_DURATION_SECONDS: 2.0, GRADING_FAILURE: "execution"}
-            ),
+            VerificationResult.verified(1.0, passed=True, duration_seconds=1.0),
+            VerificationResult.verified(0.7, passed=False, duration_seconds=3.0),
+            VerificationResult.error("timeout", duration_seconds=9.0, failure="timeout"),
+            VerificationResult.error("worker error", duration_seconds=2.0, failure="execution"),
             VerificationResult.unavailable("no model output"),
         ],
     )
@@ -188,7 +179,7 @@ async def test_training_report_counts_a_crashed_grader_in_a_rejected_group(tmp_p
     metadata = TrajectoryMetadata("row-0", "taskcompendium", "blend", task_id="task-1", subset_id="code")
     prompt = {"input": SimpleNamespace(metadata=metadata)}
     for result, loss_mask in (
-        (VerificationResult.error("crash", diagnostics={GRADING_FAILURE: "execution"}), [0]),
+        (VerificationResult.error("crash", failure="execution"), [0]),
         (VerificationResult.verified(1.0), [1]),
     ):
         lease = await buffer.acquire_lease()

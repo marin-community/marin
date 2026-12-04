@@ -18,14 +18,9 @@ from finestore.rl.rollouts import (
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rltypes.conversations import RolloutConversation
 from rltypes.grading import (
-    GRADING_DURATION_SECONDS,
-    GRADING_FAILURE,
-    CapturedStream,
-    GraderProcess,
     GraderSource,
     GradeResult,
     GradeVerdict,
-    GradingFailure,
     RolloutGrade,
 )
 from rltypes.task_errors import ErrorIdentity
@@ -36,16 +31,12 @@ from rolloutengine.records import (
     unanswered_request_record,
 )
 from skyrl_gym.task_records import step_reward
-from taskcompendium.runtime.grading import ProcessDiagnostics
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_inputs import TaskInput
 from skyrl_train.trajectory_runners.types import BatchMetadata, RESPONSE_POLICY_STEPS_KEY, TrajectoryID
-
-_PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
-_GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
 
 
 @dataclass(frozen=True)
@@ -106,7 +97,7 @@ class RolloutArchive:
         grades = []
         if rollout.task_grade is not None:
             grade_source, result = rollout.task_grade
-            grades.append(_grade(result, GraderSource(grade_source.value)))
+            grades.append(_grade(result, grade_source))
         if rollout.grade_from_group:
             grades.append(_grade(rollout.grade, GraderSource.GROUP_GRADER))
         conversations = [
@@ -170,22 +161,6 @@ def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
     return metrics
 
 
-def _stream(value: str | None, truncated: bool) -> CapturedStream | None:
-    return None if value is None else CapturedStream(text=value, truncated=truncated)
-
-
-def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
-    if not _PROCESS_FIELDS.intersection(diagnostics):
-        return None
-    process = ProcessDiagnostics.model_validate(diagnostics)
-    return GraderProcess(
-        exit_reason=None if process.exit_reason is None else process.exit_reason.value,
-        exit_code=process.exit_code,
-        stdout=_stream(process.stdout, process.stdout_truncated),
-        stderr=_stream(process.stderr, process.stderr_truncated),
-    )
-
-
 def _verdict(grade: GradeResult) -> GradeVerdict:
     if grade.passed is None:
         return GradeVerdict.NOT_REPORTED
@@ -193,13 +168,6 @@ def _verdict(grade: GradeResult) -> GradeVerdict:
 
 
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
-    diagnostics = grade.diagnostics
-    failure = grade.failure
-    if failure is None:
-        code = diagnostics.get(GRADING_FAILURE)
-        if code in GradingFailure:
-            failure = GradingFailure(code)
-    extra = {key: value for key, value in diagnostics.items() if key not in _GRADE_FIELDS}
     return RolloutGrade(
         source=source,
         status=grade.status,
@@ -207,12 +175,12 @@ def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
         verdict=_verdict(grade),
         score_min=None if grade.reward is None else grade.score_min,
         score_max=None if grade.reward is None else grade.score_max,
-        failure=failure,
+        failure=grade.failure,
         reason=grade.error,
         detail_json=None if grade.detail is None else _json(grade.detail),
-        diagnostics_json=_json(extra) if extra else None,
-        duration_seconds=diagnostics.get(GRADING_DURATION_SECONDS),
-        process=_process(diagnostics),
+        diagnostics_json=_json(grade.diagnostics) if grade.diagnostics else None,
+        duration_seconds=grade.duration_seconds,
+        process=grade.process,
     )
 
 

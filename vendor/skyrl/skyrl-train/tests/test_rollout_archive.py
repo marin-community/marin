@@ -26,7 +26,6 @@ from rolloutengine.models import (
     Prompt,
     RolloutContractError,
     RolloutStep,
-    TaskGradeSource,
     TokenUsage,
     Transition,
 )
@@ -413,7 +412,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         loss_mask=conversation.loss_mask,
         logprobs=None,
         grade=GradeResult(Outcome.GRADED, 0.5),
-        task_grade=(TaskGradeSource.TASK_GRADING, verdict),
+        task_grade=(GraderSource.TASK_GRADING, verdict),
         grade_from_group=True,
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},

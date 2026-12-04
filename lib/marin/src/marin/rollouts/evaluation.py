@@ -39,7 +39,7 @@ from finestore.reader import ReadView
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from rltypes.grading import GradeResult, GradingFailure, Outcome
 from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rltypes.wire import conversation_from_evidence
@@ -360,6 +360,9 @@ def effective_protocol(protocol: EvaluationProtocol, config: EvaluationRunConfig
     return protocol.model_copy(update={"sampling": sampling.model_copy(update={"chat_template_kwargs": kwargs})})
 
 
+_GRADE_RESULT_ADAPTER = TypeAdapter(GradeResult)
+
+
 def _sample(
     case: EvaluationCase, protocol: EvaluationProtocol, task: TaskSpec, rollout: Rollout, grade: GradeResult
 ) -> EvalSample:
@@ -396,7 +399,7 @@ def _sample(
             metric=protocol.primary_metric,
             score=grade.reward,
             passed=grade.passed,
-            detail=json.dumps(dataclasses.asdict(grade), allow_nan=False),
+            detail=json.dumps(_GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"), allow_nan=False),
         ),
         metrics=metrics,
         correct=(
@@ -970,7 +973,7 @@ async def _score_rollout(
     raw = {
         **saved_task_fields(task, config.task_evidence),
         "item": case.item.model_dump(mode="json"),
-        "grade": dataclasses.asdict(grade),
+        "grade": _GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"),
         "conversations": [
             rollout_conversation(
                 conversation,

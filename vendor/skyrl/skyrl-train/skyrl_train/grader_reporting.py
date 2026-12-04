@@ -22,7 +22,6 @@ from loguru import logger
 from marinskyrl.resource_locator import join_resource_path
 from rolloutengine.models import RolloutOperation
 from skyrl_gym.verification import VerificationStatus
-from rltypes.grading import GRADING_DURATION_SECONDS, GRADING_FAILURE
 
 from skyrl_train.io import io
 from skyrl_train.task_inputs import TrajectoryMetadata
@@ -111,10 +110,10 @@ class GraderStats:
                 stats.statuses["missing"] += 1
                 continue
             stats.statuses[result.status.value] += 1
-            if (duration := result.diagnostics.get(GRADING_DURATION_SECONDS)) is not None:
-                stats.durations.append(duration)
-            if failure := result.diagnostics.get(GRADING_FAILURE):
-                stats.grading_failures[failure] += 1
+            if result.duration_seconds is not None:
+                stats.durations.append(result.duration_seconds)
+            if result.failure:
+                stats.grading_failures[result.failure] += 1
             elif identity is not None and identity.operation == RolloutOperation.GRADE:
                 stats.grading_failures["execution"] += 1
             elif identity is not None and identity.operation:

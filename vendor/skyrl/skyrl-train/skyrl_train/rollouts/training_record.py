@@ -3,10 +3,10 @@
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
+from rltypes.grading import GraderSource, GradeResult, Outcome, grading_failure_identity
 from rltypes.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
+from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
-from rltypes.grading import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -60,7 +60,7 @@ class TrainingRollout:
     failure: ErrorIdentity | None = None
     conversations: tuple[ConversationRecord, ...] = ()
     rollout_id: str | None = None
-    task_grade: tuple[TaskGradeSource, GradeResult] | None = None
+    task_grade: tuple[GraderSource, GradeResult] | None = None
     grade_from_group: bool = False
     """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None

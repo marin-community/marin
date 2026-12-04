@@ -19,9 +19,6 @@ from rltypes.task_errors import (
     ErrorIdentity,
 )
 
-GRADING_DURATION_SECONDS = "grading_duration_seconds"
-GRADING_FAILURE = "grading_failure"
-
 
 class Outcome(StrEnum):
     GRADED = "graded"
@@ -103,6 +100,8 @@ class GradeResult:
     score_min: float = 0.0
     score_max: float = 1.0
     verifier_setup_seconds: float = 0.0
+    duration_seconds: float | None = None
+    process: GraderProcess | None = None
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(

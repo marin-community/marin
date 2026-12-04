@@ -421,8 +421,9 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
     )
 
     if wrong_path:
-        assert result.failure is GradingFailure.GRADER_EXIT and result.diagnostics["exit_code"] == 2
-        assert result.diagnostics["stderr"] == ""
+        assert result.failure is GradingFailure.GRADER_EXIT and result.process is not None
+        assert result.process.exit_code == 2
+        assert result.process.stderr is not None and result.process.stderr.text == ""
         assert (await agent.run(Command(("cat", "/app/out/a.txt")))).stdout == b"a"
         await agent.close()
         return
@@ -598,10 +599,11 @@ async def test_command_failure_classification_by_phase(
         if agent is not None:
             await agent.close()
     assert (result.status, result.reward, result.failure) == expected
-    assert result.diagnostics["stderr"] == "command failure"
-    assert result.diagnostics["stdout"] == "command output"
+    assert result.process is not None
+    assert result.process.stderr is not None and result.process.stderr.text == "command failure"
+    assert result.process.stdout is not None and result.process.stdout.text == "command output"
     if collecting:
-        assert result.diagnostics["exit_code"] == exit_code
+        assert result.process.exit_code == exit_code
 
 
 @pytest.mark.asyncio

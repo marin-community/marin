@@ -63,8 +63,17 @@ class _TrainingDecision:
     error_treatment: str | None
 
 
+def _grade_failure_label(grade: GradeResult) -> str | None:
+    if grade.failure is not None:
+        return grade.failure.value
+    if grade.status in {Outcome.INFRA_ERROR, Outcome.INVALID_TASK}:
+        return grade.status.value
+    return None
+
+
 def verification_result(grade: GradeResult) -> VerificationResult:
     """Preserve the task verdict and its availability in the training contract."""
+    failure = _grade_failure_label(grade)
     if grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
         assert grade.reward is not None
         return VerificationResult.verified(
@@ -73,12 +82,29 @@ def verification_result(grade: GradeResult) -> VerificationResult:
             diagnostics=grade.diagnostics,
             score_min=grade.score_min,
             score_max=grade.score_max,
+            duration_seconds=grade.duration_seconds,
+            failure=failure,
         )
     if grade_skipped(grade):
-        return VerificationResult.skipped(grade.error or "Verification skipped", diagnostics=grade.diagnostics)
+        return VerificationResult.skipped(
+            grade.error or "Verification skipped",
+            diagnostics=grade.diagnostics,
+            duration_seconds=grade.duration_seconds,
+            failure=failure,
+        )
     if grade.status == Outcome.UNAVAILABLE:
-        return VerificationResult.unavailable(grade.error or "Verification unavailable", diagnostics=grade.diagnostics)
-    return VerificationResult.error(grade.error or grade.status.value, diagnostics=grade.diagnostics)
+        return VerificationResult.unavailable(
+            grade.error or "Verification unavailable",
+            diagnostics=grade.diagnostics,
+            duration_seconds=grade.duration_seconds,
+            failure=failure,
+        )
+    return VerificationResult.error(
+        grade.error or grade.status.value,
+        diagnostics=grade.diagnostics,
+        duration_seconds=grade.duration_seconds,
+        failure=failure,
+    )
 
 
 def rollout_loss_eligible(
@@ -228,7 +254,12 @@ def _training_decision(
         verification = (
             replace(verification, diagnostics=diagnostics)
             if graded
-            else VerificationResult.error(verification.reason or "Rollout execution failed", diagnostics=diagnostics)
+            else VerificationResult.error(
+                verification.reason or "Rollout execution failed",
+                diagnostics=diagnostics,
+                duration_seconds=verification.duration_seconds,
+                failure=verification.failure,
+            )
         )
         if treatment is not ErrorTreatment.PASSTHROUGH or not graded:
             reward = replace(

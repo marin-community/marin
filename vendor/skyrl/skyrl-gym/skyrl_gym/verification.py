@@ -59,6 +59,8 @@ class VerificationResult:
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
     score_min: float = 0.0
     score_max: float = 1.0
+    duration_seconds: float | None = None
+    failure: str | None = None
 
     def __post_init__(self) -> None:
         minimum = _normalize_finite(self.score_min, field_name="score_min")
@@ -88,6 +90,8 @@ class VerificationResult:
         diagnostics: Mapping[str, Any] | None = None,
         score_min: float = 0.0,
         score_max: float = 1.0,
+        duration_seconds: float | None = None,
+        failure: str | None = None,
     ) -> "VerificationResult":
         return cls(
             status=VerificationStatus.VERIFIED,
@@ -96,30 +100,59 @@ class VerificationResult:
             diagnostics={} if diagnostics is None else diagnostics,
             score_min=score_min,
             score_max=score_max,
+            duration_seconds=duration_seconds,
+            failure=failure,
         )
 
     @classmethod
-    def unavailable(cls, reason: str, *, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
+    def unavailable(
+        cls,
+        reason: str,
+        *,
+        diagnostics: Mapping[str, Any] | None = None,
+        duration_seconds: float | None = None,
+        failure: str | None = None,
+    ) -> "VerificationResult":
         return cls(
             status=VerificationStatus.UNAVAILABLE,
             reason=reason,
             diagnostics={} if diagnostics is None else diagnostics,
+            duration_seconds=duration_seconds,
+            failure=failure,
         )
 
     @classmethod
-    def skipped(cls, reason: str, *, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
+    def skipped(
+        cls,
+        reason: str,
+        *,
+        diagnostics: Mapping[str, Any] | None = None,
+        duration_seconds: float | None = None,
+        failure: str | None = None,
+    ) -> "VerificationResult":
         return cls(
             status=VerificationStatus.SKIPPED,
             reason=reason,
             diagnostics={} if diagnostics is None else diagnostics,
+            duration_seconds=duration_seconds,
+            failure=failure,
         )
 
     @classmethod
-    def error(cls, reason: str, *, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
+    def error(
+        cls,
+        reason: str,
+        *,
+        diagnostics: Mapping[str, Any] | None = None,
+        duration_seconds: float | None = None,
+        failure: str | None = None,
+    ) -> "VerificationResult":
         return cls(
             status=VerificationStatus.ERROR,
             reason=reason,
             diagnostics={} if diagnostics is None else diagnostics,
+            duration_seconds=duration_seconds,
+            failure=failure,
         )
 
 

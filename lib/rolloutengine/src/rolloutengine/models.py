@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
 from rltypes.task_errors import ErrorIdentity
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import TaskSpec
@@ -234,12 +234,6 @@ class Rollout:
     """The terminal rejected request when the harness could have recovered but ended instead."""
 
 
-class TaskGradeSource(StrEnum):
-    OUTPUT_CAPTURE = "output_capture"
-    SUBMISSION_VALIDATION = "submission_validation"
-    TASK_GRADING = "task_grading"
-
-
 @dataclass(frozen=True)
 class GradedRollout:
     """One attempt of a task, and its grade."""
@@ -247,7 +241,7 @@ class GradedRollout:
     rollout: Rollout
     grade: GradeResult
     """The result of task grading or the reason the submission could not be graded."""
-    grade_source: TaskGradeSource | None = None
+    grade_source: GraderSource | None = None
     """Which part of task grading produced evidence for this attempt."""
 
 
@@ -288,7 +282,7 @@ class GradedRolloutInterrupted(RolloutInterrupted):
         rollout: Rollout,
         operation: RolloutOperation,
         grade: GradeResult,
-        grade_source: TaskGradeSource | None = None,
+        grade_source: GraderSource | None = None,
     ):
         super().__init__(rollout, operation)
         self.grade = grade

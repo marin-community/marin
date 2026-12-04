@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
-from rltypes.grading import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
+from rltypes.grading import GraderSource, GradingFailure, Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -106,7 +106,6 @@ from rolloutengine.models import (
     RolloutEventType,
     RolloutInterrupted,
     RolloutOperation,
-    TaskGradeSource,
     TaskRolloutSpec,
     TokenUsage,
     ToolCallCompleted,
@@ -515,11 +514,11 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
-    assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+    assert caught.value.grade_source is GraderSource.TASK_GRADING
+    assert caught.value.grade.failure == (
         GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
     )
-    assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
+    assert caught.value.grade.duration_seconds is not None and caught.value.grade.duration_seconds > 0
 
 
 class UnstartedVerifierFactory(RecordingShellSimFactory):
@@ -547,8 +546,7 @@ async def test_a_verifier_machine_startup_timeout_is_an_execution_failure_not_th
             harnesses={"fixture": harness},
         ).run_task(spec)
     assert caught.value.operation == RolloutOperation.GRADE
-    assert caught.value.grade.failure is None
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
+    assert caught.value.grade.failure == GradingFailure.EXECUTION
 
 
 async def test_output_capture_over_the_file_budget_interrupts_grading():
@@ -570,8 +568,8 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
-    assert caught.value.grade_source is TaskGradeSource.OUTPUT_CAPTURE
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
+    assert caught.value.grade_source is GraderSource.OUTPUT_CAPTURE
+    assert caught.value.grade.failure == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1
 
@@ -1214,7 +1212,7 @@ async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
     )
 
     assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
-    assert result.grade_source is TaskGradeSource.SUBMISSION_VALIDATION
+    assert result.grade_source is GraderSource.SUBMISSION_VALIDATION
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
