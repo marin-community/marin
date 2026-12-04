@@ -51,6 +51,13 @@ class ExecutionRequirements(Protocol):
     def docker_image(self) -> str | None: ...
 
 
+class OutputRetention(StrEnum):
+    """Which end of an oversized output stream the limit retains."""
+
+    HEAD = "head"
+    TAIL = "tail"
+
+
 class ExitReason(StrEnum):
     EXITED = "exited"
     TIMED_OUT = "timed_out"
@@ -174,6 +181,9 @@ class Command:
     stdin: bytes = b""
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
+    """Bound on each retained output stream; zero retains nothing. Backends may reject negative limits."""
+    retain_output: OutputRetention = OutputRetention.HEAD
+    """Which end of an oversized stream survives: the first bytes, or the last."""
     user: str | None = None
 
 
@@ -185,6 +195,42 @@ class Result:
     stdout_truncated: bool
     stderr_truncated: bool
     reason: ExitReason
+
+
+def retain_stream(data: bytes, limit: int, retention: OutputRetention) -> tuple[bytes, bool]:
+    """Slice one bounded output stream to the retained end, reporting whether bytes were dropped."""
+    if len(data) <= limit:
+        return data, False
+    # ``data[-0:]`` would be the whole stream, so a zero limit is handled explicitly.
+    retained = data[:limit] if retention is OutputRetention.HEAD or limit == 0 else data[-limit:]
+    return retained, True
+
+
+def exited_result(exit_code: int | None, stdout: bytes, stderr: bytes, command: Command) -> Result:
+    """Build the exited result for one command, retaining each stream per the command's settings."""
+    retained_stdout, stdout_truncated = retain_stream(stdout, command.output_limit_bytes, command.retain_output)
+    retained_stderr, stderr_truncated = retain_stream(stderr, command.output_limit_bytes, command.retain_output)
+    return Result(exit_code, retained_stdout, retained_stderr, stdout_truncated, stderr_truncated, ExitReason.EXITED)
+
+
+def extend_bounded_window(window: bytearray, chunk: bytes, limit: int, retention: OutputRetention) -> bool:
+    """Fold one arriving chunk into a bounded output window, reporting whether bytes were dropped.
+
+    A head window keeps the first ``limit`` bytes; a tail window keeps the last ``limit`` bytes.
+    Callers that only need to know whether output was dropped may pass a zero limit, in which
+    case nothing is retained.
+    """
+    if len(window) + len(chunk) <= limit:
+        window.extend(chunk)
+        return False
+    if retention is OutputRetention.HEAD:
+        window.extend(chunk[: limit - len(window)])
+    else:
+        window.extend(chunk)
+        excess = len(window) - limit
+        if excess > 0:
+            del window[:excess]
+    return True
 
 
 class UnsupportedMachineSpec(ValueError):

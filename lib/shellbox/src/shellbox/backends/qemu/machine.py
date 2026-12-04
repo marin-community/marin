@@ -32,6 +32,7 @@ from shellbox.machine import (
     ExitReason,
     MachineSpec,
     NetworkPolicy,
+    OutputRetention,
     ProcessScope,
     QemuBundle,
     Result,
@@ -39,6 +40,7 @@ from shellbox.machine import (
     ShellUpdate,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    extend_bounded_window,
 )
 
 REQUEST_CHUNK_BYTES = 2048
@@ -343,9 +345,13 @@ class QemuMachine:
         if exports:
             script += "export " + " ".join(f"{key}={shlex.quote(value)}" for key, value in exports.items()) + " && "
         script += shlex.join(command.argv)
-        return await self._run_script(script, command.timeout or DEFAULT_COMMAND_TIMEOUT, command.output_limit_bytes)
+        return await self._run_script(
+            script, command.timeout or DEFAULT_COMMAND_TIMEOUT, command.output_limit_bytes, command.retain_output
+        )
 
-    async def _run_script(self, script: str, timeout: float, output_limit_bytes: int) -> Result:
+    async def _run_script(
+        self, script: str, timeout: float, output_limit_bytes: int, retention: OutputRetention = OutputRetention.HEAD
+    ) -> Result:
         process = self.process
         if process is None or process.stdin is None or process.stdout is None or process.returncode is not None:
             raise RuntimeError("QEMU machine is not running")
@@ -373,12 +379,11 @@ class QemuMachine:
                     elif line.startswith((b"OUT|", b"ERR|")):
                         chunk = base64.b64decode(line[4:].strip())
                         output = stdout if line.startswith(b"OUT|") else stderr
-                        available = max(0, output_limit_bytes - len(output))
-                        output.extend(chunk[:available])
+                        dropped = extend_bounded_window(output, chunk, output_limit_bytes, retention)
                         if line.startswith(b"OUT|"):
-                            stdout_truncated |= len(chunk) > available
+                            stdout_truncated |= dropped
                         else:
-                            stderr_truncated |= len(chunk) > available
+                            stderr_truncated |= dropped
                     elif line.strip() == b"ENDRESULT":
                         if exit_code is None:
                             raise RuntimeError("QEMU guest ended result without exit code")

@@ -27,6 +27,7 @@ from shellbox.machine import (
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
+    exited_result,
 )
 from shellbox.process_session import SubprocessSession
 from verifyit.modes.grade_judge import JudgeConnection
@@ -70,6 +71,7 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     Source,
+    StdoutReward,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -78,7 +80,13 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
-from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
+from taskcompendium.runtime.grading import (
+    DIAGNOSTIC_OUTPUT_BYTES,
+    SPEC_PATH,
+    STAGING_ARCHIVE,
+    grade_empty_in_sandbox,
+    grade_in_sandbox,
+)
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import (
@@ -369,7 +377,7 @@ class LocalGradingMachine:
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await process.communicate()
-        return Result(process.returncode, stdout, stderr, False, False, ExitReason.EXITED)
+        return exited_result(process.returncode, stdout, stderr, command)
 
 
 @dataclass
@@ -741,6 +749,31 @@ def test_script_grader_scores_captured_files_in_sandbox_and_task_grading(
     assert (runtime.status, runtime.reward) == (Outcome.GRADED, reward)
     assert (tmp_path / "tests/test.sh").read_bytes() == SCRIPT_GRADER
     assert all(machine.closed for machine in factory.machines)
+
+
+def test_stdout_grader_printing_past_the_capture_cap_still_scores_from_its_last_line(tmp_path, shell_task):
+    # The noise alone is about 260 KiB, enough to exceed the 256 KiB cap.
+    script = b"#!/bin/bash\nfor i in $(seq 1 14000); do printf 'setup noise %06d\\n' \"$i\"; done\necho 0.75\n"
+    task = shell_task.model_copy(
+        update={
+            "answer_type": AnswerType.TEXT,
+            "output_paths": (),
+            "grader": ScriptGrader(
+                argv=("bash", "/tests/grade.sh"),
+                placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+                answer_path=None,
+                reward=StdoutReward(),
+            ),
+            "resources": ResourceGroups(verifier=(inline_resource("grade.sh", script),)),
+        }
+    )
+    attempt = grading_attempt(finished(task), RuntimeEvidence({}, "{}"))
+    result = asyncio.run(grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE))
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.75), result.error
+    process = result.diagnostics
+    assert process["stdout_truncated"] is True
+    assert process["stdout"].endswith("0.75\n")
+    assert len(process["stdout"].encode(errors="replace")) <= DIAGNOSTIC_OUTPUT_BYTES
 
 
 def test_native_action_judge_exact_gate_receives_the_semantic_action(shell_task):

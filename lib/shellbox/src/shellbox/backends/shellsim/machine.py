@@ -42,6 +42,8 @@ from shellbox.machine import (
     ShellUpdate,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    exited_result,
+    retain_stream,
 )
 
 DEFAULT_CPU_LIMIT = 10_000_000_000
@@ -254,24 +256,16 @@ class ShellSimMachine:
             return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
         except shellsim.SimulationError as error:
             stderr = str(error).encode()
-            limit = command.output_limit_bytes
+            retained, truncated = retain_stream(stderr, command.output_limit_bytes, command.retain_output)
             return Result(
                 SIMULATOR_PANIC_EXIT_CODE,
                 b"",
-                stderr[:limit],
+                retained,
                 False,
-                len(stderr) > limit,
+                truncated,
                 ExitReason.EXITED,
             )
-        limit = command.output_limit_bytes
-        return Result(
-            result.returncode,
-            result.stdout[:limit],
-            result.stderr[:limit],
-            len(result.stdout) > limit,
-            len(result.stderr) > limit,
-            ExitReason.EXITED,
-        )
+        return exited_result(result.returncode, result.stdout, result.stderr, command)
 
     async def upload(self, source: Path, target: str) -> None:
         async with self._operation():
