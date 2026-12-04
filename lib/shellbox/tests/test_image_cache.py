@@ -9,13 +9,16 @@ import json
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from shellbox.backends.local import images as images_module
 from shellbox.backends.local.images import (
     UNPACK_TREE_PREFIX,
     clone_rootfs,
+    image_bundle_parent,
     unpack_cached_rootfs,
 )
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
@@ -165,6 +168,27 @@ def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image)
     assert (cached.root / "data/payload").read_bytes() == b"original"
     with pytest.raises(FileExistsError):
         clone_rootfs(cached.root, tmp_path / "clone")
+
+
+def test_image_bundle_parent_sits_beside_the_cached_rootfs_when_clones_reflink(tmp_path, monkeypatch):
+    """The bundle parent shares the cache's device when the probe passes.
+
+    A clone that starts on another filesystem cannot reflink and silently
+    becomes a full copy of the multi-GiB rootfs, so the placement — not the
+    caller — keeps the two ends on one filesystem.
+    """
+    cache = tmp_path / "cache"
+    bundles = cache / "bundles"
+    bundles.mkdir(parents=True)  # The stubbed probe skips the real probe's directory creation.
+    monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: True)
+    assert image_bundle_parent(cache) == bundles
+    assert bundles.stat().st_dev == cache.stat().st_dev
+
+
+def test_image_bundle_parent_falls_back_to_the_temp_root_without_reflink(tmp_path, monkeypatch):
+    """A cache whose filesystem cannot reflink keeps the legacy temp-root placement."""
+    monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: False)
+    assert image_bundle_parent(tmp_path / "cache") == Path(tempfile.gettempdir())
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])

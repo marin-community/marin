@@ -38,6 +38,8 @@ from shellbox.backends.local.images import (
     UNPACK_CACHE_SUBDIR,
     PreparedLocalImage,
     clone_rootfs,
+    image_bundle_parent,
+    reflink_supported,
     unpack_cached_rootfs,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -1461,6 +1463,7 @@ class LocalMachineFactory:
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
         max_concurrent_machines: int | None = None,
+        reflink_required: bool = False,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1494,7 +1497,16 @@ class LocalMachineFactory:
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
         self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
         self.unpack_cache = self.image_cache.directory / UNPACK_CACHE_SUBDIR
+        self._bundle_parent = image_bundle_parent(self.image_cache.directory)
         self._overlay_supported = _probe_overlay_support(self.bwrap)
+        self._reflink_supported = reflink_supported(self.unpack_cache, self._bundle_parent)
+        if reflink_required and not self._overlay_supported and not self._reflink_supported:
+            # Fail closed at construction, the same gate unsupported hosts use:
+            # every start would silently pay a full multi-GiB rootfs copy.
+            raise SandboxUnavailable(
+                "Prepared local images require reflink clones or overlay support:"
+                f" cloning {self.unpack_cache} to {self._bundle_parent} would be a full copy"
+            )
 
     @property
     def overlay_supported(self) -> bool:
@@ -1504,6 +1516,24 @@ class LocalMachineFactory:
         private writable root at a per-start disk cost.
         """
         return self._overlay_supported
+
+    @property
+    def bundle_parent(self) -> Path:
+        """The directory image-machine clone roots are created under.
+
+        Beside the cached rootfs trees when the probe passes (clones reflink),
+        the OS temp root otherwise.
+        """
+        return self._bundle_parent
+
+    @property
+    def reflink_supported(self) -> bool:
+        """Whether image-machine clones from the cached rootfs can reflink.
+
+        False means every start pays a full copy of the multi-GiB rootfs. Probed
+        once at factory construction, in the real cache-to-bundle direction.
+        """
+        return self._reflink_supported
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
@@ -1697,7 +1727,7 @@ class LocalMachineFactory:
         cached = await asyncio.to_thread(unpack_cached_rootfs, prepared, self.unpack_cache, self.umoci)
         if cached.user not in (None, "", "0", "0:0"):
             raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
-        parent = Path(tempfile.mkdtemp(prefix="shellbox-image-"))
+        parent = Path(tempfile.mkdtemp(prefix="shellbox-image-", dir=self._bundle_parent))
         machine = None
         # The clone runs off-thread; a cancelled creation still owns its target
         # and must reclaim it only after the copy itself has stopped.

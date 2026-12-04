@@ -17,10 +17,11 @@ Usage (inside a privileged Iris task, from a checkout of this branch):
         --image ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:... \
         --concurrency 200
 
-The task's ``--disk`` must cover the peak: every live machine's clone counts
-its full rootfs size against the pod's ephemeral-storage limit (du-style
-accounting counts reflinked files whole), and the cache and the clone targets
-sit on different pod mounts, so copies may not reflink at all.
+The task's ``--disk`` must cover the peak: the cached rootfs and the machine
+clone bundles share the pod's temp filesystem, and clones reflink there (the
+factory fails closed when they cannot). Kubelet's du-style accounting charges
+reflinked files whole, so ``--disk`` must still exceed the cache plus the
+machines' written bytes — but not one full rootfs per machine.
 """
 
 import argparse
@@ -30,7 +31,6 @@ import json
 import os
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -74,28 +74,6 @@ def percentiles(samples: list[float]) -> dict[str, float]:
         "max_s": round(ordered[-1], 3),
         "mean_s": round(statistics.fmean(ordered), 3),
     }
-
-
-def reflink_supported(source: Path, target: Path) -> bool:
-    """Whether a copy from ``source`` to ``target`` can reflink.
-
-    The probe copies in the real direction — the cached rootfs's filesystem to
-    the clone targets' — because ``cp --reflink=auto`` silently falls back to a
-    full copy when the two ends sit on different filesystems, which is the case
-    an Iris task's layout produces (cache under ``$HOME`` on the container's
-    writable layer, clone targets under ``/tmp`` on an emptyDir).
-    """
-    source_file = source / "shellbox-reflink-probe"
-    target_file = target / "shellbox-reflink-probe-copy"
-    source_file.write_text("probe")
-    try:
-        result = subprocess.run(
-            ["cp", "--reflink=always", str(source_file), str(target_file)], capture_output=True, text=True
-        )
-        return result.returncode == 0
-    finally:
-        source_file.unlink(missing_ok=True)
-        target_file.unlink(missing_ok=True)
 
 
 async def main() -> int:
@@ -156,7 +134,10 @@ async def main() -> int:
             )
         report["authfile"] = str(authfile)
 
-    cache_directory = Path.home() / IMAGE_CACHE_HOME_SUBDIR
+    # The same cache root production uses (marinskyrl's local_image_cache_root):
+    # the OS temp filesystem, where digest trees and clone bundles share one
+    # filesystem and clones reflink instead of full-copying across mounts.
+    cache_directory = Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
     cache = ImageCache(cache_directory, authfile=authfile)
 
     # Preflight, untimed: pull/verify, then the node's once-per-digest unpack.
@@ -177,36 +158,40 @@ async def main() -> int:
         "cached_rootfs": str(cached.root),
     }
 
-    # The admission cap mirrors production's local_admission_limit: half the
-    # pod's memory limit divided by one machine's reservation. 200 concurrent
-    # starts is a storm the cap exists to prevent, so the repro's starts queue
-    # at the same boundary production's do.
+    # The admission cap mirrors production's local_admission_limit exactly:
+    # half the node's cgroup memory limit over one machine's 8192 MiB
+    # reservation (the skyrl task_session_config default). Starts queue at the
+    # same boundary production's do; 200-at-once is the storm the cap prevents.
     def admission_limit() -> int:
-        """The concurrent-machine cap, from the pod's memory limit and a 4 GiB reservation."""
+        """The concurrent-machine cap, from the node's cgroup memory limit and the 8192 MiB reservation."""
         if args.max_concurrent is not None:
             return args.max_concurrent
-        raw = os.environ.get("IRIS_TASK_RESOURCES")
         try:
-            resources = json.loads(raw) if raw else {}
-            memory_bytes = int(resources.get("memory_bytes") or 0)
-        except (ValueError, TypeError):
-            memory_bytes = 0
-        if memory_bytes <= 0:
+            text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        except OSError:
+            text = "max"
+        if text == "max":
             return 8
-        return max(1, memory_bytes // 2 // (4 * 1024**3))
+        memory_mb = int(text) // (1024 * 1024)
+        return max(1, memory_mb // 2 // 8192)
 
     admission_cap = admission_limit()
 
-    factory = LocalMachineFactory(max_concurrent_machines=admission_cap, image_cache=cache_directory, authfile=authfile)
+    factory = LocalMachineFactory(
+        max_concurrent_machines=admission_cap,
+        image_cache=cache_directory,
+        authfile=authfile,
+        reflink_required=True,
+    )
     report["bwrap_overlay_supported"] = factory.overlay_supported
     report["admission_cap"] = admission_cap
 
-    # Disk guard: every live machine's clone counts its full rootfs size against
-    # the task pod's ephemeral-storage limit (du-style accounting charges
-    # reflinked files whole), and a cross-filesystem clone fallback costs the
-    # same full copy with real write bandwidth. The bound is therefore the pod's
-    # own limit, not the node's free space: a task that crosses its limit is
-    # killed by kubelet mid-run, not by this guard.
+    # Disk guard: the cache and the clone bundles share the pod's temp
+    # filesystem and clones reflink there (the factory failed closed otherwise),
+    # so a live machine's disk cost is its written bytes, not its whole rootfs.
+    # Kubelet still charges reflinked files whole under du-style accounting,
+    # so the bound is the pod's own limit, not the node's free space: a task
+    # that crosses its limit is killed by kubelet mid-run, not by this guard.
     def task_disk_limit() -> int | None:
         """The pod's ephemeral-storage limit from IRIS_TASK_RESOURCES, or None outside Iris."""
         raw = os.environ.get("IRIS_TASK_RESOURCES")
@@ -220,13 +205,14 @@ async def main() -> int:
             return None
 
     temp_root = Path(tempfile.gettempdir())
-    # The probe's source sits in the cache directory — the same filesystem the
-    # cached rootfs lives on — never inside the read-only cached tree itself.
-    fast_clones = reflink_supported(cache_directory, temp_root)
+    # The same probe the factory ran at construction, in the real direction.
+    fast_clones = factory.reflink_supported
     cached_bytes = sum(
         entry.stat().st_size for entry in cached.root.rglob("*") if entry.is_file() and not entry.is_symlink()
     )
-    per_start = 0 if factory.overlay_supported else cached_bytes
+    # Reflinked clones share the cache's extents (no new blocks), so each live
+    # machine's disk cost is its overlay/work files, not its whole rootfs.
+    per_start = 0 if (factory.overlay_supported or fast_clones) else cached_bytes
     needed_bytes = cached_bytes + admission_cap * per_start
     limit_bytes = task_disk_limit()
     free_bytes = shutil.disk_usage(temp_root).free
@@ -237,6 +223,8 @@ async def main() -> int:
         "needed_gib": round(needed_bytes / 2**30, 2),
         "clone_mode": "overlay" if factory.overlay_supported else ("reflink" if fast_clones else "full-copy"),
         "reflink_supported": None if factory.overlay_supported else fast_clones,
+        "cache_st_dev": os.stat(cache_directory).st_dev,
+        "temp_st_dev": os.stat(temp_root).st_dev,
     }
     budget_bytes = (
         min((limit for limit in (limit_bytes, free_bytes) if limit is not None), default=None)

@@ -36,6 +36,7 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,9 +47,22 @@ from shellbox.image import ImageCache, RegistryImage, image_source_key
 
 PREFLIGHT_SETTINGS_KEY = "image_preflight"
 PROGRESS_POLL_SECONDS = 5.0
-DEFAULT_CACHE = Path.home() / IMAGE_CACHE_HOME_SUBDIR
 DEFAULT_UMOCI = "umoci"
 _PINNED_REFERENCE = re.compile(r".+@(sha256:[0-9a-f]{64})")
+
+
+def preflight_cache_root() -> Path:
+    """The local backend's image-cache root: the OS temp filesystem, where clones reflink.
+
+    The default ``$HOME`` location sits on a pod's container writable layer,
+    while clone targets land under ``TMPDIR``: a cache-to-clone copy crosses
+    filesystems and ``cp --reflink=auto`` silently pays a full multi-GiB copy
+    per machine start (#12489). Rooting the cache on the temp filesystem puts
+    the digest trees and the clone bundles on one filesystem. This must agree
+    with ``marinskyrl.task_machine_factories.local_image_cache_root``: the
+    preflight warms exactly the cache the task factory clones from.
+    """
+    return Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
 
 
 @dataclass(frozen=True)
@@ -316,7 +330,7 @@ async def preflight_from_config_async(task_sessions, images: list[str]) -> None:
         return
     await preflight_images(
         images,
-        DEFAULT_CACHE,
+        preflight_cache_root(),
         preflight_authfile(task_sessions),
         settings,
     )

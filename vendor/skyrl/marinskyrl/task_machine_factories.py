@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR
 from shellbox.backends.local.machine import LocalMachineFactory, admission_limit
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineFactory
@@ -26,6 +27,20 @@ def _node_memory_mb() -> int | None:
     if text == "max":
         return None
     return int(text) // (1024 * 1024)
+
+
+def local_image_cache_root() -> Path:
+    """The local backend's image-cache root: the OS temp filesystem, where clones reflink.
+
+    The default ``$HOME`` location sits on the pod's container writable layer
+    (overlayfs), while clone targets land under ``TMPDIR`` (a node-local disk
+    filesystem in rollout pods): a cache-to-clone copy crosses filesystems, so
+    ``cp --reflink=auto`` silently falls back to a full multi-GiB copy per
+    machine start. Rooting the cache on the temp filesystem puts the digest
+    trees and the clone bundles on one filesystem, making every clone a
+    metadata-only reflink. Overlay-capable hosts are unaffected (no clone).
+    """
+    return Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
 
 
 def local_admission_limit(local: DictConfig) -> int | None:
@@ -82,6 +97,8 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         factories[Backend.LOCAL] = LocalMachineFactory(
             authfile=authfile,
             max_concurrent_machines=local_admission_limit(task_sessions.local),
+            image_cache=local_image_cache_root(),
+            reflink_required=True,
         )
     daytona = task_sessions.get("daytona")
     if daytona is not None:

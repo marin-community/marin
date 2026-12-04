@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -23,6 +24,14 @@ from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config
 
 IMAGE_CACHE_HOME_SUBDIR = ".cache/shellbox/images"
 UNPACK_CACHE_SUBDIR = "rootfs-cache"
+BUNDLE_PARENT_SUBDIR = "bundles"
+"""Image-machine clone roots, kept beside the cached rootfs trees so clones reflink.
+
+A clone that starts on another filesystem cannot reflink and silently becomes a
+full copy of the multi-GiB rootfs. The directory is used when a same-direction
+probe passes; otherwise the OS temp root keeps the legacy location and a
+reflink-requiring factory fails closed on that host.
+"""
 UNPACK_LOCK_PREFIX = "unpack-"
 """Digest-keyed unpack lock files, one per distinct image, beside the cached rootfs trees."""
 UNPACK_TREE_PREFIX = "rootfs-"
@@ -176,6 +185,62 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
+
+
+def image_bundle_parent(cache: Path) -> Path:
+    """The parent directory image-machine clone roots are created under.
+
+    A clone reflinks exactly when it shares the cached rootfs's filesystem and
+    that filesystem supports reflinks; ``cp --reflink=auto`` otherwise silently
+    pays a full multi-GiB copy per start. The cache's own tree is therefore the
+    placement whenever the probe passes in that direction; the OS temp root
+    keeps the legacy full-copy location when it cannot, and a factory that
+    requires reflinks fails closed on that host instead.
+    """
+    if reflink_supported(cache, cache / BUNDLE_PARENT_SUBDIR):
+        return cache / BUNDLE_PARENT_SUBDIR
+    return Path(tempfile.gettempdir())
+
+
+def reflink_supported(source: Path, target: Path) -> bool:
+    """Whether a copy from the ``source`` directory to the ``target`` directory can reflink.
+
+    The probe copies a single file with ``cp --reflink=always`` in the real
+    source-to-target direction, because ``cp --reflink=auto`` silently falls
+    back to a full copy when the two directories sit on filesystems that cannot
+    share extents. Both directories are created when missing.
+    """
+    source.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    probe_source = source / "reflink-probe"
+    probe_target = target / "reflink-probe-copy"
+    probe_source.write_text("reflink probe")
+    try:
+        result = subprocess.run(
+            ["cp", "--reflink=always", str(probe_source), str(probe_target)],
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode == 0
+    finally:
+        probe_source.unlink(missing_ok=True)
+        probe_target.unlink(missing_ok=True)
+
+
+def require_rootfs_reflink(source: Path, target: Path) -> None:
+    """Fail closed when a rootfs clone from the ``source`` tree to the ``target`` directory cannot reflink.
+
+    ``cp -a --reflink=auto`` silently falls back to a full copy when the two ends
+    sit on filesystems that cannot share extents, which turns every machine
+    start into a multi-GiB write storm and defeats unpack-once. Production
+    callers probe the real cache-to-target direction before rollout dispatch
+    and reject the layout instead of paying it per start.
+    """
+    if not reflink_supported(source, target):
+        raise RuntimeError(
+            "The local image cache and its machine clone targets must share a filesystem that"
+            f" supports reflinks: cloning {source} to {target} would be a full copy"
+        )
 
 
 def clone_rootfs(source: Path, target: Path) -> Path:
