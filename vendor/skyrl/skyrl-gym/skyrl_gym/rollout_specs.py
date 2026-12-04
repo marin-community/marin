@@ -6,9 +6,10 @@ from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
+from rltypes.execution import ExecutionLimits
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness, ToolProvider
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec, TraceMode
+from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -48,7 +49,7 @@ def rollout_spec(
         harness=harness,
         task_machine=task_machine,
         verifier_machine=verifier_machine,
-        limits=RolloutLimits.model_validate(settings),
+        limits=ExecutionLimits.model_validate(settings),
         trace=trace,
     )
 

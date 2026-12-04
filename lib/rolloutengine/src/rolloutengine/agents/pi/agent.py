@@ -25,6 +25,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ModelTurn
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
@@ -32,7 +33,7 @@ from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
 from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt
 
 logger = logging.getLogger(__name__)
 
@@ -396,7 +397,7 @@ class PiHarness:
     def context_recovery(self) -> ContextRecovery:
         return self.harness.context_recovery
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         task_instruction(task)
         requirements = task.environment_requirements
         servers = mcp_servers(requirements.tool_providers)

@@ -8,6 +8,8 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from shellbox.image import DockerfileSource, PreparedImage, RegistryImage
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
@@ -16,6 +18,30 @@ DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
 class NetworkPolicy(StrEnum):
     DENY = "deny"
     ALLOW = "allow"
+
+
+class MachineResources(BaseModel):
+    """Resource allocation and network policy for a task or grading machine. ``None`` leaves a limit to the backend."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    cpus: int | None = Field(default=None, gt=0)
+    memory_mb: int | None = Field(default=None, gt=0)
+    storage_mb: int | None = Field(default=None, gt=0)
+    gpus: int = Field(default=0, ge=0)
+    network: NetworkPolicy = NetworkPolicy.DENY
+
+    def override(self, other: "MachineResources") -> "MachineResources":
+        """Apply resource overrides from ``other`` onto ``self``, keeping ``self`` where ``other`` is ``None``."""
+        return self.model_copy(
+            update={
+                "cpus": self.cpus if other.cpus is None else other.cpus,
+                "memory_mb": self.memory_mb if other.memory_mb is None else other.memory_mb,
+                "storage_mb": self.storage_mb if other.storage_mb is None else other.storage_mb,
+                "gpus": other.gpus,
+                "network": other.network,
+            }
+        )
 
 
 class Backend(StrEnum):

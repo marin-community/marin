@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import (
     ChatMessage,
     Continuation,
@@ -51,9 +52,9 @@ from rolloutengine.models import (
     RolloutEnded,
     RolloutEventPayload,
     RolloutInterrupted,
-    RolloutLimits,
     TraceMode,
     TransitionCompleted,
+    effective_cleanup_timeout,
 )
 from rolloutengine.trace import _token_trace
 
@@ -202,7 +203,7 @@ class _Recorder:
     def __init__(
         self,
         model: Model,
-        limits: RolloutLimits,
+        limits: ExecutionLimits,
         mode: TraceMode,
         events: EventSink,
         *,
@@ -648,7 +649,7 @@ async def harness_rollout(
     task: TaskSpec,
     model: Model,
     *,
-    limits: RolloutLimits,
+    limits: ExecutionLimits,
     machine: Machine | None = None,
     trace: TraceMode = TraceMode.EXACT_TOKENS,
     events: EventSink = NO_EVENTS,
@@ -664,7 +665,7 @@ async def harness_rollout(
     harness.check(task, limits)
     rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
     recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery)
-    cleanup = _Cleanup(limits.cleanup_timeout)
+    cleanup = _Cleanup(effective_cleanup_timeout(limits))
     async with AsyncExitStack() as released, AsyncExitStack() as stopped:
         context = HarnessContext(
             task,

@@ -12,11 +12,12 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
 
-from rolloutengine.models import ContextRecovery, EventSink, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, EventSink, Prompt
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -35,7 +36,7 @@ class UnsupportedTask(ValueError):
 class HarnessCleanup(Protocol):
     """The attempt's cleanup scope: it stops the agent before grading and releases what grading may use after it.
 
-    Each close runs within ``RolloutLimits.cleanup_timeout``. A failure does not change the recorded turns or the
+    Each close runs within ``ExecutionLimits.cleanup_timeout``. A failure does not change the recorded turns or the
     grade. ``Rollout.metrics`` counts it, and ``run_task`` also adds it to the grade diagnostics.
     """
 
@@ -62,7 +63,7 @@ class HarnessContext:
     """
 
     task: TaskSpec
-    limits: RolloutLimits
+    limits: ExecutionLimits
     machine: Machine | None
     events: EventSink
     cleanup: HarnessCleanup
@@ -134,7 +135,7 @@ class Harness(Protocol):
         """When the session lets this harness recover from a context rejection during an attempt."""
         ...
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts.
 
         ``UnsupportedTask`` reports a task that the harness cannot run under any limits.

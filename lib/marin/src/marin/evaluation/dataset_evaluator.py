@@ -15,9 +15,10 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, Resourc
 from iris.rpc import job_pb2
 from openai import OpenAI
 from rigging.timing import Duration
+from rltypes.execution import ExecutionLimits
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import PiThinkingFormat
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
+from rolloutengine.models import MachineRuntimeSpec
 from shellbox.machine import Backend, NetworkPolicy
 
 from marin.evaluation.model_config import ModelConfig
@@ -119,11 +120,9 @@ def runtime_config(
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,
-        limits=RolloutLimits(
+        limits=ExecutionLimits(
             max_turns=1,
-            max_total_tokens=None,
             model_turn_timeout=model.evaluation_request_timeout,
-            tool_turn_timeout=None,
             total_turn_timeout=model.evaluation_request_timeout,
             attempt_timeout=model.evaluation_request_timeout + VERIFIER_TIMEOUT,
             verifier_timeout=VERIFIER_TIMEOUT,

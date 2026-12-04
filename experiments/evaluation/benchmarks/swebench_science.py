@@ -17,8 +17,9 @@ from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import NetworkPolicy
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, PiAgent
+from rltypes.execution import ExecutionLimits
+from shellbox.machine import MachineResources, NetworkPolicy
+from taskcompendium.evaluation.spec import AgentEpisode, PiAgent
 from taskcompendium.importers.harbor.package import (
     AGENT_CAPABILITIES,
     INSTRUCTION,
@@ -52,7 +53,6 @@ from taskcompendium.pipeline.models import IntendedUse, RawRow
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
-    EPISODE_LABEL,
     MODEL_TURN_TIMEOUT,
     PI_MAX_OUTPUT_TOKENS,
     harbor_item,
@@ -108,14 +108,6 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
     solver = extend_source(solver, pi_install(PI))
     hook = (directory / "pre_artifacts.sh").read_text()
     command = f"cd {shlex.quote(solver_env['workdir'])} && sh -c {shlex.quote(hook)}"
-    episode = EpisodeInputs(
-        agent_timeout=agent["timeout_sec"],
-        verifier_timeout=verifier["timeout_sec"],
-        cpus=solver_env["cpus"],
-        memory_mb=solver_env["memory_mb"],
-        storage_mb=SOLVER_DISK_MB,
-        network=NetworkPolicy.DENY,
-    )
     return TaskSpec(
         id=row.id,
         source=row.source,
@@ -163,8 +155,18 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
                 ),
             )
         ),
+        default_limits=ExecutionLimits(
+            total_turn_timeout=agent["timeout_sec"],
+            verifier_timeout=verifier["timeout_sec"],
+        ),
+        default_resources=MachineResources(
+            cpus=solver_env["cpus"],
+            memory_mb=solver_env["memory_mb"],
+            storage_mb=SOLVER_DISK_MB,
+            network=NetworkPolicy.DENY,
+        ),
         tags=("eval",),
-        labels={"harbor_path": directory.name, EPISODE_LABEL: episode.model_dump_json()},
+        labels={"harbor_path": directory.name},
     )
 
 
@@ -181,12 +183,8 @@ def benchmarks() -> list[EvaluationBenchmark]:
     episode = AgentEpisode(
         harness=PI,
         max_input_tokens=65536,
-        limits=EpisodeLimits(
-            max_turns=None,
-            max_total_tokens=None,
+        limits=ExecutionLimits(
             model_turn_timeout=MODEL_TURN_TIMEOUT,
-            total_turn_timeout=None,
-            verifier_timeout=None,
             attempt_timeout=10800,
         ),
     )
@@ -213,13 +211,13 @@ def benchmarks() -> list[EvaluationBenchmark]:
             harbor_protocol(
                 BENCHMARK,
                 VERSION,
+                agent=episode,
                 max_output_tokens=PI_MAX_OUTPUT_TOKENS,
                 requires_judge=False,
                 trials=1,
             ),
             partial(harbor_item, agent=episode),
             protocol_name=protocol_name,
-            agent=episode,
         ),
         pipeline=prepare_evaluation,
     )

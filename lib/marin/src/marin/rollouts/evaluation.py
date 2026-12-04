@@ -53,6 +53,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rltypes.execution import ExecutionLimits
 from rltypes.grading import GradeResult, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
     ChatMessage,
@@ -76,12 +77,18 @@ from rolloutengine.models import (
     MachineRuntimeSpec,
     Model,
     ModelResponseError,
-    RolloutLimits,
     TaskRolloutSpec,
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.machine import (
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineFactory,
+    MachineResources,
+    MachineTerminated,
+    NetworkPolicy,
+)
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -99,7 +106,6 @@ from taskcompendium.evaluation.spec import (
     ChoiceLikelihood,
     ContinuationLikelihood,
     EpisodeAgent,
-    EpisodeInputs,
     EvaluationProtocol,
     MetricKind,
     MiniSweAgent,
@@ -133,7 +139,7 @@ EVALUATION_EXECUTION_REVISION = "2026.12.01"
 JUDGE_GRADING_MARGIN = 30.0
 
 
-def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
+def grading_limits(limits: ExecutionLimits, task: TaskSpec) -> ExecutionLimits:
     """Extend the run's grading deadline, and the attempt deadline with it, to cover the task judge's budget."""
     judge = judge_spec(task.grader)
     if judge is None or limits.verifier_timeout is None:
@@ -283,7 +289,7 @@ class EvaluationRunConfig(RunModel):
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
-    limits: RolloutLimits
+    limits: ExecutionLimits
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
@@ -690,17 +696,9 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> MachineRuntimeSpec:
+def episode_machine(runtime: MachineRuntimeSpec, resources: MachineResources | None) -> MachineRuntimeSpec:
     """The run's task machine with the task's network policy and the resources it sets."""
-    return runtime.model_copy(
-        update={
-            "network": inputs.network,
-            "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
-            "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
-            "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
-            "gpus": inputs.gpus,
-        }
-    )
+    return runtime if resources is None else runtime.with_resources(resources)
 
 
 def grader_machine(
@@ -718,9 +716,19 @@ def grader_machine(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+def episode_limits(
+    run: ExecutionLimits, operation: AgentEpisode, task_limits: ExecutionLimits | None
+) -> ExecutionLimits:
     """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+    resolved = operation.limits_for(task_limits)
+    return resolved.model_copy(
+        update={
+            "tool_turn_timeout": (
+                run.tool_turn_timeout if resolved.tool_turn_timeout is None else resolved.tool_turn_timeout
+            ),
+            "cleanup_timeout": run.cleanup_timeout if resolved.cleanup_timeout is None else resolved.cleanup_timeout,
+        }
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -977,13 +985,13 @@ async def _score_rollout(
     options["max_tokens"] = max_tokens
     operation = case.item.operation
     if isinstance(operation, AgentEpisode):
-        assert case.item.episode is not None and config.task_machine is not None
+        assert config.task_machine is not None
         harness = operation.harness.kind
         engine = RolloutEngine(
             machine_factories, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
         )
-        task_machine = episode_machine(config.task_machine, case.item.episode)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        task_machine = episode_machine(config.task_machine, task.default_resources)
+        limits = episode_limits(config.limits, operation, task.default_limits)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}

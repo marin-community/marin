@@ -14,9 +14,10 @@ from pathlib import Path
 import pytest
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import NetworkPolicy
+from rltypes.execution import ExecutionLimits
+from shellbox.machine import MachineResources, NetworkPolicy
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, PiAgent, TerminusAgent
+from taskcompendium.evaluation.spec import AgentEpisode, PiAgent, TerminusAgent
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import AgentMachine, GraderMachine, ScriptGrader, Source, TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -205,9 +206,8 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     [case] = evaluation_cases(artifact.path)
     assert isinstance(case.item.operation, AgentEpisode)
     assert case.item.operation.harness == TerminusAgent()
-    assert case.item.episode == EpisodeInputs(
-        agent_timeout=900, verifier_timeout=120, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY
-    )
+    assert case.task.default_limits == ExecutionLimits(total_turn_timeout=900, verifier_timeout=120)
+    assert case.task.default_resources == MachineResources(cpus=2, memory_mb=4096, network=NetworkPolicy.DENY)
     assert case.task.environment_requirements.docker_image == f"{IMAGE}@{DIGEST}"
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
@@ -240,7 +240,7 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     artifact = run(source.pipeline(source, options), max_concurrent=1)[0]
 
     [case] = evaluation_cases(artifact.path)
-    assert case.item.episode is not None and case.item.episode.network == NetworkPolicy.DENY
+    assert case.task.default_resources is not None and case.task.default_resources.network == NetworkPolicy.DENY
     assert "network" not in case.task.environment_requirements.capabilities
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
@@ -423,8 +423,8 @@ def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_
     protocol, _ = evaluation_protocol(artifact.path)
     assert protocol.trials.count == 3
     [case] = evaluation_cases(artifact.path)
-    assert isinstance(case.item.operation, AgentEpisode) and case.item.episode is not None
-    limits = case.item.operation.limits_for(case.item.episode)
+    assert isinstance(case.item.operation, AgentEpisode)
+    limits = case.item.operation.limits_for(case.task.default_limits)
     assert (limits.total_turn_timeout, limits.verifier_timeout) == (1800, 300)
     build = case.task.environment_requirements.docker_build
     assert build is not None

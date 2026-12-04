@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import openai
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, ToolCall
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
 from taskcompendium.grader import verifyit_package
@@ -30,7 +31,7 @@ from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.models import MachineRuntimeSpec, Model, RolloutLimits, TaskRolloutSpec, TraceMode
+from rolloutengine.models import MachineRuntimeSpec, Model, TaskRolloutSpec, TraceMode
 from rolloutengine.recorder import harness_rollout
 
 TWELVE = NumericSpec("12", tolerance_abs=0, tolerance_rel=0)
@@ -84,8 +85,8 @@ def machine_runtime(**overrides) -> MachineRuntimeSpec:
     )
 
 
-def rollout_limits(**overrides) -> RolloutLimits:
-    return RolloutLimits.model_validate(
+def rollout_limits(**overrides) -> ExecutionLimits:
+    return ExecutionLimits.model_validate(
         {
             "max_turns": 3,
             "max_total_tokens": None,

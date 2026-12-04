@@ -285,7 +285,7 @@ File materializers must reject unsafe destinations and collisions, and enforce b
 image, each Dockerfile `FROM` and `COPY --from` image, Compose sidecar images, and the separate
 verifier's image or `tests/Dockerfile` bases. `resolve_image_digests` reads their current
 digests with `skopeo`. `lower_package(directory, task_id=..., source=..., rule=..., image_digests=...)`
-returns a `HarborTask` holding the `TaskSpec` and its `EpisodeInputs`.
+returns a `TaskSpec` with its `default_limits` and `default_resources` populated.
 
 | Package part | TaskSpec |
 | --- | --- |
@@ -294,7 +294,7 @@ returns a `HarborTask` holding the `TaskSpec` and its `EpisodeInputs`.
 | `environment/Dockerfile` | `docker_build` with every external `FROM` and `COPY --from` image pinned. A `FROM` naming a global `ARG` uses its default. |
 | `environment/docker-compose.yaml` | `services` for the sidecars, with endpoints and readiness from `expose` and `healthcheck`. HTTP MCP servers served by a sidecar become `mcp:v1` tool providers. |
 | `[environment]` `env`, `workdir`, `healthcheck`, `allow_internet` | Variables, working directory (else the Dockerfile's final `WORKDIR`), `readiness`, and the `network` capability. |
-| `[agent].timeout_sec`, `[verifier].timeout_sec`, `cpus`, `memory_mb`, `storage_mb` | `EpisodeInputs`, with `network` from `allow_internet`. |
+| `[agent].timeout_sec`, `[verifier].timeout_sec`, `cpus`, `memory_mb`, `storage_mb` | `default_limits` and `default_resources`, with `network` from `allow_internet`. |
 | `tests/`, `solution/`, `setup_files/` | Verifier resources at `/tests`, oracle resources at `/solution`, worker resources at `/setup_files`, with mode 0755 or 0644 from the executable bit. |
 | `[metadata]` `category`, `difficulty`, `tags` | Labels, with `harbor_path` naming the package directory. |
 

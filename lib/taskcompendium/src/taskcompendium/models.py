@@ -23,8 +23,9 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
+from rltypes.execution import ExecutionLimits
 from shellbox.machine import CommandSemantics as CommandSemantics
-from shellbox.machine import PackageSpec
+from shellbox.machine import MachineResources, PackageSpec
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
 from verifyit.json_objects import unique_object
@@ -423,11 +424,7 @@ class ServiceRequirement(BaseModel):
 
 
 class EnvironmentRequirements(BaseModel):
-    """Operations, initial workspace or unresolved recipe, and tool-provider contracts.
-
-    ``services`` and ``readiness`` are omitted from serialization when unset, so tasks
-    without them keep their serialized form.
-    """
+    """Operations, initial workspace or unresolved recipe, and tool-provider contracts."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -441,8 +438,8 @@ class EnvironmentRequirements(BaseModel):
     tool_providers: dict[str, ProviderRequirement] = Field(default_factory=dict)
     packages_lock: str | None = Field(default=None, min_length=1)
     package_spec: PackageSpec | None = None
-    services: tuple[ServiceRequirement, ...] = Field(default=(), exclude_if=lambda value: not value)
-    readiness: ReadinessRequirement | None = Field(default=None, exclude_if=lambda value: value is None)
+    services: tuple[ServiceRequirement, ...] = ()
+    readiness: ReadinessRequirement | None = None
 
     @model_validator(mode="after")
     def validate_environment(self) -> "EnvironmentRequirements":
@@ -899,7 +896,7 @@ class PlainText(BaseAnswerFormat):
     """The whole final assistant message."""
 
     kind: Literal["plain_text"] = "plain_text"
-    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    instruction: str | None = Field(default=None, min_length=1)
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
@@ -1102,6 +1099,8 @@ class TaskSpec(BaseModel):
     source: Source
     schema_version: str = SCHEMA_VERSION
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
+    default_limits: ExecutionLimits | None = None
+    default_resources: MachineResources | None = None
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 

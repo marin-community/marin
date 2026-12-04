@@ -10,6 +10,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+from rltypes.execution import ExecutionLimits
 from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
 from rltypes.rollouts import (
     ChatMessage,
@@ -20,11 +21,12 @@ from rltypes.rollouts import (
     RolloutOperation,
     TokenUsage,
 )
-from shellbox.machine import NetworkPolicy
+from shellbox.machine import MachineResources, NetworkPolicy
 from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
+DEFAULT_CLEANUP_TIMEOUT = 30.0
 
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
@@ -361,27 +363,22 @@ class MachineRuntimeSpec(BaseModel):
     startup_timeout: float | None = Field(gt=0)
     cleanup_timeout: float | None = Field(gt=0)
 
+    def with_resources(self, resources: MachineResources) -> "MachineRuntimeSpec":
+        """Apply task-level resource and network overrides onto this machine runtime."""
+        return self.model_copy(
+            update={
+                "network": resources.network,
+                "cpus": self.cpus if resources.cpus is None else resources.cpus,
+                "memory_mb": self.memory_mb if resources.memory_mb is None else resources.memory_mb,
+                "storage_mb": self.storage_mb if resources.storage_mb is None else resources.storage_mb,
+                "gpus": resources.gpus,
+            }
+        )
 
-class RolloutLimits(BaseModel):
-    """Turn, token, and time limits for one attempt.
 
-    ``max_total_tokens`` stops model requests when the tokens spent, plus the known part of the next
-    prompt, reach the threshold. The known part is the last request's prompt and response. The new
-    observations of a request are not in that count, so the last request sent can exceed the threshold
-    by its observation and response tokens. ``None`` sets no threshold. A ``max_turns`` of ``None`` sets no
-    turn limit, so the attempt ends only on its token budget, its deadlines, or a ``"length"`` stop.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    max_turns: int | None = Field(gt=0)
-    max_total_tokens: int | None = Field(gt=0)
-    model_turn_timeout: float | None = Field(gt=0)
-    tool_turn_timeout: float | None = Field(gt=0)
-    total_turn_timeout: float | None = Field(gt=0)
-    attempt_timeout: float | None = Field(gt=0)
-    verifier_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float = Field(gt=0)
+def effective_cleanup_timeout(limits: ExecutionLimits) -> float:
+    """Return ``limits.cleanup_timeout`` or ``DEFAULT_CLEANUP_TIMEOUT`` when unset."""
+    return DEFAULT_CLEANUP_TIMEOUT if limits.cleanup_timeout is None else limits.cleanup_timeout
 
 
 class TaskRolloutSpec(BaseModel):
@@ -401,7 +398,7 @@ class TaskRolloutSpec(BaseModel):
     """The service of a judge grader, which grades on the host. ``model_dump``, JSON, and pickle leave it out,
     so a spec loaded from them has none. Without it, the engine reads ``VERIFYIT_JUDGE_BASE_URL`` and
     ``VERIFYIT_JUDGE_API_KEY``."""
-    limits: RolloutLimits
+    limits: ExecutionLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
 
     def __getstate__(self) -> dict[Any, Any]:

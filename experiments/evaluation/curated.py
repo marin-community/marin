@@ -167,10 +167,11 @@ def agent_ref_for(
     for source in selected_sources(selection):
         dataset = source.config
         assert dataset is not None
-        if dataset.agent is None:
+        agent = dataset.protocol.agent
+        if agent is None:
             continue
         assert dataset.protocol.sampling is not None
-        plans.add((dataset.agent.harness, dataset.agent.max_input_tokens, dataset.protocol.sampling.max_tokens))
+        plans.add((agent.harness, agent.max_input_tokens, dataset.protocol.sampling.max_tokens))
     if not plans:
         return None
     if len(plans) != 1:

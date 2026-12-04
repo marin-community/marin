@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, ModelTurn, ToolCall
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
-from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, Prompt, RolloutEnded, RolloutLimits
+from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, Prompt, RolloutEnded
 
 
 class AgentCompletion(Protocol):
@@ -141,7 +142,7 @@ class AgentHarness:
     length_stop: LengthStopPolicy = LengthStopPolicy.END
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         # The agent does not get the tools that the task's own prompt advertises. A shell binding is exempt,
         # because the agent uses its own shell.
         advertised = task_prompt(task, None, ()).options.get("tools", ())

@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
-from shellbox.machine import NetworkPolicy
+from rltypes.execution import ExecutionLimits
+from shellbox.machine import MachineResources, NetworkPolicy
 
-from taskcompendium.evaluation.spec import EpisodeInputs
 from taskcompendium.importers.harbor.compose import (
     ComposeGroup,
     lower_sidecars,
@@ -169,12 +169,6 @@ def _job_config(config: HarborTaskConfig, job: JobSettings) -> HarborTaskConfig:
     if job.storage_mb is not None:
         environment = environment.model_copy(update={"storage_mb": job.storage_mb})
     return config.model_copy(update={"agent": agent, "verifier": verifier, "environment": environment})
-
-
-@dataclass(frozen=True)
-class HarborTask:
-    task: TaskSpec
-    episode: EpisodeInputs
 
 
 @dataclass(frozen=True)
@@ -388,7 +382,7 @@ def lower_package(
     rule: GradingRule,
     image_digests: Mapping[str, str],
     job: JobSettings,
-) -> HarborTask:
+) -> TaskSpec:
     """Lower a package as ``job`` runs it; ``image_digests`` maps each :func:`image_references` entry to a digest.
 
     Raises ``UnsupportedHarborFeature`` for packages the TaskSpec cannot represent faithfully, and
@@ -402,7 +396,8 @@ def lower_package(
         main = extend_source(main, job.agent_install)
     agent = _agent_environment(config, main, sources, pin)
     grader = package_grader(config, rule, agent, _verifier_environment(config, directory, pin))
-    task = TaskSpec(
+    environment = config.environment
+    return TaskSpec(
         id=task_id,
         context=ConversationInput(events=(TextMessage(role="user", content=(directory / INSTRUCTION).read_text()),)),
         environment_requirements=agent,
@@ -419,15 +414,15 @@ def lower_package(
             oracle=directory_resources(directory / SOLUTION_DIR, f"{SOLUTION_DIR}/"),
             verifier=directory_resources(directory / TESTS_DIR),
         ),
+        default_limits=ExecutionLimits(
+            total_turn_timeout=config.agent.timeout_sec,
+            verifier_timeout=config.verifier.timeout_sec,
+        ),
+        default_resources=MachineResources(
+            cpus=environment.cpus,
+            memory_mb=environment.memory_mb,
+            storage_mb=environment.storage_mb,
+            network=NetworkPolicy.ALLOW if _agent_internet(config, sources) else NetworkPolicy.DENY,
+        ),
         labels=_labels(config, directory),
     )
-    environment = config.environment
-    episode = EpisodeInputs(
-        agent_timeout=config.agent.timeout_sec,
-        verifier_timeout=config.verifier.timeout_sec,
-        cpus=environment.cpus,
-        memory_mb=environment.memory_mb,
-        storage_mb=environment.storage_mb,
-        network=NetworkPolicy.ALLOW if _agent_internet(config, sources) else NetworkPolicy.DENY,
-    )
-    return HarborTask(task, episode)

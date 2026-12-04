@@ -10,7 +10,7 @@ asks it to confirm. Near the context limit, or when the model rejects a request 
 subagents to summarize its work and continues from their handoff.
 
 The harness records every request, including the summarization subagents', so each counts toward
-``RolloutLimits.max_turns``. A launch can also cap main-loop turns independently of model requests.
+``ExecutionLimits.max_turns``. A launch can also cap main-loop turns independently of model requests.
 """
 
 import asyncio

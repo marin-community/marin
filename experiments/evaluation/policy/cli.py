@@ -62,7 +62,7 @@ def _row(item: ResolvedPolicyEvaluation) -> _Row:
         output=str(item.max_output or "-"),
         seed=_seed(item.seed, protocol.trials.seed),
         runs_as=f"{selection.benchmark}/{config.protocol_name} {protocol.operation.value}"
-        + (f" {config.agent.harness.kind}" if config.agent is not None else ""),
+        + (f" {protocol.agent.harness.kind}" if protocol.agent is not None else ""),
         think=(
             _thinking(
                 served_chat_template_kwargs(

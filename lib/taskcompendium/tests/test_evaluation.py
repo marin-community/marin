@@ -10,7 +10,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
-from shellbox.machine import NetworkPolicy
+from rltypes.execution import ExecutionLimits
+from shellbox.machine import MachineResources, NetworkPolicy
 from zephyr.context import ZephyrContext
 from zephyr.stage_io import ZephyrWorkerError
 
@@ -33,8 +34,6 @@ from taskcompendium.evaluation.spec import (
     CohortOrder,
     CohortPolicy,
     ContextPolicy,
-    EpisodeInputs,
-    EpisodeLimits,
     EvaluationProtocol,
     LimitStage,
     Metric,
@@ -145,9 +144,13 @@ def test_published_context_policy_without_overflow_keeps_its_corpus_identity(cor
 
     restored, restored_manifest = evaluation_protocol(str(output))
 
-    assert restored.fingerprint == restored_manifest.protocol_hash == legacy_hash
+    assert restored_manifest.protocol_hash == legacy_hash
+    assert restored.fingerprint == protocol.fingerprint
     assert len(list(evaluation_cases(str(output)))) == 3
-    assert protocol.model_copy(update={"context_policy": ContextPolicy(overflow="error")}).fingerprint != legacy_hash
+    assert (
+        protocol.model_copy(update={"context_policy": ContextPolicy(overflow="error")}).fingerprint
+        != restored.fingerprint
+    )
 
 
 @pytest.mark.parametrize("change", ["rewrite", "reject"])
@@ -556,9 +559,7 @@ def test_selected_payload_reread_retains_prompt_variant_chosen_before_output_cla
 
 EPISODE = AgentEpisode(
     harness=TerminusAgent(),
-    limits=EpisodeLimits(
-        max_turns=None,
-        max_total_tokens=None,
+    limits=ExecutionLimits(
         model_turn_timeout=600,
         total_turn_timeout=900,
         verifier_timeout=300,
@@ -567,19 +568,32 @@ EPISODE = AgentEpisode(
 )
 
 
-def episode_item(task, *, agent_timeout=1800):
-    return chat_item(task, response_selection="final_only").model_copy(
-        update={
-            "operation": EPISODE,
-            "episode": EpisodeInputs(agent_timeout=agent_timeout, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY),
-        }
-    )
+def episode_item(task, *, operation=EPISODE):
+    return chat_item(task, response_selection="final_only").model_copy(update={"operation": operation})
+
+
+def convert_episode_with_limits(agent_timeout: float):
+    def _convert(row, context):
+        task = convert_evaluation(row, context)
+        return task.model_copy(
+            update={
+                "default_limits": ExecutionLimits(total_turn_timeout=agent_timeout),
+                "default_resources": MachineResources(cpus=2, memory_mb=4096, network=NetworkPolicy.DENY),
+            }
+        )
+
+    return _convert
 
 
 @pytest.fixture
 def episode_corpus(corpus):
     source, output, recipe, protocol = corpus
-    return source, output, recipe, protocol.model_copy(update={"operation": OperationKind.AGENT_EPISODE})
+    return (
+        source,
+        output,
+        replace(recipe, convert=convert_episode_with_limits(1800)),
+        protocol.model_copy(update={"operation": OperationKind.AGENT_EPISODE, "agent": EPISODE}),
+    )
 
 
 def test_agent_episode_corpus_round_trips_inputs_and_selects_without_prompt_admission(episode_corpus, tmp_path):
@@ -587,7 +601,7 @@ def test_agent_episode_corpus_round_trips_inputs_and_selects_without_prompt_admi
     root = str(episode_corpus[1])
     cases = list(evaluation_cases(root))
     assert [case.item for case in cases] == [episode_item(case.task) for case in cases]
-    assert cases[0].item.operation.limits_for(cases[0].item.episode) == EPISODE.limits.model_copy(
+    assert cases[0].item.operation.limits_for(cases[0].task.default_limits) == EPISODE.limits.model_copy(
         update={"total_turn_timeout": 1800}
     )
     decisions = list(
@@ -604,20 +618,9 @@ def test_agent_episode_corpus_round_trips_inputs_and_selects_without_prompt_admi
     assert [(decision.case is not None, decision.record.max_tokens) for decision in decisions] == [(True, 20)] * 3
 
 
-def test_chat_items_serialize_without_episode_inputs(corpus, tmp_path):
-    publish(corpus, tmp_path)
-    case = next(evaluation_cases(str(corpus[1])))
-    assert "episode" not in json.loads(case.item.model_dump_json())
-
-
-@pytest.mark.parametrize(
-    "item_builder",
-    [
-        pytest.param(FINAL_ANSWER_ITEM, id="missing-episode-inputs"),
-        pytest.param(lambda task: episode_item(task, agent_timeout=3400), id="no-attempt-backstop"),
-    ],
-)
-def test_agent_episode_publication_rejects_invalid_items(episode_corpus, tmp_path, item_builder):
+def test_agent_episode_publication_rejects_task_timeout_without_backstop(episode_corpus, tmp_path):
+    source, output, recipe, protocol = episode_corpus
+    bad_recipe = replace(recipe, convert=convert_episode_with_limits(3400))
     with pytest.raises((ValueError, ZephyrWorkerError)):
-        publish(episode_corpus, tmp_path, lambda task: item_builder(task).model_copy(update={"operation": EPISODE}))
-    assert not (episode_corpus[1] / MANIFEST_FILENAME).exists()
+        publish((source, output, bad_recipe, protocol), tmp_path, episode_item)
+    assert not (output / MANIFEST_FILENAME).exists()

@@ -8,11 +8,12 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from rltypes.execution import ExecutionLimits
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import Backend, MachineFactory, NetworkPolicy, PackageSpec
+from shellbox.machine import Backend, MachineFactory, MachineResources, NetworkPolicy, PackageSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     CommandSemantics,
@@ -66,21 +67,10 @@ def check_authored(task: TaskSpec) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class MachineLimits:
-    """A machine's CPU, memory, storage and GPU limits. ``None`` leaves the limit to the machine factory."""
-
-    memory_mb: int | None = None
-    cpus: int | None = None
-    storage_mb: int | None = None
-    gpus: int = 0
-
-
-@dataclass(frozen=True, slots=True)
 class MachineSettings:
     """A ``MachineRuntimeSpec`` without its backend; ``lower`` picks the backend for this host."""
 
-    network: NetworkPolicy
-    limits: MachineLimits
+    resources: MachineResources
     user: str | None
     startup_timeout: float | None
     cleanup_timeout: float | None
@@ -118,7 +108,7 @@ IN_PROCESS_GRADER_TIMEOUT = 300.0
 """Deadline for graders without a declared command timeout; script graders own their timeout."""
 MACHINE_PREPARATION_TIMEOUT = 300.0
 GRADING_MACHINE = MachineSettings(
-    NetworkPolicy.DENY, MachineLimits(), None, SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT, None
+    MachineResources(network=NetworkPolicy.DENY), None, SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT, None
 )
 """Machine settings allowing scheduling plus resource installation and setup."""
 
@@ -142,7 +132,7 @@ def lower(
     *,
     task_machine: MachineSettings | None,
     verifier_machine: MachineSettings | None,
-    limits: RolloutLimits,
+    limits: ExecutionLimits,
     factories: Mapping[str, MachineFactory],
     judge_connection: JudgeConnection | None = None,
 ) -> TaskRolloutSpec:
@@ -186,11 +176,11 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
     backend = machine_backend(requirements)
     return MachineRuntimeSpec(
         backend=backend.value,
-        network=settings.network,
-        cpus=None if backend is Backend.SHELLSIM else settings.limits.cpus,
-        memory_mb=settings.limits.memory_mb,
-        storage_mb=settings.limits.storage_mb,
-        gpus=settings.limits.gpus,
+        network=settings.resources.network,
+        cpus=None if backend is Backend.SHELLSIM else settings.resources.cpus,
+        memory_mb=settings.resources.memory_mb,
+        storage_mb=settings.resources.storage_mb,
+        gpus=settings.resources.gpus,
         user=settings.user,
         startup_timeout=settings.startup_timeout,
         cleanup_timeout=settings.cleanup_timeout,
@@ -240,7 +230,7 @@ class LoweringSettings:
 
     task_machine: MachineSettings
     verifier_machine: MachineSettings
-    limits: RolloutLimits
+    limits: ExecutionLimits
     judge_model: str = ""
     source_images: frozenset[str] = frozenset()
     source_identity: tuple[str, str] | None = None
@@ -248,20 +238,19 @@ class LoweringSettings:
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
     """Share machine selection and attempt budgets between author grading and validation."""
-    limits = RolloutLimits(
-        max_turns=None,
-        max_total_tokens=None,
+    limits = ExecutionLimits(
         model_turn_timeout=policy.setting("solver.turn_timeout", float),
         tool_turn_timeout=policy.setting("solver.tool_timeout", float),
-        total_turn_timeout=None,
         attempt_timeout=policy.setting("solver.attempt_timeout", float),
-        verifier_timeout=None,
         cleanup_timeout=policy.setting("solver.cleanup_timeout", float),
     )
     memory_mb = policy.setting("sandbox.memory_mb", int)
     if memory_mb <= 0:
         raise ValueError("sandbox.memory_mb must be positive")
-    settings = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=memory_mb, cpus=1))
+    settings = replace(
+        GRADING_MACHINE,
+        resources=MachineResources(memory_mb=memory_mb, cpus=1, network=NetworkPolicy.DENY),
+    )
     task_id = policy.setting(SOURCE_TASK_ID, str)
     return LoweringSettings(
         settings,

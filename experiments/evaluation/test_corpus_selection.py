@@ -17,8 +17,8 @@ from finestore.reader import ReadView
 from finestore.rl.rollouts import iter_rollout_attempts
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, chat_messages_to_wire
-from rolloutengine.models import RolloutLimits
 from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, select_cases
@@ -444,9 +444,8 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         max_tokens=8300,
         concurrency=2,
         source_limit=2,
-        limits=RolloutLimits(
+        limits=ExecutionLimits(
             max_turns=1,
-            max_total_tokens=None,
             model_turn_timeout=10,
             tool_turn_timeout=10,
             total_turn_timeout=20,

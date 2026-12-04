@@ -13,8 +13,9 @@ import yaml
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rltypes.execution import ExecutionLimits
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, TaskRolloutSpec
 from shellbox.machine import NetworkPolicy
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND, EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
@@ -123,7 +124,7 @@ def _rollout_spec(
         directory = Path(root)
         extract_package(archive.read_bytes(), directory)
         config = read_task_config(directory)
-        lowered = lower_package(
+        task = lower_package(
             directory,
             task_id=f"{cohort.name}/{package}",
             source=provenance,
@@ -131,8 +132,9 @@ def _rollout_spec(
             image_digests=image_digests,
             job=JobSettings(agent_timeout=AGENT_TIMEOUT, verifier_timeout=cohort.verifier_timeout),
         )
-    task = lowered.task.model_copy(update={"tags": ("eval", "agentic")})
-    timeout = lowered.episode.verifier_timeout
+    task = task.model_copy(update={"tags": ("eval", "agentic")})
+    assert task.default_limits is not None and task.default_resources is not None
+    timeout = task.default_limits.verifier_timeout
     assert timeout is not None
     if cohort.verifier_timeout_cap is not None:
         timeout = min(timeout, cohort.verifier_timeout_cap)
@@ -143,13 +145,9 @@ def _rollout_spec(
     return TaskRolloutSpec(
         task=task,
         harness=TERMINUS_HARNESS,
-        task_machine=_machine(config.environment, lowered.episode.network),
+        task_machine=_machine(config.environment, task.default_resources.network),
         verifier_machine=verifier_machine,
-        limits=RolloutLimits(
-            max_turns=None,
-            max_total_tokens=None,
-            model_turn_timeout=None,
-            tool_turn_timeout=None,
+        limits=ExecutionLimits(
             total_turn_timeout=AGENT_TIMEOUT,
             attempt_timeout=cohort.attempt_timeout,
             verifier_timeout=timeout,

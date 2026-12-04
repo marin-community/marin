@@ -7,9 +7,9 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from shellbox.machine import NetworkPolicy
+from rltypes.execution import ExecutionLimits
 
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import semantic_fingerprint
 from taskcompendium.models import ConversationInput
 
 EVALUATION_SCHEMA_VERSION = 4
@@ -89,38 +89,6 @@ class ContinuationLikelihood(EvaluationModel):
     request: LikelihoodRequest
 
 
-class EpisodeLimits(EvaluationModel):
-    """Episode limits with RolloutEngine's meanings; ``None`` sets no limit."""
-
-    max_turns: int | None = Field(gt=0)
-    max_total_tokens: int | None = Field(gt=0)
-    model_turn_timeout: float | None = Field(gt=0)
-    total_turn_timeout: float | None = Field(gt=0)
-    """The agent's time budget. Reaching it ends the episode, which is still graded."""
-    verifier_timeout: float | None = Field(gt=0)
-    attempt_timeout: float | None = Field(gt=0)
-    """The infrastructure backstop. An expired attempt is an infrastructure failure, retried on resume."""
-
-    @model_validator(mode="after")
-    def check_backstop(self) -> "EpisodeLimits":
-        agent, verifier, attempt = self.total_turn_timeout, self.verifier_timeout, self.attempt_timeout
-        if agent is not None and verifier is not None and attempt is not None and agent + verifier >= attempt:
-            raise ValueError("The attempt timeout must exceed the agent and verifier timeouts")
-        return self
-
-
-class EpisodeInputs(EvaluationModel):
-    """One task's episode settings. Set values replace the protocol's limits and the run's machine resources."""
-
-    agent_timeout: float | None = Field(default=None, gt=0)
-    verifier_timeout: float | None = Field(default=None, gt=0)
-    cpus: int | None = Field(default=None, gt=0)
-    memory_mb: int | None = Field(default=None, gt=0)
-    storage_mb: int | None = Field(default=None, gt=0)
-    gpus: int = Field(default=0, ge=0)
-    network: NetworkPolicy
-
-
 class ShellAgent(EvaluationModel):
     """RolloutEngine's shell harness: one shell tool on the task machine, without a per-command timeout."""
 
@@ -168,19 +136,19 @@ class AgentEpisode(EvaluationModel):
 
     kind: Literal[OperationKind.AGENT_EPISODE] = OperationKind.AGENT_EPISODE
     harness: EpisodeAgent
-    limits: EpisodeLimits
+    limits: ExecutionLimits
     max_input_tokens: int | None = Field(default=None, gt=0)
     """The agent's context limit, when the protocol caps it below the served context window."""
 
-    def limits_for(self, inputs: EpisodeInputs) -> EpisodeLimits:
-        """The protocol's limits with the task's own agent and verifier timeouts."""
-        return EpisodeLimits.model_validate(
-            {
-                **self.limits.model_dump(),
-                **({} if inputs.agent_timeout is None else {"total_turn_timeout": inputs.agent_timeout}),
-                **({} if inputs.verifier_timeout is None else {"verifier_timeout": inputs.verifier_timeout}),
-            }
-        )
+    @model_validator(mode="after")
+    def check_backstop(self) -> "AgentEpisode":
+        self.limits.check_backstop()
+        return self
+
+    def limits_for(self, task_limits: ExecutionLimits | None = None) -> ExecutionLimits:
+        """The protocol's limits overlaid with any task-declared limits, verifying the attempt backstop."""
+        resolved = self.limits if task_limits is None else self.limits.override(task_limits)
+        return resolved.check_backstop()
 
 
 Operation = Annotated[
@@ -244,7 +212,7 @@ class ContextPolicy(EvaluationModel):
     """Resolve a generation budget and admit prompts using the run's tokenizer."""
 
     output_fit: OutputFit = OutputFit.SHRINK
-    overflow: Literal["exclude", "error"] = Field(default="exclude", exclude_if=lambda value: value == "exclude")
+    overflow: Literal["exclude", "error"] = "exclude"
     context_reserve: int = Field(default=64, ge=0)
     output_budget: OutputBudget | None = None
     prefix_probe: PrefixProbe | None = None
@@ -263,8 +231,6 @@ class EvaluationItem(EvaluationModel):
     groups: dict[str, str] = Field(default_factory=dict)
     reference_text: str | None = None
     prompt_characters: int | None = Field(default=None, ge=0)
-    episode: EpisodeInputs | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Required by, and only allowed for, an agent episode."""
 
     @property
     def source_ordinal(self) -> int:
@@ -312,9 +278,7 @@ class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
-    trial_aggregation: TrialAggregation = Field(
-        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
-    )
+    trial_aggregation: TrialAggregation = TrialAggregation.MEAN
 
 
 class Metrics:
@@ -373,6 +337,7 @@ class EvaluationProtocol(EvaluationModel):
     cohort: CohortPolicy = Field(default_factory=CohortPolicy)
     context_policy: ContextPolicy | None = None
     likelihood_metrics: tuple[LikelihoodMetric, ...] = ()
+    agent: AgentEpisode | None = None
 
     @model_validator(mode="after")
     def check_protocol(self) -> "EvaluationProtocol":
@@ -381,6 +346,8 @@ class EvaluationProtocol(EvaluationModel):
             raise ValueError("Evaluation metrics must be unique and include the primary metric")
         if (self.operation in GENERATION_OPERATIONS) != (self.sampling is not None):
             raise ValueError("Only generation protocols declare sampling settings")
+        if (self.operation == OperationKind.AGENT_EPISODE) != (self.agent is not None):
+            raise ValueError("Exactly the agent-episode protocols declare an agent operation")
         if self.operation == OperationKind.AGENT_EPISODE and self.context_policy is not None:
             raise ValueError("Agent harnesses build their own prompts, so agent episodes have no context policy")
         if self.operation in ("choice_likelihood", "continuation_likelihood"):
@@ -395,4 +362,4 @@ class EvaluationProtocol(EvaluationModel):
 
     @property
     def fingerprint(self) -> str:
-        return canonical_sha256(self.model_dump(mode="json"))
+        return semantic_fingerprint(self)

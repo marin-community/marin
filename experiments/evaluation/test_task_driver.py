@@ -22,8 +22,9 @@ from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from rltypes.execution import ExecutionLimits
 from rltypes.grading import Outcome
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
+from rolloutengine.models import MachineRuntimeSpec
 from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
@@ -54,9 +55,8 @@ def driver_config():
         ),
         max_tokens=16,
         concurrency=1,
-        limits=RolloutLimits(
+        limits=ExecutionLimits(
             max_turns=1,
-            max_total_tokens=None,
             model_turn_timeout=10,
             tool_turn_timeout=10,
             total_turn_timeout=20,

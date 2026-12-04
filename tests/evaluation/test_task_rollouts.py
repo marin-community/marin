@@ -61,6 +61,7 @@ from marin.rollouts.evaluation import (
     run_evaluation,
     run_identity,
 )
+from rltypes.execution import ExecutionLimits
 from rltypes.grading import Outcome
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall
 from rolloutengine.agents.environment import ExecResult
@@ -72,7 +73,7 @@ from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from rolloutengine.models import Prompt, RolloutLimits
+from rolloutengine.models import Prompt
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import (
@@ -80,6 +81,7 @@ from shellbox.machine import (
     CommandOutputLost,
     ExitReason,
     MachineDiskFull,
+    MachineResources,
     MachineSpec,
     MachineTerminated,
     NetworkPolicy,
@@ -96,8 +98,6 @@ from taskcompendium.evaluation.spec import (
     ChatPromptVariant,
     ChoiceLikelihood,
     ContinuationLikelihood,
-    EpisodeInputs,
-    EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
     LikelihoodMetric,
@@ -255,9 +255,8 @@ def run_config():
         max_tokens=16,
         concurrency=2,
         source_limit=2,
-        limits=RolloutLimits(
+        limits=ExecutionLimits(
             max_turns=1,
-            max_total_tokens=None,
             model_turn_timeout=10,
             tool_turn_timeout=10,
             total_turn_timeout=20,
@@ -1446,32 +1445,39 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
 STALL = "episode/stall"
 
 
-def convert_episode_row(row: RawRow, _context: ConversionContext):
+def convert_episode_row(row: RawRow, _context: ConversionContext, *, verifier_timeout: float | None = None):
     task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
     environment = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell",))
-    return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
+    stalls = row.data["question"] == STALL
+    return task.model_copy(
+        update={
+            "tags": ("eval",),
+            "environment_requirements": environment,
+            "default_limits": ExecutionLimits(
+                total_turn_timeout=0.5 if stalls else None,
+                verifier_timeout=verifier_timeout,
+            ),
+            "default_resources": MachineResources(memory_mb=512, network=NetworkPolicy.DENY),
+        }
+    )
 
 
-def episode_item(task, agent=ShellAgent(), verifier_timeout=None):
-    limits = EpisodeLimits(
+def episode_operation(agent=ShellAgent()) -> AgentEpisode:
+    limits = ExecutionLimits(
         max_turns=4,
-        max_total_tokens=None,
         model_turn_timeout=20,
         total_turn_timeout=20,
         verifier_timeout=10,
         attempt_timeout=60,
     )
-    stalls = task.context.events[0].content == STALL
+    return AgentEpisode(harness=agent, limits=limits)
+
+
+def episode_item(task, agent=ShellAgent()):
     return EvaluationItem(
         task_id=task.id,
         source_row=task.source.row,
-        operation=AgentEpisode(harness=agent, limits=limits),
-        episode=EpisodeInputs(
-            agent_timeout=0.5 if stalls else None,
-            verifier_timeout=verifier_timeout,
-            memory_mb=512,
-            network=NetworkPolicy.DENY,
-        ),
+        operation=episode_operation(agent),
     )
 
 
@@ -1487,19 +1493,22 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, ve
     source = tmp_path / "episodes"
     source.mkdir()
     (source / "rows.jsonl").write_text("".join(json.dumps({"question": question}) + "\n" for question in questions))
+    row_convert = partial(convert, verifier_timeout=verifier_timeout) if verifier_timeout is not None else convert
     recipe = SourceRecipe(
         name="episodes",
         version="1",
         source=SourceFiles("episodes", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
-        convert=convert,
+        convert=row_convert,
         rubric=None,
         controls=None,
         intended_use=IntendedUse.EVAL,
     )
+    operation = episode_operation(agent)
     protocol = EvaluationProtocol(
         benchmark="episodes",
         version="1",
         operation="agent_episode",
+        agent=operation,
         sampling=Sampling(temperature=0.7, top_p=None, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=3),
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
@@ -1510,7 +1519,7 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, ve
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            item = partial(episode_item, agent=agent, verifier_timeout=verifier_timeout)
+            item = partial(episode_item, agent=agent)
             publish_evaluation_corpus(recipe, protocol, item, context, str(source), str(output))
     finally:
         client.shutdown()
@@ -2162,8 +2171,10 @@ async def test_a_rejected_first_request_or_a_provider_error_stops_the_run(
 GRADER_ARGV = ("sh", "-c", "echo 1")
 
 
-def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
-    task = convert_episode_row(row, context)
+def convert_machine_graded_episode_row(
+    row: RawRow, context: ConversionContext, *, verifier_timeout: float | None = None
+):
+    task = convert_episode_row(row, context, verifier_timeout=verifier_timeout)
     grader = ScriptGrader(argv=GRADER_ARGV, cwd=None, placement=AgentMachine(), answer_path=None)
     return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
 
