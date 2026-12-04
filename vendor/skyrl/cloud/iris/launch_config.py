@@ -486,7 +486,7 @@ def local_backend_registry_images(inputs: dict[str, Any]) -> list[str]:
     a local backend, without an image, or not digest-pinned contribute nothing (the preflight
     only pulls what it can verify).
     """
-    import re
+    from marinskyrl.image_preflight import pinned_digest  # noqa: PLC0415 - optional rollout dependency
 
     sources = [data_source(entry) for entry in inputs["train_data"]]
     if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
@@ -506,7 +506,11 @@ def local_backend_registry_images(inputs: dict[str, Any]) -> list[str]:
                     if environment.get("required_backend") != "local":
                         continue
                     image = environment.get("docker_image")
-                    if image and re.fullmatch(r".+@sha256:[0-9a-f]{64}", image):
+                    if image:
+                        try:
+                            pinned_digest(image)
+                        except ValueError:
+                            continue
                         images.setdefault(image)
     return list(images)
 

@@ -102,18 +102,6 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
     return _verified_unpacked_root(directory, image.manifest_digest)
 
 
-def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
-    """Unpack a pinned image into a new private bundle using rootless umoci.
-
-    The caller owns the entire bundle directory, including cleanup after failure.
-    Image resolution and builds belong to trusted host preparation, before this
-    step; no container daemon or image fetching runs in the guest.
-    """
-    defaults = image_process_defaults(image)
-    root = _unpack(image, directory, umoci)
-    return replace(defaults, root=root, root_marker=_root_marker(root))
-
-
 def _root_marker(root: Path) -> str:
     """A guest path that exists in an unpacked rootfs, for mount-identity checks.
 

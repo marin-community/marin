@@ -16,8 +16,7 @@ from types import SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
-from omegaconf import OmegaConf
-from rigging.task_errors import RetrySettings
+from marinskyrl import image_preflight as preflight_module
 from marinskyrl.image_preflight import (
     DEFAULT_CACHE,
     PreflightSettings,
@@ -28,6 +27,8 @@ from marinskyrl.image_preflight import (
     present_image,
     resolve_umoci,
 )
+from omegaconf import OmegaConf
+from rigging.task_errors import RetrySettings
 from shellbox.image import RegistryImage
 
 PINNED = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:" + "a" * 64
@@ -129,27 +130,23 @@ class FakeUnpack:
 def fake_unpack(monkeypatch):
     """Patch the preflight's unpack stage and the umoci resolution it needs."""
     double = FakeUnpack()
-    from marinskyrl import image_preflight
-
-    monkeypatch.setattr(image_preflight, "unpack_cached_rootfs", double)
-    monkeypatch.setattr(image_preflight, "resolve_umoci", lambda: Path("/fake/umoci"))
+    monkeypatch.setattr(preflight_module, "unpack_cached_rootfs", double)
+    monkeypatch.setattr(preflight_module, "resolve_umoci", lambda: Path("/fake/umoci"))
     return double
 
 
 @pytest.mark.asyncio
 async def test_preflight_pulls_and_warms_the_cache(tmp_path, fake_unpack):
     """A single worker owning the lock pulls once, then unpacks the cached rootfs."""
-    from marinskyrl import image_preflight
-
     cache = FakeCache(tmp_path)
 
     async def run():
-        original = image_preflight.image_cache
-        image_preflight.image_cache = lambda directory, authfile: cache
+        original = preflight_module.image_cache
+        preflight_module.image_cache = lambda directory, authfile: cache
         try:
             await preflight_images([PINNED], tmp_path, None, _settings())
         finally:
-            image_preflight.image_cache = original
+            preflight_module.image_cache = original
 
     await run()
     assert (tmp_path / "pull-progress" / "chunk-2").is_file()
@@ -163,17 +160,15 @@ async def test_preflight_pulls_and_warms_the_cache(tmp_path, fake_unpack):
 @pytest.mark.asyncio
 async def test_preflight_fails_closed_when_the_pull_fails(tmp_path, fake_unpack):
     """A failed pull raises, naming the image: the job fails before any rollout timer starts."""
-    from marinskyrl import image_preflight
-
     cache = FakeCache(tmp_path, fail=True)
 
     async def run():
-        original = image_preflight.image_cache
-        image_preflight.image_cache = lambda directory, authfile: cache
+        original = preflight_module.image_cache
+        preflight_module.image_cache = lambda directory, authfile: cache
         try:
             await preflight_images([PINNED], tmp_path, None, _settings())
         finally:
-            image_preflight.image_cache = original
+            preflight_module.image_cache = original
 
     with pytest.raises(RuntimeError, match="preflight pull failed"):
         await run()
@@ -183,8 +178,6 @@ async def test_preflight_fails_closed_when_the_pull_fails(tmp_path, fake_unpack)
 @pytest.mark.asyncio
 async def test_preflight_fails_closed_when_the_pull_stalls(tmp_path, fake_unpack):
     """No byte progress for the stall window fails the pull even though the process is alive."""
-    from marinskyrl import image_preflight
-
     release = threading.Event()
 
     class StalledCache(FakeCache):
@@ -196,12 +189,12 @@ async def test_preflight_fails_closed_when_the_pull_stalls(tmp_path, fake_unpack
     cache = StalledCache(tmp_path)
 
     async def run():
-        original = image_preflight.image_cache
-        image_preflight.image_cache = lambda directory, authfile: cache
+        original = preflight_module.image_cache
+        preflight_module.image_cache = lambda directory, authfile: cache
         try:
             await preflight_images([PINNED], tmp_path, None, _settings())
         finally:
-            image_preflight.image_cache = original
+            preflight_module.image_cache = original
 
     try:
         with pytest.raises(RuntimeError, match="no byte progress"):
@@ -213,8 +206,6 @@ async def test_preflight_fails_closed_when_the_pull_stalls(tmp_path, fake_unpack
 @pytest.mark.asyncio
 async def test_preflight_retries_transient_errors(tmp_path, fake_unpack):
     """A pull that fails once then succeeds does not fail the job."""
-    from marinskyrl import image_preflight
-
     class FlakyCache(FakeCache):
         def __init__(self, directory):
             super().__init__(directory)
@@ -229,12 +220,12 @@ async def test_preflight_retries_transient_errors(tmp_path, fake_unpack):
     cache = FlakyCache(tmp_path)
 
     async def run():
-        original = image_preflight.image_cache
-        image_preflight.image_cache = lambda directory, authfile: cache
+        original = preflight_module.image_cache
+        preflight_module.image_cache = lambda directory, authfile: cache
         try:
             await preflight_images([PINNED], tmp_path, None, _settings(max_pull_attempts=2))
         finally:
-            image_preflight.image_cache = original
+            preflight_module.image_cache = original
 
     await run()
     assert cache.attempts == 2
@@ -243,11 +234,9 @@ async def test_preflight_retries_transient_errors(tmp_path, fake_unpack):
 @pytest.mark.asyncio
 async def test_two_workers_one_owner(tmp_path, fake_unpack):
     """Concurrent workers on one node: exactly one pulls, the other fast-paths after waiting."""
-    from marinskyrl import image_preflight
-
     cache = FakeCache(tmp_path, chunks=5, delay=0.02)
-    original = image_preflight.image_cache
-    image_preflight.image_cache = lambda directory, authfile: cache
+    original = preflight_module.image_cache
+    preflight_module.image_cache = lambda directory, authfile: cache
 
     async def both():
         await asyncio.gather(
@@ -258,7 +247,7 @@ async def test_two_workers_one_owner(tmp_path, fake_unpack):
     try:
         await asyncio.wait_for(both(), timeout=10)
     finally:
-        image_preflight.image_cache = original
+        preflight_module.image_cache = original
     # One pull wrote the progress directory; the waiter fast-pathed on the cache hit.
     assert (tmp_path / "pull-progress" / "chunk-4").is_file()
 
@@ -266,22 +255,20 @@ async def test_two_workers_one_owner(tmp_path, fake_unpack):
 @pytest.mark.asyncio
 async def test_preflight_fails_closed_when_the_unpack_fails(tmp_path, monkeypatch):
     """A failed unpack fails the job at the barrier; no rollout timer starts on a broken node."""
-    from marinskyrl import image_preflight
-
     cache = FakeCache(tmp_path)
 
     def broken_unpack(prepared, cache_directory, umoci):
         raise RuntimeError("umoci unpack failed")
 
-    monkeypatch.setattr(image_preflight, "unpack_cached_rootfs", broken_unpack)
-    monkeypatch.setattr(image_preflight, "resolve_umoci", lambda: Path("/fake/umoci"))
-    original = image_preflight.image_cache
-    image_preflight.image_cache = lambda directory, authfile: cache
+    monkeypatch.setattr(preflight_module, "unpack_cached_rootfs", broken_unpack)
+    monkeypatch.setattr(preflight_module, "resolve_umoci", lambda: Path("/fake/umoci"))
+    original = preflight_module.image_cache
+    preflight_module.image_cache = lambda directory, authfile: cache
     try:
         with pytest.raises(RuntimeError, match="umoci unpack failed"):
             await preflight_images([PINNED], tmp_path, None, _settings())
     finally:
-        image_preflight.image_cache = original
+        preflight_module.image_cache = original
 
 
 def test_default_cache_points_at_the_shellbox_cache():
