@@ -269,6 +269,21 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
+    task_machine, verifier = canonical_machine_selections(task, config)
+    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def canonical_machine_selections(
+    task: TaskSpec, config: Mapping[str, Any]
+) -> tuple[MachineRuntimeSpec | None, MachineRuntimeSpec | None]:
+    """The task and verifier machines one canonical TaskSpec row binds, or ``(None, None)``.
+
+    The rollout worker validates these selections against the configured task-machine
+    factories at generate time (``Unknown Shellbox factory``), so the launch preflight
+    runs the same selection here: a backend with no factory fails the plan before
+    engines start. ``config`` is the composed ``task_spec`` section of task sessions.
+    """
     required = task.environment_requirements.required_backend
     machine = (
         config["task_machine_by_dataset"].get(task.source.dataset)
@@ -295,8 +310,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
             # backend whose factory cannot serve the declared requirement.
             machine = required_backend_machine(config, required)
         verifier = MachineRuntimeSpec.model_validate(machine)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    return task_machine, verifier
 
 
 def required_backend_machine(config: Mapping[str, Any], backend: str) -> Mapping[str, Any]:

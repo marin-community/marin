@@ -324,6 +324,7 @@ def load_launch_config(path: Path) -> DictConfig:
             _validate_launch_family_pools(inputs, dict(groups_per_family), buffer.max_staleness_steps)
         if config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TASKCOMPENDIUM]:
             _validate_launch_task_providers(OmegaConf.to_container(config.inputs, resolve=True))
+            _validate_launch_task_machines(config)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -416,6 +417,82 @@ def _validate_launch_family_pools(
             for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
                 counts.update(batch.column(0).to_pylist())
     validate_family_pools(groups_per_family, counts, max_staleness_steps)
+
+
+def _validate_launch_task_machines(config: DictConfig) -> None:
+    """Check that every machine route the selection's rows resolve to has a configured factory.
+
+    The rollout worker lowers each row at generate time and dies on a template whose backend no
+    factory serves (``Unknown Shellbox factory``), which cost pair 8 twenty-five minutes into a
+    48-node run. This runs the lowering's own machine selection — ``canonical_machine_selections``
+    — at plan time, so a missing factory fails the plan instead. Judge rows are checked for a
+    configured remote-judge session. Rows are deduplicated by routing key first: the key carries
+    every input the selection reads, so one selection per distinct shape suffices.
+    """
+    from taskcompendium.models import TaskSpec, grades_with_judge  # noqa: PLC0415
+    from skyrl_train.dataset.tasks import canonical_machine_selections  # noqa: PLC0415
+
+    inputs = OmegaConf.to_container(config.inputs, resolve=True)
+    sources = [data_source(entry) for entry in inputs["train_data"]]
+    if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
+        return
+    sessions = OmegaConf.to_container(config.skyrl.environment.task_sessions, resolve=True)
+    task_spec = sessions.get("task_spec") or {}
+    # The factory registry mirrors task_machine_factories: shellsim always, one session key per
+    # backend, and docker auto-detected on the fleet (never routed by row templates here).
+    configured = {
+        "shellsim",
+        "docker",
+        *(name for name in ("local", "daytona", "daytona_eval") if sessions.get(name) is not None),
+    }
+    missing: Counter[str] = Counter()
+    judge_rows = 0
+    routes: dict[tuple, tuple[str, int]] = {}
+    for source in sources:
+        uri = join_resource_path(source.uri, source.relative_path)
+        filesystem, path = filesystem_and_path(uri)
+        with filesystem.open(path, "rb") as stream:
+            rows = parquet.ParquetFile(stream)
+            if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
+                continue
+            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+                for document in batch.column(0).to_pylist():
+                    task = json.loads(document)
+                    grader = task.get("grader") or {}
+                    placement = grader.get("placement") if isinstance(grader, dict) else None
+                    placement = placement or {}
+                    environment = placement.get("environment") or {}
+                    # The routing key carries every input the machine selection reads: the
+                    # required backend, the dataset binding, the grader's placement, and the
+                    # task's machine-relevant requirements.
+                    key = (
+                        (task.get("environment_requirements") or {}).get("required_backend"),
+                        (task.get("source") or {}).get("dataset") or "",
+                        json.dumps(task.get("environment_requirements") or {}, sort_keys=True),
+                        json.dumps(placement, sort_keys=True),
+                    )
+                    document, count = routes.get(key, (document, 0))
+                    routes[key] = (document, count + 1)
+    for (_required, _dataset, _requirements, _placement), (document, count) in routes.items():
+        task = TaskSpec.model_validate_json(document)
+        task_machine, verifier = canonical_machine_selections(task, task_spec)
+        for machine in (task_machine, verifier):
+            if machine is not None and machine.backend not in configured:
+                missing[machine.backend] += count
+        if grades_with_judge(task.grader):
+            judge_rows += count
+    if judge_rows and sessions.get("remote_judge") is None:
+        raise ValueError(
+            f"{judge_rows} training rows grade with a judge but no remote_judge session is configured; "
+            "set the session's base_url and api_key_env or curate the judge rows out of the selection"
+        )
+    if missing:
+        detail = ", ".join(f"{backend} ({rows} rows)" for backend, rows in sorted(missing.items()))
+        raise ValueError(
+            "training rows resolve to machine templates with no configured factory: "
+            f"{detail}. Configure the backend's task session (a bare entry enables the factory) "
+            "or curate the rows."
+        )
 
 
 def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:

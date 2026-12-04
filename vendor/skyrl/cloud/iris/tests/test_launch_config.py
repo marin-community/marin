@@ -1105,10 +1105,15 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
 def _provider_row(interface: str, tool: dict | None) -> str:
     task = {
         "id": "fixture/math-tir",
+        "context": {"events": [{"type": "message", "role": "user", "content": "Question"}]},
         "environment_requirements": {
             "tool_providers": {"nemotron_agent": {"action_interface": interface, "initial_state": {}}}
         },
         "interaction_tools": [tool] if tool is not None else [],
+        "answer_type": "text",
+        "answer_format": {"kind": "plain_text"},
+        "grader": {"kind": "none", "reason": "Provider fixture"},
+        "source": {"dataset": "fixture-providers", "revision": "1", "row": "0", "importer_revision": "1"},
     }
     return json.dumps(task)
 
@@ -1193,6 +1198,93 @@ def test_launch_preflights_task_providers(tmp_path, interface, tool, error):
         return
     resolved = load_launch_config(path)
     assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
+
+
+def _verifier_row() -> str:
+    """A canonical TaskSpec row whose script grader grades on a package verifier."""
+    task = {
+        "id": "fixture/package-verifier",
+        "context": {"events": [{"type": "message", "role": "user", "content": "Question"}]},
+        "environment_requirements": {},
+        "answer_type": "text",
+        "answer_format": {"kind": "plain_text"},
+        "grader": {
+            "kind": "script",
+            "argv": ["bash", "/tests/test.sh"],
+            "placement": {
+                "kind": "grader_machine",
+                "environment": {
+                    "command_semantics": "linux_process",
+                    "package_spec": {"pypi_packages": ["pytest"]},
+                },
+            },
+        },
+        "source": {"dataset": "fixture-verifier", "revision": "1", "row": "0", "importer_revision": "1"},
+    }
+    return json.dumps(task)
+
+
+@pytest.mark.parametrize(
+    ("task_sessions", "error"),
+    [
+        pytest.param(
+            {"task_spec": {}},
+            "resolve to machine templates with no configured factory: local",
+            id="package-verifier-without-local-session",
+        ),
+        pytest.param(
+            {"local": {}, "task_spec": {}},
+            None,
+            id="bare-local-session-serves-the-package-verifier",
+        ),
+        pytest.param(
+            {"local": {}, "task_spec": {}, "remote_judge": None},
+            None,
+            id="no-judge-rows-need-no-remote-judge",
+        ),
+    ],
+)
+def test_launch_preflights_task_machine_factories(tmp_path, task_sessions, error):
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "family": ["math"] * 9 + ["code"] * 9,
+                TASK_SPEC_COLUMN: [_verifier_row()] * 18,
+            }
+        ),
+        data_path,
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {
+            "kind": "directory",
+            "uri": str(tmp_path),
+            "identity": "fixture",
+            "local_path": str(tmp_path),
+            "relative_path": data_path.name,
+        }
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    raw["skyrl"]["environment"] = {"task_sessions": task_sessions}
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {
+        "groups_per_family": {"math": 4, "code": 4},
+        "max_staleness_steps": 1,
+    }
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            load_launch_config(path)
+        return
+    load_launch_config(path)
 
 
 def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
