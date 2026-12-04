@@ -277,7 +277,7 @@ def main() -> None:
     # Daytona's SDK temporarily clears os.environ while uploading build contexts.
     # Resolve authority once before any parallel trial can enter that SDK path.
     host_capabilities = worker_host_capabilities(
-        {}, {**os.environ, "DAYTONA_DATA_API_KEY": require_secret("DAYTONA_DATA_API_KEY")}
+        {}, {**os.environ, "DAYTONA_RL_API_KEY": require_secret("DAYTONA_RL_API_KEY")}
     )
     output = StoragePath(args.output_root)
     run_seal = RunSealState(

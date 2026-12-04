@@ -23,7 +23,7 @@ from experiments.post_training.task_curation.difficulty.state import (
     GapReason,
     LedgerRow,
 )
-from experiments.post_training.task_curation.difficulty_config import DATA_ACCOUNT, SNOWBALL_VLLM_RELEASE_TAG
+from experiments.post_training.task_curation.difficulty_config import GRADING_ACCOUNT, SNOWBALL_VLLM_RELEASE_TAG
 from experiments.post_training.task_curation.difficulty_output_budget import require_solver_protocol
 
 MAX_TASKS_PER_JOB = 20
@@ -206,7 +206,7 @@ class AttemptRemediation:
                         (selected,),
                         sum(n for _, _, n in tasks),
                         vllm_release_tag=release,
-                        daytona_account=DATA_ACCOUNT if cell.source.backend == Backend.DAYTONA else None,
+                        daytona_account=GRADING_ACCOUNT,
                         solver_protocol_id=cell.solver_protocol_id,
                     )
                 )

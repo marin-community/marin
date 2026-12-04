@@ -123,7 +123,7 @@ def test_reconcile_collects_and_recovers_submissions_beyond_iris_history_limit(t
 @pytest.mark.parametrize("serving_pool", [None, "registry"])
 def test_controller_resolves_versioned_credentials_before_external_submission(tmp_path, monkeypatch, serving_pool):
     requested = []
-    monkeypatch.setenv("DAYTONA_DATA_API_KEY", "fixture-data-account")
+    monkeypatch.setenv("DAYTONA_RL_API_KEY", "fixture-stray-env")
 
     class SecretManager:
         def access_secret_version(self, *, name):
@@ -148,7 +148,7 @@ def test_controller_resolves_versioned_credentials_before_external_submission(tm
     def scheduler_submit(command, *, check, env):
         resolved = {}
         for index, value in enumerate(command):
-            if value == "--secret" and command[index + 1] in {"DAYTONA_DATA_API_KEY", "DAYTONA_RL_API_KEY"}:
+            if value == "--secret" and command[index + 1] == "DAYTONA_RL_API_KEY":
                 resolved[command[index + 1]] = resolve_secret_spec(command[index + 2]).value
         accepted.write_text(
             json.dumps(
@@ -178,7 +178,7 @@ def test_controller_resolves_versioned_credentials_before_external_submission(tm
         "projects/hai-gcp-models/secrets/DAYTONA_RL_API_KEY/versions/1",
     ]
     assert json.loads(accepted.read_text())["job_name"].startswith("atlas-difficulty-reconciler-controller-")
-    assert json.loads(accepted.read_text())["daytona"]["DAYTONA_DATA_API_KEY"] == "fixture-data-account"
+    assert json.loads(accepted.read_text())["daytona"]["DAYTONA_RL_API_KEY"] == "fixture-value"
     submitted = json.loads(accepted.read_text())
     assert submitted["priority"] == ("production" if serving_pool else "interactive")
     assert submitted["failure_retries"] == ("3" if serving_pool else "0")
@@ -486,11 +486,11 @@ def test_quarantine_catalog_sources_reports_retired_ids_without_dropping_served_
 
 
 def test_launcher_loads_provider_credentials_from_explicit_file(tmp_path, monkeypatch):
-    names = ("GLM_BULK_TOKEN", "HF_TOKEN", "DAYTONA_DATA_API_KEY")
+    names = ("GLM_BULK_TOKEN", "HF_TOKEN", "GHCR_REGISTRY_AUTHFILE")
     secret_file = tmp_path / "credentials.env"
     secret_file.write_text("\n".join(f"{name}=file-{name}" for name in names))
     for name in names:
-        monkeypatch.delenv(name)
+        monkeypatch.delenv(name, raising=False)
     accepted = []
     monkeypatch.setattr(controller, "list_iris_jobs", lambda: [])
     monkeypatch.setattr(controller, "load_credentials", lambda _: SimpleNamespace(edge_refresh_token="fixture"))

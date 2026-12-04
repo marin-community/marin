@@ -88,20 +88,19 @@ def source_gap_reason(gap: DifficultyGap, detail: str | None = None) -> str:
     return reason
 
 
-LOCAL_ACTOR_SOURCES: frozenset[str] = frozenset({"OpenResearcher:OpenResearcher-Dataset"})
-"""Sources whose actor image exceeds the Daytona snapshot limit and rerun on the maintained LOCAL backend."""
-
-
 def grader_tier_backend(source_backend: str, *, native: bool, requires_multi_uid: bool) -> str:
-    """The backend serving a task's trials, routing up the tier ladder when the grader needs it.
+    """The backend serving a task's trials: always Daytona for difficulty grading.
 
-    A grader that drops privileges to a fixed uid cannot run on the LOCAL bubblewrap tier,
-    whose user namespace maps a single uid; it routes up to Daytona, whose containers carry
-    a full uid map. The grader bytes stay unchanged.
+    The 2026-12-04 ruling: on TPU campaigns every grader machine runs on
+    Daytona. The source-level safety verdict stops being a grading-backend
+    selector (it stays on the source declaration for measurement), and the
+    LOCAL bubblewrap tier no longer serves difficulty grading at all — the
+    umoci unpack storms were LOCAL-backend contention. A grader that drops
+    privileges to a fixed uid previously routed up; now every grader routes
+    there, so the multi-uid signal is only diagnostic.
     """
-    if source_backend == "local" and not native and requires_multi_uid:
-        return "daytona"
-    return source_backend
+    del source_backend, native, requires_multi_uid
+    return "daytona"
 
 
 def restore_source_locks(tasks: Sequence[TaskSpec]) -> None:
@@ -227,17 +226,13 @@ def prepare_source(source: DifficultySource, root: Path, *, judge_version: str |
                 runtime_sha256=contract["runtime_sha256"],
                 path=str(directory) if reason is None else None,
                 workload="native" if native else "task_spec",
-                # The frozen backend auto-chooses Daytona for static-safe sources; a source whose
-                # actor image exceeds the Daytona snapshot limit reruns on the LOCAL backend, and
-                # a grader that drops privileges to a fixed uid routes up to Daytona.
-                backend=(
-                    "daytona"
-                    if deviation is not None
-                    else grader_tier_backend(
-                        "local" if source.sample.source_id in LOCAL_ACTOR_SOURCES else source.backend,
-                        native=native,
-                        requires_multi_uid=grader_requires_multi_uid(task.model_dump(mode="json")),
-                    )
+                # The 2026-12-04 ruling routes every difficulty grader to Daytona; a
+                # source's own backend verdict stays on its declaration and never
+                # selects the grading tier.
+                backend="daytona" if deviation is not None else grader_tier_backend(
+                    source.backend,
+                    native=native,
+                    requires_multi_uid=grader_requires_multi_uid(task.model_dump(mode="json")),
                 ),
                 reason=reason,
                 resource_deviation=deviation,

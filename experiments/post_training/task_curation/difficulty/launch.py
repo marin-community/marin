@@ -11,16 +11,20 @@ from shellbox.backends.daytona.connection import DEFAULT_DAYTONA_API_URL
 JOB_TIMEOUT = Duration.from_hours(72)
 DAYTONA_API_URL = DEFAULT_DAYTONA_API_URL
 DAYTONA_TARGET = "us"
-DATA_ADMISSION_COMMAND = (
+GRADING_ADMISSION_COMMAND = (
     sys.executable,
     "-m",
     "shellbox.backends.daytona.usage_cli",
     "--api-key-env",
-    "DAYTONA_DATA_API_KEY",
+    "DAYTONA_RL_API_KEY",
     "--limits",
-    "data",
+    "rl",
     "--target",
     DAYTONA_TARGET,
+    # The RL organization carries 6000 vCPU (2026-12-04 ruling: difficulty
+    # grading is sized to 1500-2000 vCPU of it). A one-third reserve below the
+    # total quota holds 2000 vCPU for difficulty grader sandboxes; the eval
+    # organization is overflow only and never routed by this admission.
     "--headroom",
     "0.6666666666666667",
 )

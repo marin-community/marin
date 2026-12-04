@@ -116,7 +116,7 @@ print(json.dumps([context, completion_budget_from_count(
 
 
 def test_worker_receives_daytona_connection_through_secret_files(tmp_path, monkeypatch):
-    monkeypatch.delenv("DAYTONA_DATA_API_KEY", raising=False)
+    monkeypatch.delenv("DAYTONA_RL_API_KEY", raising=False)
     monkeypatch.setenv("DAYTONA_API_URL", "https://app.daytona.io/api")
     monkeypatch.setenv("DAYTONA_TARGET", "us")
     bundle = tmp_path / "bundle"
@@ -126,13 +126,13 @@ def test_worker_receives_daytona_connection_through_secret_files(tmp_path, monke
     connections = []
 
     def worker(command, *, check, env):
-        assert "DAYTONA_DATA_API_KEY" not in env
+        assert "DAYTONA_RL_API_KEY" not in env
         program = """
 import json, os
 from rigging.secrets import require_secret
 from harbor.host_capabilities import host_capabilities_from_environment
 capabilities = host_capabilities_from_environment({
-    **os.environ, 'DAYTONA_API_KEY': require_secret('DAYTONA_DATA_API_KEY')}, model_authentication={})
+    **os.environ, 'DAYTONA_API_KEY': require_secret('DAYTONA_RL_API_KEY')}, model_authentication={})
 connection = capabilities.daytona
 connection.client_factory()
 print(json.dumps([connection.api_key, connection.api_url, connection.target]))
@@ -156,10 +156,10 @@ print(json.dumps([connection.api_key, connection.api_url, connection.target]))
         None,
         "ledger",
         "action",
-        daytona_api_key="fixture-data",
+        daytona_api_key="fixture-rl",
     )
-    assert connections == [["fixture-data", "https://app.daytona.io/api", "us"]]
-    assert (tmp_path / "framework-secrets" / "DAYTONA_DATA_API_KEY").stat().st_mode & 0o777 == 0o600
+    assert connections == [["fixture-rl", "https://app.daytona.io/api", "us"]]
+    assert (tmp_path / "framework-secrets" / "DAYTONA_RL_API_KEY").stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize("pooled_snowball", [False, True])
@@ -187,6 +187,8 @@ def test_campaign_qualifies_only_required_judge_routes(
             difficulty_runtime.PINS, solver, replace(difficulty_runtime.PINS[solver], template_sha256=digest)
         )
     downloads, probes, secrets, launches = [], [], [], []
+    monkeypatch.setenv("DAYTONA_API_URL", "https://app.daytona.io/api")
+    monkeypatch.setenv("DAYTONA_TARGET", "us")
 
     def download(model, *args, **kwargs):
         downloads.append(model)
@@ -212,6 +214,8 @@ def test_campaign_qualifies_only_required_judge_routes(
 
     def secret(name):
         secrets.append(name)
+        if name == "DAYTONA_RL_API_KEY":
+            return "fixture-rl-key"
         assert with_judge and name == difficulty_runtime.TOGETHER_API_KEY_ENV
         return "fixture-judge-key"
 
@@ -231,7 +235,7 @@ def test_campaign_qualifies_only_required_judge_routes(
                 runtime_sha256="a" * 64,
                 path=str(tmp_path / "packet"),
                 workload="task_spec",
-                backend="local",
+                backend="daytona",
                 reason=None,
                 judge_model=difficulty_runtime.SUBSTITUTE_JUDGE_MODEL if tpu_campaign and with_judge else judge_model,
             )
@@ -266,6 +270,7 @@ def test_campaign_qualifies_only_required_judge_routes(
                     if tpu_campaign
                     else difficulty_runtime.VLLM_GPU_RELEASE.release_tag
                 ),
+                "daytona_account": "rl",
             }
         )
     )
@@ -308,7 +313,9 @@ def test_campaign_qualifies_only_required_judge_routes(
     )
     expected_solvers = {candidate_solver, Solver.HOSTED} if with_judge else {candidate_solver}
     assert set(downloads) == {difficulty_runtime.SOLVER_MODELS[solver] for solver in expected_solvers}
-    assert secrets == ([difficulty_runtime.TOGETHER_API_KEY_ENV] if with_judge else [])
+    assert secrets == (
+        ["DAYTONA_RL_API_KEY", difficulty_runtime.TOGETHER_API_KEY_ENV] if with_judge else ["DAYTONA_RL_API_KEY"]
+    )
     (config,) = launches
     serving = json.loads((output / "serving.json").read_text())
     if tpu_campaign:
@@ -501,7 +508,7 @@ def test_campaign_refuses_daytona_sources_without_the_connection_environment(mon
         "environ",
         {"DAYTONA_API_URL": "https://app.daytona.io/api", "DAYTONA_TARGET": "us"},
     )
-    with pytest.raises(ValueError, match="DAYTONA_DATA_API_KEY"):
+    with pytest.raises(ValueError, match="DAYTONA_RL_API_KEY"):
         difficulty_runtime.require_daytona_connection_environment(None)
 
     monkeypatch.setattr(

@@ -130,7 +130,7 @@ def test_native_terminus_budget_and_termination_reach_canonical_attempts(
         runtime_sha256="a" * 64,
         path=str(packet),
         workload="native",
-        backend="local",
+        backend="daytona",
         reason=None,
         judge_model=None,
     )

@@ -47,8 +47,8 @@ from experiments.post_training.task_curation.difficulty.launch import JOB_TIMEOU
 from experiments.post_training.task_curation.difficulty.ledger import record_action_failure
 from experiments.post_training.task_curation.difficulty.state import ActionFailure, GapReason
 from experiments.post_training.task_curation.difficulty_config import (
-    DATA_ACCOUNT,
     DECLARED_JUDGE_PINS,
+    GRADING_ACCOUNT,
     SELF_HOSTED_SOLVERS,
     SUBSTITUTE_JUDGE_MODEL,
     SUBSTITUTE_JUDGE_PIN,
@@ -428,7 +428,7 @@ def require_daytona_connection_environment(daytona_api_key: str | None) -> None:
     missing = [
         name
         for name, value in (
-            ("DAYTONA_DATA_API_KEY", daytona_api_key),
+            ("DAYTONA_RL_API_KEY", daytona_api_key),
             ("DAYTONA_API_URL", os.environ.get("DAYTONA_API_URL")),
             ("DAYTONA_TARGET", os.environ.get("DAYTONA_TARGET")),
         )
@@ -477,7 +477,7 @@ def run_trial_worker(
                 "Provider credential %s is absent from the job bundle; tasks referencing it fail at dispatch", name
             )
     if daytona_api_key is not None:
-        secrets["DAYTONA_DATA_API_KEY"] = daytona_api_key
+        secrets["DAYTONA_RL_API_KEY"] = daytona_api_key
     for name, value in secrets.items():
         path = secrets_dir / name
         path.write_text(value)
@@ -645,22 +645,28 @@ def run_batch(args: argparse.Namespace) -> None:
         else None
     )
     has_daytona = any(task.backend == "daytona" and task.reason is None for source in prepared for task in source.tasks)
+    misrouted = [
+        task.task_id
+        for source in prepared
+        for task in source.tasks
+        if task.reason is None and task.backend != "daytona"
+    ]
+    if misrouted:
+        # The 2026-12-04 ruling: every difficulty grader runs on Daytona. A prepared
+        # task resolving elsewhere is a routing regression; fail the wave before
+        # any attempt dispatches instead of compiling a LOCAL grader.
+        raise ValueError(
+            f"{len(misrouted)} prepared task(s) resolved off the Daytona grading tier "
+            f"(first: {misrouted[0]}, backend routed away from Daytona)"
+        )
     daytona_api_key = None
     if has_daytona:
-        # A LOCAL-planned action omits daytona_account entirely; preparation may have routed
-        # its tasks up to Daytona after planning.
+        # The 2026-12-04 ruling: every grader runs on Daytona in the RL organization.
+        # An action planned for any other account is stale or misrouted and fails closed.
         routed_account = action.get("daytona_account")
-        if routed_account not in (None, DATA_ACCOUNT):
-            raise ValueError("Difficulty Daytona attempts require the DATA account")
-        if routed_account is None:
-            # Preparation routed these tasks up to Daytona after the action was planned on the
-            # LOCAL tier (the grader drops privileges to a fixed uid); they consume the DATA
-            # account like any Daytona attempt.
-            LOGGER.info(
-                "Grader tier routing serves %d task(s) from Daytona on an action planned for the LOCAL tier",
-                sum(task.backend == "daytona" and task.reason is None for source in prepared for task in source.tasks),
-            )
-        daytona_api_key = require_secret("DAYTONA_DATA_API_KEY")
+        if routed_account != GRADING_ACCOUNT:
+            raise ValueError("Difficulty Daytona attempts require the RL grading account")
+        daytona_api_key = require_secret("DAYTONA_RL_API_KEY")
         require_daytona_connection_environment(daytona_api_key)
     pool = (
         solver_pool_record(args.solver, args.solver_pool)

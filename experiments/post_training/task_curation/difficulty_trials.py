@@ -56,7 +56,7 @@ from taskcompendium.harbor.runtime import TaskNetworkPolicyReceipt, network_poli
 from verifyit.modes.grade_math import MATH_DEADLINE_REFERENCE_PARSE, MATH_VERIFIER_DEADLINE
 
 from experiments.post_training.task_curation.datasets.environments import BUILDABLE_ENVIRONMENTS
-from experiments.post_training.task_curation.difficulty.launch import DATA_ADMISSION_COMMAND
+from experiments.post_training.task_curation.difficulty.launch import GRADING_ADMISSION_COMMAND
 from experiments.post_training.task_curation.difficulty_config import (
     DECLARED_JUDGE_PROVIDER_PREFIX,
     SUBSTITUTE_JUDGE_MODEL,
@@ -748,18 +748,18 @@ def math_deadline_phase(trial: Trial) -> str | None:
 
 
 def worker_host_capabilities(authentication: dict[str, str], environment: Mapping[str, str]) -> HostCapabilities:
-    """Bind Difficulty's Daytona authority exclusively to the DATA credential."""
+    """Bind Difficulty's Daytona authority exclusively to the RL credential."""
     source = dict(environment)
     source.pop("DAYTONA_API_KEY", None)
-    if source.get("DAYTONA_DATA_API_KEY"):
-        source["DAYTONA_API_KEY"] = source["DAYTONA_DATA_API_KEY"]
+    if source.get("DAYTONA_RL_API_KEY"):
+        source["DAYTONA_API_KEY"] = source["DAYTONA_RL_API_KEY"]
     capabilities = host_capabilities_from_environment(
         source,
         model_authentication=authentication,
     )
     connection = capabilities.daytona
     if connection is not None and not (connection.api_key and connection.api_url and connection.target):
-        # client_factory's error names no field; name the missing one and whether the DATA
+        # client_factory's error names no field; name the missing one and whether the RL
         # credential reached this process, so a wave-side wiring gap is visible at once.
         missing = [
             name
@@ -772,8 +772,8 @@ def worker_host_capabilities(authentication: dict[str, str], environment: Mappin
         ]
         raise UnsupportedMachineSpec(
             "Daytona connection is incomplete for a Difficulty trial: missing "
-            f"{', '.join(missing)}; DAYTONA_DATA_API_KEY "
-            f"{'present' if source.get('DAYTONA_DATA_API_KEY') else 'ABSENT'} in the worker environment"
+            f"{', '.join(missing)}; DAYTONA_RL_API_KEY "
+            f"{'present' if source.get('DAYTONA_RL_API_KEY') else 'ABSENT'} in the worker environment"
         )
     return capabilities
 
@@ -810,7 +810,7 @@ def trial_environment_options(
         options: dict[str, Any] = {
             "provisioning": daytona_provisioning,
             "trial_attempt_timeout_sec": ATTEMPT_TIMEOUT,
-            "create_admission_command": list(DATA_ADMISSION_COMMAND),
+            "create_admission_command": list(GRADING_ADMISSION_COMMAND),
         }
     else:
         options = dict(environment_options)
@@ -891,17 +891,13 @@ def run_task(
                 construction_reason,
             )
         LOGGER.info("Grader machine for %s runs from the composed toolchain image %s", task.task_id, machine_image)
-    if (
-        task.backend == "local"
-        and task.workload == "task_spec"
-        and task.path is not None
-        and grader_requires_multi_uid(json.loads((Path(task.path) / "task-spec.json").read_text()))
-    ):
-        # A privilege-dropping grader cannot run on the LOCAL bubblewrap tier (single-uid user
-        # namespace); preparation routes such tasks up to Daytona, and this guard fails loudly
-        # if a routing regression ever serves one locally - it must never compile as root.
+    if task.backend != "daytona":
+        # The 2026-12-04 ruling: every difficulty grader machine runs on Daytona. A
+        # task resolving to any other backend is a routing regression — fail loudly
+        # here rather than ever compiling a grader on the LOCAL tier (umoci
+        # contention) or anywhere else.
         raise ValueError(
-            f"Task {task.task_id} grades with a privilege-dropping sandbox; preparation must route it up to Daytona"
+            f"Task {task.task_id} resolved to backend {task.backend!r}; difficulty grading must route to Daytona"
         )
     pending_reason = None
     math_deadlines = prior_math_deadlines

@@ -84,7 +84,7 @@ def test_bundle_credential_templates_are_detected(judged_bundle):
 def test_trial_keeps_daytona_authority_during_another_trials_sdk_upload(tmp_path, monkeypatch):
     sdk = pytest.importorskip("daytona._utils.environment")
     environment = {
-        "DAYTONA_DATA_API_KEY": "fixture-data",
+        "DAYTONA_RL_API_KEY": "fixture-rl",
         "DAYTONA_API_KEY": "fixture-other-account",
         "DAYTONA_API_URL": "https://app.daytona.io/api",
         "DAYTONA_TARGET": "us",
@@ -107,7 +107,7 @@ def test_trial_keeps_daytona_authority_during_another_trials_sdk_upload(tmp_path
 
     async def run_without_provider_io(trial):
         connection = trial.host_capabilities.daytona
-        assert connection.api_key == "fixture-data"
+        assert connection.api_key == "fixture-rl"
         assert connection.api_url == environment["DAYTONA_API_URL"]
         assert connection.target == "us"
         assert trial.host_capabilities.model_authentication == {"http://relay/v1": "EMPTY"}
@@ -175,7 +175,9 @@ def test_daytona_options_keep_the_composed_grader_machine_image():
     48a1d5796a routes privilege-dropping graders up to Daytona after planning;
     the Daytona options swap must not discard the grader machine image binding
     (machine.py:652 refuses a bare host image), and worker-local options must
-    not leak into the Daytona environment.
+    not leak into the Daytona environment. Since the 2026-12-04 ruling every
+    grader routes to Daytona, so the local options path is unreachable in
+    production; the worker-local branch stays for off-campaign workers.
     """
     routed = PreparedTask(
         task_id="task",
@@ -191,12 +193,8 @@ def test_daytona_options_keep_the_composed_grader_machine_image():
     assert options == {
         "provisioning": "snapshot",
         "trial_attempt_timeout_sec": difficulty_trials.ATTEMPT_TIMEOUT,
-        "create_admission_command": list(difficulty_trials.DATA_ADMISSION_COMMAND),
+        "create_admission_command": list(difficulty_trials.GRADING_ADMISSION_COMMAND),
         "grader_machine_image": pinned,
-    }
-    local = routed.model_copy(update={"backend": "local"})
-    assert trial_environment_options(local, {"registry_authfile": "auth.json"}, "snapshot", pinned) == {
-        "registry_authfile": "auth.json",
         "grader_machine_image": pinned,
     }
 

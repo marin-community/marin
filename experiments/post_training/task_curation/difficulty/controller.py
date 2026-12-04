@@ -71,11 +71,15 @@ CONTROLLER_SECRET_NAMES = (
     "CW_KEY_SECRET",
     "HF_TOKEN",
     "GLM_BULK_TOKEN",
-    "DAYTONA_DATA_API_KEY",
     # Skopeo authfile JSON for the private ghcr actor images (repair-lane GHCR
-    # credential shape); LOCAL-backend attempt batches pull through it.
+    # credential shape); grader machine images still resolve through it.
     "GHCR_REGISTRY_AUTHFILE",
 )
+# The RL organization serves every difficulty grader machine (2026-12-04 ruling);
+# its key lives in Google Secret Manager, not the submitter's environment, so the
+# job bundle sources this reference directly and every inheriting child resolves
+# it through the same name. The DATA organization keeps source measurement only.
+DAYTONA_RL_API_KEY_SECRET_REF = "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_RL_API_KEY/versions/1"
 # Provider keys live in Google Secret Manager, not the submitter's environment:
 # the job bundle sources this reference directly, and every inheriting child
 # resolves it through the same name.
@@ -430,11 +434,9 @@ def launch_controller(
     for name in CONTROLLER_SECRET_NAMES:
         command.extend(["--secret", name, "env:" + name])
     command.extend(["--secret", TOGETHER_API_KEY_ENV, TOGETHER_API_KEY_SECRET_REF])
+    command.extend(["--secret", "DAYTONA_RL_API_KEY", DAYTONA_RL_API_KEY_SECRET_REF])
     command.extend(
         [
-            "--secret",
-            "DAYTONA_RL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_RL_API_KEY/versions/1",
             "--",
             "python",
             "-m",

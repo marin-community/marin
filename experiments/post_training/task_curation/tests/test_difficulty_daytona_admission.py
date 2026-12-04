@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise Difficulty's shared DATA inventory command at its SDK boundary."""
+"""Exercise Difficulty's shared RL inventory command at its SDK boundary."""
 
 import json
 import runpy
@@ -16,12 +16,12 @@ pytest.importorskip("daytona")
 from daytona_api_client_async import SandboxState
 from shellbox.backends.daytona.connection import DaytonaConnection
 
-from experiments.post_training.task_curation.difficulty.launch import DATA_ADMISSION_COMMAND
+from experiments.post_training.task_curation.difficulty.launch import GRADING_ADMISSION_COMMAND
 
 
 def test_inventory_admission_starts_with_path_unavailable():
     result = subprocess.run(
-        [*DATA_ADMISSION_COMMAND, "--help"],
+        [*GRADING_ADMISSION_COMMAND, "--help"],
         env={"PATH": "/nonexistent"},
         capture_output=True,
         text=True,
@@ -30,8 +30,8 @@ def test_inventory_admission_starts_with_path_unavailable():
     assert "--api-key-env" in result.stdout
 
 
-@pytest.mark.parametrize("started, expected_capacity", [(163, 1), (164, 0)])
-def test_data_gate_reads_all_inventory_and_reserves_two_thirds_of_total(monkeypatch, capsys, started, expected_capacity):
+@pytest.mark.parametrize("started, expected_capacity", [(496, 1), (497, 0)])
+def test_rl_gate_reads_all_inventory_and_reserves_two_thirds_of_total(monkeypatch, capsys, started, expected_capacity):
     class Client:
         async def __aenter__(self):
             return self
@@ -51,7 +51,7 @@ def test_data_gate_reads_all_inventory_and_reserves_two_thirds_of_total(monkeypa
                     for _ in range(count):
                         identifier += 1
                         yield SimpleNamespace(
-                            id=str(identifier), organization_id="data-org", state=state, cpu=4, memory=4, disk=10
+                            id=str(identifier), organization_id="rl-org", state=state, cpu=4, memory=4, disk=10
                         )
 
             return pages()
@@ -63,17 +63,17 @@ def test_data_gate_reads_all_inventory_and_reserves_two_thirds_of_total(monkeypa
         return Client
 
     monkeypatch.setattr(DaytonaConnection, "client_factory", factory)
-    monkeypatch.setenv("DAYTONA_DATA_API_KEY", "data-fixture")
+    monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-fixture")
     monkeypatch.setenv("DAYTONA_API_KEY", "eval-must-not-be-used")
     monkeypatch.setenv("DAYTONA_TARGET", "us")
     monkeypatch.setenv("DAYTONA_API_URL", "https://fixture.invalid")
     monkeypatch.setattr(
-        sys, "argv", [*DATA_ADMISSION_COMMAND[2:], "--cpu", "4", "--memory-gib", "8", "--disk-gib", "10", "--json"]
+        sys, "argv", [*GRADING_ADMISSION_COMMAND[2:], "--cpu", "4", "--memory-gib", "8", "--disk-gib", "10", "--json"]
     )
-    runpy.run_module(DATA_ADMISSION_COMMAND[2], run_name="__main__")
+    runpy.run_module(GRADING_ADMISSION_COMMAND[2], run_name="__main__")
     report = json.loads(capsys.readouterr().out)
     assert report["sandboxes"]["total"] == started + 102
     assert report["resources"]["cpu"]["used"] == (started + 2) * 4
     assert report["max_concurrency"]["limit"] == expected_capacity
-    assert connections[0].api_key == "data-fixture"
+    assert connections[0].api_key == "rl-fixture"
     assert connections[0].api_url == "https://fixture.invalid"

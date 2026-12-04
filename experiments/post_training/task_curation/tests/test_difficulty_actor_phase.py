@@ -308,11 +308,17 @@ def test_grader_requires_multi_uid_detects_the_privilege_drop():
     assert grader_requires_multi_uid({"resources": {}}) is False
 
 
-def test_grader_tier_backend_routes_a_privilege_dropping_grader_to_daytona():
+def test_grader_tier_backend_routes_every_grader_to_daytona():
+    """The 2026-12-04 ruling: every difficulty grader machine runs on Daytona.
+
+    The source-level backend verdict never selects the grading tier, and the
+    multi-uid signal is only diagnostic (Daytona's full uid map serves every
+    grader, privilege-dropping or not).
+    """
     assert grader_tier_backend("local", native=False, requires_multi_uid=True) == "daytona"
-    assert grader_tier_backend("local", native=False, requires_multi_uid=False) == "local"
+    assert grader_tier_backend("local", native=False, requires_multi_uid=False) == "daytona"
     assert grader_tier_backend("daytona", native=False, requires_multi_uid=True) == "daytona"
-    assert grader_tier_backend("local", native=True, requires_multi_uid=True) == "local"
+    assert grader_tier_backend("local", native=True, requires_multi_uid=True) == "daytona"
 
 
 def test_missing_machine_image_hold_types_the_artifact_gap(monkeypatch, tmp_path):
