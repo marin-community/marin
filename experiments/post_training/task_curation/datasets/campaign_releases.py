@@ -297,7 +297,7 @@ def sources() -> list[RlDataSource]:
                 name="calibforge-v3-rebuilt",
                 version="2026.12.04.1",
                 repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
-                revision="PLACEHOLDER-REVISION",
+                revision="81a900abda2cc96bedf61ed66d6859a7f2ec9642",
                 expected_rows=1350,
             ),
             info=SourceInfo(
