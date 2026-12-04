@@ -40,6 +40,7 @@ from shellbox.machine import (
     ShellUpdate,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    extend_bounded_window,
 )
 
 REQUEST_CHUNK_BYTES = 2048
@@ -378,17 +379,7 @@ class QemuMachine:
                     elif line.startswith((b"OUT|", b"ERR|")):
                         chunk = base64.b64decode(line[4:].strip())
                         output = stdout if line.startswith(b"OUT|") else stderr
-                        if retention is OutputRetention.TAIL:
-                            # Keep the newest bytes; the retained window slides as more arrive.
-                            combined = bytes(output) + chunk
-                            output.clear()
-                            # ``[-0:]`` would be the whole window, so a zero limit is handled explicitly.
-                            output.extend(combined[-output_limit_bytes:] if output_limit_bytes > 0 else b"")
-                            dropped = len(combined) > output_limit_bytes
-                        else:
-                            available = max(0, output_limit_bytes - len(output))
-                            output.extend(chunk[:available])
-                            dropped = len(chunk) > available
+                        dropped = extend_bounded_window(output, chunk, output_limit_bytes, retention)
                         if line.startswith(b"OUT|"):
                             stdout_truncated |= dropped
                         else:

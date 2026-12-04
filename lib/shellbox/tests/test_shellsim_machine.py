@@ -24,6 +24,7 @@ from shellbox.machine import (
     OutputRetention,
     PackageSpec,
     ShellStatus,
+    extend_bounded_window,
 )
 from shellbox.transfer import DownloadRejected, download_files
 
@@ -389,6 +390,28 @@ def test_run_unsupported_command_returns_failed_result(tmp_path: Path) -> None:
             await machine.close()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("chunks", "limit", "retention", "expected", "dropped"),
+    [
+        ((b"ab", b"cd"), 4, OutputRetention.HEAD, b"abcd", False),
+        ((b"ab", b"cdef"), 4, OutputRetention.HEAD, b"abcd", True),
+        ((b"ab", b"cdef"), 4, OutputRetention.TAIL, b"cdef", True),
+        ((b"abcdef",), 4, OutputRetention.TAIL, b"cdef", True),
+        ((b"ab", b"cd"), 4, OutputRetention.TAIL, b"abcd", False),
+        ((b"abcdef",), 0, OutputRetention.TAIL, b"", True),
+        ((b"abcdef",), 0, OutputRetention.HEAD, b"", True),
+    ],
+)
+def test_extend_bounded_window_keeps_the_retained_end(
+    chunks: tuple[bytes, ...], limit: int, retention: OutputRetention, expected: bytes, dropped: bool
+) -> None:
+    window = bytearray()
+    any_dropped = False
+    for chunk in chunks:
+        any_dropped = extend_bounded_window(window, chunk, limit, retention) or any_dropped
+    assert (bytes(window), any_dropped) == (expected, dropped)
 
 
 def test_tail_retention_keeps_the_last_window_of_oversized_output(tmp_path: Path) -> None:

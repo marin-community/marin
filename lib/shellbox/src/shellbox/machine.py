@@ -183,7 +183,7 @@ class Command:
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
     """Bound on each retained output stream; zero retains nothing. The local backend rejects negatives."""
     retain_output: OutputRetention = OutputRetention.HEAD
-    """Which end of an oversized stream survives: the first bytes, or the last, where the summary and reward live."""
+    """Which end of an oversized stream survives: the first bytes, or the last."""
     user: str | None = None
 
 
@@ -204,6 +204,26 @@ def retain_stream(data: bytes, limit: int, retention: OutputRetention) -> tuple[
     # ``data[-0:]`` would be the whole stream, so a zero limit is handled explicitly.
     retained = data[:limit] if retention is OutputRetention.HEAD or limit == 0 else data[-limit:]
     return retained, True
+
+
+def extend_bounded_window(window: bytearray, chunk: bytes, limit: int, retention: OutputRetention) -> bool:
+    """Fold one arriving chunk into a bounded output window, reporting whether bytes were dropped.
+
+    A head window keeps the first ``limit`` bytes; a tail window keeps the last ``limit`` bytes.
+    Callers that only need to know whether output was dropped may pass a zero limit, in which
+    case nothing is retained.
+    """
+    if len(window) + len(chunk) <= limit:
+        window.extend(chunk)
+        return False
+    if retention is OutputRetention.HEAD:
+        window.extend(chunk[: limit - len(window)])
+    else:
+        window.extend(chunk)
+        excess = len(window) - limit
+        if excess > 0:
+            del window[:excess]
+    return True
 
 
 class UnsupportedMachineSpec(ValueError):

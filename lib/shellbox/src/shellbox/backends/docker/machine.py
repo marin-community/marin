@@ -26,6 +26,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    extend_bounded_window,
     retain_stream,
 )
 from shellbox.process_session import (
@@ -77,14 +78,8 @@ async def _read_limited(
     # Docker can send exec-start errors before the wrapper emits its header.
     retained = header[: limit + 1]
     while chunk := await stream.read(OUTPUT_READ_CHUNK_BYTES):
-        if retention is OutputRetention.TAIL:
-            # Keep the newest bytes; the retained window slides as more arrive.
-            retained.extend(chunk)
-            excess = len(retained) - (limit + 1)
-            if excess > 0:
-                del retained[:excess]
-        else:
-            retained.extend(chunk[: max(0, limit + 1 - len(retained))])
+        # One extra byte makes the final length distinguish an exactly-at-limit stream.
+        extend_bounded_window(retained, chunk, limit + 1, retention)
     return bytes(retained)
 
 
