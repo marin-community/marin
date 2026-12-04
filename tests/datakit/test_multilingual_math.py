@@ -44,7 +44,7 @@ def test_clean_replies_pass(reply, language):
             "Hence the boxed expression gives the exact number of admissible trajectories, "
             "since every path stays between the lines.\n\n\\[\\boxed{n+2}\\]",
             "ko",
-            MathReplyDefect.WRONG_LANGUAGE,
+            MathReplyDefect.MISSING_SCRIPT,
         ),
     ],
 )

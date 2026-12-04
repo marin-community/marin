@@ -10,7 +10,9 @@ line breaks, or stay in English. Each check reads only the visible reply.
 
 import re
 from collections import Counter
+from collections.abc import Iterator
 from enum import StrEnum
+from types import MappingProxyType
 
 _FENCED = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[\t ]*$")
 _GROUP = re.compile(r"\\.|[{}]", re.S)
@@ -19,11 +21,13 @@ _BEGIN = re.compile(r"\\begin\{([A-Za-z*]+)\}")
 _END = re.compile(r"\\end\{([A-Za-z*]+)\}")
 _BARE_ENVIRONMENT = re.compile(r"\\(?:begin|end)(?!\{[A-Za-z*]+\})")
 _ESCAPED_PARAGRAPH = re.compile(r"(?<!\\)\\n\\n")
-_SCRIPTS = {
-    "hi": re.compile(r"[\u0900-\u097f]"),
-    "ja": re.compile(r"[\u3040-\u30ff\u3400-\u9fff]"),
-    "ko": re.compile(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]"),
-}
+_SCRIPTS = MappingProxyType(
+    {
+        "hi": re.compile(r"[\u0900-\u097f]"),
+        "ja": re.compile(r"[\u3040-\u30ff\u3400-\u9fff]"),
+        "ko": re.compile(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]"),
+    }
+)
 _MATH_SPAN = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
 _LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
 _LETTER = re.compile(r"[^\W\d_]")
@@ -34,18 +38,25 @@ MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
 class MathReplyDefect(StrEnum):
     FLATTENED_NEWLINES = "flattened_newlines"
     BROKEN_LATEX = "broken_latex"
-    WRONG_LANGUAGE = "wrong_language"
+    MISSING_SCRIPT = "missing_script"
 
 
 def _has_flattened_newlines(reply: str) -> bool:
     return "\n" not in reply and len(_ESCAPED_PARAGRAPH.findall(reply)) >= 2
 
 
+def _brace_steps(text: str, start: int = 0) -> Iterator[int]:
+    """Yield +1 for each unescaped ``{`` and -1 for each unescaped ``}`` from ``start``."""
+    for token in _GROUP.finditer(text, start):
+        if token[0] in "{}":
+            yield 1 if token[0] == "{" else -1
+
+
 def _has_unclosed_box(text: str) -> bool:
     for box in _BOX.finditer(text):
         depth = 1
-        for token in _GROUP.finditer(text, box.end()):
-            depth += (token[0] == "{") - (token[0] == "}")
+        for step in _brace_steps(text, box.end()):
+            depth += step
             if depth == 0:
                 break
         else:
@@ -55,14 +66,14 @@ def _has_unclosed_box(text: str) -> bool:
 
 def _has_broken_latex(reply: str) -> bool:
     text = _FENCED.sub("", reply)
-    if sum((token[0] == "{") - (token[0] == "}") for token in _GROUP.finditer(text)) != 0:
+    if sum(_brace_steps(text)) != 0:
         return True
     if _BARE_ENVIRONMENT.search(text) or Counter(_BEGIN.findall(text)) != Counter(_END.findall(text)):
         return True
     return _has_unclosed_box(text)
 
 
-def _is_wrong_script(reply: str, language: str) -> bool:
+def _is_missing_script(reply: str, language: str) -> bool:
     script = _SCRIPTS.get(language)
     if script is None:
         return False
@@ -85,6 +96,6 @@ def multilingual_math_defect(reply: str, language: str) -> MathReplyDefect | Non
         return MathReplyDefect.FLATTENED_NEWLINES
     if _has_broken_latex(reply):
         return MathReplyDefect.BROKEN_LATEX
-    if _is_wrong_script(reply, language):
-        return MathReplyDefect.WRONG_LANGUAGE
+    if _is_missing_script(reply, language):
+        return MathReplyDefect.MISSING_SCRIPT
     return None
