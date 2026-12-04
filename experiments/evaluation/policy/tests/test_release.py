@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Policy releases pin compliant runs, freeze evaluation specs, tag before writing, and carry across patch chains."""
-
 import hashlib
 import subprocess
 from dataclasses import replace
@@ -42,7 +40,6 @@ def _git(*args: str, cwd: Path) -> str:
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch) -> Path:
-    """A git checkout with an ``origin`` bare remote, explicit git identity, and temp manifest dir."""
     origin, checkout = tmp_path / "origin.git", tmp_path / "checkout"
     _git("init", "-q", "--bare", str(origin), cwd=tmp_path)
     _git("init", "-q", str(checkout), cwd=tmp_path)
@@ -123,7 +120,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
         ),
     )
 
-    # Patch 1 changes gsm8k-0shot (adds a seed), carrying aime24 from marin-v1.
     seeded_gsm = with_run_overrides(EVALUATIONS["gsm8k-0shot"], seed=7)
     v1_1 = replace(
         TWO,
@@ -136,7 +132,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
     assert set(carried_1) == {"aime24"}
     assert carried_1["aime24"].carried_from == "marin-v1"
 
-    # Patch 2 patches marin-v1.1 (leaves both unchanged): still carries aime24 from marin-v1 and gsm8k from marin-v1.1!
     gsm_v1_1 = ReleasedRun(
         model=QWEN_NAME,
         evaluation="gsm8k-0shot",
@@ -171,7 +166,6 @@ def test_publish_pushes_tag_before_manifest_and_retries_idempotently(repo):
     assert release.read_release("marin-x", repo) == manifest
     assert release.publish(manifest, repo) == digest
 
-    # A different manifest for the same version is rejected at the tag digest check.
     other = manifest.model_copy(update={"base": "marin-w"})
     with pytest.raises(ValueError, match="digest"):
         release.publish(other, repo)
@@ -186,7 +180,6 @@ def test_publish_pushes_tag_before_manifest_and_retries_idempotently(repo):
     assert release.publish(interrupted, repo) == interrupted_digest
     assert release.read_release("marin-retry", repo) == interrupted
 
-    # If tag push fails (broken remote), no manifest is written to object storage.
     _git("remote", "set-url", "origin", str(repo / "nonexistent.git"), cwd=repo)
     failed = PolicyRelease(version="marin-fail", commit=head, base=None, runs=())
     with pytest.raises(RuntimeError):
@@ -203,11 +196,9 @@ def test_self_contained_release_manifest_verifies_post_release_checkpoints_direc
     candidate = release.release_candidate(TWO, repo, records_prefix=records)
     admission = ReleaseAdmission(releases={TWO.version: candidate.release})
 
-    # Pinned baseline run is admitted.
     scored_baseline = score_curated_record(baseline_rec).model_copy(update={"step_status": STATUS_SUCCESS})
     assert admission.violations(scored_baseline) == ()
 
-    # Post-release supplied checkpoint run at the exact release commit is admitted automatically.
     checkpoint = replace(qwen, name="marin-ckpt-step-1000")
     ckpt_planned = plan_for(checkpoint, {"aime24"}, records_prefix=records, policy=TWO, baseline=False)["aime24"]
     ckpt_rec = write_policy_record(ckpt_planned, policy=TWO, checkout=checkout)
@@ -215,7 +206,6 @@ def test_self_contained_release_manifest_verifies_post_release_checkpoints_direc
     scored_ckpt = score_curated_record(ckpt_rec).model_copy(update={"step_status": STATUS_SUCCESS})
     assert admission.violations(scored_ckpt) == ()
 
-    # Non-pinned baseline rerun, wrong commit, dirty checkout, smoke run, and undecided items are rejected.
     unpinned_baseline = scored_baseline.model_copy(
         update={"run_id": f"{baseline_planned.base}-{checkout.short_commit}-a2"}
     )
@@ -273,7 +263,6 @@ def test_release_manifest_admits_agent_completion_clamped_window_and_dirty_named
     scored_agent = score_curated_record(agent_rec).model_copy(update={"step_status": STATUS_SUCCESS})
     assert admission.violations(scored_agent) == ()
 
-    # Completion model (apply_chat_template=False) uses its own PolicyFormatSpec entry.
     base_model = replace(qwen, name="marin-base-ckpt", apply_chat_template=False)
     comp_planned = plan_for(base_model, {"boolq"}, records_prefix=records, policy=mixed, baseline=False)["boolq"]
     comp_rec = write_policy_record(comp_planned, policy=mixed, checkout=checkout)
@@ -293,7 +282,6 @@ def test_publish_handles_stale_local_tags_and_conflicting_manifests(repo):
     digest = hashlib.sha256(manifest.content()).hexdigest()
     tag = release_tag("marin-stale")
 
-    # Push the real tag to origin, then replace the local tag with a stale digest; publish trusts origin.
     _git("tag", "-a", tag, head, "-m", f"Eval policy marin-stale\n\nsha256 {digest}", cwd=repo)
     _git("push", "origin", f"refs/tags/{tag}", cwd=repo)
     _git("tag", "-fa", tag, head, "-m", "Eval policy marin-stale\n\nsha256 stale", cwd=repo)
@@ -304,7 +292,6 @@ def test_publish_handles_stale_local_tags_and_conflicting_manifests(repo):
     with pytest.raises(ValueError, match="another manifest"):
         release.publish(manifest, repo)
 
-    # Local-only tag with a wrong digest (when origin has no tag) fails without pushing.
     bad_local = PolicyRelease(version="marin-local-bad", commit=head, base=None, runs=())
     bad_tag = release_tag("marin-local-bad")
     _git("tag", "-a", bad_tag, head, "-m", "Eval policy marin-local-bad\n\nsha256 wrong", cwd=repo)

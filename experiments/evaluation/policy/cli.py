@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Command-line interface for showing, launching, inspecting, verifying, and releasing eval policies."""
+"""Eval policy command-line interface."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace

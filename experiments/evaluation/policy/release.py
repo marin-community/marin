@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Release an eval policy version with a self-contained manifest and tag-first publishing."""
+"""Build and publish eval policy releases."""
 
 import hashlib
 import subprocess
@@ -122,7 +122,7 @@ def tagged_commit(version: str, root: Path) -> str | None:
 
 
 def read_release(version: str, root: Path) -> PolicyRelease:
-    """Read the release manifest for ``version``, verifying it matches ``origin``'s tag."""
+    """Read the manifest and check its version and tagged commit."""
     commit = tagged_commit(version, root)
     if commit is None:
         raise ValueError(f"{version} is not released: origin has no tag {release_tag(version)}")
@@ -264,8 +264,7 @@ def _local_tag_digest(tag: str, root: Path) -> str | None:
 def publish(release: PolicyRelease, root: Path) -> str:
     """Push the annotated release tag first, then write the immutable manifest once.
 
-    Tagging first ensures a manifest in object storage never exists without its tag on ``origin``.
-    Retrying with the same manifest completes an interrupted publish; a different manifest fails.
+    Retrying with the same manifest completes an interrupted publish.
     """
     content = release.content()
     digest = hashlib.sha256(content).hexdigest()

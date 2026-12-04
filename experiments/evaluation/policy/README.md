@@ -9,7 +9,7 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | [`identity.py`](identity.py) | `PolicyRunId`, checkout state, and version-independent input digests |
 | [`plan.py`](plan.py) | compatibility checks, single-listing run discovery, launch decisions, and batch building |
 | [`verify.py`](verify.py) | compliance checks against scored run records |
-| [`release.py`](release.py) | releasing a policy: freezing specs, tagging first, writing manifest, patch carry-over |
+| [`release.py`](release.py) | release manifests, Git tags, and patch carry-over |
 | [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`) |
 
 ## Declaring a policy
@@ -53,8 +53,8 @@ A run complies when it was launched from a clean checkout, succeeded with its st
 
 ## Releasing and patches
 
-`policy release` runs from a clean commit on `origin/main` and pins one compliant full run per baseline and evaluation. Runs from earlier commits in `HEAD`'s history (or explicitly named via `--runs-from`) are accepted; `release` prints evaluation-code changes since each older commit for review.
+`policy release` runs from a clean commit on `origin/main` and pins one compliant full run per baseline and evaluation. It accepts runs from ancestor commits and from other commits on `origin` named by `--runs-from`. It prints evaluation-code changes for each pinned run commit that differs from `HEAD`.
 
-`publish` pushes the annotated tag `eval-policy-<version>` (carrying the manifest SHA-256) **before** writing the write-once manifest `policy-releases/<version>.json`, so a manifest never exists without its tag. The manifest freezes both the pinned baseline runs and the evaluation specs, allowing downstream consumers (such as EvalDash) to verify post-release runs at the release commit directly. A released version launches only from its tag.
+The command pushes the annotated tag `eval-policy-<version>` with the manifest SHA-256 before writing the immutable `policy-releases/<version>.json`. The manifest stores the pinned runs and the frozen specs for verifying runs at the release commit. A released version launches only from its tagged commit.
 
-To patch a released version, declare a new version with `base="<released version>"`. `launch` and `release` carry over any base release run whose version-independent `inputs_digest` is unchanged, including across chains of patches, and rerun only the rest.
+To patch a released version, declare a new version with `base="<released version>"`. Matching `inputs_digest` values let `launch` skip a baseline evaluation and `release` pin its run from the base manifest. This works across patch chains.
