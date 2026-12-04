@@ -540,9 +540,11 @@ def _validate_launch_loop_judge(config: DictConfig) -> None:
         rubric="checklist",
         criteria=("probe",),
         model=connection.default_model or "zai-org/GLM-5.3-Flash",
-        sampling=JudgeSamplingParams(),
+        sampling=JudgeSamplingParams(temperature=0.0),
         reasoning_effort="low",
-        max_completion_tokens=32,
+        # Reasoning models emit reasoning tokens before content; a 32-token budget
+        # length-stopped GLM-5.3-Flash on some draws and false-failed the plan.
+        max_completion_tokens=1024,
         request_timeout=60.0,
         transport_attempts=2,
         transport_budget=120.0,
