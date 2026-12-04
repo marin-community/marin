@@ -8,10 +8,10 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import Any
 
 from pydantic import ValidationError
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import Machine, MachineFactory, MachineSpec
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
@@ -63,7 +63,7 @@ def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
 
 
 def _grading_attempt(
-    messages: tuple[dict[str, Any], ...],
+    messages: tuple[ChatMessage, ...],
     model_message_indices: tuple[int, ...],
     outputs: dict[str, bytes],
     *,
@@ -74,11 +74,11 @@ def _grading_attempt(
     model_indices = set(model_message_indices)
     for index, message in enumerate(messages):
         if index not in model_indices:
-            events[index] = conversation_event(message)
+            events[index] = conversation_event(message.to_wire())
     invalid_model_message: str | None = None
     for index in model_message_indices:
         try:
-            events[index] = assistant_message(messages[index])
+            events[index] = assistant_message(messages[index].to_wire())
         except (ValidationError, ValueError) as error:
             invalid_model_message = str(error)
     seen_call_ids: set[str] = set()

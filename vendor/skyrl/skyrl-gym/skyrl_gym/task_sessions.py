@@ -9,7 +9,7 @@ from concurrent.futures import Executor
 from functools import partial
 from typing import Any
 
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from rolloutengine.models import Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import episode_prompt
@@ -141,7 +141,7 @@ class MathTaskSession:
                 if remaining > 1
                 else "Now provide only the final numeric answer in the exact format: '#### ANSWER'."
             )
-            observations = ({"role": "user", "content": prompt},)
+            observations = (ChatMessage("user", prompt),)
         return Transition(
             done=done, observations=observations, reward=reward, grade=grade, metrics={"steps": len(self.grades)}
         )
@@ -195,7 +195,7 @@ class SearchTaskSession:
         self.transcript.append(observation)
         return Transition(
             done=False,
-            observations=({"role": "user", "content": observation},),
+            observations=(ChatMessage("user", observation),),
             reward=0.0,
             grade=grade,
             metrics={"tool_name": "search", "tool_input": [query]},
@@ -327,7 +327,7 @@ class SearchCodeTaskSession:
         self.transcript.append(output)
         return Transition(
             done=False,
-            observations=({"role": "user", "content": output},) if output else (),
+            observations=(ChatMessage("user", output),) if output else (),
             reward=0.0,
             grade=grade,
         )

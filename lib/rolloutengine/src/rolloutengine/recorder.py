@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
 from rltypes.rollouts import (
+    ChatMessage,
     Continuation,
     ConversationRecord,
     ModelRequest,
@@ -86,7 +87,7 @@ class _Conversation:
 
     def __init__(self, prompt: Prompt, mode: TraceMode):
         self.mode = mode
-        self.messages: list[dict[str, Any]] = list(prompt.messages)
+        self.messages: list[ChatMessage] = list(prompt.messages)
         self.options = prompt.options
         self.prompt_token_ids = prompt.token_ids
         self.trace = _token_trace(mode)
@@ -100,7 +101,7 @@ class _Conversation:
     def has_turn(self) -> bool:
         return bool(self.steps) or self.pending is not None
 
-    def request(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> ModelRequest:
+    def request(self, observations: tuple[ChatMessage, ...], token_ids: tuple[int, ...] | None) -> ModelRequest:
         messages = (*self.messages, *observations)
         if token_ids is not None:
             return ModelRequest(messages, self.options, prompt_token_ids=token_ids)
@@ -182,7 +183,7 @@ class _Request:
     request, that is, the time that the harness used on that turn.
     """
 
-    observations: tuple[dict[str, Any], ...]
+    observations: tuple[ChatMessage, ...]
     token_ids: tuple[int, ...] | None
     conversation: _Conversation | None
     waited: float
@@ -224,7 +225,7 @@ class _Recorder:
         self.no_response_reason = "The attempt ended before the first response"
         self.rejected_request: ModelRequest | None = None
         self.model_call: asyncio.Timeout | None = None
-        self.step_observations: tuple[dict[str, Any], ...] = ()
+        self.step_observations: tuple[ChatMessage, ...] = ()
         self.step_data: object = None
         self.step_metrics: dict[str, Any] = {}
         self.step_transition: Transition | None = None
@@ -266,7 +267,7 @@ class _Recorder:
 
     async def reply(
         self,
-        observations: tuple[dict[str, Any], ...],
+        observations: tuple[ChatMessage, ...],
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
@@ -303,7 +304,7 @@ class _Recorder:
     def record(
         self,
         *,
-        observations: tuple[dict[str, Any], ...] = (),
+        observations: tuple[ChatMessage, ...] = (),
         data: object = None,
         metrics: Mapping[str, Any] | None = None,
         transition: Transition | None = None,
@@ -392,7 +393,7 @@ class _Recorder:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
 
-    def _stop_at_limit(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> NoReturn:
+    def _stop_at_limit(self, observations: tuple[ChatMessage, ...], token_ids: tuple[int, ...] | None) -> NoReturn:
         """Refuse the request at a limit, and record the observations as the end of the last turn's step."""
         self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
         self._set_tool_deadline(None)
@@ -516,7 +517,7 @@ class _Recorder:
         self,
         *,
         done: bool,
-        observations: tuple[dict[str, Any], ...],
+        observations: tuple[ChatMessage, ...],
         token_ids: tuple[int, ...] | None,
         metrics: dict[str, Any],
     ) -> Transition:
@@ -532,7 +533,7 @@ class _Recorder:
         return Transition(done, observations, token_ids, metrics, self.step_data)
 
     def _end_step(
-        self, *, done: bool, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None, waited: float
+        self, *, done: bool, observations: tuple[ChatMessage, ...], token_ids: tuple[int, ...] | None, waited: float
     ) -> None:
         conversation = self.conversation
         if conversation is None or conversation.pending is None:

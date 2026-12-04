@@ -8,7 +8,7 @@ import json
 import httpx
 import openai
 import pytest
-from rltypes.rollouts import ModelRequest, TokenUsage
+from rltypes.rollouts import ChatMessage, ModelRequest, TokenUsage
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
@@ -35,7 +35,7 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
         )
 
     options = {"temperature": 0, "top_p": 1, "max_tokens": 3, "stop": ["END"], "seed": 7, "extra_body": {"top_k": 11}}
-    request = ModelRequest(({"role": "user", "content": "  café\n\nAnswer:"},), options, prompt_token_ids=token_ids)
+    request = ModelRequest((ChatMessage(role="user", content="  café\n\nAnswer:"),), options, prompt_token_ids=token_ids)
     async with openai.AsyncOpenAI(
         api_key="test",
         base_url="http://completion.test/v1",
@@ -59,7 +59,7 @@ async def test_completion_transport_sends_exact_input_without_chat_template(toke
             },
         )
     ]
-    assert turn.message == {"role": "assistant", "content": " café \n"}
+    assert turn.message == ChatMessage(role="assistant", content=" café \n")
     assert turn.text == " café \n"
     assert turn.stop_reason == "length"
     assert turn.usage == TokenUsage(7, 3)
@@ -88,7 +88,7 @@ async def test_completion_transport_rejects_a_response_with_unknown_token_usage(
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
     ) as client:
         with pytest.raises(ModelResponseError, match="token usage") as failure:
-            await CompletionModel(client, "fixture")(ModelRequest(({"role": "user", "content": "prompt"},), {}))
+            await CompletionModel(client, "fixture")(ModelRequest((ChatMessage(role="user", content="prompt"),), {}))
     assert failure.value.response["choices"][0]["text"] == "retained output"
     assert failure.value.response["id"] == "missing-usage"
 
@@ -121,7 +121,7 @@ async def test_malformed_choice_lists_preserve_the_endpoint_response_without_ret
     ) as client:
         model = ChatModel(client, "fixture", 3) if chat else CompletionModel(client, "fixture")
         with pytest.raises(ModelResponseError, match="one choice") as failure:
-            await model(ModelRequest(({"role": "user", "content": "prompt"},), {}))
+            await model(ModelRequest((ChatMessage(role="user", content="prompt"),), {}))
     assert len(calls) == 1
     assert failure.value.response["id"] == body["id"]
     assert len(failure.value.response["choices"]) == choice_count

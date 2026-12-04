@@ -13,7 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 import pandas as pd
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from rolloutengine.models import Prompt
 from shellbox.machine import Command, ExitReason, Machine
 from skyrl_gym.task_records import episode_prompt
@@ -315,7 +315,7 @@ class SQLTaskSession:
         grade = GradeResult(Outcome.UNAVAILABLE, None, "Tool execution is not a terminal verdict")
         self.grades.append(grade)
         return Transition(
-            done=False, reward=0.0, grade=grade, observations=({"role": "user", "content": observation},)
+            done=False, reward=0.0, grade=grade, observations=(ChatMessage("user", observation),)
         )
 
     async def grade(

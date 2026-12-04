@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ChatMessage, ModelTurn, ToolCall
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -43,7 +43,7 @@ async def test_assistant_prefix_harness_grades_one_continuation_with_actual_mode
     async def model(request):
         requests.append(request)
         return ModelTurn(
-            {"role": "assistant", "content": text},
+            ChatMessage(role="assistant", content=text),
             prompt_tokens,
             response_tokens,
             tuple(-0.1 for _ in response_tokens),
@@ -59,7 +59,7 @@ async def test_assistant_prefix_harness_grades_one_continuation_with_actual_mode
     )
     assert result.grade.reward == 1.0
     assert len(requests) == 1
-    assert requests[0].messages[-1] == {"role": "assistant", "content": '{"x":'}
+    assert requests[0].messages[-1] == ChatMessage(role="assistant", content='{"x":')
     assert requests[0].options["extra_body"] == {"continue_final_message": True, "add_generation_prompt": False}
     assert requests[0].prompt_token_ids is None
     record = result.rollout.conversations[0]
@@ -70,9 +70,16 @@ async def test_assistant_prefix_harness_grades_one_continuation_with_actual_mode
 
 @pytest.mark.parametrize("channel", ["reasoning_content", "reasoning", "tool_calls"])
 async def test_parsed_assistant_prefix_is_an_invalid_attempt_instead_of_a_normal_zero_reward(channel):
-    message: dict = {"role": "assistant", "content": "", channel: "1}"}
-    if channel == "tool_calls":
-        message[channel] = [{"id": "call", "type": "function", "function": {"name": "write_result", "arguments": "{}"}}]
+    if channel == "reasoning_content":
+        message = ChatMessage(role="assistant", content="", reasoning_content="1}")
+    elif channel == "reasoning":
+        message = ChatMessage(role="assistant", content="", extra={"reasoning": "1}"})
+    else:
+        message = ChatMessage(
+            role="assistant",
+            content="",
+            tool_calls=(ToolCall(id="call", name="write_result", arguments="{}"),),
+        )
     model = ReplayModel([message])
     with pytest.raises(GradedRolloutInterrupted) as caught:
         await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
@@ -85,7 +92,7 @@ async def test_parsed_assistant_prefix_is_an_invalid_attempt_instead_of_a_normal
 async def test_assistant_prefix_advertises_final_tool_schemas_without_executing_them():
     tool = FunctionDefinition(name="write_result", parameters={"type": "object"})
     task = closure_task().model_copy(update={"final_tools": (tool,)})
-    model = ReplayModel([{"role": "assistant", "content": "1}"}])
+    model = ReplayModel([ChatMessage(role="assistant", content="1}")])
     result = await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
         rollout_spec(task, harness="assistant_prefix"), model.complete
     )
@@ -105,10 +112,10 @@ async def test_finished_assistant_history_keeps_ordinary_chat_and_tool_harness_s
     )
     assert chat_request(task)["messages"][-1]["role"] == "user"
     assert "extra_body" not in chat_request(task)
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage(role="assistant", content="12")])
     result = await RolloutEngine({}, {"shell": ShellHarness(command_timeout=None)}).run_task(
         rollout_spec(task, harness="shell"), model.complete
     )
     assert result.grade.reward == 1
-    assert model.requests[0].messages[-1]["role"] == "user"
+    assert model.requests[0].messages[-1].role == "user"
     assert "extra_body" not in model.requests[0].options

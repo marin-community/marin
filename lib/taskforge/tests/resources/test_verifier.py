@@ -10,7 +10,7 @@ from typing import override
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout
 from rolloutengine.models import TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.machine import (
@@ -162,7 +162,7 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
 
 
 async def twelve(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+    return ModelTurn(ChatMessage("assistant", "12"), (), (), None, "stop")
 
 
 async def test_grades_and_solver_share_clean_machine_and_rehydrate_resources() -> None:

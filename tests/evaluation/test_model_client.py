@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from marin.evaluation.task_worker import model_client
-from rltypes.rollouts import ModelRequest
+from rltypes.rollouts import ChatMessage, ModelRequest
 from rolloutengine.chat import ChatModel
 
 COMPLETION = {
@@ -60,8 +60,8 @@ async def test_a_request_the_proxy_sheds_is_retried_rather_than_ending_the_attem
     endpoint, requests = overloaded_proxy
     async with model_client(endpoint, "key", timeout=30) as client:
         turn = await ChatModel(client, "solver", max_tokens=None)(
-            ModelRequest(({"role": "user", "content": "List the files."},), {})
+            ModelRequest((ChatMessage(role="user", content="List the files."),), {})
         )
 
-    assert turn.message["content"] == "ls"
+    assert turn.message.content == "ls"
     assert len(requests) == 2

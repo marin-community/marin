@@ -9,7 +9,7 @@ from typing import Any
 
 import reasoning_gym
 import requests
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition, chat_messages_from_wire
 from rolloutengine.models import LENGTH_STOP_REASON, Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import episode_prompt
@@ -140,7 +140,7 @@ class NemotronTaskSession:
     async def advance(self, turn: ModelTurn) -> Transition:
         self.turns += 1
         action = final_answer_text(turn.text)
-        message = {**turn.message, "content": action}
+        message = {**turn.message.to_wire(), "content": action}
         diagnostics = {"agent": self.agent}
         if self.agent == NS_TOOLS_AGENT and turn.stop_reason == LENGTH_STOP_REASON and message.get("tool_calls"):
             grade = GradeResult(Outcome.UNAVAILABLE, None, "The model stopped within a tool call")
@@ -180,13 +180,13 @@ class NemotronTaskSession:
                     done=True,
                     reward=0.0,
                     grade=GradeResult(Outcome.GRADED, 0.0, passed=False, diagnostics=diagnostics),
-                    observations=tuple(observations or ()),
+                    observations=chat_messages_from_wire(observations or ()),
                     metrics=diagnostics,
                 )
             if observations is not None and self.turns < self.max_turns:
                 return Transition(
                     done=False,
-                    observations=tuple(observations),
+                    observations=chat_messages_from_wire(observations),
                     reward=0.0,
                     grade=GradeResult(Outcome.UNAVAILABLE, None, "Tool execution is not a terminal verdict"),
                     metrics={**diagnostics, "num_tool_calls": len(observations)},
@@ -198,7 +198,7 @@ class NemotronTaskSession:
             if observations is not None and self.turns < self.max_turns and stop_reason != LENGTH_STOP_REASON:
                 return Transition(
                     done=False,
-                    observations=tuple(observations),
+                    observations=chat_messages_from_wire(observations),
                     reward=0.0,
                     grade=GradeResult(Outcome.UNAVAILABLE, None, "Tool execution is not a terminal verdict"),
                     metrics={**diagnostics, "num_tool_calls": len(observations)},
@@ -230,7 +230,7 @@ class NemotronTaskSession:
                     reward=0.0,
                     grade=GradeResult(Outcome.UNAVAILABLE, None, "A correction will replace the failed Lean attempt"),
                     metrics=diagnostics,
-                    reset_conversation=({"role": "user", "content": attempt.correction},),
+                    reset_conversation=(ChatMessage("user", attempt.correction),),
                 )
         elif self.agent == "code_gen_simple_agent":
             reward, details = await self._code_grade(action, message)

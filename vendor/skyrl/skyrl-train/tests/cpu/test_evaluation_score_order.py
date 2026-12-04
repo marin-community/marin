@@ -16,7 +16,7 @@ from omegaconf import OmegaConf
 from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
-from rltypes.rollouts import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
+from rltypes.rollouts import ChatMessage, ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rltypes.grading import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
@@ -197,7 +197,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
     projection = WholeTaskProjection(config.generator, tokenizer)
     conversation = ConversationRecord(
-        ({"role": "assistant", "content": "answer"},), (1,), (2,), (1,), (-0.1,)
+        (ChatMessage("assistant", "answer"),), (1,), (2,), (1,), (-0.1,)
     )
     grade = GradeResult(Outcome.GRADED, 1.0)
     response = TrainingRollout(
@@ -249,7 +249,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
     projection_args = get_default_config().generator, SimpleNamespace(eos_token_id=2)
     inputs, rollouts = [], []
     turn = ModelTurn(
-        message={"role": "assistant", "content": "answer"},
+        message=ChatMessage("assistant", "answer"),
         prompt_token_ids=(1,),
         response_token_ids=(2,),
         logprobs=(-0.1,),

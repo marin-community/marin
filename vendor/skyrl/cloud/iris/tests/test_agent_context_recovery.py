@@ -9,7 +9,7 @@ from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
-from rltypes.rollouts import Transition
+from rltypes.rollouts import ChatMessage, Transition
 from rolloutengine.models import ContextWindowExceeded, Prompt
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Command
@@ -58,10 +58,10 @@ def agent_harnesses(monkeypatch):
 async def test_native_step_harness_keeps_length_stopped_rollout():
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Start"},), {})
+            return Prompt((ChatMessage("user", "Start"),), {})
 
         async def advance(self, _turn):
-            return Transition(done=False, observations=({"role": "user", "content": "Continue"},))
+            return Transition(done=False, observations=(ChatMessage("user", "Continue"),))
 
         async def close(self):
             pass
@@ -100,10 +100,10 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
 
     async def agent(_context, complete):
         if sample_first:
-            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+            await complete(Prompt((ChatMessage("user", "Start"),), {}))
         with pytest.raises(ContextWindowExceeded):
-            await complete(Prompt(({"role": "user", "content": "Oversized"},), {}))
-        await complete(Prompt(({"role": "user", "content": "Compacted: return 12"},), {}))
+            await complete(Prompt((ChatMessage("user", "Oversized"),), {}))
+        await complete(Prompt((ChatMessage("user", "Compacted: return 12"),), {}))
 
     task = text_task().model_copy(update={"grader": verifyit_package(NumericSpec("12", 0, 0)).grader})
     request = TaskRequestBatch(
@@ -139,7 +139,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
 
     async def agent(context, complete):
         try:
-            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+            await complete(Prompt((ChatMessage("user", "Start"),), {}))
         finally:
             await context.machine.run(Command(("sh", "-c", "touch /workspace/agent-stopped")))
 
@@ -197,7 +197,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
             return await super().create(spec)
 
     async def agent(context, complete):
-        await complete(Prompt(({"role": "user", "content": context.task.id},), {}))
+        await complete(Prompt((ChatMessage("user", context.task.id),), {}))
         if context.machine is None:
             inline_started.set()
 

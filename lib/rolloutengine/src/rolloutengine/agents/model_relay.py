@@ -25,7 +25,7 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
 from shellbox.machine import Machine
 
@@ -91,12 +91,12 @@ def chat_prompt(payload: dict[str, Any]) -> Prompt:
     extra_body = {key: options.pop(key) for key in list(options) if key not in CHAT_PARAMETERS}
     if extra_body:
         options["extra_body"] = extra_body
-    return Prompt(tuple(payload["messages"]), options)
+    return Prompt(chat_messages_from_wire(payload["messages"]), options)
 
 
 def chat_completion(turn: ModelTurn, model: str) -> dict[str, Any]:
     """The OpenAI chat completion of ``turn``, restoring provider ``reasoning`` and ``refusal``."""
-    message = dict(turn.message)
+    message = turn.message.to_wire()
     if turn.reasoning is not None and "reasoning" not in message:
         message["reasoning"] = turn.reasoning
     if turn.refusal is not None and "refusal" not in message:

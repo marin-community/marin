@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import override
 
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
 from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
@@ -89,4 +89,4 @@ class CandidateEngine(Engine):
 
 
 async def solver_model(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+    return ModelTurn(ChatMessage("assistant", "12"), (), (), None, "stop")

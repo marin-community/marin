@@ -18,7 +18,7 @@ from finestore.rl.rollouts import (
     RolloutRecord,
     rollout_conversation,
     rollout_json,
-    rollout_message_from_dict,
+    rollout_message,
     unanswered_request_record,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
@@ -103,7 +103,7 @@ class RolloutArchive:
                     attempt_id=self.attempt_id,
                     rollout_id=rollout.rollout_id,
                     conversation_index=len(conversations),
-                    messages=[rollout_message_from_dict(message) for message in request.messages],
+                    messages=[rollout_message(message) for message in request.messages],
                     unanswered_request=unanswered_request_record(request, context_rejected=True, encode_options=_json),
                 )
             )

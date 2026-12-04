@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
 from rltypes.rollouts import (
+    ChatMessage,
     GradedRollout,
     ModelRequest,
     ModelTurn,
@@ -41,7 +42,7 @@ BUDGET_STOP_REASON = "budget_reached"
 class Prompt:
     """Messages and model options for a request; ``token_ids`` pins the exact prompt tokens to serve."""
 
-    messages: tuple[dict[str, Any], ...]
+    messages: tuple[ChatMessage, ...]
     options: dict[str, Any]
     token_ids: tuple[int, ...] | None = None
 
@@ -209,7 +210,7 @@ class ConversationStarted:
     ``duration`` is the time from the start of the harness, or from the last model turn, to this request.
     """
 
-    messages: tuple[dict[str, Any], ...]
+    messages: tuple[ChatMessage, ...]
     options: dict[str, Any]
     duration: float
     type: RolloutEventType = field(default=RolloutEventType.CONVERSATION_STARTED, init=False)
@@ -220,7 +221,7 @@ class ModelTurnCompleted:
     """A model turn passed the token checks; ``message`` is the assistant message it produced."""
 
     turn_index: int
-    message: dict[str, Any]
+    message: ChatMessage
     stop_reason: str
     prompt_token_count: int
     response_token_count: int
@@ -254,7 +255,7 @@ class TransitionCompleted:
 
     turn_index: int
     done: bool
-    observations: tuple[dict[str, Any], ...]
+    observations: tuple[ChatMessage, ...]
     duration: float
     type: RolloutEventType = field(default=RolloutEventType.TRANSITION_COMPLETED, init=False)
 

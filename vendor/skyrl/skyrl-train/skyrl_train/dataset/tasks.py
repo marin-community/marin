@@ -50,6 +50,7 @@ from skyrl_train.inference_engines.chat_template import assistant_prefix_token_i
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
 from finestore.rl.rollouts import TaskInputRow
+from rltypes.rollouts import chat_messages_to_wire
 from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
@@ -200,12 +201,14 @@ def task_prompt_token_count(
     if lowered.harness == ASSISTANT_PREFIX_HARNESS:
         prompt = assistant_prefix_prompt(lowered.task)
         options = {**prompt.options, "chat_template_kwargs": chat_template_kwargs or {}}
-        return len(assistant_prefix_token_ids(tokenizer, list(prompt.messages), options))
+        return len(assistant_prefix_token_ids(tokenizer, chat_messages_to_wire(prompt.messages), options))
     if not is_shell_harness(lowered.harness):
         return _prompt_token_count(tokenizer, row[prompt_key], **(chat_template_kwargs or {}))
     shell_tool = resolve_shell_tool(lowered.task, shell_harness(lowered.harness).shell_tool)
     start = marin_task_prompt(lowered.task, shell_tool, ())
-    return _prompt_token_count(tokenizer, list(start.messages), **(chat_template_kwargs or {}), **start.options)
+    return _prompt_token_count(
+        tokenizer, chat_messages_to_wire(start.messages), **(chat_template_kwargs or {}), **start.options
+    )
 
 
 def source_row_task(

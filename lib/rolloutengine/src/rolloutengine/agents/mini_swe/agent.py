@@ -27,7 +27,7 @@ from typing import Any
 
 import jinja2
 import yaml
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from shellbox.machine import Command, ExitReason, Machine
 from taskcompendium.models import TextMessage
 
@@ -209,7 +209,10 @@ async def query(
         return None
     try:
         return await complete(
-            Prompt(tuple(messages), {"tools": [BASH_TOOL], "max_tokens": min(options.max_output_tokens, remaining)})
+            Prompt(
+                chat_messages_from_wire(messages),
+                {"tools": [BASH_TOOL], "max_tokens": min(options.max_output_tokens, remaining)},
+            )
         )
     except ContextWindowExceeded:
         return None
@@ -222,7 +225,7 @@ def served_message(turn: ModelTurn) -> dict[str, Any]:
         restored["reasoning"] = turn.reasoning
     if turn.refusal is not None:
         restored["refusal"] = turn.refusal
-    return {**restored, **turn.message}
+    return {**restored, **turn.message.to_wire()}
 
 
 def toolcall_actions(tool_calls: list[dict[str, Any]]) -> list[tuple[str, str]]:

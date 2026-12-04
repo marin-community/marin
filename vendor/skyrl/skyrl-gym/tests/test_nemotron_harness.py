@@ -3,7 +3,7 @@
 
 import pytest
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from rolloutengine.models import Prompt
 from rolloutengine.test_support import ReplayModel, arithmetic_task, engine, rollout_spec
 from skyrl_gym.task_factories import episode_harnesses
@@ -14,14 +14,14 @@ class _FakeNemotronEpisode:
         self._turns = 0
 
     async def prepare(self) -> Prompt:
-        return Prompt(({"role": "user", "content": "Solve."},), {})
+        return Prompt((ChatMessage("user", "Solve."),), {})
 
     async def advance(self, turn: ModelTurn) -> Transition:
         self._turns += 1
         if self._turns == 1:
             return Transition(
                 done=False,
-                reset_conversation=({"role": "user", "content": "Try again."},),
+                reset_conversation=(ChatMessage("user", "Try again."),),
                 reward=0.25,
             )
         return Transition(done=True, reward=0.75, grade=GradeResult(Outcome.GRADED, 0.75, passed=True))
@@ -35,7 +35,7 @@ class _FakeNemotronEpisode:
 
 @pytest.mark.asyncio
 async def test_nemotron_harness_records_reset_conversation_reward_grade_and_task_grade() -> None:
-    model = ReplayModel([{"role": "assistant", "content": "first"}, {"role": "assistant", "content": "42"}])
+    model = ReplayModel([ChatMessage("assistant", "first"), ChatMessage("assistant", "42")])
     spec = rollout_spec(arithmetic_task(), harness="nemotron_ultra")
     harnesses = episode_harnesses(spec, {"nemotron_ultra": lambda _spec, _machine: _FakeNemotronEpisode()})
 

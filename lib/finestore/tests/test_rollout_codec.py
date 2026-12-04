@@ -12,7 +12,7 @@ from finestore.rl.rollouts import (
     rollout_message_from_dict,
     rollout_message_to_dict,
 )
-from rltypes.rollouts import ConversationRecord, ModelTurn, RolloutStep, TokenUsage, Transition
+from rltypes.rollouts import ChatMessage, ConversationRecord, ModelTurn, RolloutStep, TokenUsage, Transition
 
 
 def test_openai_message_round_trips_tool_calls_reasoning_attributes_and_structured_content() -> None:
@@ -48,8 +48,8 @@ def test_rollout_json_encodes_non_finite_floats_as_null_and_preserves_lone_surro
 
 
 def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separate() -> None:
-    prompt = {"role": "user", "content": "What is 6 * 7?"}
-    reply = {"role": "assistant", "content": "42"}
+    prompt = ChatMessage(role="user", content="What is 6 * 7?")
+    reply = ChatMessage(role="assistant", content="42")
     turn = ModelTurn(
         message=reply,
         prompt_token_ids=(1, 2),

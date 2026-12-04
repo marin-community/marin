@@ -17,7 +17,7 @@ from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
-from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage
 from rolloutengine.models import RolloutLimits
 from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus
@@ -415,13 +415,13 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
 
     async def model(request: ModelRequest) -> ModelTurn:
         requests.append(request)
-        content = request.messages[-1]["content"]
+        content = request.messages[-1].content
         if match := re.search(r"nonce-\d+", content):
             answer = match.group(0) + "target"
         else:
             answer = "Final Answer: []" if content == "empty graph" else "Final Answer: [a, b]"
         return ModelTurn(
-            message={"role": "assistant", "content": answer},
+            message=ChatMessage(role="assistant", content=answer),
             prompt_token_ids=(),
             response_token_ids=(),
             logprobs=None,

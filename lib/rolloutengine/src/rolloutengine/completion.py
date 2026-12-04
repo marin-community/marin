@@ -8,7 +8,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 from openai.types.completion import Completion
-from rltypes.rollouts import ModelRequest, ModelTurn, TokenUsage
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage
 
 from rolloutengine.models import ModelResponseError
 
@@ -29,7 +29,7 @@ class CompletionModel:
             raise ValueError("The completion transport owns model, prompt, stream and n")
         response = await self.client.completions.create(
             model=self.model,
-            prompt=list(request.prompt_token_ids) if request.prompt_token_ids is not None else message["content"],
+            prompt=list(request.prompt_token_ids) if request.prompt_token_ids is not None else message.content,
             stream=False,
             **options,
         )
@@ -44,7 +44,7 @@ class CompletionModel:
                 "The completion endpoint reported no token usage", response=response.model_dump(mode="json")
             )
         return ModelTurn(
-            message={"role": "assistant", "content": choice.text},
+            message=ChatMessage(role="assistant", content=choice.text),
             prompt_token_ids=(),
             response_token_ids=(),
             logprobs=None,

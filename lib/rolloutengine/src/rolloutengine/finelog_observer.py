@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 
 from finelog.client import FlushResult, LogClient, schema_from_dataclass
 from finelog.schema import Schema
+from rltypes.rollouts import ChatMessage
 
 from rolloutengine.models import (
     AttemptEnded,
@@ -232,10 +233,8 @@ class _Content:
     tool_call_id: str | None = None
 
 
-def _message_content(message: dict[str, Any]) -> _Content:
-    return _Content(
-        ContentKind.MESSAGE, _encoded(message), _text(message.get("role")), _text(message.get("tool_call_id"))
-    )
+def _message_content(message: ChatMessage) -> _Content:
+    return _Content(ContentKind.MESSAGE, _encoded(message.to_wire()), _text(message.role), _text(message.tool_call_id))
 
 
 def _event_content(event: RolloutEvent) -> list[_Content]:

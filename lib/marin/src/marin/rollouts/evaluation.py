@@ -42,7 +42,15 @@ from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from rltypes.grading import GradeResult, GradingFailure, Outcome
-from rltypes.rollouts import ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rltypes.rollouts import (
+    ChatMessage,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    chat_messages_from_wire,
+    chat_messages_to_wire,
+)
 from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
@@ -365,7 +373,10 @@ def _sample(
     output = ""
     if rollout.conversations and rollout.conversations[-1].steps:
         turn = rollout.conversations[-1].steps[-1].turn
-        output = completion_text(turn.metadata.get("evaluation_raw_message", turn.message), turn.stop_reason, "combine")
+        raw_message = turn.metadata.get("evaluation_raw_message")
+        output = completion_text(
+            raw_message if raw_message is not None else turn.message.to_wire(), turn.stop_reason, "combine"
+        )
     detail = grade.detail or {}
     extracted = detail.get("extracted")
     metrics = detail.get("metrics", {})
@@ -543,6 +554,10 @@ async def _saved_model_turn(_request: ModelRequest, turn: ModelTurn) -> ModelTur
     return turn
 
 
+def _serialized_request(request: ModelRequest) -> dict[str, Any]:
+    return {**dataclasses.asdict(request), "messages": chat_messages_to_wire(request.messages)}
+
+
 async def _stored_or_model_turn(
     request: ModelRequest, *, stored: ModelTurn, source: dict[str, str], model: Model
 ) -> ModelTurn:
@@ -552,12 +567,14 @@ async def _stored_or_model_turn(
     recorded = metadata.pop("evaluation_request", None)
     if raw_message is None or recorded is None:
         return await model(request)
-    if canonical_sha256(recorded) != canonical_sha256(dataclasses.asdict(request)):
+    if canonical_sha256(recorded) != canonical_sha256(_serialized_request(request)):
         return await model(request)
     if stored.reasoning:
         # Restore the transport's message: generation_turn copied stored.reasoning into the raw message.
         raw_message = {key: value for key, value in raw_message.items() if key != "reasoning"}
-    return dataclasses.replace(stored, message=raw_message, metadata={**metadata, REUSED_FROM_RUN: source})
+    return dataclasses.replace(
+        stored, message=ChatMessage.from_wire(raw_message), metadata={**metadata, REUSED_FROM_RUN: source}
+    )
 
 
 async def generation_turn(
@@ -575,28 +592,35 @@ async def generation_turn(
             options["tool_choice"] = "none"
             options["extra_body"] = {**extra, "tools": None, "tool_choice": "none"}
         request = dataclasses.replace(
-            request, messages=tuple(wire_messages(request.messages, operation)), options=options
+            request,
+            messages=chat_messages_from_wire(wire_messages(chat_messages_to_wire(request.messages), operation)),
+            options=options,
         )
     turn = await model(request)
-    raw_message = dict(turn.message)
+    raw_message = turn.message.to_wire()
     if turn.reasoning:
         raw_message["reasoning"] = turn.reasoning
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
     if turn.refusal:
         raw_message["refusal"] = turn.refusal
     content = completion_text(raw_message, turn.stop_reason, selection)
+    updated_extra = (
+        {key: value for key, value in turn.message.extra.items() if key != "content"}
+        if "content" in turn.message.extra
+        else turn.message.extra
+    )
     return dataclasses.replace(
         turn,
         message=(
-            {"role": "assistant", "content": content}
+            ChatMessage(role="assistant", content=content)
             if selection == "provider_response"
-            else {**turn.message, "content": content}
+            else dataclasses.replace(turn.message, content=content, extra=updated_extra)
         ),
         text=content,
         metadata={
             **turn.metadata,
             "evaluation_raw_message": raw_message,
-            "evaluation_request": dataclasses.asdict(request),
+            "evaluation_request": _serialized_request(request),
         },
     )
 

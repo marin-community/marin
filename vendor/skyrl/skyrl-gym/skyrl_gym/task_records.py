@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ModelTurn, Transition, chat_messages_from_wire
 from rolloutengine.models import Prompt
 from taskcompendium.models import TaskSpec
 from taskcompendium.submission import conversation_messages
@@ -20,7 +20,7 @@ def episode_prompt(task: TaskSpec) -> Prompt:
         for definition in (*task.final_tools, *task.interaction_tools)
     ]
     return Prompt(
-        tuple(conversation_messages(task.context.events)),
+        chat_messages_from_wire(conversation_messages(task.context.events)),
         {"tools": tools} if tools else {},
     )
 

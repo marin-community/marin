@@ -5,12 +5,11 @@
 
 import json
 import shlex
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from rltypes.grading import GradeResult, GradingFailure
-from rltypes.rollouts import ModelRequest, ModelTurn
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, ToolCall
 from rolloutengine.models import RolloutInterrupted, TaskRolloutSpec, TraceMode
 from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
 
@@ -29,15 +28,15 @@ class GradeCandidate(Event[GradeResult]):
 
 @dataclass(frozen=True, slots=True)
 class ScriptedModel:
-    turns: tuple[Mapping[str, object], ...]
+    turns: tuple[ChatMessage, ...]
     context_assistant_turns: int
 
     async def __call__(self, request: ModelRequest) -> ModelTurn:
-        served = sum(message["role"] == "assistant" for message in request.messages) - self.context_assistant_turns
+        served = sum(message.role == "assistant" for message in request.messages) - self.context_assistant_turns
         if served >= len(self.turns):
             raise RuntimeError("Candidate script exhausted before rollout ended")
         message = self.turns[served]
-        return ModelTurn(dict(message), (), (), None, "tool_calls" if "tool_calls" in message else "stop")
+        return ModelTurn(message, (), (), None, "tool_calls" if message.tool_calls else "stop")
 
 
 def candidate_root(task: TaskSpec) -> PurePosixPath:
@@ -45,8 +44,8 @@ def candidate_root(task: TaskSpec) -> PurePosixPath:
     return PurePosixPath(task.environment_requirements.working_directory or "/workspace")
 
 
-def candidate_turns(candidate: Candidate, spec: TaskRolloutSpec) -> tuple[Mapping[str, object], ...]:
-    turns: list[Mapping[str, object]] = []
+def candidate_turns(candidate: Candidate, spec: TaskRolloutSpec) -> tuple[ChatMessage, ...]:
+    turns: list[ChatMessage] = []
     used = {
         call.call_id
         for event in spec.task.context.events
@@ -62,19 +61,13 @@ def candidate_turns(candidate: Candidate, spec: TaskRolloutSpec) -> tuple[Mappin
         source = shlex.quote(f"/.forge-candidates/{index}")
         command = f"mkdir -p {parent} && cp {source} {path} && chmod {file.mode or '644'} {path}"
         turns.append(
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": call_id,
-                        "type": "function",
-                        "function": {"name": "shell", "arguments": json.dumps({"command": command})},
-                    }
-                ],
-            }
+            ChatMessage(
+                role="assistant",
+                content="",
+                tool_calls=(ToolCall(id=call_id, name="shell", arguments=json.dumps({"command": command})),),
+            )
         )
-    return (*turns, {"role": "assistant", "content": candidate.reply})
+    return (*turns, ChatMessage(role="assistant", content=candidate.reply))
 
 
 @dataclass(frozen=True, slots=True)

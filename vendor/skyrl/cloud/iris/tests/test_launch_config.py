@@ -18,7 +18,7 @@ from omegaconf import OmegaConf, open_dict
 from skyrlrecipe import SkyRLRecipe
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ChatMessage, ModelTurn
 from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 
@@ -346,7 +346,7 @@ async def test_custom_session_settings_reach_private_grading_through_the_launch_
     start = await session.prepare()
     try:
         transition = await session.advance(
-            ModelTurn({"role": "assistant", "content": text}, (), (1,), None, "stop", text)
+            ModelTurn(ChatMessage("assistant", text), (), (1,), None, "stop", text)
         )
         assert transition.done and transition.grade.reward == reward
         assert (await session.grade((), stop_reason="stop", outputs={})).reward == reward

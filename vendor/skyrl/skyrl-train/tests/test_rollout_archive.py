@@ -20,6 +20,7 @@ from omegaconf import OmegaConf
 from rltypes.task_errors import RetrySettings
 from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
+    ChatMessage,
     ConversationRecord,
     GradedRollout,
     ModelRequest,
@@ -27,6 +28,7 @@ from rltypes.rollouts import (
     Rollout,
     RolloutStep,
     TokenUsage,
+    ToolCall,
     Transition,
 )
 from rolloutengine.models import Prompt, RolloutContractError
@@ -188,11 +190,11 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
             pass
 
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
+            return Prompt((ChatMessage("user", "Question"),), {}, (1,))
 
         async def advance(self, _turn):
             return Transition(
-                False, observations=({"role": "user", "content": "Follow-up"},), token_ids=pinned_prompt
+                False, observations=(ChatMessage("user", "Follow-up"),), token_ids=pinned_prompt
             )
 
         async def close(self):
@@ -343,15 +345,15 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
 
 
 def test_archive_round_trips_generations_and_captured_file(tmp_path):
-    prompt = {"role": "system", "content": "Follow the instructions"}
-    reply = {
-        "role": "assistant",
-        "content": "calling a tool",
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "calculator", "arguments": "{}"}}],
-    }
-    observation = {"role": "tool", "content": {"result": 42}, "tool_call_id": "call-1"}
-    answer = {"role": "assistant", "content": "42"}
-    followup = {"role": "user", "content": "Explain the result\ud800"}
+    prompt = ChatMessage("system", "Follow the instructions")
+    reply = ChatMessage(
+        "assistant",
+        "calling a tool",
+        tool_calls=(ToolCall(id="call-1", name="calculator", arguments="{}"),),
+    )
+    observation = ChatMessage("tool", {"result": 42}, tool_call_id="call-1")
+    answer = ChatMessage("assistant", "42")
+    followup = ChatMessage("user", "Explain the result\ud800")
     options = {"tools": [{"name": "calculator"}]}
     episode_grade = GradeResult(Outcome.GRADED, 0.25)
     first = RolloutStep(
@@ -414,7 +416,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
         rejected_request=ModelRequest(
-            ({"role": "user", "content": "A terminal reset"},), {"temperature": 0.25}, prompt_token_ids=(20, 21)
+            (ChatMessage("user", "A terminal reset"),), {"temperature": 0.25}, prompt_token_ids=(20, 21)
         ),
     )
     rollout = TrainingRollout(
@@ -458,7 +460,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     [turn_grade] = call.generation.grades
     assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
     assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
-    assert json.loads(pending.invalid_message_json) == followup
+    assert json.loads(pending.invalid_message_json) == followup.to_wire()
     assert call.generation.prompt_token_ids == [1]
     assert call.generation.usage is not None
     assert (call.generation.usage.prompt_tokens, call.generation.usage.completion_tokens) == (10, 3)

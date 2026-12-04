@@ -11,6 +11,7 @@ import subprocess
 
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, ToolCall, chat_messages_to_wire
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.machine import Backend, ExitReason, Result
 from taskcompendium.importers.swe import SWEInstance, swe_task
@@ -114,33 +115,26 @@ async def test_swe_task_applies_and_grades_the_patch_in_a_fresh_repository(
     edit = f"echo {answer} > value.txt" + (" && git add value.txt && git commit -qm Repair" if commit_repair else "")
     model = ReplayModel(
         [
-            {
-                "role": "assistant",
-                "tool_calls": [
-                    {
-                        "id": "edit",
-                        "type": "function",
-                        "function": {
-                            "name": "shell",
-                            "arguments": json.dumps({"command": edit}),
-                        },
-                    }
-                ],
-            },
-            {"role": "assistant", "content": "Completed."},
+            ChatMessage(
+                role="assistant",
+                tool_calls=(ToolCall(id="edit", name="shell", arguments=json.dumps({"command": edit})),),
+            ),
+            ChatMessage(role="assistant", content="Completed."),
         ]
     )
     result = await engine(model, {"local": Factory()}).run_task(
         rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, reward)
-    assert model.requests[0].messages[0] == {"role": "user", "content": "Repair value.txt."}
+    assert model.requests[0].messages[0] == ChatMessage(role="user", content="Repair value.txt.")
     assert len(model.requests[0].messages) == 2
-    assert model.requests[0].messages[1] == {"role": "user", "content": WORKSPACE_INSTRUCTION.format(tool_name="shell")}
+    assert model.requests[0].messages[1] == ChatMessage(
+        role="user", content=WORKSPACE_INSTRUCTION.format(tool_name="shell")
+    )
     assert [tool["function"]["name"] for tool in model.requests[0].options["tools"]] == ["shell"]
     assert (git_image / "value.txt").read_text() == "broken\n"
     assert len(machines) == 2
     assert (machines[1].root / "testbed/value.txt").read_text() == f"{answer}\n"
     assert all(machine.closed for machine in machines)
     assert result.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
-    assert all("eval_script" not in json.dumps(request.messages) for request in model.requests)
+    assert all("eval_script" not in json.dumps(chat_messages_to_wire(request.messages)) for request in model.requests)

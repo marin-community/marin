@@ -15,7 +15,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 from pydantic_core import PydanticSerializationError, to_json
 from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
-from rltypes.rollouts import ConversationRecord, ModelRequest, ModelTurn, RolloutStep, TokenUsage
+from rltypes.rollouts import (
+    ChatMessage as RolloutChatMessage,
+)
+from rltypes.rollouts import (
+    ConversationRecord,
+    ModelRequest,
+    ModelTurn,
+    RolloutStep,
+    TokenUsage,
+    ToolCall,
+)
 from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -199,10 +209,6 @@ class RolloutRecord:
     conversations: tuple[RolloutConversation, ...]
 
 
-class _MalformedMessage(Exception):
-    """Raised when a provider chat message dict does not match the structured schema."""
-
-
 def _sanitize_non_finite(value: object) -> object:
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -222,66 +228,101 @@ def rollout_json(value: object) -> str:
         return json.dumps(_sanitize_non_finite(value), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
-def _tool_call_from_dict(fields: Mapping[str, object]) -> RolloutToolCall:
-    extra = dict(fields)
-    call_id = extra.pop("id")
-    raw_function = extra.pop("function")
-    if not isinstance(raw_function, Mapping):
-        raise _MalformedMessage("tool call function must be a mapping")
-    function = dict(raw_function)
-    name = function.pop("name")
-    arguments = function.pop("arguments")
-    return RolloutToolCall.model_validate(
-        {
-            "id": call_id,
-            "name": name,
-            "arguments_json": rollout_json(arguments),
-            "attributes_json": rollout_json(extra) if extra else None,
-            "function_attributes_json": rollout_json(function) if function else None,
-        },
-        strict=True,
+def _rollout_tool_call(call: ToolCall) -> RolloutToolCall:
+    call.id.encode("utf-8")
+    call.name.encode("utf-8")
+    attributes = dict(call.extra)
+    if call.type is not None:
+        attributes["type"] = call.type
+    return RolloutToolCall(
+        id=call.id,
+        name=call.name,
+        arguments_json=rollout_json(call.arguments),
+        attributes_json=rollout_json(attributes) if attributes else None,
+        function_attributes_json=rollout_json(call.function_extra) if call.function_extra else None,
     )
 
 
-def _chat_message_from_dict(message: Mapping[str, object]) -> ChatMessage:
-    attributes = dict(message)
-    role = attributes.pop("role")
-    content = content_json = None
-    if "content" in attributes:
-        match attributes.pop("content"):
-            case str(value):
-                # Arrow strings require UTF-8. Preserve malformed provider text in the raw message instead.
-                value.encode("utf-8")
-                content = value
-            case value:
-                content_json = rollout_json(value)
-    reasoning_content: str | None = None
-    if isinstance(attributes.get("reasoning_content"), str):
-        value = attributes.pop("reasoning_content")
-        assert isinstance(value, str)
-        value.encode("utf-8")
-        reasoning_content = value
-    tool_call_id = attributes.get("tool_call_id")
-    if tool_call_id is not None:
-        del attributes["tool_call_id"]
-    calls = attributes.get("tool_calls")
-    tool_calls = None
-    if calls is not None:
-        del attributes["tool_calls"]
-        if not isinstance(calls, list) or not all(isinstance(call, Mapping) for call in calls):
-            raise _MalformedMessage("tool_calls must be a list of mappings")
-        tool_calls = [_tool_call_from_dict(call) for call in calls]
-    return ChatMessage.model_validate(
-        {
-            "role": role,
-            "content": content,
-            "content_json": content_json,
-            "reasoning_content": reasoning_content,
-            "tool_calls": tool_calls,
-            "tool_call_id": tool_call_id,
-            "attributes_json": rollout_json(attributes) if attributes else None,
-        },
-        strict=True,
+def rollout_message(
+    message: RolloutChatMessage,
+    generation: ModelGeneration | None = None,
+) -> RolloutMessage:
+    """Convert a typed ChatMessage into a FineStore RolloutMessage, keeping non-UTF-8/invalid payloads raw."""
+    try:
+        # Arrow strings require UTF-8; validate up front so malformed provider text stays in invalid_message_json.
+        message.role.encode("utf-8")
+        extra = dict(message.extra)
+        content = content_json = None
+        if isinstance(message.content, str):
+            message.content.encode("utf-8")
+            content = message.content
+        elif message.content is not None:
+            content_json = rollout_json(message.content)
+        elif "content" in extra:
+            content_json = rollout_json(extra.pop("content"))
+        reasoning_content = message.reasoning_content
+        if reasoning_content is not None:
+            reasoning_content.encode("utf-8")
+        tool_call_id = message.tool_call_id
+        if tool_call_id is not None:
+            tool_call_id.encode("utf-8")
+        tool_calls = None if message.tool_calls is None else [_rollout_tool_call(call) for call in message.tool_calls]
+        chat = ChatMessage(
+            role=message.role,
+            content=content,
+            content_json=content_json,
+            reasoning_content=reasoning_content,
+            tool_calls=tool_calls,
+            tool_call_id=tool_call_id,
+            attributes_json=rollout_json(extra) if extra else None,
+        )
+    except (UnicodeEncodeError, ValidationError):
+        return RolloutMessage(invalid_message_json=rollout_json(message.to_wire()), generation=generation)
+    return RolloutMessage(message=chat, generation=generation)
+
+
+def rollout_message_to_chat(entry: RolloutMessage) -> RolloutChatMessage:
+    """Reconstruct a typed ChatMessage from a stored RolloutMessage."""
+    if entry.invalid_message_json is not None:
+        return RolloutChatMessage.from_wire(json.loads(entry.invalid_message_json))
+    assert entry.message is not None
+    chat = entry.message
+    extra = json.loads(chat.attributes_json) if chat.attributes_json else {}
+    content: Any = chat.content
+    if content is None and chat.content_json is not None:
+        content = json.loads(chat.content_json)
+        if content is None:
+            extra["content"] = None
+    tool_calls: tuple[ToolCall, ...] | None = None
+    if chat.tool_calls is not None:
+        calls: list[ToolCall] = []
+        for call in chat.tool_calls:
+            call_extra: dict[str, Any] = json.loads(call.attributes_json) if call.attributes_json else {}
+            call_type = call_extra.pop("type", None)
+            if call_type is not None and not isinstance(call_type, str):
+                call_extra["type"] = call_type
+                call_type = None
+            function_extra: dict[str, Any] = (
+                json.loads(call.function_attributes_json) if call.function_attributes_json else {}
+            )
+            calls.append(
+                ToolCall(
+                    id=call.id,
+                    name=call.name,
+                    arguments=json.loads(call.arguments_json),
+                    type=call_type,
+                    extra=call_extra,
+                    function_extra=function_extra,
+                )
+            )
+        tool_calls = tuple(calls)
+    return RolloutChatMessage(
+        role=chat.role,
+        content=content,
+        reasoning_content=chat.reasoning_content,
+        tool_calls=tool_calls,
+        tool_call_id=chat.tool_call_id,
+        extra=extra,
     )
 
 
@@ -291,40 +332,17 @@ def rollout_message_from_dict(
 ) -> RolloutMessage:
     """Convert an OpenAI-style wire chat message dict into a RolloutMessage, keeping malformed payloads raw."""
     try:
-        chat = _chat_message_from_dict(message)
-    except (KeyError, _MalformedMessage, UnicodeEncodeError, ValidationError):
+        chat = RolloutChatMessage.from_wire(message)
+    except (KeyError, TypeError, ValueError):
         return RolloutMessage(invalid_message_json=rollout_json(message), generation=generation)
-    return RolloutMessage(message=chat, generation=generation)
+    return rollout_message(chat, generation)
 
 
 def rollout_message_to_dict(entry: RolloutMessage) -> dict[str, Any]:
     """Reconstruct an OpenAI-style wire chat message dict from a RolloutMessage."""
     if entry.invalid_message_json is not None:
         return json.loads(entry.invalid_message_json)
-    assert entry.message is not None
-    chat = entry.message
-    message: dict[str, Any] = json.loads(chat.attributes_json) if chat.attributes_json else {}
-    message["role"] = chat.role
-    if chat.content is not None:
-        message["content"] = chat.content
-    elif chat.content_json is not None:
-        message["content"] = json.loads(chat.content_json)
-    if chat.reasoning_content is not None:
-        message["reasoning_content"] = chat.reasoning_content
-    if chat.tool_call_id is not None:
-        message["tool_call_id"] = chat.tool_call_id
-    if chat.tool_calls is not None:
-        calls: list[dict[str, Any]] = []
-        for call in chat.tool_calls:
-            wire_call: dict[str, Any] = json.loads(call.attributes_json) if call.attributes_json else {}
-            function: dict[str, Any] = json.loads(call.function_attributes_json) if call.function_attributes_json else {}
-            function["name"] = call.name
-            function["arguments"] = json.loads(call.arguments_json)
-            wire_call["id"] = call.id
-            wire_call["function"] = function
-            calls.append(wire_call)
-        message["tool_calls"] = calls
-    return message
+    return rollout_message_to_chat(entry).to_wire()
 
 
 def unanswered_request_record(
@@ -352,7 +370,7 @@ def rollout_conversation(
 ) -> RolloutConversation:
     """Convert an in-memory ConversationRecord into a FineStore RolloutConversation row."""
     initial_messages = item.messages[: item.steps[0].message_index] if item.steps else item.messages
-    messages = [rollout_message_from_dict(message) for message in initial_messages]
+    messages = [rollout_message(message) for message in initial_messages]
     for step in item.steps:
         turn = step.turn
         usage = (
@@ -370,14 +388,14 @@ def rollout_conversation(
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             response_policy_steps=None if step_policy_steps is None else step_policy_steps(step),
             stop_reason=turn.stop_reason,
-            response_text=None if turn.text == turn.message.get("content") else turn.text,
+            response_text=None if turn.text == turn.message.content else turn.text,
             reasoning=turn.reasoning,
             refusal=turn.refusal,
             usage=usage,
             grades=[] if step_grades is None else step_grades(step),
         )
-        messages.append(rollout_message_from_dict(turn.message, generation))
-        messages.extend(rollout_message_from_dict(message) for message in step.transition.observations)
+        messages.append(rollout_message(turn.message, generation))
+        messages.extend(rollout_message(message) for message in step.transition.observations)
     unanswered = (
         None
         if item.unanswered_request is None
@@ -397,8 +415,8 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     generation = entry.generation
     if generation is None:
         raise ValueError("RolloutMessage has no ModelGeneration")
-    message = rollout_message_to_dict(entry)
-    content = message.get("content")
+    message = rollout_message_to_chat(entry)
+    content = message.content
     text = (
         generation.response_text
         if generation.response_text is not None

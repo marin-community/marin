@@ -103,7 +103,7 @@ def grade_genrm_rollouts(
     for index in indices:
         rollout = rollouts[index]
         message = next(
-            (dict(message) for message in reversed(rollout.conversation.messages) if message.get("role") == "assistant"),
+            (message.to_wire() for message in reversed(rollout.conversation.messages) if message.role == "assistant"),
             {},
         )
         message["content"] = rollout.conversation.steps[-1].turn.text if rollout.conversation.steps else ""

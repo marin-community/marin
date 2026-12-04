@@ -15,7 +15,7 @@ from skyrl_gym.verification import (
     TrainingDisposition,
 )
 from rltypes.grading import GradeResult, Outcome
-from rltypes.rollouts import ConversationRecord
+from rltypes.rollouts import ConversationRecord, chat_messages_to_wire
 from rolloutengine.models import RolloutContractError
 from skyrl_train.rollouts.training_record import TrainingRollout
 
@@ -347,7 +347,7 @@ def _training_batch(
         response_ids=responses,
         rewards=rewards,
         verification_results=verification,
-        evidence_messages=[[dict(message) for message in rollout.conversation.messages] for rollout in rollouts],
+        evidence_messages=[chat_messages_to_wire(rollout.conversation.messages) for rollout in rollouts],
         loss_masks=masks,
         stop_reasons=[rollout.rollout.stop_reason for rollout in rollouts],
         rollout_metrics={},
@@ -571,7 +571,7 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         "tasks": len(rollouts),
         "turns": sum(len(rollout.conversation.steps) for rollout in rollouts),
         "multi_turn_tasks": sum(len(rollout.conversation.steps) > 1 for rollout in rollouts),
-        "tool_tasks": sum(any(step.turn.message.get("tool_calls") for step in rollout.conversation.steps) for rollout in rollouts),
+        "tool_tasks": sum(any(step.turn.message.tool_calls for step in rollout.conversation.steps) for rollout in rollouts),
         "generated_tokens": sum(sum(rollout.conversation.loss_mask) for rollout in rollouts),
         "missing_logprob_tokens": sum(sum(rollout.conversation.loss_mask) for rollout in rollouts if rollout.conversation.logprobs is None),
     }

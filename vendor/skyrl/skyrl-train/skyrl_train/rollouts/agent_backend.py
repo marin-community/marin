@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Any, Protocol
 from uuid import uuid4
 
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, Prompt
 
 
@@ -68,7 +68,7 @@ class AgentInferenceBackend:
             raise ValueError("An agent session requires exactly one completion per request")
         options = {key: value for key, value in body.items() if key not in TRANSPORT_FIELDS}
         try:
-            turn = await self.sessions[trial_id](Prompt(tuple(body["messages"]), options))
+            turn = await self.sessions[trial_id](Prompt(chat_messages_from_wire(body["messages"]), options))
         except ContextWindowExceeded as error:
             return {
                 "error": {
@@ -89,7 +89,7 @@ class AgentInferenceBackend:
             "length"
             if turn.stop_reason == LENGTH_STOP_REASON
             else "tool_calls"
-            if turn.message.get("tool_calls")
+            if turn.message.tool_calls
             else "stop"
         )
         logprobs = None
@@ -114,7 +114,7 @@ class AgentInferenceBackend:
             "choices": [
                 {
                     "index": 0,
-                    "message": turn.message,
+                    "message": turn.message.to_wire(),
                     "finish_reason": finish_reason,
                     "logprobs": logprobs,
                     "token_ids": list(turn.response_token_ids),

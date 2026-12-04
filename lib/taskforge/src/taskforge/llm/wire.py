@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
-from rltypes.rollouts import ModelTurn, TokenUsage
+from rltypes.rollouts import ChatMessage, ModelTurn, TokenUsage
 from rolloutengine.models import LENGTH_STOP_REASON
 
 from taskforge.llm.client import Attempt, Completion, FinishReason, ToolCall
@@ -73,7 +73,7 @@ def attempts_metadata(attempts: Sequence[Attempt]) -> list[dict[str, Any]]:
 
 def model_turn(completion: Completion) -> ModelTurn:
     return ModelTurn(
-        message=assistant_wire_message(completion),
+        message=ChatMessage.from_wire(assistant_wire_message(completion)),
         prompt_token_ids=(),
         response_token_ids=(),
         logprobs=None,

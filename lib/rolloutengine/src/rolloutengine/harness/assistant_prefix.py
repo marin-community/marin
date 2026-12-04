@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from rltypes.rollouts import chat_messages_from_wire
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, TextMessage
 from taskcompendium.submission import conversation_messages
 
@@ -25,7 +26,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
         options["tools"] = [
             {"type": "function", "function": tool.model_dump(exclude_none=True)} for tool in task.final_tools
         ]
-    return Prompt(tuple(conversation_messages(task.context.events)), options)
+    return Prompt(chat_messages_from_wire(conversation_messages(task.context.events)), options)
 
 
 @dataclass(frozen=True)
@@ -49,10 +50,10 @@ class AssistantPrefixHarness:
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         turn = await session.start(assistant_prefix_prompt(context.task))
         if (
-            turn.message.get("reasoning_content")
-            or turn.message.get("reasoning")
+            turn.message.reasoning_content
+            or turn.message.extra.get("reasoning")
             or turn.reasoning
-            or turn.message.get("tool_calls")
+            or turn.message.tool_calls
         ):
             raise ValueError("The assistant-prefix continuation was parsed into another channel; use raw text output")
         session.record()

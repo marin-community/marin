@@ -12,7 +12,7 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
 
@@ -95,7 +95,7 @@ class ModelSession(Protocol):
 
     async def reply(
         self,
-        observations: tuple[dict[str, Any], ...],
+        observations: tuple[ChatMessage, ...],
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
@@ -111,7 +111,7 @@ class ModelSession(Protocol):
     def record(
         self,
         *,
-        observations: tuple[dict[str, Any], ...] = (),
+        observations: tuple[ChatMessage, ...] = (),
         data: object = None,
         metrics: Mapping[str, Any] | None = None,
         transition: Transition | None = None,

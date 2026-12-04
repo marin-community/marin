@@ -43,7 +43,15 @@ from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
-from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rltypes.rollouts import (
+    ChatMessage,
+    GradedRollout,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    chat_messages_to_wire,
+)
 from rolloutengine.recorder import ADVANCE_INCOMPLETE
 from rolloutengine.models import (
     GenerationLimitReached,
@@ -167,7 +175,7 @@ async def _model_turn(
                 )
             else:
                 model_input = InferenceEngineInput(
-                    prompts=[list(request.messages)],
+                    prompts=[chat_messages_to_wire(request.messages)],
                     chat_completion_params=[options],
                     chat_continuations=[continuation],
                     session_ids=[session_id],
@@ -184,9 +192,9 @@ async def _model_turn(
     if logprobs is not None and any(not math.isfinite(value) for value in logprobs[0]):
         raise RolloutContractError("Behavior logprobs must be finite")
     message = (
-        {"role": "assistant", "content": output["responses"][0]}
+        ChatMessage(role="assistant", content=output["responses"][0])
         if request.prompt_token_ids is not None
-        else output["assistant_messages"][0]
+        else ChatMessage.from_wire_or_raw(output["assistant_messages"][0])
     )
     return ModelTurn(
         message=message,
@@ -196,7 +204,7 @@ async def _model_turn(
         response_token_ids=tuple(output["response_ids"][0]),
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
-        text=output.get("responses", [message.get("content") or ""])[0],
+        text=output.get("responses", [message.content or ""])[0],
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
         reasoning_violation_token=(output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
         policy_steps=(output.get(RESPONSE_POLICY_STEPS_KEY) or [None])[0],

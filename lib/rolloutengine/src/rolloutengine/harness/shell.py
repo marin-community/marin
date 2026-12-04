@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from pydantic import JsonValue
-from rltypes.rollouts import ModelTurn, Transition
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition, chat_messages_from_wire
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
 from taskcompendium.models import (
@@ -103,7 +103,7 @@ def task_prompt(
     Provider tools that the task already declares as interaction tools are advertised once.
     """
     answer_format = task.answer_format
-    messages = conversation_messages(task.context.events)
+    messages = list(chat_messages_from_wire(conversation_messages(task.context.events)))
     options: dict[str, Any] = {}
     tools: list[dict[str, Any]] = [
         {"type": "function", "function": function.model_dump(exclude_none=True)}
@@ -113,7 +113,7 @@ def task_prompt(
         require_submission_compatibility(task)
         instruction = submission_instruction(answer_format)
         if instruction:
-            messages.append({"role": "user", "content": instruction})
+            messages.append(ChatMessage(role="user", content=instruction))
         if isinstance(answer_format, AnswerCall):
             tools.append(answer_call_tool())
             if not task.final_tools:
@@ -128,7 +128,7 @@ def task_prompt(
             tools.append({"type": "function", "function": shell_tool.definition.model_dump(exclude_none=True)})
         if task.answer_type == AnswerType.WORKSPACE_STATE:
             messages.append(
-                {"role": "user", "content": WORKSPACE_INSTRUCTION.format(tool_name=shell_tool.definition.name)}
+                ChatMessage(role="user", content=WORKSPACE_INSTRUCTION.format(tool_name=shell_tool.definition.name))
             )
     tools.extend(
         {"type": "function", "function": function.model_dump(exclude_none=True)}
@@ -266,7 +266,7 @@ async def _call_tools(
 ) -> Transition:
     """Dispatch each tool call of ``turn`` to the shell or a provider session by name."""
     try:
-        message = assistant_message(turn.message)
+        message = assistant_message(turn.message.to_wire())
     except (TypeError, ValueError):
         return Transition(done=True, metrics={"invalid_assistant_message": 1.0})
     if (
@@ -294,11 +294,11 @@ async def _call_tools(
             ),
         )
         observations.append(
-            {
-                "role": "tool",
-                "tool_call_id": call.call_id,
-                "content": result.content,
-            }
+            ChatMessage(
+                role="tool",
+                tool_call_id=call.call_id,
+                content=result.content,
+            )
         )
         if result.done:
             return Transition(done=True, observations=tuple(observations))
