@@ -998,10 +998,11 @@ def _first_run_id(launch: LaunchSpec) -> str:
     return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
 
 
-def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
+def test_agent_backend_harness_revision_and_concurrency_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
     spec = _agent_launch(tmp_path, agent_selection)
     original = _first_run_id(spec)
-    assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
+    # How many attempts an agent runs at once can change its results, so a lower model bound moves the run.
+    assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=1))) != original
     assert _first_run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
     assert _first_run_id(spec) != original
