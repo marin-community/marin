@@ -23,6 +23,8 @@ export interface TranscriptStep {
   elapsed: number | null
   reasoning: string
   message: string
+  /** The message exactly as recorded. It differs from `message` when the converter read structure out of it. */
+  raw: string
   calls: TranscriptToolCall[]
   /** Observations no tool call claims, such as terminal output fed back as the next prompt. */
   outputs: string[]
@@ -97,6 +99,7 @@ export function transcriptFromTrajectory(trajectory: Trajectory): Transcript {
         // Some agents record a tool-calling turn's text as both its message and its reasoning.
         reasoning: step.reasoning_content && step.reasoning_content !== message ? step.reasoning_content : '',
         message,
+        raw: typeof step.extra?.raw_message === 'string' ? step.extra.raw_message : message,
         calls: calls.map((call: TrajectoryToolCall) => {
           const matched = results.filter((result) => call.tool_call_id && result.source_call_id === call.tool_call_id)
           return {
@@ -132,11 +135,41 @@ export function toolArguments(args: Record<string, unknown>): ToolArgument[] {
   })
 }
 
-/** The outline label for a step: the tools it called, else the start of what it said. */
+function clipped(text: string): string {
+  const line = text.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+  return line.length > SUMMARY_CHARS ? `${line.slice(0, SUMMARY_CHARS)}…` : line
+}
+
+/** The outline label for a step: what its first tool call ran, else the start of what it said. */
 export function stepSummary(step: TranscriptStep): string {
-  if (step.calls.length) return step.calls.map((call) => call.name).join(', ')
-  const text = (step.message || step.reasoning || step.outputs[0] || '').replace(/\s+/g, ' ').trim()
-  return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text
+  if (!step.calls.length) return clipped(step.message || step.reasoning || step.outputs[0] || '')
+  const [first] = step.calls
+  // A shell or terminal call is known by its command, which is its first text argument.
+  const ran = Object.values(first.arguments).find((value) => typeof value === 'string')
+  const more = step.calls.length > 1 ? ` +${step.calls.length - 1}` : ''
+  return clipped(typeof ran === 'string' ? ran : first.name) + more
+}
+
+/**
+ * The fields of text that wraps multi-line output in a JSON object, as a shell tool that reports
+ * `{"returncode": 0, "output": "…"}` does, so the output reads as lines. Null for any other text.
+ */
+export function wrappedOutput(text: string): Record<string, unknown> | null {
+  if (!text.startsWith('{')) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const fields = parsed as Record<string, unknown>
+  return Object.values(fields).some((value) => typeof value === 'string' && value.includes('\n')) ? fields : null
+}
+
+/** Whether a message is JSON or similar markup, which is shown as written and not as prose. */
+export function writtenAsData(message: string): boolean {
+  return /^\s*[{[]/.test(message)
 }
 
 /** Case-insensitive search over a step's message, reasoning, tool calls and output. */
@@ -145,6 +178,7 @@ export function stepMatches(step: TranscriptStep, query: string): boolean {
   if (!needle) return true
   const haystack = [
     step.message,
+    step.raw,
     step.reasoning,
     ...step.outputs,
     ...step.calls.flatMap((call) => [call.name, JSON.stringify(call.arguments), call.result ?? '']),

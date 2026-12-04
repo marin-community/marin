@@ -695,3 +695,47 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
         "",
     ]
     assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
+
+
+def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_terminal_output() -> None:
+    def reply(**fields: object) -> dict:
+        return {"role": "assistant", "content": json.dumps(fields)}
+
+    task = {"role": "user", "content": "Solve the task. Reply with JSON."}
+    listed = reply(analysis="Nothing yet.", plan="List files.", commands=[{"keystrokes": "ls\n", "duration": 0.1}])
+    screen = {"role": "user", "content": "New Terminal Output:\nroot@box:/app# ls\na.py"}
+    broken = {"role": "assistant", "content": '{"analysis": "Write it.", "commands": [{"keystrokes": "cat > a.py'}
+    rejection = {"role": "user", "content": "Previous response had parsing errors:\nERROR: Invalid JSON"}
+    prefixed = {
+        "role": "assistant",
+        "content": "<tool_call>\n" + reply(analysis="Done.", plan="", commands=[], task_complete=True)["content"],
+    }
+    messages = [task, listed, screen, broken, rejection, prefixed]
+    evidence = {
+        "item": {"operation": {"kind": "agent_episode", "harness": {"kind": "terminus-2"}}},
+        "conversations": [
+            {"messages": messages, "steps": [{"messages": messages[:end], "turn": {}} for end in (2, 4, 6)]},
+            # A context handoff starts over from the task with a summary the harness wrote.
+            {"messages": [task, {"role": "assistant", "content": "Summary so far."}], "steps": []},
+        ],
+    }
+
+    trajectory = attempt_trajectory(evidence)
+    prompt, ran, unread, finished, summary = trajectory["steps"]
+
+    assert trajectory["agent"] == {"name": "terminus-2"}
+    assert prompt["source"] == "user"
+    assert ran["message"] == "**Analysis**\n\nNothing yet.\n\n**Plan**\n\nList files."
+    assert ran["tool_calls"] == [
+        {"tool_call_id": None, "function_name": "bash_command", "arguments": {"keystrokes": "ls\n", "duration": 0.1}}
+    ]
+    assert ran["observation"]["results"] == [{"content": screen["content"]}]
+    # The harness could not read this reply and ran none of it, so it keeps its text.
+    assert (unread["message"], unread["tool_calls"]) == (broken["content"], [])
+    assert unread["observation"]["results"] == [{"content": rejection["content"]}]
+    assert finished["message"] == "**Before the JSON**\n\n<tool_call>\n\n**Analysis**\n\nDone."
+    assert finished["annotations"]["task_complete"] == "true"
+    assert summary["annotations"] == {
+        "context": "resumes the conversation as of step 1",
+        "origin": "prompt, not a model turn",
+    }

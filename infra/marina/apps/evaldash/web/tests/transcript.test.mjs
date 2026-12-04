@@ -2,8 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { verifierTests } from '../src/utils/samples.ts'
+import { blocks } from '../../../../web/markdown.ts'
 import { startsExpanded } from '../src/utils/jsonTree.ts'
-import { stepMatches, stepSummary, toolArguments, transcriptFromTrajectory } from '../src/utils/transcript.ts'
+import {
+  stepMatches,
+  stepSummary,
+  toolArguments,
+  transcriptFromTrajectory,
+  wrappedOutput,
+  writtenAsData,
+} from '../src/utils/transcript.ts'
 
 const trajectory = {
   agent: { name: 'terminus', version: '2', model_name: 'snowball' },
@@ -70,7 +78,7 @@ test('search covers messages, reasoning, tool arguments and output', () => {
     assert.equal(stepMatches(user, query), false, query)
   }
   assert.equal(stepMatches(user, '  '), true)
-  assert.equal(stepSummary(agent), 'bash, read_file')
+  assert.equal(stepSummary(agent), 'git log --oneline +1')
   assert.equal(stepSummary(user), 'Fix the merge.')
 })
 
@@ -105,4 +113,25 @@ test('verifier tests are read from pytest summary and verbose lines', () => {
     { name: 'tests/test_outputs.py::test_merge', outcome: 'PASSED' },
     { name: 'tests/test_outputs.py::test_history', outcome: 'FAILED' },
   ])
+})
+
+test('output wrapped in a JSON object reads as lines, and other text is left as written', () => {
+  assert.deepEqual(wrappedOutput('{"returncode": 1, "output": "a.go:3: error\\nFAIL"}'), {
+    returncode: 1,
+    output: 'a.go:3: error\nFAIL',
+  })
+  // a file the agent printed is its own text, even when it is JSON
+  assert.equal(wrappedOutput('{"version": 18446744073709551615, "name": "pkg"}'), null)
+  assert.equal(wrappedOutput('{not json'), null)
+  assert.equal(wrappedOutput('total 0\ndrwxr-xr-x 2 root root'), null)
+})
+
+test('a reply written as JSON is not read as prose', () => {
+  assert.equal(writtenAsData('{"analysis": "if [[ -z $x ]]; then"'), true)
+  assert.equal(writtenAsData('Looking at the log.'), false)
+})
+
+test('a numbered list keeps the numbers it was written with', () => {
+  const [list] = blocks('3. third\n4. fourth\n7. seventh')
+  assert.deepEqual(list.numbers, [3, 4, 7])
 })

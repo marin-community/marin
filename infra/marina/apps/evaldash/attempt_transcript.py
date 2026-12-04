@@ -8,11 +8,16 @@ token usage on the turn that produced each reply. The sample viewer reads trajec
 puts that evidence into the same shape as an agent run's.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
+TERMINUS_HARNESS = "terminus-2"
+TERMINUS_COMMAND_TOOL = "bash_command"
+# Terminus opens its next prompt with this when it could not read a reply, and runs none of it.
+TERMINUS_REJECTION = "Previous response had parsing errors:"
 _SENT_KEYS = ("role", "content", "tool_calls", "tool_call_id")
 
 
@@ -35,6 +40,47 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
+def _terminus_reply(content: object, answer: object) -> dict[str, Any] | None:
+    """A Terminus reply as its analysis, plan and commands, or None when it is shown as written.
+
+    Terminus asks for one JSON object per reply and types each command's keystrokes into a terminal.
+    ``answer`` is the prompt the harness sent next. A reply the harness rejected ran no commands, and
+    one with no readable command list is not interpreted here, so both keep their text.
+    """
+    if not isinstance(content, str) or (isinstance(answer, str) and answer.startswith(TERMINUS_REJECTION)):
+        return None
+    start = content.find("{")
+    if start < 0:
+        return None
+    try:
+        reply, end = json.JSONDecoder().raw_decode(content, start)
+    except ValueError:
+        return None
+    commands = reply.get("commands")
+    if not isinstance(commands, list):
+        return None
+    if not all(isinstance(command, dict) and isinstance(command.get("keystrokes"), str) for command in commands):
+        return None
+    # The harness reads the first JSON object and ignores text around it, which stays in the message.
+    around = [content[:start].strip(), *(reply.get(name) for name in ("analysis", "plan")), content[end:].strip()]
+    titles = ("Before the JSON", "Analysis", "Plan", "After the JSON")
+    step: dict[str, Any] = {
+        "message": "\n\n".join(
+            f"**{title}**\n\n{text}"
+            for title, text in zip(titles, around, strict=True)
+            if isinstance(text, str) and text
+        ),
+        "tool_calls": [
+            {"tool_call_id": None, "function_name": TERMINUS_COMMAND_TOOL, "arguments": command} for command in commands
+        ],
+    }
+    if reply.get("task_complete"):
+        step["annotations"] = {"task_complete": json.dumps(reply["task_complete"])}
+    # The reply as the model wrote it, for a reader who wants the exact text.
+    step["extra"] = {"raw_message": content}
+    return step
+
+
 def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
     """Each recorded model turn by the index of the message it produced.
 
@@ -44,24 +90,19 @@ def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
     return {len(step["messages"]) - 1: step.get("turn") or {} for step in conversation.get("steps") or ()}
 
 
-def _sent(message: Mapping[str, Any]) -> tuple[Any, ...]:
-    """What a message says, apart from fields a harness adds when it sends the message back."""
-    return tuple(message.get(key) for key in _SENT_KEYS)
+def _prefix_digests(messages: Sequence[Mapping[str, Any]]) -> list[bytes]:
+    """A digest of each leading run of a conversation's messages, shortest first.
 
-
-def _restated(earlier: Sequence[Mapping[str, Any]], messages: Sequence[Mapping[str, Any]]) -> int:
-    """How many leading messages of a conversation restate the one before it.
-
-    A harness that sends the whole history with every request starts a conversation per request, so
-    each one opens with the previous one's messages. It may leave out the previous reply, as when it
-    rejects a reply and answers with an error. A conversation that shares less is a new exchange.
+    A message counts by what it says, since a harness may add fields, such as the reply's reasoning,
+    when it sends a message back.
     """
-    shared = 0
-    for before, after in zip(earlier, messages, strict=False):
-        if _sent(before) != _sent(after):
-            break
-        shared += 1
-    return shared if earlier and shared >= len(earlier) - 1 else 0
+    digests = []
+    running = hashlib.blake2b(digest_size=16)
+    for message in messages:
+        said = [message.get(key) for key in _SENT_KEYS]
+        running.update(hashlib.blake2b(json.dumps(said, sort_keys=True).encode(), digest_size=16).digest())
+        digests.append(running.digest())
+    return digests
 
 
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -69,30 +110,65 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
 
     Each assistant message becomes an agent step, carrying its turn's reasoning, token usage and stop
     reason when the model produced it. A tool message joins the agent step that called it; every
-    other message is its own step. Messages a conversation restates from the one before it appear once.
+    other message is its own step.
+
+    A harness starts a conversation whenever it opens a model session: one per request when it sends
+    the whole history each time, or one per context handoff. Such a conversation opens with messages
+    an earlier one already holds. Those appear once, and a conversation that does not simply carry on
+    from the one before it says on its first step which earlier step its context resumes from.
     """
     steps: list[dict[str, Any]] = []
     prompt_tokens = completion_tokens = 0
-    earlier: Sequence[Mapping[str, Any]] = ()
+    harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
+    # The step that shows the last message of each leading run of messages seen so far.
+    shown: dict[bytes, int] = {}
     for conversation in evidence.get("conversations") or ():
         messages = conversation.get("messages") or ()
         turns = _turns(conversation)
-        restated = _restated(earlier, messages)
-        earlier = messages
+        digests = _prefix_digests(messages)
+        restated = next((count for count in range(len(messages), 0, -1) if digests[count - 1] in shown), 0)
+        resumed = shown[digests[restated - 1]] if restated else None
+        carries_on = not steps or resumed == len(steps)
+        context = (
+            None
+            if carries_on
+            else "new conversation" if resumed is None else f"resumes the conversation as of step {resumed}"
+        )
         for index, message in enumerate(messages):
             if index < restated:
                 continue
             role = message.get("role")
+            # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
+            shown[digests[index]] = len(steps) + 1
             if role == "tool" and steps and steps[-1]["source"] == "agent":
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
                 results.append({"source_call_id": message.get("tool_call_id"), "content": message.get("content")})
+                shown[digests[index]] = len(steps)
+                continue
+            answers_reply = (
+                index > 0
+                and messages[index - 1].get("role") == "assistant"
+                and (index > restated or carries_on)
+                and bool(steps)
+                and steps[-1]["source"] == "agent"
+            )
+            if harness == TERMINUS_HARNESS and role == "user" and answers_reply:
+                # Terminus has no tool messages: its next prompt is the terminal after the reply's commands.
+                results = steps[-1].setdefault("observation", {"results": []})["results"]
+                results.append({"content": message.get("content")})
+                shown[digests[index]] = len(steps)
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
                 "source": "agent" if role == "assistant" else role or "user",
                 "message": message.get("content"),
             }
+            if context is not None:
+                step["annotations"] = {"context": context}
+                context = None
             if role == "assistant":
+                if index not in turns:
+                    step.setdefault("annotations", {})["origin"] = "prompt, not a model turn"
                 turn = turns.get(index, {})
                 usage = turn.get("usage") or {}
                 prompt_tokens += usage.get("prompt_tokens") or 0
@@ -101,10 +177,16 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 step["tool_calls"] = _tool_calls(message)
                 step["metrics"] = dict(usage)
                 if turn.get("stop_reason"):
-                    step["annotations"] = {"stop_reason": turn["stop_reason"]}
+                    step.setdefault("annotations", {})["stop_reason"] = turn["stop_reason"]
+                if harness == TERMINUS_HARNESS:
+                    answer = messages[index + 1].get("content") if index + 1 < len(messages) else None
+                    reply = _terminus_reply(message.get("content"), answer) or {}
+                    step.setdefault("annotations", {}).update(reply.pop("annotations", {}))
+                    step.update(reply)
             steps.append(step)
     return {
         "schema_version": ATIF_SCHEMA_VERSION,
+        **({"agent": {"name": harness}} if harness else {}),
         "steps": steps,
         "final_metrics": {"total_prompt_tokens": prompt_tokens, "total_completion_tokens": completion_tokens},
     }
