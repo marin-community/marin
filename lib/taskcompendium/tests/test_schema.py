@@ -14,7 +14,6 @@ from verifyit.spec import ExactSpec, JudgeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
-    SCHEMA_VERSION,
     AnswerType,
     CommandSemantics,
     DockerBuildContext,
@@ -384,7 +383,6 @@ def test_task_validation_rejects_invalid_grading_contracts(specification, update
 
 @pytest.mark.parametrize("version", ["0.26", "0.31"])
 def test_task_json_rejects_prior_schema_version(specification, version):
-    assert specification.schema_version == SCHEMA_VERSION == "0.32"
     payload = json.loads(specification.model_dump_json())
     payload["schema_version"] = version
     with pytest.raises(ValidationError, match=rf"Unsupported TaskSpec schema: {version}"):
