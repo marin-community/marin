@@ -6201,6 +6201,7 @@ test = [
     { name = "pdbthink" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pytest-json-report" },
     { name = "pytest-timeout" },
 ]
 
@@ -6230,6 +6231,7 @@ test = [
     { name = "pdbthink", url = "https://github.com/Open-Athena/pdbthink/archive/1bf06a464b2eab2f1e16c4dd16714314f225e196.tar.gz" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio" },
+    { name = "pytest-json-report", specifier = ">=1.5" },
     { name = "pytest-timeout" },
 ]
 

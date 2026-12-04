@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskImageBuild
 from iris.client.client import JobFailedError, iris_ctx
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
 from rigging.timing import Duration
@@ -211,6 +211,7 @@ class DatasetEvaluator:
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
+            tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
         )
         try:
             while True:
