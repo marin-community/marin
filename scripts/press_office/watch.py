@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -66,7 +67,8 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
         published = {story["url"] for story in snapshot["stories"] if story["published_note"]}
         output = judge(prompt_for(tasks, snapshot["stories"], recent))
         review = recommendations(output, tasks, published)
-        proposals = [item for item in review.proposals if item not in recent]
+        reviewed = [asdict(item) for item in review.proposals]
+        proposals = [item for item in reviewed if item not in recent]
         actions.extend({**item, "note": f"{item['title']} — {item['summary']}"} for item in proposals)
         actions.extend(
             {

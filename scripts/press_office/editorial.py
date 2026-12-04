@@ -33,8 +33,18 @@ class RejectedRecommendation:
 
 
 @dataclass(frozen=True)
+class Recommendation:
+    task: str
+    action: str
+    title: str
+    summary: str
+    refs: list[str]
+    note_url: str | None
+
+
+@dataclass(frozen=True)
 class Review:
-    proposals: list[dict]
+    proposals: list[Recommendation]
     rejected: list[RejectedRecommendation]
 
 
@@ -118,7 +128,8 @@ def prompt_for(tasks: dict[str, Candidate], stories: list[dict], recent: list[di
     return prompt
 
 
-def validate_recommendation(item: object, tasks: dict[str, Candidate], published: set[str]) -> dict:
+def validate_recommendation(item: object, tasks: dict[str, Candidate], published: set[str]) -> Recommendation:
+    """Validate one model entry against the round's evidence and published notes."""
     if not isinstance(item, dict) or "note_url" not in item:
         raise ValueError("Expected a recommendation object with a note_url field")
     task, action = item.get("task"), item.get("action")
@@ -141,7 +152,7 @@ def validate_recommendation(item: object, tasks: dict[str, Candidate], published
         raise ValueError("Expected a title and summary")
     if not (0 < len(title.strip()) <= MAX_TITLE and 0 < len(summary.strip()) <= MAX_SUMMARY):
         raise ValueError("Title or summary is empty or too long")
-    return {"task": task, "action": action, "title": title, "summary": summary, "refs": refs, "note_url": note}
+    return Recommendation(task, action, title, summary, refs, note)
 
 
 def recommendations(output: str | None, tasks: dict[str, Candidate], published: set[str]) -> Review:

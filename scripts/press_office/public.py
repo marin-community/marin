@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 REPOS = ("marin-community/marin", "marin-community/marin-logbooks", "marin-community/marin-community.github.io")
+EXPERIMENT_LABEL = "experiment"
 SNAPSHOT_SCHEMA = 1
 MAX_INPUTS = 100
 URL_RE = re.compile(r"https?://[^\s<>\])\"']+")

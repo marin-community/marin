@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
 from scripts.press_office.public import (
+    EXPERIMENT_LABEL,
     LOGBOOK_ISSUE,
     MAX_INPUTS,
     REPOS,
@@ -73,7 +74,7 @@ class IssueWindow:
         query = urlencode(
             {
                 "state": "closed",
-                "labels": "experiment",
+                "labels": EXPERIMENT_LABEL,
                 "sort": "updated",
                 "direction": "asc",
                 "since": self.start.isoformat(),

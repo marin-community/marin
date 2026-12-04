@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.press_office.public import (
+    EXPERIMENT_LABEL,
     LOGBOOK_ISSUE,
     MARIN_ISSUE,
     MAX_INPUTS,
@@ -65,7 +66,7 @@ def source_hold_reason(sources: list[dict]) -> str | None:
     """Require a Logbook index record or a group of completed Marin experiments."""
     if any(source["kind"] == "index" for source in sources):
         return None
-    if any(source.get("state") != "closed" or "experiment" not in source.get("labels", []) for source in sources):
+    if any(source.get("state") != "closed" or EXPERIMENT_LABEL not in source.get("labels", []) for source in sources):
         return "fallback requires closed experiment label"
     if any(source.get("state_reason") != "completed" for source in sources):
         return "hold: closure/consolidation is not an outcome"
