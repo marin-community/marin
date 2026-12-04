@@ -411,6 +411,23 @@ def normalize_trajectory_batches(
         ]
     if response_span_tags_concat is not None:
         result["response_span_tags"] = response_span_tags_concat
+    if "closure_violations" in fields.present:
+        result["closure_violations"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_violations") or [[] for _ in batch["response_ids"]]
+            )
+        ]
+    if "closure_advantages" in fields.present:
+        result["closure_advantages"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_advantages")
+                or [[0.0] * len(ids) for ids in batch["response_ids"]]
+            )
+        ]
     if unshaped_rewards_concat is not None:
         result["unshaped_rewards"] = unshaped_rewards_concat
     if unshaped_reward_available_concat is not None:

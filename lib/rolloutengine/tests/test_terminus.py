@@ -8,9 +8,10 @@ from typing import Any
 
 import pytest
 from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
+from verifyit.closure_compiler import compile_structure
 
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
+from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser, terminus_submission_schema
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.models import Rollout
 from rolloutengine.test_support import (
@@ -27,6 +28,28 @@ REPLAY = replay_scenarios(Path(__file__).parent / "fixtures" / "terminus" / "har
 # Each batch of keystrokes has a fresh marker, which the transcript records as a placeholder.
 MARKER = re.compile(r"__HARBOR_TMUX_([0-9a-f]{32})_")
 MARKER_PLACEHOLDER = "__HARBOR_TMUX_{marker}_"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"analysis":"inspect","plan":"run","commands":[{"keystrokes":"ls\\n"}]}',
+        '{"analysis":"inspect","plan":"run","commands":[{"keystrokes":17}]}',
+        '{"analysis":"inspect","plan":"run","commands":[{}]}',
+        '{"analysis":"inspect","plan":"run","commands":{}}',
+    ],
+)
+def test_terminus_contract_compiler_agrees_with_production_parser(text):
+    parsed = TerminusJSONPlainParser().parse_response(text)
+    errors = compile_structure(text, "stop", submission_schema=terminus_submission_schema())
+    assert (not errors) == (not parsed.error)
+
+
+def test_terminus_parser_repairs_remain_distinct_from_structural_diagnostics():
+    text = '{"analysis":"inspect","plan":"run","commands":[]'
+    assert not TerminusJSONPlainParser().parse_response(text).error
+    errors = compile_structure(text, "stop", submission_schema=terminus_submission_schema())
+    assert errors and all(error.at_eof for error in errors)
 
 
 def replay_machine(exchanges: list[dict[str, Any]]) -> ReplayMachine:

@@ -182,6 +182,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         ("advantage batch normalization", algorithm.advantage_batch_normalize),
         ("loop advantage credit", shaping.enabled and shaping.loop.advantage_penalty_per_token > 0),
         ("marker-target reasoning penalties", shaping.enabled and shaping.reasoning_span.charges_tokens),
+        ("closure compiler penalties", shaping.enabled and shaping.closure_compiler.charges_tokens),
         ("ETP greater than one", moe_etp),
         ("dense batch dumping", cfg.trainer.dump_data_batch),
     ]

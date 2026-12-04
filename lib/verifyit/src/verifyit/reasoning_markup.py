@@ -22,6 +22,13 @@ REASONING_DELIMITERS = (
 )
 _LENGTH_STOP_REASON = "length"
 COMPLETED_STOP_REASON = "stop"
+TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})
+
+
+def reasoning_closer_from_prompt(text: str) -> str | None:
+    """Return the closer for a reasoning span opened at the prompt's end."""
+    return next((close for opening, close in REASONING_DELIMITERS if text.rstrip().endswith(opening)), None)
+
 
 _CLOSING_MARKER = dict(REASONING_DELIMITERS)
 _REASONING_MARKER = re.compile("|".join(re.escape(marker) for pair in REASONING_DELIMITERS for marker in pair))
