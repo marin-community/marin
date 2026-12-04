@@ -28,7 +28,7 @@ import signal
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 from finelog.client import LogClient
@@ -177,6 +177,16 @@ def _active_log_file(log_dir_glob: str) -> str | None:
     return None
 
 
+def _after_last_carriage_return(text: str) -> str:
+    """Return the part of ``text`` a terminal would still show after its ``\r`` redraws.
+
+    Progress bars redraw a line by writing ``\r`` and the new text, so only the text
+    after the last ``\r`` is current. Trailing ``\r`` characters (a ``\r\n`` line
+    ending) end the line rather than start a new redraw, so they are dropped first.
+    """
+    return text.rstrip("\r").rpartition("\r")[2]
+
+
 @dataclass
 class _LineBuffer:
     """Reassembles CRI partial (``P``) fragments into full lines.
@@ -184,23 +194,31 @@ class _LineBuffer:
     A ``P``-tagged line is a fragment of a long line the kubelet split at its read
     buffer boundary; fragments accumulate until an ``F`` line closes them. The
     closing line's timestamp and stream are used for the reassembled entry.
+
+    A line keeps only the text after its last ``\r``, as a terminal shows it. The
+    text before a ``\r`` is dropped as each fragment arrives, so a long run of
+    progress-bar redraws holds at most one redraw in memory.
     """
 
-    pending: list[str] = field(default_factory=list)
+    pending: str = ""
 
     def feed(self, raw: str) -> CriLogLine | None:
         """Feed one raw CRI line; return a CriLogLine when a full line is complete."""
         parsed = parse_cri_line(raw)
         if parsed is None:
             return None
+        text = self.pending + parsed.message
         if not parsed.is_full:
-            self.pending.append(parsed.message)
+            # Keep a trailing "\r": it may be the first half of a "\r\n" ending.
+            redraw_start = text.rstrip("\r").rfind("\r")
+            self.pending = text[redraw_start + 1 :]
             return None
-        message = parsed.message
-        if self.pending:
-            message = "".join(self.pending) + message
-            self.pending.clear()
-        return CriLogLine(epoch_ms=parsed.epoch_ms, stream=parsed.stream, message=message)
+        self.pending = ""
+        return CriLogLine(
+            epoch_ms=parsed.epoch_ms,
+            stream=parsed.stream,
+            message=_after_last_carriage_return(text),
+        )
 
 
 class LogShipper:
@@ -232,7 +250,9 @@ class LogShipper:
         if path is None:
             return
         while path is not None:
-            with open(path, encoding="utf-8", errors="replace") as handle:
+            # newline="": the CRI format ends records with "\n" only; universal
+            # newlines would also split a record at each "\r" a program writes.
+            with open(path, encoding="utf-8", errors="replace", newline="") as handle:
                 inode = os.fstat(handle.fileno()).st_ino
                 path = self._tail(handle, inode)
         self._flush()
