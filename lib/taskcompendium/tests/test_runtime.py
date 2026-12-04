@@ -27,7 +27,7 @@ from shellbox.machine import (
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
-    retain_stream,
+    exited_result,
 )
 from shellbox.process_session import SubprocessSession
 from verifyit.modes.grade_judge import JudgeConnection
@@ -373,11 +373,7 @@ class LocalGradingMachine:
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await process.communicate()
-        retained_stdout, stdout_truncated = retain_stream(stdout, command.output_limit_bytes, command.retain_output)
-        retained_stderr, stderr_truncated = retain_stream(stderr, command.output_limit_bytes, command.retain_output)
-        return Result(
-            process.returncode, retained_stdout, retained_stderr, stdout_truncated, stderr_truncated, ExitReason.EXITED
-        )
+        return exited_result(process.returncode, stdout, stderr, command)
 
 
 @dataclass

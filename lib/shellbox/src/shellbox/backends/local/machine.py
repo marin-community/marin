@@ -53,7 +53,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
     check_execution_requirements,
-    retain_stream,
+    exited_result,
 )
 from shellbox.process_session import SubprocessSession, acquire_owned, await_cleanup, finish_owned, own_cleanup
 from shellbox.task import Task, TaskSpec, single_container_task
@@ -1052,18 +1052,7 @@ class LocalMachine:
                 stderr = stderr_file.read(command.output_limit_bytes + 1)
         assert process.returncode is not None
         code = process.returncode
-        retained_stdout, retained_stderr = (
-            retain_stream(stdout, command.output_limit_bytes, command.retain_output)[0],
-            retain_stream(stderr, command.output_limit_bytes, command.retain_output)[0],
-        )
-        return Result(
-            128 - code if code < 0 else code,
-            retained_stdout,
-            retained_stderr,
-            len(stdout) > command.output_limit_bytes,
-            len(stderr) > command.output_limit_bytes,
-            ExitReason.EXITED,
-        )
+        return exited_result(128 - code if code < 0 else code, stdout, stderr, command)
 
     async def upload(self, source: Path, target: str) -> None:
         self._check_open()

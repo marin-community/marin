@@ -26,8 +26,8 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    exited_result,
     extend_bounded_window,
-    retain_stream,
 )
 from shellbox.process_session import (
     PROBE_PROCESS_GROUP_COMMAND,
@@ -251,17 +251,7 @@ class DockerMachine:
         except Exception:
             await self.close()
             raise
-        limit = command.output_limit_bytes
-        retained_stdout, stdout_truncated = retain_stream(completed.stdout, limit, command.retain_output)
-        retained_stderr, stderr_truncated = retain_stream(completed.stderr, limit, command.retain_output)
-        return Result(
-            completed.exit_code,
-            retained_stdout,
-            retained_stderr,
-            stdout_truncated,
-            stderr_truncated,
-            ExitReason.EXITED,
-        )
+        return exited_result(completed.exit_code, completed.stdout, completed.stderr, command)
 
     async def _interrupt(self, process_group: int, user: str | None) -> None:
         args = ["exec"]

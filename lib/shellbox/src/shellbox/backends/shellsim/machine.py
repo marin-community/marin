@@ -42,6 +42,7 @@ from shellbox.machine import (
     ShellUpdate,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    exited_result,
     retain_stream,
 )
 
@@ -264,20 +265,7 @@ class ShellSimMachine:
                 truncated,
                 ExitReason.EXITED,
             )
-        retained_stdout, stdout_truncated = retain_stream(
-            result.stdout, command.output_limit_bytes, command.retain_output
-        )
-        retained_stderr, stderr_truncated = retain_stream(
-            result.stderr, command.output_limit_bytes, command.retain_output
-        )
-        return Result(
-            result.returncode,
-            retained_stdout,
-            retained_stderr,
-            stdout_truncated,
-            stderr_truncated,
-            ExitReason.EXITED,
-        )
+        return exited_result(result.returncode, result.stdout, result.stderr, command)
 
     async def upload(self, source: Path, target: str) -> None:
         async with self._operation():
