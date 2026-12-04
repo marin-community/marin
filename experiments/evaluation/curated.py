@@ -67,15 +67,30 @@ def load_evaluations(path: Path) -> tuple[EvaluationSelection, ...]:
     return tuple(EvaluationSelection.model_validate({"label": name, **entry}) for name, entry in entries.items())
 
 
-def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat | None) -> ResolvedEvaluationSelection:
+def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat | None) -> EvaluationCorpusRecipe:
+    """The catalog dataset, with its protocol, that a selection runs as for this model format."""
     catalog = evaluation_benchmarks()
     if selection.benchmark not in catalog:
         raise ValueError(f"Unknown evaluation benchmark: {selection.benchmark}")
     sources = catalog[selection.benchmark].resolve(
-        selection.protocol, selection.num_fewshot, selection.prompt_format, model_format=model_format
+        selection.protocol,
+        selection.num_fewshot,
+        selection.prompt_format,
+        trials=selection.trials,
+        model_format=model_format,
     )
     dataset = sources[0].config
     assert dataset is not None
+    return dataset
+
+
+def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat | None) -> ResolvedEvaluationSelection:
+    """The selection as it runs; a trial count is kept only when it is not the benchmark's default."""
+    dataset = selection_dataset(selection, model_format)
+    trials = selection.trials
+    if trials is not None:
+        default = selection_dataset(selection.model_copy(update={"trials": None}), model_format)
+        trials = None if default.protocol.trials.count == trials else trials
     form = {"chat_generation": PromptFormat.CHAT, "text_generation": PromptFormat.COMPLETION}.get(
         dataset.protocol.operation
     )
@@ -83,6 +98,7 @@ def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat
         benchmark=selection.benchmark,
         protocol=dataset.protocol_name,
         num_fewshot=dataset.protocol.num_fewshot,
+        trials=trials,
         prompt_format=form,
         partitions=selection.partitions,
     )
@@ -94,6 +110,7 @@ def selected_sources(selection: ResolvedEvaluationSelection) -> tuple[RlDataSour
         selection.protocol,
         selection.num_fewshot,
         PromptFormat(selection.prompt_format) if selection.prompt_format is not None else None,
+        trials=selection.trials,
     )
     if selection.partitions:
         available = {source.config.partition for source in sources if source.config is not None}
@@ -114,7 +131,9 @@ def corpus_steps(selection: ResolvedEvaluationSelection, runtime: CampaignRuntim
 def requires_judge(selection: EvaluationSelection) -> bool:
     return any(
         source.config is not None and source.config.protocol.requires_judge
-        for source in evaluation_benchmarks()[selection.benchmark].resolve(selection.protocol, selection.num_fewshot)
+        for source in evaluation_benchmarks()[selection.benchmark].resolve(
+            selection.protocol, selection.num_fewshot, trials=selection.trials
+        )
     )
 
 
@@ -229,6 +248,7 @@ def settings_for(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
         source_limit=limit if limit is not None else run.limit,
+        source_rows=run.source_rows,
         seed=explicit_seed if explicit_seed is not None else default_seed,
         judge=run.judge,
         task_machine=task_machine,

@@ -15,20 +15,21 @@ from evalrecords.records import (
     TaskMachineBackend,
     TaskMachineSettings,
 )
+from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import DatasetEvaluator, runtime_config
 from marin.evaluation.hardware import Platform
-from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig
+from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
 from marin.evaluation.task_worker import (
     DAYTONA_API_KEY,
     DAYTONA_EGRESS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
-    DaytonaConnection,
     machine_factories,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
+from shellbox.backends.daytona.connection import DaytonaConnection
 
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, prepare_evaluation_batch
@@ -119,12 +120,15 @@ def test_frontierscience_worker_receives_named_judge(track, tmp_path, created, s
 
 
 def test_context_admission_uses_server_limit_and_resume_identity_ignores_server_timestamp(created):
+    model = replace(MODEL, evaluation_request_timeout=21600)
     settings = CuratedSettings(max_tokens=8192, source_limit=2, seed=42, judge=None)
-    first = runtime_config(MODEL, settings, SESSION)
+    first = runtime_config(model, settings, SESSION)
     assert first.model.context_window == SERVED_CONTEXT
     assert first.max_tokens == SERVED_CONTEXT - 1
+    # Long-context requests must survive both the turn and enclosing attempt deadlines.
+    assert first.limits.attempt_timeout > first.limits.model_turn_timeout >= 21600
     created[0] += 100
-    assert runtime_config(MODEL, settings, SESSION) == first
+    assert runtime_config(model, settings, SESSION) == first
 
 
 @pytest.mark.parametrize(
@@ -141,6 +145,21 @@ def test_runs_take_mini_swe_agents_history_format_from_the_models_agent_argument
     assert ("mini_swe_model_format" in config.model_dump(mode="json")) is (model_format is MiniSweModelFormat.K2_HORIZON)
 
 
+@pytest.mark.parametrize(("agent_arguments", "interleaved"), [("{}", False), ("{interleaved_thinking: true}", True)])
+def test_runs_take_terminus_reasoning_replay_from_the_models_catalog_entry(
+    created, tmp_path, agent_arguments, interleaved
+):
+    entry = tmp_path / "model.yaml"
+    entry.write_text(f"name: solver\nlocation: example/solver\nagent:\n  agent_kwargs: {agent_arguments}\n")
+    model = replace(load_model_config(entry), revision="pinned", tokenizer_revision="tokenizer-pin")
+
+    config = runtime_config(model, CuratedSettings(), SESSION)
+
+    assert config.terminus_interleaved_thinking is interleaved
+    # Runs of models that do not replay reasoning keep their identity.
+    assert ("terminus_interleaved_thinking" in config.model_dump(mode="json")) is interleaved
+
+
 @pytest.mark.parametrize("backend", list(TaskMachineBackend))
 def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_for_daytona(created, submitted, backend):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
@@ -148,16 +167,16 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     evaluator = DatasetEvaluator(("s3://corpora/agent",), model, settings, agent=AGENT)
     daytona = backend is TaskMachineBackend.DAYTONA
     # The launcher grants the eval-org key only to Daytona evaluations.
-    env_vars = {"DAYTONA_TARGET": "us", **({DAYTONA_API_KEY: "eval-org-key"} if daytona else {})}
+    env_vars = {DAYTONA_API_KEY: "eval-org-key"} if daytona else {}
 
     evaluator(SESSION, "s3://results/agent", env_vars, backend_state=lambda: InferenceBackendState.READY)
 
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
     assert (task_machine.backend, task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    assert submitted["tags"] == job_pb2.JobTags(category="evaluation")
     environment = submitted["environment"]
     assert (environment.secrets.get(DAYTONA_API_KEY) == "eval-org-key") is daytona
-    assert environment.env_vars == {"DAYTONA_TARGET": "us"}
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona
     assert ("daytona" in environment.setup_scripts[0]) is daytona
 
@@ -184,7 +203,7 @@ def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(creat
     evaluator(
         SESSION,
         "s3://results/agent",
-        {"SEC_EDGAR_API_KEY": "edgar-key", "DAYTONA_TARGET": "us"},
+        {"SEC_EDGAR_API_KEY": "edgar-key"},
         backend_state=lambda: InferenceBackendState.READY,
     )
 
@@ -192,7 +211,6 @@ def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(creat
     assert args[2].task_secrets == ("SEC_EDGAR_API_KEY",)
     environment = submitted["environment"]
     assert environment.secrets["SEC_EDGAR_API_KEY"] == "edgar-key"
-    assert environment.env_vars == {"DAYTONA_TARGET": "us"}
 
 
 def test_agent_worker_rejects_a_server_window_other_than_the_planned_one(created, submitted):

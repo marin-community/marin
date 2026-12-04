@@ -18,8 +18,10 @@ import taskcompendium.runtime.grading as grading_runtime
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import DockerfileSource
 from shellbox.machine import (
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Backend,
     Command,
     DockerImage,
@@ -32,7 +34,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradingFailure, Outcome
+from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
 from taskcompendium.models import (
     AgentMachine,
     AnswerCall,
@@ -80,7 +82,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.machines import _machine_spec, task_machine
+from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     AttemptEnded,
@@ -102,9 +104,9 @@ from rolloutengine.models import (
     RolloutEvent,
     RolloutEventPayload,
     RolloutEventType,
-    RolloutFailure,
     RolloutInterrupted,
     RolloutOperation,
+    TaskGradeSource,
     TaskRolloutSpec,
     TokenUsage,
     ToolCallCompleted,
@@ -513,6 +515,40 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
+    assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+        GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
+    )
+    assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
+
+
+class UnstartedVerifierFactory(RecordingShellSimFactory):
+    """Machines whose second creation, the verifier's, times out on its own startup deadline."""
+
+    async def create(self, spec):
+        if self.machines:
+            raise TimeoutError("The verifier machine did not start")
+        return await super().create(spec)
+
+
+async def test_a_verifier_machine_startup_timeout_is_an_execution_failure_not_the_deadline():
+    spec = rollout_spec(
+        report_task(output_paths=("/workspace/report.txt",)),
+        machine=machine_runtime(),
+        verifier_machine=machine_runtime(),
+        harness="fixture",
+        verifier_timeout=60,
+    )
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, "echo ready > /workspace/report.txt"))
+    with pytest.raises(RolloutInterrupted) as caught:
+        await engine(
+            ReplayModel([{"role": "assistant", "content": "ready"}]),
+            {"local": UnstartedVerifierFactory()},
+            harnesses={"fixture": harness},
+        ).run_task(spec)
+    assert caught.value.operation == RolloutOperation.GRADE
+    assert caught.value.grade.failure is None
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
 
 
 async def test_output_capture_over_the_file_budget_interrupts_grading():
@@ -534,6 +570,8 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
+    assert caught.value.grade_source is TaskGradeSource.OUTPUT_CAPTURE
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1
 
@@ -680,9 +718,10 @@ async def test_agent_harness_failure_retains_the_generated_turn():
     assert isinstance(caught.value.__cause__, RuntimeError)
     assert caught.value.rollout.conversations[-1].response_token_ids == (20,)
     assert caught.value.rollout.conversations[-1].loss_mask == (1,)
-    assert caught.value.rollout.failure == RolloutFailure(
-        "RuntimeError", {"operation": "advance", "error": "Agent failed after receiving its response"}
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "RuntimeError"
+    assert failure_record.operation == "advance"
     assert "cleanup_errors" not in caught.value.grade.diagnostics
     # A Zephyr or Ray worker sends the exception to another process, which still gets the record and the grade.
     restored = pickle.loads(pickle.dumps(caught.value))
@@ -715,10 +754,10 @@ async def test_an_agent_that_ends_cancelled_fails_its_attempt_instead_of_cancell
     with pytest.raises(GradedRolloutInterrupted) as caught:
         await runner.run_task(rollout_spec(arithmetic_task(), harness="agent"))
     assert caught.value.operation == RolloutOperation.ADVANCE
-    assert caught.value.rollout.failure == RolloutFailure(
-        "RuntimeError",
-        {"operation": "advance", "error": "The agent ended with a CancelledError before the engine stopped it"},
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "RuntimeError"
+    assert failure_record.operation == "advance"
     assert caught.value.rollout.conversations[-1].response_token_ids == (20,)
 
 
@@ -1136,6 +1175,46 @@ async def test_json_answer_grades_typed_evidence_and_rejects_duplicate_keys(answ
     record = await engine(model).run_task(rollout_spec(task))
     assert (record.grade.status, record.grade.reward) == (status, reward)
     assert "12" not in json.dumps(model.requests[0].messages)
+
+
+async def test_text_block_assistant_reply_keeps_valid_score():
+    model = ReplayModel([{"role": "assistant", "content": [{"type": "output_text", "text": "12"}]}])
+
+    result = await engine(model).run_task(rollout_spec(arithmetic_task()))
+
+    assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
+
+
+async def test_malformed_harness_prompt_precedes_malformed_model_reply():
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": 7},), {}))
+
+    malformed = {
+        "role": "assistant",
+        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "'}}],
+    }
+    model = ReplayModel([malformed])
+    runner = engine(model, harnesses={"agent": AgentHarness(agent)})
+
+    with pytest.raises(GradedRolloutInterrupted) as failure:
+        await runner.run_task(rollout_spec(arithmetic_task(), harness="agent"))
+
+    assert failure.value.operation is RolloutOperation.GRADE
+
+
+async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve the task."},), {}))
+
+    call = {"id": "reused", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+    model = ReplayModel([{"role": "assistant", "content": "", "tool_calls": [call, call]}])
+
+    result = await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
+        rollout_spec(arithmetic_task(), harness="agent")
+    )
+
+    assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert result.grade_source is TaskGradeSource.SUBMISSION_VALIDATION
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
@@ -1810,6 +1889,9 @@ async def test_context_limit_keeps_served_evidence_and_grades_the_work_on_the_ma
     )
     assert record.rollout.conversations[-1].response_token_ids == ((20,) if completed_turns else ())
     assert record.rollout.conversations[-1].loss_mask == ((1,) if completed_turns else ())
+    unanswered = record.rollout.conversations[-1].unanswered_request
+    assert unanswered is not None
+    assert unanswered.prompt_token_ids[-2:] == (90, 91)
 
 
 @pytest.mark.parametrize(
@@ -1848,6 +1930,7 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
     assert len(model.requests) == requests
     assert record.rollout.stop_reason == stop_reason
     assert record.rollout.conversations[-1].messages[-1]["role"] == "assistant"
+    assert record.rollout.conversations[-1].unanswered_request is None
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -2158,7 +2241,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
             )
             assert isinstance(caught.value.__cause__, TimeoutError)
             if phase == "grade" and budget == "per_phase":
-                assert caught.value.grade.failure == GradingFailure.TIMEOUT
+                assert caught.value.grade.failure == GradingFailure.VERIFIER_DEADLINE
     finally:
         factory.release.set()
     assert rollout.conversations[-1].response_token_ids == (20,)
@@ -2473,6 +2556,96 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
     assert closed.is_set()
 
 
+@pytest.mark.parametrize("relay", ["ready", "failed", "unsupported"])
+async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(relay):
+    relay_port = 9000
+    relay_commands = []
+    verifier_users = []
+    startup_error = ValueError("Relay startup failed")
+
+    class Session:
+        stderr = b""
+
+        def __init__(self):
+            self.ready = False
+            self.closed = asyncio.Event()
+
+        async def read(self, max_bytes=65536):
+            if self.ready:
+                await self.closed.wait()
+                return b""
+            self.ready = True
+            return b'{"type":"ready"}\n'
+
+        async def close(self):
+            self.closed.set()
+
+    class Machine:
+        async def run(self, command):
+            if command.argv == ("sh", "/tests/grade.sh"):
+                verifier_users.append(command.user)
+                return Result(0, b"1\n", b"", False, False, ExitReason.EXITED)
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+
+        async def upload(self, source, target):
+            pass
+
+        async def download(self, source, target):
+            raise NotImplementedError
+
+        async def close(self):
+            pass
+
+    class ProcessMachine(Machine):
+        async def open_process(self, command):
+            relay_commands.append(command)
+            if relay == "failed":
+                raise startup_error
+            return Session()
+
+    class Factory(DockerMachineFactory):
+        async def create(self, spec):
+            return Machine() if relay == "unsupported" else ProcessMachine()
+
+    class Episode:
+        def __init__(self, context):
+            self.machine = context.machine
+
+        async def prepare(self):
+            async def handler(_request):
+                return HttpResponse(200, b"{}")
+
+            async with asyncio.TaskGroup() as group:
+                service = serve_http(self.machine, handler, port=relay_port, task_group=group)
+                if relay == "ready":
+                    async with service as base_url:
+                        assert base_url == f"http://127.0.0.1:{relay_port}"
+                else:
+                    error = ValueError if relay == "failed" else UnsupportedMachineSpec
+                    with pytest.raises(error) as caught:
+                        async with service:
+                            pytest.fail("An unavailable relay started")
+                    if relay == "failed":
+                        assert caught.value is startup_error
+            return Prompt(({"role": "user", "content": "Run the task."},), {})
+
+        async def advance(self, turn):
+            return Transition(done=True)
+
+        async def close(self):
+            pass
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "12"}]),
+        {"local": Factory()},
+        harnesses={"fixture": StepHarness(Episode)},
+    ).run_task(rollout_spec(agent_machine_task(b"echo 1"), machine=machine_runtime(user="learner"), harness="fixture"))
+
+    assert [command.user for command in relay_commands] == ([] if relay == "unsupported" else ["learner"])
+    assert verifier_users == [None]
+    assert record.grade.reward == 1.0
+
+
 async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
     """A setup command that exits non-zero fails the start with the command and its output in the error."""
     stderr = b"mkdir: cannot create directory '/opt/gen': Read-only file system\n"
@@ -2506,7 +2679,10 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
 
     assert caught.value.operation == RolloutOperation.START
     cause = caught.value.__cause__
-    assert isinstance(cause, RuntimeError)
+    assert isinstance(cause, MachineSetupError)
+    assert cause.exit_code == 1
+    assert cause.stdout == "made /workspace"
+    assert cause.stderr == stderr.decode().strip()
     assert str(cause) == (
         "Environment setup command failed: exited, exit=1; command: 'mkdir -p /workspace /opt/gen'; "
         "stdout: 'made /workspace'; stderr: \"mkdir: cannot create directory '/opt/gen': Read-only file system\""
@@ -2770,7 +2946,9 @@ class RecordingObserver:
 
     def payloads(self) -> list[RolloutEventPayload]:
         """The untimed payloads, after checking that every event belongs to one attempt of the arithmetic task."""
-        assert {(event.run_id, event.task_id) for event in self.events} == {(self.events[0].run_id, "arithmetic")}
+        assert {(event.rollout_id, event.task_id) for event in self.events} == {
+            (self.events[0].rollout_id, "arithmetic")
+        }
         return [
             (
                 replace(event.payload, duration=0.0)
@@ -2799,7 +2977,8 @@ async def test_observer_receives_ordered_events_for_a_multi_turn_shell_rollout()
     model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
     started = time.time()
     record = await engine(model, {"local": FixtureImageFactory()}, observer=observer).run_task(
-        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()), run_id="arithmetic/3"
+        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()),
+        rollout_id="arithmetic/3",
     )
     finished = time.time()
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
@@ -2813,7 +2992,7 @@ async def test_observer_receives_ordered_events_for_a_multi_turn_shell_rollout()
     assert [event.index for event in observer.events] == list(range(len(observer.events)))
     assert all(started <= event.emitted_at <= finished for event in observer.events)
     assert asdict(replace(observer.events[-1], emitted_at=0.0)) == {
-        "run_id": "arithmetic/3",
+        "rollout_id": "arithmetic/3",
         "task_id": "arithmetic",
         "index": len(observer.events) - 1,
         "emitted_at": 0.0,
@@ -2898,13 +3077,13 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
     assert all(event.emitted_at <= opened_at[0] for event in burst)
 
 
-async def test_attempts_without_a_run_id_keep_their_events_apart():
+async def test_attempts_without_a_rollout_id_keep_their_events_apart():
     observer = RecordingObserver()
     runner = engine(ReplayModel([{"role": "assistant", "content": "12"}] * 2), observer=observer)
     results = [await runner.run_task(rollout_spec(arithmetic_task())) for _ in range(2)]
-    run_ids = [event.run_id for event in observer.events]
-    assert len(set(run_ids)) == 2
-    assert [result.rollout.run_id for result in results] == list(dict.fromkeys(run_ids))
+    rollout_ids = [event.rollout_id for event in observer.events]
+    assert len(set(rollout_ids)) == 2
+    assert [result.rollout.rollout_id for result in results] == list(dict.fromkeys(rollout_ids))
 
 
 async def test_observer_failure_leaves_the_rollout_unchanged():
@@ -3063,6 +3242,30 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
         Outcome.UNAVAILABLE,
         "The model rejected the first request for its context",
     )
+    assert not record.rollout.conversations
+    assert record.rollout.rejected_request.prompt_token_ids == (70, 71)
+
+
+async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_sample():
+    replay = ReplayModel([{"role": "assistant", "content": "12"}])
+
+    async def model(request):
+        if request.messages[0]["content"] == "Rejected reset":
+            return await context_rejection(request)
+        return await replay.complete(request)
+
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        with pytest.raises(ContextWindowExceeded):
+            await complete(Prompt(({"role": "user", "content": "Rejected reset"},), {}))
+
+    result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+        rollout_spec(arithmetic_task(), harness="agent"), model
+    )
+    [served] = result.rollout.conversations
+    assert result.rollout.rejected_request.prompt_token_ids == (70, 71)
+    assert served.steps[-1].transition.done
+    assert result.grade.reward == 1.0
 
 
 async def test_closing_answers_a_server_request_before_the_agent_drains_its_handlers():
@@ -3357,6 +3560,60 @@ async def test_a_host_judge_grades_the_captured_answer_file_instead_of_the_reply
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     [request] = judge_server.requests
     assert "Reference: 12\nCandidate: twelve" in request["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "reward"),
+    [
+        ("echo twelve > /workspace/real.txt && ln -s /workspace/real.txt /workspace/answer.txt", Outcome.GRADED, 1.0),
+        ("ln -s /workspace/missing.txt /workspace/answer.txt", Outcome.SUBMISSION_FAILURE, 0.0),
+    ],
+    ids=["link-to-a-file", "dangling-link"],
+)
+async def test_a_symlinked_answer_file_is_graded_from_its_target(judge_server, command, status, reward):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (status, reward)
+    assert record.rollout.outputs == ({"/workspace/answer.txt": b"twelve\n"} if status is Outcome.GRADED else {})
+
+
+# 20 MiB is over the transfer's whole-archive budget as well as the per-file limit.
+@pytest.mark.parametrize("size", [DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1, 20 * 1024 * 1024], ids=["file", "archive"])
+async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server, size):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    command = f"head -c {size} /dev/zero > /workspace/answer.txt"
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert record.grade.error is not None
+    assert "/workspace/answer.txt" in record.grade.error
+    assert str(size) in record.grade.error
+    assert judge_server.requests == []
 
 
 async def test_a_judge_task_without_a_connection_uses_the_environment(judge_server, monkeypatch):
@@ -4180,9 +4437,11 @@ async def test_a_grading_failure_after_a_model_failure_keeps_the_model_failure()
     assert isinstance(caught.value.__cause__, ConnectionError)
     [note] = caught.value.__cause__.__notes__
     assert "file or byte budget" in note
-    assert caught.value.rollout.failure == RolloutFailure(
-        "ConnectionError", {"operation": "model", "error": "inference server unavailable", "notes": [note]}
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "ConnectionError"
+    assert failure_record.operation == "model"
+    assert failure_record.diagnostics["notes"] == [note]
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["generation-limit", "transport-rejection"])
@@ -4202,6 +4461,8 @@ async def test_a_generation_limit_in_a_new_conversation_grades_the_earlier_one(w
     assert (record.rollout.stop_reason, record.grade.status, record.grade.reward) == ("length", Outcome.GRADED, 1.0)
     first, unserved = record.rollout.conversations
     assert (len(first.steps), unserved.steps, unserved.prompt_token_ids) == (1, (), (70, 71))
+    assert first.unanswered_request is None
+    assert unserved.unanswered_request.prompt_token_ids == (70, 71)
     assert {key: value for key, value in record.rollout.metrics.items() if not key.startswith("timing/")} == {
         "score": 1.0
     }
@@ -4283,6 +4544,7 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
     assert len(replay.requests) == 2
     assert len(result.rollout.conversations) == (2 if compact else 1)
     assert all("Oversized tool output" not in str(record.messages) for record in result.rollout.conversations)
+    assert all(record.unanswered_request is None for record in result.rollout.conversations)
 
 
 @pytest.mark.parametrize("fails", [False, True])

@@ -7,6 +7,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import threading
 from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -21,7 +22,7 @@ from evalrecords.records import (
     TaskImageBuild,
     scoring_settings,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -39,6 +40,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.task_errors import ErrorIdentity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
@@ -61,8 +63,8 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
-from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
+from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import (
@@ -87,10 +89,10 @@ from taskcompendium.evaluation.spec import (
     PiAgent,
     TextGeneration,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
-    ScriptGrader,
+    EnvironmentRequirements,
     TaskSpec,
     VerifyitGrader,
     grader_environment,
@@ -105,10 +107,10 @@ logger = logging.getLogger(__name__)
 
 # Raw evidence and turn metadata key naming the root, run identity and evidence blob of a reused model response.
 REUSED_FROM_RUN = "reused_response_from_run"
-# Run descriptor key listing, for each run whose responses this root reused, its root, run identity and driver revision.
+# Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.11.05.1"
+EVALUATION_EXECUTION_REVISION = "2026.12.01"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -161,8 +163,22 @@ class EvaluationInfrastructureError(RuntimeError):
     """All corpora were processed, but infrastructure failures remain eligible for resume."""
 
 
+# Statuses with which a provider rejects a request's content, as the model relay classifies them.
+REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
+
+
 def _permanent_api_error(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code < 500 and error.status_code not in (408, 409, 429)
+
+
+def _rejected_request(error: BaseException | None) -> bool:
+    return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
+
+
+def _verifier_timed_out(grade: GradeResult) -> bool:
+    """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
+    setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
+    return grade.failure in (GradingFailure.GRADER_TIMEOUT, GradingFailure.VERIFIER_DEADLINE)
 
 
 class RunModel(BaseModel):
@@ -187,6 +203,7 @@ class EvaluationRunConfig(RunModel):
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     task_machine: MachineRuntimeSpec | None = None
     """The backend and default resources of task machines; agent episodes require one."""
@@ -204,6 +221,8 @@ class EvaluationRunConfig(RunModel):
         default=MiniSweModelFormat.OPENAI, exclude_if=lambda value: value is MiniSweModelFormat.OPENAI
     )
     """How mini-swe-agent formats the served model's history."""
+    terminus_interleaved_thinking: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether Terminus keeps each reply's reasoning in the history it resends."""
     task_secrets: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Worker variables that task machines may read through ``${NAME}`` templates; the run supplies their values."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
@@ -249,15 +268,28 @@ def generation_options(protocol: EvaluationProtocol, config: EvaluationRunConfig
     return options
 
 
+def served_chat_template_kwargs(
+    protocol_kwargs: Mapping[str, bool | str],
+    model_kwargs: Mapping[str, bool | str],
+    thinking_off_kwargs: Mapping[str, bool | str],
+) -> dict[str, bool | str]:
+    """The chat template arguments a request sends: the model's, then the protocol's, with the model's own
+    thinking-off arguments in place of a protocol's ``enable_thinking: False``."""
+    kwargs = {**model_kwargs, **protocol_kwargs}
+    if protocol_kwargs.get("enable_thinking") is False and thinking_off_kwargs:
+        kwargs.pop("enable_thinking", None)
+        kwargs.update(thinking_off_kwargs)
+    return kwargs
+
+
 def effective_protocol(protocol: EvaluationProtocol, config: EvaluationRunConfig) -> EvaluationProtocol:
     """Use the same resolved chat policy for context admission and generation."""
     sampling = protocol.sampling
     if sampling is None or protocol.operation not in CHAT_OPERATIONS:
         return protocol
-    kwargs = {**config.chat_template_kwargs, **sampling.chat_template_kwargs}
-    if sampling.chat_template_kwargs.get("enable_thinking") is False and config.thinking_off_template_kwargs:
-        kwargs.pop("enable_thinking", None)
-        kwargs.update(config.thinking_off_template_kwargs)
+    kwargs = served_chat_template_kwargs(
+        sampling.chat_template_kwargs, config.chat_template_kwargs, config.thinking_off_template_kwargs
+    )
     return protocol.model_copy(update={"sampling": sampling.model_copy(update={"chat_template_kwargs": kwargs})})
 
 
@@ -317,8 +349,8 @@ def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, i
 
 def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
     """The model turn of a single-turn generation attempt that failed, if at all, only while grading."""
-    failure = raw["failure"]
-    if failure is not None and failure["diagnostics"]["operation"] != RolloutOperation.GRADE:
+    failure = None if raw["failure"] is None else ErrorIdentity.model_validate(raw["failure"])
+    if failure is not None and failure.operation != RolloutOperation.GRADE:
         return None
     conversations = raw["conversations"]
     if len(conversations) != 1 or len(conversations[0]["steps"]) != 1:
@@ -357,7 +389,6 @@ class ResponseSource:
     root: str
     run: str
     """The run identity of the source."""
-    driver_revision: str
 
 
 class _StoredResponses:
@@ -371,7 +402,12 @@ class _StoredResponses:
         run = json.loads(saved)
         if run["config"]["model"] != model.model_dump(mode="json"):
             raise ValueError(f"Reused model responses require the same model identity as {root}")
-        self.source = ResponseSource(root, run_identity(run), run["driver_revision"])
+        if run["driver_revision"] != EVALUATION_EXECUTION_REVISION:
+            raise ValueError(
+                f"Reused model responses require execution revision {EVALUATION_EXECUTION_REVISION}; "
+                f"{root} stored {run['driver_revision']}"
+            )
+        self.source = ResponseSource(root, run_identity(run))
         datasets: dict[str, str] = {}
         for entry in run["datasets"]:
             benchmark = entry["protocol"]["benchmark"]
@@ -383,7 +419,7 @@ class _StoredResponses:
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
         self._attempts: dict[tuple[str, str, int], list[Attempt]] = {}
         for row in self._reader.iter_rows(ATTEMPTS_TABLE):
-            attempt = Attempt.model_validate({name: row[name] for name in Attempt.model_fields})
+            attempt = attempt_from_row(row)
             if attempt.phase is AttemptPhase.FINISHED and attempt.dataset in datasets:
                 key = (datasets[attempt.dataset], attempt.source_row, attempt.trial)
                 self._attempts.setdefault(key, []).append(attempt)
@@ -438,16 +474,33 @@ async def generation_turn(
 ) -> ModelTurn:
     """Keep raw channels and wire messages while selecting the source's grading text."""
     if isinstance(operation, ChatGeneration):
-        request = dataclasses.replace(request, messages=tuple(wire_messages(request.messages, operation)))
+        options = dict(request.options)
+        if operation.response_selection == "provider_response":
+            extra = dict(options.get("extra_body", {}))
+            if any(part.get("tools") or part.get("functions") for part in (options, extra)):
+                raise ValueError("Provider-response evaluation does not permit tools")
+            # Explicit null is accepted by vLLM, which rejects an empty tools array.
+            options["tools"] = None
+            options["tool_choice"] = "none"
+            options["extra_body"] = {**extra, "tools": None, "tool_choice": "none"}
+        request = dataclasses.replace(
+            request, messages=tuple(wire_messages(request.messages, operation)), options=options
+        )
     turn = await model(request)
     raw_message = dict(turn.message)
     if reasoning := turn.metadata.get("reasoning"):
         raw_message["reasoning"] = reasoning
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
+    if refusal := turn.metadata.get("refusal"):
+        raw_message["refusal"] = refusal
     content = completion_text(raw_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
-        message={**turn.message, "content": content},
+        message=(
+            {"role": "assistant", "content": content}
+            if selection == "provider_response"
+            else {**turn.message, "content": content}
+        ),
         text=content,
         metadata={
             **turn.metadata,
@@ -482,39 +535,102 @@ def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> Machi
     )
 
 
+def grader_machine(
+    runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
+) -> MachineRuntimeSpec | None:
+    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
+
+    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
+    """
+    if runtime is None:
+        return None
+    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    if task_machine is not None:
+        update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
+    return runtime.model_copy(update=update)
+
+
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
     """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
     return run.model_copy(update=operation.limits_for(inputs).model_dump())
 
 
 @dataclasses.dataclass(frozen=True)
+class _QueuedWrite:
+    write: Callable[[Transaction], object]
+    durable: asyncio.Future[None]
+
+
+@dataclasses.dataclass(frozen=True)
 class _EvaluationWriter:
-    """Serialize durable writes while model calls and sandbox commands keep running."""
+    """Commit durable writes on one thread while model calls and sandbox commands keep running.
+
+    Each caller returns once its own write is durable, and every queued write commits before the executor shuts down.
+    """
 
     store: DataStore
     executor: ThreadPoolExecutor
-
-    async def _run(self, operation: Callable[[], object]) -> None:
-        pending = asyncio.get_running_loop().run_in_executor(self.executor, operation)
-        try:
-            await asyncio.shield(pending)
-        except asyncio.CancelledError:
-            # A queued write can carry terminal evidence from a completed attempt.
-            await asyncio.shield(pending)
-            raise
+    queued: list[_QueuedWrite] = dataclasses.field(default_factory=list, init=False)
+    lock: threading.Lock = dataclasses.field(default_factory=threading.Lock, init=False)
 
     async def commit(self, write: Callable[[Transaction], object]) -> None:
-        def commit_transaction() -> None:
-            with self.store.transaction() as transaction:
-                write(transaction)
+        loop = asyncio.get_running_loop()
+        queued = _QueuedWrite(write, loop.create_future())
+        with self.lock:
+            self.queued.append(queued)
+        # Each write submits a drain, so the executor's shutdown commits every queued write.
+        self.executor.submit(self._drain, loop)
+        await _await_durable(queued.durable)
 
-        await self._run(commit_transaction)
+    def _drain(self, loop: asyncio.AbstractEventLoop) -> None:
+        # Writes queued while the thread was busy share one transaction and its object-store round trips.
+        with self.lock:
+            batch = self.queued[:]
+            self.queued.clear()
+        if batch:
+            self._commit_batch(batch, loop)
+
+    def _commit_batch(self, batch: list[_QueuedWrite], loop: asyncio.AbstractEventLoop) -> None:
+        try:
+            # A single write may hold an agent episode's evidence, which can exceed a batch's byte limit.
+            with self.store.transaction() if len(batch) > 1 else self.store.unbounded_transaction() as transaction:
+                for queued in batch:
+                    queued.write(transaction)
+        except Exception as error:
+            if len(batch) > 1:
+                # A failed transaction publishes nothing; halving isolates the failing write from the rest.
+                middle = len(batch) // 2
+                self._commit_batch(batch[:middle], loop)
+                self._commit_batch(batch[middle:], loop)
+            else:
+                loop.call_soon_threadsafe(_resolve, batch[0].durable, error)
+            return
+        for queued in batch:
+            loop.call_soon_threadsafe(_resolve, queued.durable, None)
 
     async def append_rows(self, table: str, rows: list[dict]) -> None:
         await self.commit(lambda transaction: transaction.table(table).extend(rows))
 
     async def seal(self) -> None:
-        await self._run(self.store.seal)
+        await _await_durable(asyncio.get_running_loop().run_in_executor(self.executor, self.store.seal))
+
+
+def _resolve(durable: asyncio.Future[None], error: Exception | None) -> None:
+    if durable.done():
+        return
+    if error is None:
+        durable.set_result(None)
+    else:
+        durable.set_exception(error)
+
+
+async def _await_durable(pending: asyncio.Future[object]) -> None:
+    try:
+        await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        # A queued write can carry terminal evidence from a completed attempt.
+        await asyncio.shield(pending)
+        raise
 
 
 async def _save_attempt(
@@ -526,6 +642,7 @@ async def _save_attempt(
     error: str | None,
     prompt_tokens: int | None,
     completion_tokens: int | None,
+    stop_reason: str | None,
 ) -> None:
     trial_id = f"{attempt.dataset}/{attempt.trial}/{attempt.retry}"
     blob = f"evaluation/attempts/{canonical_sha256(attempt.model_dump(mode='json'))}.json"
@@ -537,6 +654,7 @@ async def _save_attempt(
             "result_blob": blob,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
+            "stop_reason": stop_reason,
         }
     )
 
@@ -648,6 +766,7 @@ async def _score_likelihood(
         error,
         sum(value.prompt_tokens for value in usage if value is not None) if known_usage else None,
         sum(value.completion_tokens for value in usage if value is not None) if known_usage else None,
+        stop_reason=None,
     )
     if permanent_error is not None:
         raise permanent_error
@@ -710,15 +829,7 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = config.verifier_machine if grader_build is not None else None
-    if (
-        verifier is not None
-        and grader_build is not None
-        and isinstance(task.grader, ScriptGrader)
-        and task.grader.judge is not None
-        and "network" in grader_build.capabilities
-    ):
-        verifier = verifier.model_copy(update={"network": NetworkPolicy.ALLOW})
+    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -731,7 +842,14 @@ async def _score_rollout(
 
     failure_evidence = None
     permanent_error = None
-    agent_filled_disk = False
+    # Harbor scores a trial whose agent fills its machine's disk or removes what its commands need as a failed attempt,
+    # and a trial whose verifier, which runs what the agent left, outlasts its timeout.
+    failed_attempt = False
+    # Harbor runs the verifier after a classified agent failure, such as a nonzero agent exit or a provider's context
+    # rejection. The engine grades the turns before a failed model request, and when the provider rejected a later
+    # request's content, that grade stands.
+    graded_after_rejection = False
+    verifier_ran = True
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
@@ -742,20 +860,33 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
-        agent_filled_disk = isinstance(cause, MachineDiskFull) and error.operation is not RolloutOperation.START
-        if agent_filled_disk:
-            # As Harbor scores a trial whose agent filled its machine's disk, the attempt is a failed submission.
-            grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine's disk is full: {cause}")
-        # Machine creation, setup and backend failures before the harness starts are retryable infrastructure.
+        graded_after_rejection = (
+            isinstance(operation, AgentEpisode)
+            and _rejected_request(cause)
+            and any(conversation.steps for conversation in rollout.conversations)
+        )
+        verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
+        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+            failed_attempt = True
+            grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
+        # A rejection of an episode's first request is a configuration error that every attempt would meet, and
+        # authentication and not-found errors are the provider's, so they stop the run. Machine creation, setup and
+        # backend failures before the harness starts are retryable infrastructure.
         elif (
-            cause is not None
+            not graded_after_rejection
+            and cause is not None
             and error.operation is not RolloutOperation.START
             and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
         ):
             permanent_error = cause
-    if agent_filled_disk:
+    # A grading step's own timeout, or a machine lost during grading, stays infrastructure.
+    if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
+        failed_attempt = True
+        grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
+    interrupted = rollout.failure is not None and not graded_after_rejection
+    if failed_attempt:
         outcome = Outcome.SUBMISSION_FAILURE
-    elif rollout.failure is not None or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
+    elif interrupted or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
         outcome = Outcome.INFRA_ERROR
     else:
         outcome = grade.status
@@ -769,7 +900,7 @@ async def _score_rollout(
         "conversations": [dataclasses.asdict(conversation) for conversation in rollout.conversations],
         "rollout_metrics": rollout.metrics,
         "stop_reason": rollout.stop_reason,
-        "failure": dataclasses.asdict(rollout.failure) if rollout.failure else None,
+        "failure": rollout.failure.model_dump(mode="json") if rollout.failure else None,
         "failure_evidence": failure_evidence,
         "options": options,
         "limits": limits.model_dump(mode="json"),
@@ -784,8 +915,6 @@ async def _score_rollout(
         if turns
         else None
     )
-    if retry_turn is not None or reused_from_run is not None:
-        prompt_tokens = completion_tokens = 0
     await _save_attempt(
         writer,
         attempt,
@@ -795,6 +924,7 @@ async def _score_rollout(
         grade.error,
         prompt_tokens,
         completion_tokens,
+        stop_reason=rollout.stop_reason,
     )
     if permanent_error is not None:
         raise permanent_error
@@ -804,7 +934,7 @@ async def _score_rollout(
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
     latest: dict[tuple[str, str, int], Attempt] = {}
     for row in reader.iter_rows(ATTEMPTS_TABLE):
-        attempt = Attempt.model_validate({name: row[name] for name in Attempt.model_fields})
+        attempt = attempt_from_row(row)
         key = _attempt_key(attempt.dataset, attempt.source_row, attempt.trial)
         old = latest.get(key)
         if old is None or (attempt.retry, attempt.phase == AttemptPhase.FINISHED) > (
@@ -934,66 +1064,87 @@ async def run_evaluation(
         )
         failures = 0
 
+        async def dispatch(
+            protocol: EvaluationProtocol,
+            dataset_id: str,
+            records: list[dict],
+            cases: list[tuple[EvaluationCase, Selection]],
+        ) -> None:
+            # Cohort decisions are durable before expanding trials, including on resumed runs.
+            # One commit covers up to `concurrency` cases, so dispatch keeps pace with the consumers.
+            await writer.append_rows(SELECTIONS_TABLE, records[:])
+            records.clear()
+            for case, selection in cases:
+                for trial in range(protocol.trials.count):
+                    old = latest.get(_attempt_key(dataset_id, case.item.source_row, trial))
+                    if (
+                        old is not None
+                        and old.phase == AttemptPhase.FINISHED
+                        and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
+                    ):
+                        continue
+                    await queue.put(
+                        (
+                            case,
+                            protocol,
+                            selection,
+                            trial,
+                            0 if old is None else old.retry + 1,
+                            (
+                                _grading_retry_turn(reader, old)
+                                if isinstance(case.item.operation, ChatGeneration | TextGeneration)
+                                else None
+                            ),
+                        )
+                    )
+            cases.clear()
+
         async def produce() -> None:
-            for root, protocol, manifest in corpora:
+            opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
+            listed = frozenset(config.source_rows)
+            # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
+            # Selection reuses the row index each corpus caches here.
+            held = [corpus.select(listed) if listed else () for corpus, _, _ in opened]
+            if missing := listed - {row.source_row for rows in held for row in rows}:
+                raise KeyError(f"No corpus of this run has the source rows {sorted(missing)}")
+            for (corpus, protocol, manifest), held_rows in zip(opened, held, strict=True):
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
                 protocol = effective_protocol(protocol, config)
-                records = []
+                records: list[dict] = []
+                cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
                 for decision in select_cases(
-                    root,
+                    corpus,
                     published_protocol,
                     dataset_id=dataset_id,
                     context_window=config.model.context_window,
                     max_tokens=config.max_tokens,
                     limit=config.source_limit,
+                    source_rows=listed,
                     tokenizer=tokenizer,
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
                 ):
                     records.append(decision.record.model_dump(mode="json"))
-                    if len(records) >= 500 or decision.case is not None:
-                        await writer.append_rows(SELECTIONS_TABLE, records)
-                        records = []
                     case = decision.case
-                    if case is None:
-                        continue
-                    _validate_judge(case.task, config.judge)
-                    _validate_task_secrets(case.task, config.task_secrets)
-                    operation = case.item.operation
-                    if isinstance(operation, AgentEpisode) and operation.harness.kind not in harnesses:
-                        raise ValueError(
-                            f"No harness is registered for {operation.harness.kind!r}: {protocol.benchmark}"
-                        )
-                    selected += 1
-                    # Cohort decisions are durable before expanding trials, including on resumed runs.
-                    for trial in range(protocol.trials.count):
-                        old = latest.get(_attempt_key(dataset_id, case.item.source_row, trial))
-                        if (
-                            old is not None
-                            and old.phase == AttemptPhase.FINISHED
-                            and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
-                        ):
-                            continue
-                        await queue.put(
-                            (
-                                case,
-                                protocol,
-                                decision.record,
-                                trial,
-                                0 if old is None else old.retry + 1,
-                                (
-                                    _grading_retry_turn(reader, old)
-                                    if isinstance(case.item.operation, ChatGeneration | TextGeneration)
-                                    else None
-                                ),
+                    if case is not None:
+                        _validate_judge(case.task, config.judge)
+                        _validate_task_secrets(case.task, config.task_secrets)
+                        operation = case.item.operation
+                        if isinstance(operation, AgentEpisode) and operation.harness.kind not in harnesses:
+                            raise ValueError(
+                                f"No harness is registered for {operation.harness.kind!r}: {protocol.benchmark}"
                             )
-                        )
+                        selected += 1
+                        cases.append((case, decision.record))
+                    if len(records) >= 500 or len(cases) >= config.concurrency:
+                        await dispatch(protocol, dataset_id, records, cases)
                 if records:
-                    await writer.append_rows(SELECTIONS_TABLE, records)
-                if not selected:
+                    await dispatch(protocol, dataset_id, records, cases)
+                # A fixed subset may leave a partition with none of its rows.
+                if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
             for _ in range(config.concurrency):
                 await queue.put(None)

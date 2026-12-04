@@ -122,16 +122,19 @@ for publication, execution, and retry/resume contracts.
 | `schema_version` | Version of the serialized spec: `0.31`. Readers upgrade `0.30` and reject other versions. |
 | `resources` | Inline files grouped under `all`, `worker`, `oracle`, and `verifier` visibility. |
 | `tags` | Arbitrary descriptive strings, retained in order, including duplicates and empty strings. |
-| `labels` | String-valued annotations for queries and cohort selection. Tags and labels are also projected into normalized Parquet. |
+| `labels` | String-valued annotations for queries and cohort selection. The optional `subset_id` label names a reporting subset for training or evaluation. Tags and labels are also projected into normalized Parquet. |
 
 A task has one final result. TaskSpec does not define ordered task stages or stage-reward aggregation.
 
 Shellbox transfers the regular files selected by `output_paths`, recursively
-expanding directories. Missing paths are omitted; explicitly selected symlinks
-are rejected and symlinks inside directories are skipped. The runtime limits the
-submission to 1,024 files and 16 MiB total, with a per-file limit from its output
-budget. Overflow fails the whole transfer. Selections cannot overlap `/tests`,
-`/logs/verifier` or `/solution`. The grader receives only declared submission paths.
+expanding directories. Missing paths are omitted. A declared path that is a
+symlink is captured from its target under the declared path; symlinks inside
+directories are skipped. A declared link that leads to neither a file nor a
+directory, a non-regular file, or a file over the per-file limit from the
+runtime's output budget fails the submission with reward 0. A submission over
+1,024 files or 16 MiB total fails the whole transfer and interrupts grading.
+Selections cannot overlap `/tests`, `/logs/verifier` or `/solution`. The grader
+receives only declared submission paths.
 
 `ConversationInput.events` is the model-visible conversation prefix. A text event retains its role and content. Historical assistant calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
@@ -345,6 +348,8 @@ The runtime presents the source turns and function definitions and retains the f
 
 A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
 
+When `workspace_task` builds a `pytest` grader, it adds import names from declared Python output files under the verifier workspace to the stored `candidate_modules`. For example, `/app/calculator.py` declares `calculator` when the workspace is `/app`. A pytest collection failure attributable to missing candidate modules scores zero. A missing grader dependency still yields `invalid_task`. For directory captures such as `/app`, name the expected modules in `candidate_modules`.
+
 A `ScriptGrader` declares:
 
 | Field | Meaning |
@@ -421,6 +426,8 @@ A `text`, `number`, `json`, or `native_action` task must use a format that carri
 Answer formats preserve the task's advertised functions. `AnswerCall` adds `submit_answer` with an answer string. `FinalAction(require_call=True)` requires a call, and `FinalAction(max_calls=1)` limits the submission to one call. Missing required calls and excessive call counts are `submission_failure` with reward `0.0`.
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
+
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
 
 ## Optional terminal ejection
 

@@ -15,9 +15,18 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from evalrecords.records import CuratedAgentRef, RunStatus, TaskEvidence, TaskMachineBackend, TaskMachineSettings
+from evalrecords.records import (
+    CuratedAgentRef,
+    EvaluationSelection,
+    RunStatus,
+    TaskEvidence,
+    TaskMachineBackend,
+    TaskMachineSettings,
+)
+from fray.types import JobTags
 from iris.client.client import IrisClient
 from iris.cluster.client import remote_client
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation.hardware import Platform
 from marin.evaluation.runner import (
@@ -38,9 +47,10 @@ from experiments.evaluation.benchmark import fixed_benchmarks
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.cli import cli
 from experiments.evaluation.curated import load_evaluations
-from experiments.evaluation.evals import DAYTONA_SECRET_ENV, resolve_evaluations
+from experiments.evaluation.evals import DAYTONA_SECRET_ENV, HarborDefinition, resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, build_evaluation_steps, prepare_evaluation_batch
 from experiments.evaluation.models import models
+from experiments.post_training.task_curation.harbor_hub import REGISTRY_HOST
 
 
 @pytest.fixture
@@ -155,6 +165,39 @@ def test_launch_preflights_prepared_task_with_hosted_judge(
     assert config.verifier_env_keys == ()
     assert json.loads(config.stable_policy_json)["environment"]["kwargs"] == {"judge_access": "runtime"}
     assert batch.judge.api_model == "qwen3-0.6b"
+
+
+def test_judge_deadline_change_preserves_launch_identity_and_saved_results(tmp_path, harbor_task_workspace):
+    policy = harbor_task_workspace / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "environment": {"type": "local"},
+                "agents": [{"name": "terminus-2", "kwargs": {"llm_backend": "openai"}}],
+                "datasets": [{"path": "dataset"}],
+            }
+        )
+    )
+    judge = models()["qwen3-0.6b"]
+    spec = replace(
+        _pipeline_spec(tmp_path),
+        evals=(HarborDefinition(policy.stem, policy),),
+        judge_model=judge,
+        judge_accelerator="H100x1",
+        cache_key=None,
+        run_id="judge-resume",
+    )
+    before = prepare_evaluation_batch(spec)
+    identity = replace(before.evaluations[0].identity, output_dir=str(tmp_path / "saved-results"))
+    record_path = Path(_record(before, identity, RunStatus.INFRA_FAILED, "interrupted", {}, {}, {}))
+    record = json.loads(record_path.read_text())
+    record["judge"]["model"]["config"].pop("evaluation_request_timeout", None)
+    record_path.write_text(json.dumps(record))
+
+    after = prepare_evaluation_batch(replace(spec, judge_model=replace(judge, evaluation_request_timeout=21600)))
+
+    assert after.evaluations[0].identity.run_id == identity.run_id
+    assert after.evaluations[0].identity.output_dir == identity.output_dir
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -374,7 +417,7 @@ def test_relaunch_changed_request_concurrency_and_task_evidence_preserves_identi
     StepRunner().run(build_evaluation_steps(before, execute))
     executed.clear()
 
-    model = replace(model, evaluation_num_concurrent=64)
+    model = replace(model, evaluation_num_concurrent=64, evaluation_request_timeout=21600)
     tuned = replace(model.serve, max_num_batched_tokens=8192, max_num_seqs=128, gpu_memory_utilization=0.9)
     config.write_text("evaluations:\n  custom:\n    benchmark: gsm8k\n    run:\n      concurrency: 16\n")
     bounded = load_evaluations(config)[0]
@@ -429,6 +472,40 @@ def test_run_seed_defaults_only_where_the_backend_accepts_request_seeds(tmp_path
     assert seeds == expected
 
 
+def _data_parallel_across_tasks_spec(tmp_path, instances: int) -> LaunchSpec:
+    model = models()["qwen3-8b"]
+    return LaunchSpec(
+        evals=resolve_evaluations("gsm8k-smoke"),
+        model=replace(
+            model,
+            resource_hint=replace(model.resource_hint, hbm_gb=None, gpu={"H100": 2}),
+            serve=replace(model.serve, tensor_parallel_size=1, data_parallel_size=4),
+        ),
+        platform=Platform.GPU,
+        accelerator="H100x2",
+        limit=None,
+        seed=None,
+        records_prefix=str(tmp_path / "records"),
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=0,
+        run_id="multi-task-dp",
+        instances=instances,
+    )
+
+
+def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path):
+    batch = prepare_evaluation_batch(_data_parallel_across_tasks_spec(tmp_path, instances=1))
+
+    assert batch.accelerator.geometry is not None
+    assert batch.accelerator.geometry.task_count == 2
+
+
+def test_data_parallel_server_across_tasks_rejects_several_instances(tmp_path):
+    with pytest.raises(ValueError, match="one serving instance"):
+        prepare_evaluation_batch(_data_parallel_across_tasks_spec(tmp_path, instances=2))
+
+
 @pytest.mark.parametrize(
     "launch_choice, expected",
     [
@@ -478,7 +555,38 @@ def _pipeline_spec(tmp_path):
     )
 
 
-def test_curated_group_submission_authorizes_nested_grader_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("request_timeout", [1800, 21600])
+def test_relaunch_matches_records_without_a_request_deadline(tmp_path, request_timeout):
+    spec = replace(_pipeline_spec(tmp_path), cache_key=None, run_id="legacy-record")
+    before = prepare_evaluation_batch(spec)
+    identity = replace(before.evaluations[0].identity, output_dir=str(tmp_path / "saved-results"))
+    record_path = Path(_record(before, identity, RunStatus.INFRA_FAILED, "timed out", {}, {}, {}))
+    record = json.loads(record_path.read_text())
+    record["model"]["config"].pop("evaluation_request_timeout")
+    record_path.write_text(json.dumps(record))
+
+    after = prepare_evaluation_batch(
+        replace(spec, model=replace(spec.model, evaluation_request_timeout=request_timeout))
+    )
+
+    assert after.evaluations[0].identity.run_id == identity.run_id
+    assert after.evaluations[0].identity.output_dir == identity.output_dir
+
+
+@pytest.mark.parametrize(
+    ("agent_selection", "expected_hosts"),
+    [
+        (None, set()),
+        (EvaluationSelection(benchmark="terminal-bench-2.1"), {REGISTRY_HOST}),
+        (
+            EvaluationSelection(benchmark="ot-tblite", protocol="campaign-2026-09-25"),
+            {"codeload.github.com"},
+        ),
+    ],
+)
+def test_curated_group_submission_declares_resources_and_source_egress(
+    tmp_path, monkeypatch, agent_selection, expected_hosts
+):
     requests = []
 
     def submit(request, **_kwargs):
@@ -490,13 +598,99 @@ def test_curated_group_submission_authorizes_nested_grader_profile(tmp_path, mon
         "ControllerServiceClientSync",
         lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
     )
-    batch = prepare_evaluation_batch(_pipeline_spec(tmp_path))
+    spec = _pipeline_spec(tmp_path)
+    if agent_selection is not None:
+        spec = replace(
+            spec,
+            evals=(agent_selection,),
+            model=_agent_model(),
+            task_machine_backend=TaskMachineBackend.DOCKER,
+        )
+    batch = prepare_evaluation_batch(spec)
     with IrisClient.remote("http://controller.invalid") as client:
         launch_module.launch_group(batch, client)
 
     (request,) = requests
     assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
     assert request.constraints[0].value.string_value == "cw-rno2a"
+    assert {rule.domain for rule in request.egress_allow} == expected_hosts
+
+
+_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("description", "launch_tags", "tags"),
+    [
+        (None, None, job_pb2.JobTags(category="evaluation")),
+        ("Made-up sweep note.", None, job_pb2.JobTags(category="evaluation")),
+        (
+            "Made-up sweep note.",
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+            job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+        ("x" * MAX_JOB_DESCRIPTION_CHARS + " past the limit", None, job_pb2.JobTags(category="evaluation")),
+    ],
+    ids=["untagged", "description-only", "tracking-flags", "long-note"],
+)
+def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluation_unless_a_flag_says_otherwise(
+    tmp_path, monkeypatch, description, launch_tags, tags
+):
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tags=launch_tags))
+    assert batch.description == description
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert request.tags == tags
+    # Iris holds a limited description; the batch, and so the evaluation records, keep the whole note.
+    assert request.description == (description or "")[:MAX_JOB_DESCRIPTION_CHARS]
+
+
+@pytest.mark.parametrize(
+    ("flags", "tags"),
+    [
+        (["--description", "Made-up sweep note."], JobTags()),
+        (
+            [
+                "--description",
+                "Made-up sweep note.",
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+            ],
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+    ],
+    ids=["description-only", "tracking-flags"],
+)
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
+
+
+def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):
+    note = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", note])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert batch.description == note
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])
@@ -785,9 +979,9 @@ def test_pi_benchmarks_require_the_models_pi_thinking_format(agent_command, agen
         assert f"agent=pi@{EPISODE_HARNESS_REVISIONS['pi']}" in result.output
 
 
-def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
-    spec = LaunchSpec(
-        evals=load_evaluations(agent_selection),
+def _agent_launch(tmp_path: Path, selection: Path) -> LaunchSpec:
+    return LaunchSpec(
+        evals=load_evaluations(selection),
         model=_agent_model(),
         platform=Platform.GPU,
         accelerator="H100x1",
@@ -799,11 +993,26 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
         run_id="agent-identity",
     )
 
-    def run_id(launch: LaunchSpec) -> str:
-        return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
 
-    original = run_id(spec)
-    assert run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
-    assert run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
+def _first_run_id(launch: LaunchSpec) -> str:
+    return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
+
+
+def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
+    spec = _agent_launch(tmp_path, agent_selection)
+    original = _first_run_id(spec)
+    assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
+    assert _first_run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
-    assert run_id(spec) != original
+    assert _first_run_id(spec) != original
+
+
+def test_a_runs_item_subset_changes_its_identity_only_when_set(tmp_path, agent_selection):
+    def run_id(run: str) -> str:
+        path = tmp_path / "selection.yaml"
+        path.write_text(f"evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n{run}")
+        return _first_run_id(_agent_launch(tmp_path, path))
+
+    original = run_id("")
+    assert run_id("    run:\n      source_rows: []\n") == original
+    assert run_id("    run:\n      source_rows: [task-a]\n") != original

@@ -30,6 +30,7 @@ from taskcompendium.convert.nemotron_ultra import (
     PLACEHOLDER_FIELD,
     BlendRequest,
     agent_request,
+    blend_component,
     blend_request,
     blend_task,
     text_request,
@@ -37,6 +38,7 @@ from taskcompendium.convert.nemotron_ultra import (
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
+    SUBSET_LABEL,
     AnswerType,
     EnvironmentRequirements,
     FinalAction,
@@ -76,6 +78,7 @@ from verifyit.spec import (
 )
 
 from experiments.post_training.glm import GLM_MODEL
+from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -396,10 +399,19 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Score the reply with the Reasoning Gym task its metadata names."""
+    """Attach the scorer and answer instruction for the dataset named in the row."""
     if defect := INVALID_REASONING_GYM_ROWS.get(str(row.data.get("uuid"))):
         return source_defect("invalid_reasoning_gym_ground_truth", defect)
-    return _text_scored(row, context, ("reasoning_gym_simple_agent",), REASONING_GYM_GRADE)
+    request = text_request(row.data, ("reasoning_gym_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    metadata = request.contract.get("metadata")
+    dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
+    if not isinstance(dataset, str) or not dataset:
+        return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    normalized = _scored(row, request, REASONING_GYM_GRADE, context)
+    task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
+    return replace(normalized, task=task)
 
 
 def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -818,6 +830,7 @@ def _agent_task(
         answer_format=FinalAction() if action else PlainText(),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
+        labels={SUBSET_LABEL: blend_component(request.contract)},
     )
     return NormalizedTask(task, (*changes, *request.changes))
 

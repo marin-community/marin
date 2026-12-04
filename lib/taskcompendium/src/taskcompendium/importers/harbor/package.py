@@ -34,6 +34,7 @@ from taskcompendium.importers.harbor.config import (
     Healthcheck,
     UnsupportedHarborFeature,
     VerifierMode,
+    parse_task_config,
     read_task_config,
 )
 from taskcompendium.importers.harbor.sources import (
@@ -145,12 +146,17 @@ class JobSettings:
     job's ``override_timeout_sec`` and ``override_storage_mb`` do; ``None`` keeps them. ``agent_install``
     holds Dockerfile instructions, built after the package's own, that install an agent the package's
     image lacks, which Harbor would install at setup.
+
+    A deployment that supplies ``agent_user`` or ``setup_timeout`` must match the corresponding
+    package declarations. The runtime enforces the user and bounds startup, including setup.
     """
 
     agent_timeout: float | None = None
     verifier_timeout: float | None = None
     storage_mb: int | None = None
     agent_install: str | None = None
+    agent_user: str | None = None
+    setup_timeout: float | None = None
 
 
 def _job_config(config: HarborTaskConfig, job: JobSettings) -> HarborTaskConfig:
@@ -201,8 +207,11 @@ def _verifier_source(config: HarborTaskConfig, directory: Path) -> ContainerSour
 
 
 def image_references(directory: Path) -> tuple[str, ...]:
-    """Every external image the package's machines need, so a recipe can resolve digests once."""
-    config = read_task_config(directory)
+    """Every external image the package's machines need, so a recipe can resolve digests once.
+
+    Lowering, not this listing, rejects what the importer cannot run.
+    """
+    config = parse_task_config(directory)
     primary = _primary_sources(config, directory)
     sources = [primary.main]
     if primary.compose is not None:
@@ -233,8 +242,8 @@ def _network_capabilities(allow_internet: bool) -> tuple[str, ...]:
 
 
 def _agent_internet(config: HarborTaskConfig, sources: _PrimarySources) -> bool:
-    """``allow_internet``, unless the Compose file takes ``main`` off the network."""
-    return config.environment.allow_internet and (sources.compose is None or not sources.compose.main_network_disabled)
+    """The agent phase's network, unless the Compose file takes ``main`` off the network."""
+    return config.agent_internet and (sources.compose is None or not sources.compose.main_network_disabled)
 
 
 def _environment_files(config: HarborTaskConfig, directory: Path, sources: _PrimarySources) -> tuple[TaskResource, ...]:
@@ -269,7 +278,7 @@ def _agent_environment(
         docker_image=main.docker_image,
         docker_build=main.docker_build,
         working_directory=environment.workdir or compose_workdir or main.workdir,
-        setup_commands=(LOG_DIRECTORIES,),
+        setup_commands=(LOG_DIRECTORIES,) + ((environment.setup.command,) if environment.setup else ()),
         environment_variables={**environment.env, **compose_environment, **config.agent.env},
         tool_providers=mcp_providers(environment.mcp_servers, services),
         services=services,
@@ -284,7 +293,7 @@ def _verifier_environment(config: HarborTaskConfig, directory: Path, pin: Pin) -
     environment = config.verifier_environment
     lowered = lower_source(source, pin)
     return EnvironmentRequirements(
-        capabilities=_network_capabilities(environment.allow_internet),
+        capabilities=_network_capabilities(config.verifier_internet),
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=lowered.docker_image,
         docker_build=lowered.docker_build,
@@ -385,7 +394,7 @@ def lower_package(
     Raises ``UnsupportedHarborFeature`` for packages the TaskSpec cannot represent faithfully, and
     ``ValueError`` when an image reference has no resolved digest.
     """
-    config = _job_config(read_task_config(directory), job)
+    config = _job_config(read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout), job)
     pin = pinner(image_digests)
     sources = _primary_sources(config, directory)
     main = lower_source(sources.main, pin)

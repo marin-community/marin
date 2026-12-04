@@ -6,6 +6,7 @@
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from inspect import signature
 from types import SimpleNamespace
 
@@ -22,7 +23,8 @@ from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
-from rolloutengine.models import RolloutLimits
+from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
+from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
@@ -102,10 +104,16 @@ def recovery_corpora(tmp_path):
                     metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=2,
                 )
                 output = tmp_path / (name + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -200,6 +208,47 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
 
 
+def test_in_process_graded_runs_never_build_the_local_sandbox(
+    tmp_path, recovery_corpora, recovery_endpoint, driver_config, monkeypatch
+):
+    recovery_endpoint.failures_remaining = 0
+
+    def unavailable():
+        raise RuntimeError("fixture host has no bubblewrap")
+
+    monkeypatch.setattr(task_worker, "LocalMachineFactory", unavailable)
+    output = str(tmp_path / "results")
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in terminal] == ["graded"] * 8
+
+
+@pytest.mark.parametrize(
+    ("task_backend", "grader_backend"),
+    [(None, "local"), ("local", "local"), ("docker", "docker"), ("daytona", "daytona")],
+)
+def test_graders_run_on_the_task_machine_backend(driver_config, task_backend, grader_backend):
+    task_machine = None
+    if task_backend is not None:
+        task_machine = MachineRuntimeSpec(
+            backend=task_backend,
+            network=NetworkPolicy.ALLOW,
+            cpus=None,
+            memory_mb=None,
+            storage_mb=None,
+            gpus=0,
+            user=None,
+            startup_timeout=600,
+            cleanup_timeout=60,
+        )
+
+    verifier = task_worker.execution_config(
+        driver_config.model_copy(update={"task_machine": task_machine})
+    ).verifier_machine
+
+    assert (verifier.backend, verifier.network) == (grader_backend, NetworkPolicy.DENY)
+
+
 @pytest.mark.parametrize(
     "status,error_type", [(400, openai.BadRequestError), (401, openai.AuthenticationError), (404, openai.NotFoundError)]
 )
@@ -250,6 +299,7 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iri
     assert job.job_id.to_wire() == request.name
     assert request.timeout.milliseconds == 73_000
     assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.tags == job_pb2.JobTags(category="evaluation")
     assert not request.resources.HasField("device")
     for name, value in connections.items():
         assert request.environment.secrets[name] == value
@@ -270,7 +320,7 @@ def test_worker_regrades_a_responses_root_without_asking_the_endpoint_again(
 
     assert len(recovery_endpoint.requests) == asked == 8
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [(row["outcome"], row["completion_tokens"]) for row in terminal] == [("graded", 0)] * 8
+    assert [(row["outcome"], row["completion_tokens"]) for row in terminal] == [("graded", 1)] * 8
     assert sum(dict(row["metrics"]).get("accuracy", 0) for row in ReadView(output).iter_rows("samples")) == 6
 
 

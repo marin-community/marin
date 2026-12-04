@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskImageBuild
 from iris.client.client import JobFailedError, iris_ctx
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
 from rigging.timing import Duration
@@ -20,7 +20,6 @@ from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
 from shellbox.machine import Backend, NetworkPolicy
 
-from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import (
     BACKEND_POLL_SECONDS,
@@ -50,10 +49,13 @@ from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
 
 RUN_CLEANUP_TIMEOUT = 60
+VERIFIER_TIMEOUT = 600
 
 
 PI_THINKING_FORMAT = "thinking_format"
 MINI_SWE_MODEL_FORMAT = "model_format"
+TERMINUS_INTERLEAVED_THINKING = "interleaved_thinking"
+AGENT_BOOLEANS = {"true": True, "false": False}
 AGENT_EXTRA_BODY = "extra_body"
 
 
@@ -71,6 +73,14 @@ def pi_thinking_format(model: ModelConfig) -> PiThinkingFormat | None:
 def mini_swe_model_format(model: ModelConfig) -> MiniSweModelFormat:
     """How mini-swe-agent formats this model's history, from the ``model_format`` agent argument, as in Harbor."""
     return MiniSweModelFormat(model.agent.agent_kwargs.get(MINI_SWE_MODEL_FORMAT, MiniSweModelFormat.OPENAI))
+
+
+def terminus_interleaved_thinking(model: ModelConfig) -> bool:
+    """Whether Terminus resends each reply's reasoning, from Harbor's ``interleaved_thinking`` agent argument."""
+    value = model.agent.agent_kwargs.get(TERMINUS_INTERLEAVED_THINKING, "false").lower()
+    if value not in AGENT_BOOLEANS:
+        raise ValueError(f"{model.name}: agent argument {TERMINUS_INTERLEAVED_THINKING} must be true or false")
+    return AGENT_BOOLEANS[value]
 
 
 def runtime_config(
@@ -102,19 +112,21 @@ def runtime_config(
         agent_extra_body=json.loads(model.agent.agent_kwargs.get(AGENT_EXTRA_BODY, "{}")),
         pi_thinking_format=pi_thinking_format(model),
         mini_swe_model_format=mini_swe_model_format(model),
+        terminus_interleaved_thinking=terminus_interleaved_thinking(model),
         concurrency=settings.concurrency,
         source_limit=settings.source_limit,
+        source_rows=settings.source_rows,
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,
         limits=RolloutLimits(
             max_turns=1,
             max_total_tokens=None,
-            model_turn_timeout=EVALUATION_REQUEST_TIMEOUT_SECONDS,
+            model_turn_timeout=model.evaluation_request_timeout,
             tool_turn_timeout=None,
-            total_turn_timeout=EVALUATION_REQUEST_TIMEOUT_SECONDS,
-            attempt_timeout=2400,
-            verifier_timeout=600,
+            total_turn_timeout=model.evaluation_request_timeout,
+            attempt_timeout=model.evaluation_request_timeout + VERIFIER_TIMEOUT,
+            verifier_timeout=VERIFIER_TIMEOUT,
             cleanup_timeout=RUN_CLEANUP_TIMEOUT,
         ),
         image_build=(
@@ -198,6 +210,7 @@ class DatasetEvaluator:
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
+            tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
         )
         try:
             while True:

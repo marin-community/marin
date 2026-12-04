@@ -10,6 +10,7 @@ reference headline is the mean of the four per-axis accuracies; ``accuracy`` her
 each axis reported as a group.
 """
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metrics,
@@ -25,10 +26,9 @@ from taskcompendium.pipeline.models import IntendedUse
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MULTICHALLENGE_REVISION = "670fd81f270314d0f8f82b34fcfe2187fd28f699"
-MULTICHALLENGE_ROWS = 266
 VERSION = "2026.11.20"
 
 
@@ -36,12 +36,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
         RlDataSource(
             info=SourceInfo(
-                id="ScaleAI:multichallenge",
-                title="MultiChallenge",
-                origin="ScaleAI",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="multichallenge",
+                upstream_name="MultiChallenge",
+                subset=None,
+                build_path="ScaleAI",
+                origin=SourceOrigin.SCALE_AI,
                 family="judged-answer",
                 tags=("eval", "source:scaleai", "multi-turn", "benchmark", "llm-judge"),
-                count=MULTICHALLENGE_ROWS,
             ),
             config=EvaluationCorpusRecipe(
                 CurationRecipe(
@@ -74,7 +76,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     metrics=(Metrics.ACCURACY,),
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=MULTICHALLENGE_ROWS,
                 ),
                 multichallenge_item,
             ),

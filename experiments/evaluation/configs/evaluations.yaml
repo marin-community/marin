@@ -21,6 +21,9 @@ evaluations:
   facts-grounding-v2:
     benchmark: facts-grounding-v2
     run: *together_judge
+  facts-parametric:
+    benchmark: facts-parametric
+    run: *together_judge
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
     run: *together_judge
@@ -75,9 +78,7 @@ evaluations:
     run:
       limit: 64
   supergpqa-sample:
-    benchmark: supergpqa
-    run:
-      limit: 2500
+    benchmark: supergpqa-2500
   olympiadbench-deterministic:
     benchmark: olympiadbench
     protocol: deterministic
@@ -132,6 +133,9 @@ evaluations:
   truthfulqa-6shot:
     benchmark: truthfulqa
     num_fewshot: 6
+  truthfulqa-binary-chat:
+    benchmark: truthfulqa-binary
+    protocol: chat
   mmlu-0shot:
     benchmark: mmlu
     num_fewshot: 0
@@ -167,6 +171,12 @@ evaluations:
   longbench-v2-thinking:
     benchmark: longbench-v2
     protocol: thinking
+  # Each grade stages a test archive of up to 203 MiB in the grader job; at 64 concurrent grades
+  # it runs out of memory. Remove once grading is bounded separately (#12217).
+  livecodebench-pro:
+    benchmark: livecodebench-pro
+    run:
+      concurrency: 16
   # Agentic benchmarks lowered from Harbor task packages; see experiments/evaluation/benchmarks/agentic.py.
   # Datasets with more distinct environments than the Daytona eval account's snapshot quota build
   # each machine's image declaratively. Each runs as many attempts at once as its Harbor job did.
@@ -201,6 +211,69 @@ evaluations:
   swebench-full:
     benchmark: swebench-verified
     protocol: terminus-2
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-multilingual:
+    benchmark: swebench-multilingual-100
+    protocol: terminus-2
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-multilingual-lite:
+    benchmark: swebench-multilingual-100
+    protocol: terminus-2
+    run:
+      limit: 2
+      task_machine:
+        image_build: declarative
+  swebench-multilingual-full:
+    benchmark: swebench-multilingual
+    protocol: terminus-2
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro:
+    benchmark: swebench-pro
+    protocol: mini-swe-agent
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro-hard:
+    benchmark: swebench-pro-hard
+    protocol: mini-swe-agent
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro-200:
+    benchmark: swebench-pro-200
+    protocol: mini-swe-agent
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro-smoke:
+    benchmark: swebench-pro-smoke
+    protocol: mini-swe-agent
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  swebench-pro-lite:
+    benchmark: swebench-pro-smoke
+    protocol: mini-swe-agent
+    run:
+      limit: 2
+      task_machine:
+        image_build: declarative
+  swebench-science:
+    benchmark: swebench-science
+    protocol: pi-xhigh
     run:
       concurrency: 32
       task_machine:

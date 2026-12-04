@@ -11,6 +11,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import run
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.evaluation.corpus import MANIFEST_FILENAME, chat_item, evaluation_cases, evaluation_protocol
@@ -35,7 +36,7 @@ from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_e
 from experiments.post_training.task_curation.driver import _conversion_steps
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 
 def decode_prefix(data: dict, _context: ConversionContext, *, prefix: str) -> dict:
@@ -58,13 +59,19 @@ def convert_mutating_fixture(row: RawRow, context: ConversionContext):
 
 
 def grouped_item(task):
-    return chat_item(task).model_copy(update={"groups": {"panel": "changed"}})
+    return chat_item(task, response_selection="final_only").model_copy(update={"groups": {"panel": "changed"}})
 
 
 def fixture_source() -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
-            id="eval-identity", title="Identity fixture", origin="test", family="test", tags=("eval",), count=1
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="eval-identity",
+            upstream_name="eval-identity",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            family="test",
+            tags=("eval",),
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -83,9 +90,8 @@ def fixture_source() -> RlDataSource[EvaluationCorpusRecipe]:
                 metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=1,
             ),
-            chat_item,
+            partial(chat_item, response_selection="final_only"),
         ),
         pipeline=prepare_evaluation,
     )
@@ -132,7 +138,7 @@ def test_python_evaluation_artifact_cache_separates_operation_models_and_options
     content_first = ChatGeneration(response_selection="final_or_complete_reasoning")
     operations = (
         TextGeneration(),
-        ChatGeneration(),
+        ChatGeneration(response_selection="final_only"),
         content_first,
         ChatGeneration.model_validate_json(content_first.model_dump_json()),
     )
@@ -143,7 +149,7 @@ def test_python_evaluation_artifact_cache_separates_operation_models_and_options
             config=replace(
                 dataset,
                 recipe=recipe,
-                protocol=dataset.protocol.model_copy(update={"expected_population": 1, "operation": operation.kind}),
+                protocol=dataset.protocol.model_copy(update={"operation": operation.kind}),
                 item_builder=partial(python_item, generation=operation),
             ),
         )

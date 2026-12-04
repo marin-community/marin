@@ -3,14 +3,14 @@
 
 """Pinned public FrontierScience evaluations."""
 
+from finestore.rl.curation import SourceOrigin
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
-    ContextPolicy,
     EvaluationProtocol,
     Metric,
     MetricKind,
     Metrics,
     OperationKind,
-    OutputFit,
     Sampling,
     SummaryKind,
     TrialPolicy,
@@ -40,21 +40,22 @@ RESEARCH_METRICS = (
 
 def benchmarks() -> list[EvaluationBenchmark]:
     sources: list[RlDataSource[EvaluationCorpusRecipe]] = []
-    version = "2026.11.24.2"
-    for track, count, convert, metrics, scorer_revision, grader in (
-        ("olympiad", 100, convert_olympiad, (Metrics.ACCURACY,), None, None),
-        ("research", 60, convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER),
+    version = "2026.11.30"
+    for track, convert, metrics, scorer_revision, grader in (
+        ("olympiad", convert_olympiad, (Metrics.ACCURACY,), None, None),
+        ("research", convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER),
     ):
         name = f"frontierscience-{track}"
         sources.append(
             RlDataSource(
                 info=SourceInfo(
-                    id=name,
-                    title=f"FrontierScience {track.title()}",
-                    origin="OpenAI",
+                    data_restriction=DataRestriction.OPEN,
+                    origin=SourceOrigin.OPENAI,
+                    upstream_dataset=name,
+                    upstream_name=f"FrontierScience {track.title()}",
+                    build_path="Evalchemy",
                     family="judged-answer",
                     tags=("eval", "single-turn", "benchmark", "llm-judge"),
-                    count=count,
                 ),
                 config=EvaluationCorpusRecipe(
                     recipe=CurationRecipe(
@@ -72,7 +73,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
                         version=version,
                         operation=OperationKind.CHAT_GENERATION,
                         requires_judge=True,
-                        context_policy=ContextPolicy(output_fit=OutputFit.REQUIRE),
                         sampling=Sampling(
                             temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}
                         ),
@@ -80,7 +80,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
                         metrics=metrics,
                         primary_metric=metrics[0].name,
                         summary=SummaryKind.MEAN,
-                        expected_population=count,
                     ),
                     item_builder=frontierscience_item,
                 ),
