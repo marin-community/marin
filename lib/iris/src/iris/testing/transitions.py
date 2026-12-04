@@ -9,6 +9,7 @@ from rigging.timing import Timestamp
 from sqlalchemy import select
 
 from iris.cluster.controller.db import Tx
+from iris.cluster.controller.ops.reconcile import apply_build_failures
 from iris.cluster.controller.ops.task import apply_reconcile_updates
 from iris.cluster.controller.reconcile.commit import commit_effects
 from iris.cluster.controller.reconcile.effects import ControllerEffects
@@ -19,7 +20,7 @@ from iris.cluster.controller.reconcile.worker import (
     task_updates_from_result,
 )
 from iris.cluster.controller.schema import task_attempts_table
-from iris.cluster.controller.worker_health import WorkerHealthEvent, WorkerHealthEventKind, WorkerHealthTracker
+from iris.cluster.controller.worker_health import WorkerHealthTracker
 from iris.cluster.types import AttemptUid, JobName, WorkerId
 from iris.rpc import job_pb2
 
@@ -45,9 +46,7 @@ def commit_reconcile(
     updates = [
         update for plan, result in plan_results for update in task_updates_from_result(plan, result, observed_at=now)
     ]
-    effects = apply_reconcile_updates(cur, updates, now=now)
-    commit_effects(cur, effects)
-    return effects
+    return commit_task_observations(cur, updates, now=now)
 
 
 def commit_dispatch_updates(
@@ -61,10 +60,10 @@ def commit_dispatch_updates(
         replace(update, attempt_uid=AttemptUid(_attempt_uid(cur, update.task_id, update.attempt_id)))
         for update in updates
     ]
-    return commit_observed_dispatch_updates(cur, observations, now=now)
+    return commit_task_observations(cur, observations, now=now)
 
 
-def commit_observed_dispatch_updates(
+def commit_task_observations(
     cur: Tx,
     observations: list[TaskUpdate],
     *,
@@ -107,14 +106,7 @@ def apply_task_observations(
                 )
             )
 
-    effects = apply_reconcile_updates(cur, observations, now=now)
-    commit_effects(cur, effects)
+    effects = commit_task_observations(cur, observations, now=now)
     if effects.health.build_failed:
-        health.apply(
-            [
-                WorkerHealthEvent(worker_id, WorkerHealthEventKind.BUILD_FAILED)
-                for worker_id in effects.health.build_failed
-            ],
-            now_ms=now.epoch_ms(),
-        )
+        apply_build_failures(health, effects.health.build_failed, now=now)
     return effects

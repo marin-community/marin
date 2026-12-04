@@ -258,9 +258,7 @@ def commit_effects(
     Row deltas flush via bulk ``executemany`` statements (one per entity group).
     Endpoint deletions write within the Tx. Audit log lines and finelog task
     actions are deferred to ``cur``'s post-commit hooks so a rolled-back
-    transaction leaves no observable trace. Health is NOT mutated here:
-    ``effects.health.build_failed`` rides back to the controller, which applies it
-    after commit through ``WorkerHealthTracker.apply``.
+    transaction leaves no observable trace. The caller owns worker health effects.
 
     Attempt writes invalidate the derived-count cache through the cursor
     (``cur.caches[AttemptCountsProjection]``) — no cache reference is threaded here.

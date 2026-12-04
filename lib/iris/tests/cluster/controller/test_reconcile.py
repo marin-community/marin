@@ -40,7 +40,8 @@ from iris.cluster.controller.backend import (
     plans_from_snapshot,
     run_scheduling_decision,
 )
-from iris.cluster.controller.ops.task import Assignment, apply_reconcile_updates
+from iris.cluster.controller.ops.reconcile import prepare_observation
+from iris.cluster.controller.ops.task import Assignment
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.reconcile import ControllerEffects
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
@@ -669,12 +670,8 @@ def _apply_provider_observation(
     state: ControllerTestState,
     observation: ReconcileObservation,
 ) -> ControllerEffects:
-    now = Timestamp.now()
-    with state._db.control_read_snapshot() as snap:
-        effects = apply_reconcile_updates(snap, observation.task_updates, now=now)
-    if observation.worker_health_events:
-        state._health.apply(observation.worker_health_events, now_ms=now.epoch_ms())
-    return effects
+    prepared, _ = prepare_observation(state._db, observation, state._health, now=Timestamp.now())
+    return prepared.effects if prepared is not None else ControllerEffects()
 
 
 def test_dispatch_reconcile_plans_empty_short_circuits(state):

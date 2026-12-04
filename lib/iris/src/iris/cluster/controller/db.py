@@ -201,6 +201,11 @@ class Tx:
             )
         return self.conn.execute(stmt, params or {})
 
+    @property
+    def total_changes(self) -> int:
+        """Count row changes on this SQLite connection, including uncommitted writes."""
+        return self.conn.connection.driver_connection.total_changes
+
     def register(self, hook: Callable[[], None]) -> None:
         """Register a post-commit hook.
 

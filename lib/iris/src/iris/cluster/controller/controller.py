@@ -86,7 +86,12 @@ from iris.cluster.controller.native_proxy_metrics import (
     install_native_proxy_metrics,
     uninstall_native_proxy_metrics,
 )
-from iris.cluster.controller.ops.reconcile import PreparedReconcile, commit_observation, prepare_observation
+from iris.cluster.controller.ops.reconcile import (
+    PreparedReconcile,
+    apply_build_failures,
+    commit_observation,
+    prepare_observation,
+)
 from iris.cluster.controller.ops.task import Assignment, finalize
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.projections.endpoints import EndpointsProjection
@@ -108,12 +113,7 @@ from iris.cluster.controller.scheduling.scheduler import (
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
-from iris.cluster.controller.worker_health import (
-    WorkerHealthEvent,
-    WorkerHealthEventKind,
-    WorkerHealthTracker,
-    WorkerLiveness,
-)
+from iris.cluster.controller.worker_health import WorkerHealthTracker, WorkerLiveness
 from iris.cluster.endpoints import TELEMETRY_ENDPOINT_PATH
 from iris.cluster.federation.availability import Promotion, QueuedCandidate
 from iris.cluster.federation.manager import (
@@ -1102,13 +1102,9 @@ class Controller:
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
             observed_at = Timestamp.now()
-            if observation.task_updates:
-                with self._db.control_read_snapshot() as snap:
-                    prepared_reconcile = prepare_observation(snap, observation.task_updates, now=observed_at)
-            if observation.worker_health_events:
-                reaped_workers = self._worker_health.apply(
-                    observation.worker_health_events, now_ms=observed_at.epoch_ms()
-                )
+            prepared_reconcile, reaped_workers = prepare_observation(
+                self._db, observation, self._worker_health, now=observed_at
+            )
 
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
@@ -1155,10 +1151,7 @@ class Controller:
                 self._tick_wake.set()
 
         if build_failed:
-            reaped_workers = self._worker_health.apply(
-                [WorkerHealthEvent(worker_id, WorkerHealthEventKind.BUILD_FAILED) for worker_id in build_failed],
-                now_ms=observed_at.epoch_ms(),
-            )
+            reaped_workers = apply_build_failures(self._worker_health, build_failed, now=observed_at)
 
         # Reaped workers are torn down only after their task transitions commit,
         # so teardown's fresh snapshot sees finalized attempts and skips them.
@@ -1311,6 +1304,7 @@ class Controller:
 
         confirmed: list[Promotion] = []
         with self._db.transaction() as cur:
+            initial_changes = cur.total_changes
             if sched_result is not None:
                 self._commit_schedule_decisions(cur, sched_result, now, backend_pins)
             # Fail queued handoffs past their scheduling deadline before promoting, so a
@@ -1329,7 +1323,7 @@ class Controller:
                 build_failed = commit_observation(
                     cur,
                     prepared_reconcile,
-                    earlier_writes=has_sched or bool(expired_queued_federation or confirmed),
+                    initial_changes=initial_changes,
                 )
             if timeout_decisions:
                 finalize(cur, timeout_decisions, now=now)
