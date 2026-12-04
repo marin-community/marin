@@ -173,7 +173,7 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     )
     interruption.__cause__ = RuntimeError("grader crashed")
 
-    recovered = _failed_rollout(interruption, replace(lowered_task(text_task()), harness="exact_chat"), rollout)
+    recovered = _failed_rollout(interruption, lowered_task(text_task()).model_copy(update={"harness": "exact_chat"}), rollout)
 
     assert recovered.messages == (prompt, reply1)
     assert recovered.response_token_ids == (2, 3)
