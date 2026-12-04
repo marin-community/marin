@@ -180,6 +180,9 @@ uv run python -m experiments.post_training.snowball_rl --preset speed-short --ve
 ```
 
 Plans and host-side submissions run the native driver checks on CPU before Iris submission.
+Native configuration composition and driver validation share a 600-second launcher deadline.
+The launcher reports the current stage, document number when applicable, and elapsed time
+on stderr. Use `--compose-timeout SECONDS` to raise the deadline for a slow selection.
 The rollout worker count times its CPUs per worker must fit the driver task's Iris CPU request.
 Static preference training with `trainer.evaluation_runner=training` skips this check because it starts
 no inference rollout pool.
