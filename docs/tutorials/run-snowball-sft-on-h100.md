@@ -47,6 +47,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | `openthoughts-32k-4node` | OpenThoughts Agent SFT with one conversation per sequence. | 4 nodes × 8 H100s | The five-update smoke used 17.0 H100-hours. | Final Levanter HF export. |
 | `mixture-262k-32node` | Snowball SFT with the published [supervised mixture](https://github.com/marin-community/marin/pull/11120) and its packed chat format. | 32 nodes × 8 H100s | The H100 smoke used a five-update override. | Final Levanter HF export with FP32 weights. |
 | `v10-1-262k-32node` | 360 updates on the V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
+| `exp7-262k-32node` | Experiment 7: one epoch (1,680 updates) of the V10.1 mix with Experiment 6's SFT controls. | 32 nodes × 8 H100s on `cw-rno2a` | CPU plan only. | Final Levanter HF export in BF16. |
 
 ### Mochi
 
@@ -80,6 +81,14 @@ The `v10-1` presets train on a published LM data manifest declared in
 `experiments/post_training/sft_mixes.py`. To train on another mix, add it there and declare a preset
 with its update count. `snowball_rl --sft <preset>` and `mochi_rl --sft <preset>` start RL from the
 resulting export.
+
+`exp7-262k-32node` reproduces the training controls of Experiment 6's SFT on the V10.1 mix. A CPU
+checkpoint-prep step first copies each chat control token's LM-head row from an ordinary anchor
+token. Training then uses MuonH with the gradient norm clipped to 1 over all parameters, a √32
+scale on those tokens' embedding and LM-head updates, token-weighted gradient accumulation, a
+z-loss of 1e-4 and optimizer state held in host memory. The learning rate warms up for 30 updates
+and cools linearly to 0.1× over the final 15% of updates. Experiment 6's diagnostic settings, its
+initial C4 loss check and its retry budget are not part of the preset.
 
 The 176-node preset uses the original production training artifact and checkpoint schedule. Pass
 `--export` to request its associated export. Use `--steps` to run a bounded variant in scratch storage.
