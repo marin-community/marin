@@ -289,10 +289,24 @@ def _require_same_partition(source: str, target: str) -> StoragePartition:
     return src_part
 
 
-def _prepare_roots(source_root: str, target_root: str) -> tuple[str, str, bool]:
+@dataclass(frozen=True)
+class _MigrationRoots:
+    source: str
+    target: str
+    in_place: bool
+
+
+@dataclass(frozen=True)
+class _LegacySampleRow:
+    sample: EvalSample
+    trial_id: str
+    filter_name: str
+
+
+def _prepare_roots(source_root: str, target_root: str) -> _MigrationRoots:
     src, dst = str(StoragePath(source_root)), str(StoragePath(target_root))
     _require_same_partition(src, dst)
-    return src, dst, src == dst
+    return _MigrationRoots(source=src, target=dst, in_place=src == dst)
 
 
 def _open_read_view(root: str) -> ReadView | LegacyReadView | None:
@@ -352,7 +366,9 @@ def _coerce_outcome(raw: str | Outcome | None) -> Outcome:
     try:
         return Outcome(normalized)
     except ValueError:
-        return _EXTRA_LEGACY_OUTCOMES.get(normalized, Outcome.INFRA_ERROR)
+        if normalized in _EXTRA_LEGACY_OUTCOMES:
+            return _EXTRA_LEGACY_OUTCOMES[normalized]
+        raise ValueError(f"Unrecognized legacy outcome: {raw!r}") from None
 
 
 def _verdict_from_passed(passed: bool | None) -> GradeVerdict:
@@ -967,7 +983,8 @@ def migrate_curated_eval_root(
     source_root: str, target_root: str, *, backup_prefix: str | None = None
 ) -> MigrationReport:
     """Migrate a curated evaluation FineStore root into canonical rollout tables."""
-    source_root, target_root, in_place = _prepare_roots(source_root, target_root)
+    roots = _prepare_roots(source_root, target_root)
+    source_root, target_root, in_place = roots.source, roots.target, roots.in_place
     source_view = _open_read_view(source_root)
     if source_view is None:
         raise FileNotFoundError(f"No FineStore archive found at {source_root!r}")
@@ -1219,14 +1236,14 @@ def _collect_harbor_artifacts(
 
 def _read_legacy_eval_samples(
     source_root: str, source_view: ReadView | LegacyReadView | None
-) -> tuple[list[tuple[EvalSample, str, str]], tuple[LegacySampleFile, ...]]:
-    def _unpack(raw_rows: Iterable[Mapping[str, Any]]) -> list[tuple[EvalSample, str, str]]:
-        out = []
+) -> tuple[list[_LegacySampleRow], tuple[LegacySampleFile, ...]]:
+    def _unpack(raw_rows: Iterable[Mapping[str, Any]]) -> list[_LegacySampleRow]:
+        out: list[_LegacySampleRow] = []
         for row in raw_rows:
             sample = sample_from_archive_row(row)
             trial_id = str(row.get(TRIAL_ID_COLUMN) or "") or _trial_id_from_sample(sample)
-            flt = str(row.get(FILTER_COLUMN) or (sample.grading.filter if sample.grading else "") or "")
-            out.append((sample, trial_id, flt))
+            filter_name = str(row.get(FILTER_COLUMN) or (sample.grading.filter if sample.grading else "") or "")
+            out.append(_LegacySampleRow(sample=sample, trial_id=trial_id, filter_name=filter_name))
         return out
 
     if source_view is not None and ARCHIVE_SAMPLES_TABLE in set(source_view.table_names()):
@@ -1234,14 +1251,14 @@ def _read_legacy_eval_samples(
         return (_unpack(table.to_pylist(maps_as_pydicts="strict")) if table is not None else []), ()
 
     parquet_files = legacy_sample_files(source_root)
-    rows: list[tuple[EvalSample, str, str]] = []
+    rows: list[_LegacySampleRow] = []
     for legacy_file in parquet_files:
         with StoragePath(legacy_file.source).open("rb") as handle:
             rows.extend(_unpack(pq.read_table(handle).to_pylist()))
     return rows, parquet_files
 
 
-def _grade_from_legacy_sample(sample: EvalSample, flt: str) -> RolloutGrade:
+def _grade_from_legacy_sample(sample: EvalSample, filter_name: str) -> RolloutGrade:
     grading = sample.grading
     grade_metric = grading.metric if grading else None
     grade_score = grading.score if grading else None
@@ -1263,7 +1280,7 @@ def _grade_from_legacy_sample(sample: EvalSample, flt: str) -> RolloutGrade:
             else ("harbor:verifier" if sample.kind is SampleKind.AGENTIC else "lm-eval:default")
         ),
         metric=grade_metric,
-        filter=(grading.filter if grading and grading.filter else None) or (flt or None),
+        filter=(grading.filter if grading and grading.filter else None) or (filter_name or None),
         extracted=sample.extracted,
         detail_json=grading.detail if (grading and grading.detail and grading.detail != "{}") else None,
     )
@@ -1298,7 +1315,8 @@ def _verify_legacy_eval_parity(
 
 def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefix: str | None = None) -> MigrationReport:
     """Migrate a historical lm-eval / Evalchemy / Harbor root into canonical rollout tables."""
-    source_root, target_root, in_place = _prepare_roots(source_root, target_root)
+    roots = _prepare_roots(source_root, target_root)
+    source_root, target_root, in_place = roots.source, roots.target, roots.in_place
     source_view = _open_read_view(source_root)
     source_tables = set(source_view.table_names()) if source_view is not None else set()
 
@@ -1320,9 +1338,9 @@ def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefi
     source_sealed = source_view.is_sealed() if source_view is not None else True
     grouped: dict[tuple[str, str, str], dict[str, EvalSample]] = defaultdict(dict)
     trials_by_doc: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for sample, trial_id, flt in source_rows:
-        grouped[(sample.task, sample.doc_id, trial_id)][flt] = sample
-        trials_by_doc[(sample.task, sample.doc_id)].add(trial_id)
+    for row in source_rows:
+        grouped[(row.sample.task, row.sample.doc_id, row.trial_id)][row.filter_name] = row.sample
+        trials_by_doc[(row.sample.task, row.sample.doc_id)].add(row.trial_id)
 
     attempt_id = f"legacy-{hashlib.sha256(source_root.encode()).hexdigest()[:16]}"
     rollout_attempts: list[RolloutAttempt] = []
@@ -1341,11 +1359,11 @@ def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefi
         rep_index = int(trial_id) if trial_id.isdigit() else trial_ordinals[trial_id]
         rid = f"{task}/{doc_id}/{trial_id}" if trial_id else f"{task}/{doc_id}/{rep_index}"
 
-        grades = [_grade_from_legacy_sample(by_filter[flt], flt) for flt in ordered_filters]
+        grades = [_grade_from_legacy_sample(by_filter[filter_name], filter_name) for filter_name in ordered_filters]
         merged_metrics: dict[str, float] = {}
         # Secondary filters first so primary filter wins on any key collision.
-        for flt in reversed(ordered_filters):
-            merged_metrics.update(_finite_metric_dict(by_filter[flt].metrics))
+        for filter_name in reversed(ordered_filters):
+            merged_metrics.update(_finite_metric_dict(by_filter[filter_name].metrics))
 
         choices = (
             _scored_choices_from_sample(rep, {rep.target_choice} if rep.target_choice is not None else set())
@@ -1756,7 +1774,8 @@ def migrate_rl_run_records_root(
     source_root: str, target_root: str, *, backup_prefix: str | None = None
 ) -> MigrationReport:
     """Migrate an RL ``run-records`` FineStore root into unified v2 rollouts."""
-    source_root, target_root, in_place = _prepare_roots(source_root, target_root)
+    roots = _prepare_roots(source_root, target_root)
+    source_root, target_root, in_place = roots.source, roots.target, roots.in_place
     source_view = _open_read_view(source_root)
     if source_view is None:
         raise FileNotFoundError(f"No FineStore archive found at {source_root!r}")
@@ -2231,9 +2250,6 @@ def run_migration(
             "counters": job_counters,
         }
     return {"partitions": partition_summaries, "reports": all_reports}
-
-
-# Click CLI
 
 
 @click.command()

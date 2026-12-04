@@ -71,10 +71,11 @@ _EVAL_ONLY_STEP = -1
 _JSON_CONTENT_TYPE = "application/json"
 _TEXT_CONTENT_TYPE = "text/plain"
 _JOB_SOURCE_NAMES = (JOB_CONFIG_FILENAME, JOB_LOCK_FILENAME, JOB_RESULT_FILENAME)
+SOTOPIA_SUMMARY_ARTIFACT_PATH = "agent/sotopia-summary.json"
 _TRIAL_ARTIFACTS = (
     ("verifier/test-stdout.txt", _TEXT_CONTENT_TYPE),
     ("verifier/test-stderr.txt", _TEXT_CONTENT_TYPE),
-    ("agent/sotopia-summary.json", _JSON_CONTENT_TYPE),
+    (SOTOPIA_SUMMARY_ARTIFACT_PATH, _JSON_CONTENT_TYPE),
 )
 _LEGACY_DERIVED_TABLES = ("samples", "steps", "rollouts_v1")
 
@@ -150,7 +151,7 @@ def _is_scored(result: TrialResult) -> bool:
     return False
 
 
-def _content_value(value: str | list[ContentPart] | None) -> Any:
+def _content_value(value: str | list[ContentPart] | None) -> str | list[dict[str, Any]] | None:
     if isinstance(value, list):
         return [part.model_dump(mode="json") for part in value]
     return value
