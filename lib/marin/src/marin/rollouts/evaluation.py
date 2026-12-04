@@ -89,7 +89,7 @@ from taskcompendium.evaluation.spec import (
     PiAgent,
     TextGeneration,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -163,8 +163,22 @@ class EvaluationInfrastructureError(RuntimeError):
     """All corpora were processed, but infrastructure failures remain eligible for resume."""
 
 
+# Statuses with which a provider rejects a request's content, as the model relay classifies them.
+REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
+
+
 def _permanent_api_error(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code < 500 and error.status_code not in (408, 409, 429)
+
+
+def _rejected_request(error: BaseException | None) -> bool:
+    return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
+
+
+def _verifier_timed_out(grade: GradeResult) -> bool:
+    """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
+    setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
+    return grade.failure in (GradingFailure.GRADER_TIMEOUT, GradingFailure.VERIFIER_DEADLINE)
 
 
 class RunModel(BaseModel):
@@ -828,7 +842,14 @@ async def _score_rollout(
 
     failure_evidence = None
     permanent_error = None
-    agent_broke_machine = False
+    # Harbor scores a trial whose agent fills its machine's disk or removes what its commands need as a failed attempt,
+    # and a trial whose verifier, which runs what the agent left, outlasts its timeout.
+    failed_attempt = False
+    # Harbor runs the verifier after a classified agent failure, such as a nonzero agent exit or a provider's context
+    # rejection. The engine grades the turns before a failed model request, and when the provider rejected a later
+    # request's content, that grade stands.
+    graded_after_rejection = False
+    verifier_ran = True
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
@@ -839,23 +860,33 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
-        agent_broke_machine = (
-            isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START
+        graded_after_rejection = (
+            isinstance(operation, AgentEpisode)
+            and _rejected_request(cause)
+            and any(conversation.steps for conversation in rollout.conversations)
         )
-        if agent_broke_machine:
-            # As Harbor scores a trial whose agent filled its machine's disk or removed what its commands need,
-            # the attempt is a failed submission.
+        verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
+        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+            failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
-        # Machine creation, setup and backend failures before the harness starts are retryable infrastructure.
+        # A rejection of an episode's first request is a configuration error that every attempt would meet, and
+        # authentication and not-found errors are the provider's, so they stop the run. Machine creation, setup and
+        # backend failures before the harness starts are retryable infrastructure.
         elif (
-            cause is not None
+            not graded_after_rejection
+            and cause is not None
             and error.operation is not RolloutOperation.START
             and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
         ):
             permanent_error = cause
-    if agent_broke_machine:
+    # A grading step's own timeout, or a machine lost during grading, stays infrastructure.
+    if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
+        failed_attempt = True
+        grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
+    interrupted = rollout.failure is not None and not graded_after_rejection
+    if failed_attempt:
         outcome = Outcome.SUBMISSION_FAILURE
-    elif rollout.failure is not None or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
+    elif interrupted or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
         outcome = Outcome.INFRA_ERROR
     else:
         outcome = grade.status

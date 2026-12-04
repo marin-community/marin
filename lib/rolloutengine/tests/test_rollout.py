@@ -516,8 +516,39 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
     assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.TIMEOUT
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+        GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
+    )
     assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
+
+
+class UnstartedVerifierFactory(RecordingShellSimFactory):
+    """Machines whose second creation, the verifier's, times out on its own startup deadline."""
+
+    async def create(self, spec):
+        if self.machines:
+            raise TimeoutError("The verifier machine did not start")
+        return await super().create(spec)
+
+
+async def test_a_verifier_machine_startup_timeout_is_an_execution_failure_not_the_deadline():
+    spec = rollout_spec(
+        report_task(output_paths=("/workspace/report.txt",)),
+        machine=machine_runtime(),
+        verifier_machine=machine_runtime(),
+        harness="fixture",
+        verifier_timeout=60,
+    )
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, "echo ready > /workspace/report.txt"))
+    with pytest.raises(RolloutInterrupted) as caught:
+        await engine(
+            ReplayModel([{"role": "assistant", "content": "ready"}]),
+            {"local": UnstartedVerifierFactory()},
+            harnesses={"fixture": harness},
+        ).run_task(spec)
+    assert caught.value.operation == RolloutOperation.GRADE
+    assert caught.value.grade.failure is None
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
 
 
 async def test_output_capture_over_the_file_budget_interrupts_grading():
@@ -2210,7 +2241,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
             )
             assert isinstance(caught.value.__cause__, TimeoutError)
             if phase == "grade" and budget == "per_phase":
-                assert caught.value.grade.failure == GradingFailure.TIMEOUT
+                assert caught.value.grade.failure == GradingFailure.VERIFIER_DEADLINE
     finally:
         factory.release.set()
     assert rollout.conversations[-1].response_token_ids == (20,)
