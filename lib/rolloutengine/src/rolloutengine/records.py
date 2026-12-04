@@ -4,6 +4,7 @@
 """Canonical projection between rolloutengine's in-memory records and rltypes.RolloutConversation."""
 
 import json
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -23,13 +24,27 @@ from rltypes.conversations import (
 from rolloutengine.models import ConversationRecord, ModelRequest, ModelTurn, RolloutStep, TokenUsage
 
 
+class _MalformedMessage(Exception):
+    """Raised when a provider chat message dict does not match the structured schema."""
+
+
+def _sanitize_non_finite(value: object) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _sanitize_non_finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_non_finite(v) for v in value]
+    return value
+
+
 def rollout_json(value: object) -> str:
     """Encode a JSON payload for Arrow storage with non-finite floats as null and surrogates escaped."""
     try:
         return to_json(value, inf_nan_mode="null", fallback=None).decode("utf-8")
     except PydanticSerializationError:
         # Preserve malformed provider text such as lone UTF-16 surrogates as JSON-escaped ASCII.
-        return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        return json.dumps(_sanitize_non_finite(value), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
 def _tool_call_from_dict(fields: Mapping[str, object]) -> RolloutToolCall:
@@ -37,7 +52,7 @@ def _tool_call_from_dict(fields: Mapping[str, object]) -> RolloutToolCall:
     call_id = extra.pop("id")
     raw_function = extra.pop("function")
     if not isinstance(raw_function, Mapping):
-        raise TypeError("tool call function must be a mapping")
+        raise _MalformedMessage("tool call function must be a mapping")
     function = dict(raw_function)
     name = function.pop("name")
     arguments = function.pop("arguments")
@@ -79,7 +94,7 @@ def _chat_message_from_dict(message: Mapping[str, object]) -> ChatMessage:
     if calls is not None:
         del attributes["tool_calls"]
         if not isinstance(calls, list) or not all(isinstance(call, Mapping) for call in calls):
-            raise TypeError("tool_calls must be a list of mappings")
+            raise _MalformedMessage("tool_calls must be a list of mappings")
         tool_calls = [_tool_call_from_dict(call) for call in calls]
     return ChatMessage.model_validate(
         {
@@ -102,7 +117,7 @@ def rollout_message_from_dict(
     """Convert an OpenAI-style wire chat message dict into a RolloutMessage, keeping malformed payloads raw."""
     try:
         chat = _chat_message_from_dict(message)
-    except (KeyError, TypeError, UnicodeEncodeError, ValidationError):
+    except (KeyError, _MalformedMessage, UnicodeEncodeError, ValidationError):
         return RolloutMessage(invalid_message_json=rollout_json(message), generation=generation)
     return RolloutMessage(message=chat, generation=generation)
 

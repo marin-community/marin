@@ -10,6 +10,7 @@ puts that evidence into the same shape as an agent run's.
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from rltypes.conversations import (
@@ -22,6 +23,15 @@ from rltypes.conversations import (
 )
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
+
+
+@dataclass(frozen=True)
+class _DecodedMessage:
+    role: str
+    content: Any
+    tool_call_id: str | None
+    reasoning: str | None
+    tool_calls: Sequence[RolloutToolCall]
 
 
 def _parse_arguments(arguments: Any) -> dict[str, Any]:
@@ -83,7 +93,7 @@ def _legacy_message(message: Mapping[str, Any], generation: ModelGeneration | No
 
 
 def _legacy_conversation(raw: Mapping[str, Any]) -> RolloutConversation:
-    """Convert a legacy ConversationRecord evidence dict into a typed RolloutConversation once at the boundary."""
+    """Convert a legacy ConversationRecord evidence dict into a typed RolloutConversation."""
     turns: dict[int, ModelGeneration] = {}
     for step in raw.get("steps") or ():
         index = step["message_index"] if "message_index" in step else len(step["messages"]) - 1
@@ -116,6 +126,31 @@ def _load_conversation(raw: Mapping[str, Any]) -> RolloutConversation:
     return RolloutConversation.model_validate(raw)
 
 
+def _decode_message(entry: RolloutMessage) -> _DecodedMessage:
+    if entry.message is None:
+        raw_entry = json.loads(entry.invalid_message_json) if entry.invalid_message_json else None
+        if isinstance(raw_entry, Mapping):
+            return _DecodedMessage(
+                role=raw_entry.get("role") or "user",
+                content=raw_entry.get("content"),
+                tool_call_id=raw_entry.get("tool_call_id"),
+                reasoning=raw_entry.get("reasoning_content"),
+                tool_calls=(),
+            )
+        return _DecodedMessage(role="user", content=raw_entry, tool_call_id=None, reasoning=None, tool_calls=())
+    chat = entry.message
+    content: Any = chat.content
+    if content is None and chat.content_json is not None:
+        content = json.loads(chat.content_json)
+    return _DecodedMessage(
+        role=chat.role,
+        content=content,
+        tool_call_id=chat.tool_call_id,
+        reasoning=chat.reasoning_content,
+        tool_calls=chat.tool_calls or (),
+    )
+
+
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     """Build the trajectory of an attempt's conversations from its evidence blob.
 
@@ -128,39 +163,17 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     for raw_conversation in evidence.get("conversations") or ():
         conversation = _load_conversation(raw_conversation)
         for entry in conversation.messages:
-            if entry.message is None:
-                raw_entry = json.loads(entry.invalid_message_json) if entry.invalid_message_json else None
-                if isinstance(raw_entry, Mapping):
-                    role = raw_entry.get("role") or "user"
-                    content: Any = raw_entry.get("content")
-                    tool_call_id = raw_entry.get("tool_call_id")
-                    reasoning = raw_entry.get("reasoning_content")
-                    calls: Sequence[RolloutToolCall] = ()
-                else:
-                    role = "user"
-                    content = raw_entry
-                    tool_call_id = None
-                    reasoning = None
-                    calls = ()
-            else:
-                chat = entry.message
-                role = chat.role
-                content = chat.content
-                if content is None and chat.content_json is not None:
-                    content = json.loads(chat.content_json)
-                tool_call_id = chat.tool_call_id
-                reasoning = chat.reasoning_content
-                calls = chat.tool_calls or ()
-            if role == "tool" and steps and steps[-1]["source"] == "agent":
+            decoded = _decode_message(entry)
+            if decoded.role == "tool" and steps and steps[-1]["source"] == "agent":
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
-                results.append({"source_call_id": tool_call_id, "content": content})
+                results.append({"source_call_id": decoded.tool_call_id, "content": decoded.content})
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
-                "source": "agent" if role == "assistant" else role,
-                "message": content,
+                "source": "agent" if decoded.role == "assistant" else decoded.role,
+                "message": decoded.content,
             }
-            if role == "assistant":
+            if decoded.role == "assistant":
                 generation = entry.generation
                 usage = generation.usage if generation is not None else None
                 metrics: dict[str, int] = {}
@@ -168,10 +181,11 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                     prompt_tokens += usage.prompt_tokens
                     completion_tokens += usage.completion_tokens
                     metrics = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
+                reasoning = decoded.reasoning
                 if reasoning is None and generation is not None and generation.metadata_json:
                     reasoning = json.loads(generation.metadata_json).get("reasoning")
                 step["reasoning_content"] = reasoning
-                step["tool_calls"] = _tool_calls(calls)
+                step["tool_calls"] = _tool_calls(decoded.tool_calls)
                 step["metrics"] = metrics
                 if generation is not None and generation.stop_reason:
                     step["annotations"] = {"stop_reason": generation.stop_reason}
