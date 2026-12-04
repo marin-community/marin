@@ -19,7 +19,7 @@ use parquet::file::metadata::ParquetMetaData;
 
 use crate::errors::StatsError;
 use crate::store::object_store::{CachePins, ObjectReference, ObjectStore};
-use crate::store::segment::byte_bounded_reader;
+use crate::store::segment::project_with_bounded_batches;
 
 /// Fetch the usual object footer in one ranged read, with a second request
 /// when the metadata exceeds this hint.
@@ -87,7 +87,7 @@ impl ParquetInput {
     /// Decode selected columns, skipping requested names absent from the file.
     ///
     /// Batches hold at most `max_batch_rows` rows, and fewer for wide string or
-    /// binary rows (see [`byte_bounded_reader`]).
+    /// binary rows (see [`project_with_bounded_batches`]).
     pub async fn read_batches(
         self,
         max_batch_rows: usize,
@@ -97,7 +97,7 @@ impl ParquetInput {
             mut builder,
             cache_guard: _guard,
         } = self;
-        builder = byte_bounded_reader(builder, columns, max_batch_rows);
+        builder = project_with_bounded_batches(builder, columns, max_batch_rows);
         let stream = builder
             .build()
             .map_err(|error| StatsError::Internal(format!("build Parquet input: {error}")))?;

@@ -65,7 +65,7 @@ const BATCH_VALUE_BYTES: usize = 1 << 30;
 /// Project `builder` onto the columns named in `columns` (`None` keeps every
 /// column; a name the file lacks is skipped) and size its batches to at most
 /// `max_rows` rows and about [`BATCH_VALUE_BYTES`] of string and binary values.
-pub fn byte_bounded_reader<T>(
+pub fn project_with_bounded_batches<T>(
     builder: ArrowReaderBuilder<T>,
     columns: Option<&[&str]>,
     max_rows: usize,
@@ -480,8 +480,7 @@ pub fn stage_rewritten_segment(
     let segment_id = segment_id_of(builder.metadata()).unwrap_or_else(Uuid::new_v4);
     let partition = partition_of(builder.metadata());
     let schema = Arc::clone(builder.schema());
-    let reader = builder
-        .with_batch_size(REWRITE_BATCH_ROWS)
+    let reader = project_with_bounded_batches(builder, None, REWRITE_BATCH_ROWS)
         .build()
         .map_err(|e| StatsError::Internal(format!("reader {}: {e}", path.display())))?;
 
