@@ -24,7 +24,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 MODELS = ("deepseek-v4.1-flash", "glm-5.3")
-SEED = "mrcr-real-trace-run2-20261203"
+SEED = "mrcr-real-trace-run3-20261204"
 MIN_A_DISTANCE = 4000
 # Mode A uses real multi-turn chat only. SWE/terminal traces: human follow-ups inside automated agent loops read
 # unnaturally and replies were incomplete (blinded smoke review 0/2). opencode: mostly system prompt, so the early
@@ -70,6 +70,7 @@ about what the conversation says (who said what, which message, what was chosen 
 detail that it treats as coming from the conversation. Planning, general knowledge used as such, and self-corrections
 that end in the correct conclusion are fine. Return JSON: {"no_leak": bool, "requires_early": bool,
 "unambiguous": bool, "faithful": bool, "complete": bool, "natural": bool, "reasoning_faithful": bool, "reason": str}."""
+PHANTOM_SYSTEM = re.compile(r"\bsystem (prompt|message|instruction)s?\b", re.I)
 JUDGE_TEMPERATURE = 0.0  # judges run at T=0 to reduce verdict flips (proposer and solver keep 0.7)
 CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "complete", "natural", "reasoning_faithful")
 
@@ -255,6 +256,8 @@ def make(relay, tok, guard, item, k):
     answer, reasoning = answer.strip(), reasoning.strip()
     if not answer or not reasoning or re.search(r"</?think|think>", reasoning + answer, re.I):
         return dict(rec, drop="solver_output")
+    if PHANTOM_SYSTEM.search(reasoning) and not any(m["role"] == "system" for m in convo):
+        return dict(rec, drop="phantom_system_prompt")  # GLM sometimes invents a system prompt (relay probe, #684)
     verdict, _ = relay.chat(judge_model, judge_messages(history, question, answer, reasoning), json_mode=True,
                             temperature=JUDGE_TEMPERATURE)
     rec["judge_verdict"] = verdict

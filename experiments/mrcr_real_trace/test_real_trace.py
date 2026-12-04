@@ -383,3 +383,18 @@ def test_rejudge_stratum_is_persisted_apart_from_kept_rows(tok):
         done = json.loads(Path(out, "DONE.json").read_text())
         assert done["counts"]["rejudge_reject"] == 1 and done["counts"]["kept"] == 0
         assert fake.judge_payloads[0]["reasoning"] == "Early on: teal."
+
+
+def test_phantom_system_prompt_is_dropped(tok, guard):
+    class Phantom(FakeRelay):
+        def chat(self, model, messages, **kw):
+            out = super().chat(model, messages, **kw)
+            if not kw.get("json_mode"):
+                return out[0], "The system prompt sets content boundaries. " + out[1]
+            return out
+    # a row with a real system message may cite it
+    assert "drop" not in worker.make(Phantom(source_idx=2), tok, guard, item(convo()), 0)
+    no_system = convo()[1:]
+    assert no_system[0]["role"] == "user"
+    rec = worker.make(Phantom(source_idx=1), tok, guard, item(no_system, early_end=4), 0)
+    assert rec["drop"] == "phantom_system_prompt"

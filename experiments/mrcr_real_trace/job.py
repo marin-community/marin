@@ -13,11 +13,11 @@ import json
 import time
 from pathlib import Path
 
-OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run2"
-BATCH = "mrcr-real-trace-run2"
-SLOTS_PER_ENDPOINT = 1  # paca's s1 holds 2 per endpoint; no measured headroom for more
-WORKERS = 6
-KEPT_TARGET = 4000  # no early stop at the planned ~3,000 items
+OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run3"
+BATCH = "mrcr-real-trace-run3"
+SLOTS_PER_ENDPOINT = 2  # 12 in flight; shrike's ACC t3 adds 1 per endpoint (peak 3), which ringtail must approve
+WORKERS = 12
+KEPT_TARGET = 8000  # no early stop at the planned ~9,650 items
 HOURS = 13.0
 
 

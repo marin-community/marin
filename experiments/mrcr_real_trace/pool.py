@@ -20,24 +20,28 @@ CATALOG = Path("/mnt/storage/karan-scratchpad/v10-2-survival-check/evidence/cach
 CATALOG_SHA = "41a52e338ab3b68c84632e9fc6174b1fa3e1d161d325b746618f8d899e8946fc"
 CATALOG_URI = "s3://marin-us-east-08a/marin/users/benfeuer/exp3-data-mix/2026.11.25-v10-1-balanced-toolconv/release-v10.2/cache_catalog.json"
 TOKENIZER = Path("/mnt/storage/karan-scratchpad/task-12675-agent-traces/tokenizer.json")
-SEED = "mrcr-real-trace-pool-run2-20261203"
+SEED = "mrcr-real-trace-pool-run3-20261204"
 READERS = 6
-# raw (pre-strip) token windows used to prefilter rows from the cache offsets before download
-RAW_LENGTH = {"A_chat": (10000, 120000), "thread": (1500, 25000), "filler": (1500, 25000)}
+# raw (pre-strip) token windows used to prefilter rows from the cache offsets before download. On the IF v3 chat
+# leaf the Mode A window (10k+) and the thread/filler window (under 10k) are disjoint, so Mode A takes every long
+# row and threads and fillers split the short rows by row index. Other leaves keep the wider filler window.
+RAW_LENGTH = {"A_chat": (10000, 120000), "thread": (1500, 9999), "filler": (1500, 9999)}
+OTHER_FILLER_LENGTH = (1500, 25000)
 # V10.3 IF filter (#650), applied to the original rendered row (reasoning included) before parsing: rows V10.3 drops
 # are not used as sources.
 IF_FILTER = Path("/mnt/storage/karan-scratchpad/burndown-v10-2-if-finance/if_v10_3_filter.py")
 IF_FILTER_SHA = "1bfd2670eea374399868d0d4167c0967c2b3741910395c94096596a1e9dabc82"
 S = "sft/source/"
 CHAT = S + "nemotron_sft_v3/instruction_following_chat_v3/chat"
-# leaf -> (bucket, quota, max rows to read). run2 sizes: ~1,600 Mode A and ~1,400 Mode B items after screening
-# (decontamination ~9% and the V10.3 IF filter ~24% of IF v3 chat rows); read budgets scale run1's yields.
+# leaf -> (bucket, quota, max rows to read). run3 sizes: ~4,600 Mode A and ~5,000 Mode B items after screening.
+# Read budgets scale run2's yields (A_chat 9.0% kept of rows read, thread 13.9%, IF v3 chat filler 22.5%,
+# reasoning_off 66%, ultrachat 93%); Mode B uses a median of 12 fillers per item.
 PLAN = [
-    (CHAT, "A_chat", 2400, 20000),
-    (CHAT, "thread", 2000, 14000),
-    (CHAT, "filler", 10000, 40000),
-    (S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off", "filler", 6000, 12000),
-    (S + "ultrachat-persona-conversations", "filler", 4000, 6000),
+    (CHAT, "A_chat", 5100, 60000),
+    (CHAT, "thread", 5600, 44000),
+    (CHAT, "filler", 9000, 44000),
+    (S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off", "filler", 32000, 50000),
+    (S + "ultrachat-persona-conversations", "filler", 24000, 27000),
 ]
 HDR = re.compile(r"<\|start_header_id\|>(\w+)<\|end_header_id\|>")
 THINK = re.compile(r"<\|start_think\|>.*?<\|end_think\|>", re.S)
@@ -141,7 +145,8 @@ def main():
     # buckets that share a leaf read disjoint row ranges, so no row is used twice
     slots = {}
     for leaf, bucket, _, _ in PLAN:
-        slots.setdefault(leaf, []).append(bucket)
+        if bucket != "A_chat":  # Mode A's length window is disjoint from the others
+            slots.setdefault(leaf, []).append(bucket)
 
     def run(item):
         leaf, bucket, quota, budget = item
@@ -149,10 +154,10 @@ def main():
         store = TreeCache(entry.cache_dir, {"input_ids": np.zeros(0, np.int32)}, entry.ledger)
         ends = np.asarray(store._ensure_flat_field_offsets("input_ids")[1:], dtype=np.int64)
         lengths = np.diff(np.concatenate([[0], ends]))
-        lo_len, hi_len = RAW_LENGTH[bucket]
+        lo_len, hi_len = RAW_LENGTH[bucket] if leaf == CHAT else OTHER_FILLER_LENGTH
         candidates = np.flatnonzero((lengths >= lo_len) & (lengths <= hi_len))
         # buckets sharing a leaf take disjoint candidates (row index modulo the number of such buckets)
-        k, n = slots[leaf].index(bucket), len(slots[leaf])
+        k, n = (0, 1) if bucket == "A_chat" else (slots[leaf].index(bucket), len(slots[leaf]))
         candidates = [int(i) for i in candidates if i % n == k and f"v10.2/{leaf[len(S):]}/{i}" not in excluded]
         rng = random.Random(f"{SEED}/{leaf}/{bucket}")
         order = rng.sample(candidates, min(len(candidates), budget))
