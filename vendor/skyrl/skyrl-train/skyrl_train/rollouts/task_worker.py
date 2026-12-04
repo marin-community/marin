@@ -729,7 +729,8 @@ class TaskRolloutWorker:
             propagate_data_sources(request, batch)
         batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
         if self.loop_judge is not None:
-            await judge_trajectory_batch(request, batch, self.loop_judge)
+            with rollout_phase("judge"):
+                await judge_trajectory_batch(request, batch, self.loop_judge)
         return batch
 
     async def startup(self) -> None:
