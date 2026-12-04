@@ -4,15 +4,6 @@ import re
 from typing import Any
 
 import numpy as np
-from rolloutengine.repetition import (
-    TailLoop,
-    detect_tail_loop,
-    final_trainable_tail,
-    has_periodic_cycle,
-    near_duplicate_chain,
-    ngram_degeneration_ratio,
-)
-
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
 from skyrl_train.config.reward_shaping import (
     LoopCreditConfig,
@@ -20,6 +11,15 @@ from skyrl_train.config.reward_shaping import (
     parse_trajectory_reward_shaping_config,
 )
 from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.trajectory_runners.loop_detection import (
+    TailLoop,
+    action_identities,
+    detect_tail_loop,
+    has_periodic_cycle,
+    has_periodic_run,
+    near_duplicate_chain,
+    ngram_degeneration_ratio,
+)
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     REWARD_SHAPING_COMPONENT_NAMES,
@@ -43,7 +43,6 @@ REWARD_SHAPING_ROW_KEYS = (
     ERROR_IDENTITIES_KEY,
     "error_treatments",
     "server_errors",
-    "action_identities",
 )
 
 
@@ -82,72 +81,19 @@ class NormalizedReward:
         return shaped
 
 
-def _active_segments(token_ids: Sequence[int], loss_mask: Sequence[int]) -> list[tuple[list[int], list[int]]]:
-    if len(token_ids) != len(loss_mask):
-        raise ValueError("response IDs and loss masks must have the same length")
-
-    segments: list[tuple[list[int], list[int]]] = []
-    segment_tokens: list[int] = []
-    segment_positions: list[int] = []
-    for position, (token_id, active) in enumerate(zip(token_ids, loss_mask)):
-        if active:
-            segment_tokens.append(int(token_id))
-            segment_positions.append(position)
-        elif segment_tokens:
-            segments.append((segment_tokens, segment_positions))
-            segment_tokens = []
-            segment_positions = []
-    if segment_tokens:
-        segments.append((segment_tokens, segment_positions))
-    return segments
-
-
-@dataclass(frozen=True)
-class TailLoop:
-    """Token coordinates for a periodic suffix within the last trainable segment."""
-
-    start: int
-    period: int
-    end: int
-
-    @property
-    def repeat_start(self) -> int:
-        return self.start + self.period
-
-
 def tail_loop(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
     config: LoopCreditConfig,
 ) -> TailLoop | None:
     """Find a repeating trainable suffix and return its original token coordinates."""
-    segments = _active_segments(response_ids, loss_mask)
-    if not segments:
-        return None
-
-    # Only a loop that survives to the final trainable suffix is charged. An
-    # earlier loop followed by more assistant work is a recovery, not a failure.
-    segment_tokens, segment_positions = segments[-1]
-    tail = segment_tokens[-config.tail_tokens :]
-    max_period = min(config.max_period_tokens, len(tail) // config.minimum_occurrences)
-    period = next(
-        (
-            candidate
-            for candidate in range(1, max_period + 1)
-            if all(
-                tail[-offset] == tail[-offset - candidate]
-                for offset in range(1, candidate * (config.minimum_occurrences - 1) + 1)
-            )
-        ),
-        None,
+    return detect_tail_loop(
+        response_ids,
+        loss_mask,
+        max_period_tokens=config.max_period_tokens,
+        tail_tokens=config.tail_tokens,
+        minimum_occurrences=config.minimum_occurrences,
     )
-    if period is None:
-        return None
-
-    periodic_start = len(segment_tokens) - period * config.minimum_occurrences
-    while periodic_start > 0 and segment_tokens[periodic_start - 1] == segment_tokens[periodic_start - 1 + period]:
-        periodic_start -= 1
-    return TailLoop(segment_positions[periodic_start], period, segment_positions[-1] + 1)
 
 
 def _tail_loop_span(
@@ -204,64 +150,47 @@ def _empty_components() -> RewardShapingComponents:
     }
 
 
-def _find_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
-    """Whether any periodic run exists inside the final trainable segment's tail.
-
-    Numpy implementation of :func:`rolloutengine.repetition.has_periodic_run`
-    over the same tail window the end-anchored tail loop uses; a test cross-checks
-    the two on fixtures.
-    """
-    tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, config.tail_tokens), dtype=np.int64)
-    length = tokens.shape[0]
-    minimum_occurrences = config.minimum_occurrences
-    if length < minimum_occurrences:
-        return False
-    for period in range(1, config.max_period_tokens + 1):
-        needed = period * (minimum_occurrences - 1)
-        if needed >= length:
-            break
-        equal = tokens[:-period] == tokens[period:]
-        padded = np.concatenate(([False], equal, [False]))
-        starts = np.flatnonzero(padded[1:] & ~padded[:-1])
-        ends = np.flatnonzero(padded[:-1] & ~padded[1:])
-        if starts.size and (ends - starts).max() >= needed:
-            return True
-    return False
-
-
 def _loop_family_hit(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
-    action_identities: Sequence[str] | None,
+    identities: Sequence[str] | None,
     config: LoopCreditConfig,
 ) -> bool:
-    """Whether the widened loop-detector family fires on one final row.
-
-    The family is the near-duplicate action chain, the period-2 action cycle, the
-    non-anchored periodic run, and the n-gram degeneration ratio. Action rules
-    need ``action_identities``; token rules use the final trainable segment's
-    tail. An action-evidence-free row is a configuration error the caller turns
-    into an exception when a penalty is configured.
-
-    Only live generated turns are judged: token rules read the trainable tail
-    (loss mask nonzero), so periodic content inside replayed history — unmasked
-    prompt context — never fires. The caller records the family hit per final
-    row as a diagnostic, charged only on failed trajectories.
-    """
-    if action_identities is not None:
+    """Check action repetition and tokens from the final trainable segment."""
+    if identities is not None:
         if near_duplicate_chain(
-            action_identities,
-            window=config.near_dup_window,
-            chain=config.near_dup_chain,
-            threshold=config.near_dup_jaccard,
+            identities,
+            window=config.family.near_dup_window,
+            chain=config.family.near_dup_chain,
+            threshold=config.family.near_dup_jaccard,
         ):
             return True
-        if has_periodic_cycle(action_identities, threshold=config.near_dup_jaccard):
+        if has_periodic_cycle(identities, threshold=config.family.near_dup_jaccard):
             return True
-    if _find_periodic_run(response_ids, loss_mask, config):
+    if has_periodic_run(response_ids, loss_mask, config.family):
         return True
-    ratio = ngram_degeneration_ratio(response_ids, loss_mask, n=config.ngram, min_tokens=config.ngram_min_tokens)
-    return ratio is not None and ratio < config.ngram_ratio_threshold
+    ratio = ngram_degeneration_ratio(
+        response_ids, loss_mask, n=config.family.ngram, min_tokens=config.family.ngram_min_tokens
+    )
+    return ratio is not None and ratio < config.family.ngram_ratio_threshold
+
+
+def _loop_family_hits(
+    response_ids: Sequence[Sequence[int]],
+    loss_masks: Sequence[Sequence[int]],
+    groups: Sequence[Sequence[int]],
+    excluded: Sequence[bool],
+    identities: Sequence[Sequence[str] | None],
+    config: LoopCreditConfig,
+) -> list[bool]:
+    """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
+    hits = [False] * len(response_ids)
+    for group in groups:
+        index = group[-1]
+        if excluded[index]:
+            continue
+        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities[index], config)
+    return hits
 
 
 def aggregate_reward_shaping_components(
@@ -400,13 +329,11 @@ def reward_shaping_metrics(
 ) -> dict[str, float]:
     """Aggregate trajectory-level shaping scalars and charged token values.
 
-    ``loop_family_incidence`` is the diagnostic rate: how often the widened
-    detector family fires on the final row regardless of outcome or penalty
-    configuration. It is logged separately from the penalized rate
-    (``loop_penalty_incidence``) so a gated charge can be compared against the
-    raw detector rate it gates. ``None`` omits the diagnostic when the caller
-    has no family evidence (for example the batch-metrics path, which reads
-    retained rows without re-running detectors).
+    ``loop_family_incidence`` carries final-row detector hits separately from
+    the penalties. Pass ``None`` when the batch has no detector evidence. The
+    ``*_pass_fp`` rates are tripwires for the outcome gate: they stay zero in
+    the shaping path (which raises on the same condition) but this aggregation
+    also replays components built elsewhere, where no raise protects the gate.
     """
     penalties = [sum(values.values()) for values in trajectory_components]
     reasoning_span_penalties = [
@@ -581,15 +508,21 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
-    action_identities = output.get("action_identities")
-    if action_identities is not None and len(action_identities) != batch_size:
-        raise ValueError("action_identities must have one entry per generated row when present")
-    if config.loop.penalty > 0 and action_identities is None:
+    evidence_messages = output.get("evidence_messages")
+    if evidence_messages is not None and len(evidence_messages) != batch_size:
+        raise ValueError("evidence_messages must have one entry per generated row")
+    if config.loop.penalty > 0 and (
+        evidence_messages is None or any(messages is None for messages in evidence_messages)
+    ):
         raise ValueError(
-            "loop.penalty requires action_identities with one entry per generated row; "
-            "the rollout projection must canonicalize each assistant turn with "
-            "rolloutengine.repetition.action_identity"
+            "loop.penalty requires evidence_messages with one message list per generated row; "
+            "the shaping path derives each row's acting assistant turns from them"
         )
+    identities = (
+        [None] * batch_size
+        if evidence_messages is None
+        else [None if messages is None else action_identities(messages) for messages in evidence_messages]
+    )
 
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
@@ -605,21 +538,10 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         config.loop,
     )
 
-    # The diagnostic family rate is recorded for every final row regardless of
-    # outcome, exclusion, or penalty configuration, so the logged detector rate
-    # can be compared against the gated charge rate it gates. Excluded rows have
-    # no charge decision, so their family evidence stays unobserved (False).
-    loop_family_hits = [False] * batch_size
-    final_indices = {group[-1] for group in groups}
-    for index in final_indices:
-        if excluded[index]:
-            continue
-        loop_family_hits[index] = _loop_family_hit(
-            response_ids[index],
-            loss_masks[index],
-            action_identities[index] if action_identities is not None else None,
-            config.loop,
-        )
+    # Record hits for eligible final rows regardless of outcome or penalty magnitude.
+    loop_family_hits = _loop_family_hits(
+        response_ids, loss_masks, groups, excluded, identities, config.loop
+    )
 
     for group in groups:
         final_index = group[-1]

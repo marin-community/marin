@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
+from shellbox.transfer import DownloadRejected
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.output_capture import captured_output_files
@@ -260,36 +261,45 @@ class RolloutEngine:
             model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
         started = time.monotonic()
         failure = None
+        deadline = asyncio.timeout(spec.limits.verifier_timeout)
         try:
-            async with asyncio.timeout(spec.limits.verifier_timeout):
+            async with deadline:
                 attempt.grade_source = TaskGradeSource.OUTPUT_CAPTURE
-                attempt.outputs = await _captured_outputs(spec, machine)
-                grader = spec.task.grader
-                if isinstance(grader, NoGrader):
-                    attempt.grade_source = None
-                    attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
+                try:
+                    attempt.outputs = await _captured_outputs(spec, machine)
+                except DownloadRejected as error:
+                    attempt.grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Output file rejected: {error}")
                 else:
-                    attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
-                    submission = _grading_attempt(
-                        messages, model_message_indices, attempt.outputs, stop_reason=recorder.stop_reason
-                    )
-                    if isinstance(submission, GradeResult):
-                        attempt.grade = submission
+                    grader = spec.task.grader
+                    if isinstance(grader, NoGrader):
+                        attempt.grade_source = None
+                        attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
                     else:
-                        attempt.grade_source = TaskGradeSource.TASK_GRADING
-                        attempt.grade = await _grade_rollout(
-                            spec,
-                            submission,
-                            machine,
-                            self.machine_factories,
-                            attempt.cleanup,
-                            resources,
-                            verifier=attempt.verifier,
+                        attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
+                        submission = _grading_attempt(
+                            messages, model_message_indices, attempt.outputs, stop_reason=recorder.stop_reason
                         )
+                        if isinstance(submission, GradeResult):
+                            attempt.grade = submission
+                        else:
+                            attempt.grade_source = TaskGradeSource.TASK_GRADING
+                            attempt.grade = await _grade_rollout(
+                                spec,
+                                submission,
+                                machine,
+                                self.machine_factories,
+                                attempt.cleanup,
+                                resources,
+                                verifier=attempt.verifier,
+                            )
         except TimeoutError as error:
-            attempt.grade = GradeResult(
-                Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.TIMEOUT
-            )
+            # A timeout of its own, such as a verifier machine that did not start, is an execution failure.
+            if deadline.expired():
+                attempt.grade = GradeResult(
+                    Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.VERIFIER_DEADLINE
+                )
+            else:
+                failure = GradingFailure.EXECUTION
             raise _Interrupted(RolloutOperation.GRADE) from error
         except asyncio.CancelledError:
             # If the attempt deadline fired during grading, the caller receives this observation.

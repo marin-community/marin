@@ -99,6 +99,19 @@ Ordinary benchmark defaults are available through `--evals math500,gsm8k` withou
 a selection file. The repository's curated suite choices and run overrides live in
 `experiments/evaluation/configs/evaluations.yaml`.
 
+Use the selection ledger's source-row locators in `source_rows` to select a fixed subset. Each
+locator matches a row in every partition where it appears. A locator missing from all partitions
+stops the run. The setting contributes to the run ID, giving subset runs
+their own results.
+
+```yaml
+evaluations:
+  ifbench-subset:
+    benchmark: ifbench
+    run:
+      source_rows: ["data/train-00000-of-00001.parquet:0", "data/train-00000-of-00001.parquet:7"]
+```
+
 Exactly one of `--model <registry-key>` or `--model-config <path>` is required.
 The latter accepts a model catalog YAML for a new export without adding it to the
 registry. `record.json` stores the normalized model schema under `model.config`
@@ -116,7 +129,9 @@ Shot count configures the benchmark's protocol builder. Curation compiles the
 selected demonstrations before inference. `prompt_format: chat` or `completion`
 selects a supported request format; otherwise planning resolves it for the model
 and records the explicit choice. `protocol` selects a named benchmark-owned preset,
-such as GSM8K's `cot` protocol. Unsupported combinations fail before launch.
+such as GSM8K's `cot` protocol. `trials` selects a trial count the benchmark
+declares, such as `trials: 1` for GPQA Diamond; without it the benchmark runs its
+default count. Unsupported combinations fail before launch.
 MMLU owns its subject partitions; `partitions: [abstract_algebra]` selects one
 without naming a separate smoke dataset. Likelihood evaluations score supplied
 continuations and have no generation output budget.

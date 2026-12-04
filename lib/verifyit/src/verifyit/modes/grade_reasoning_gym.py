@@ -12,6 +12,7 @@ library does not know, or an entry file that is missing or not an entry, is a ta
 
 import json
 import re
+import string
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -44,9 +45,12 @@ MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, RecursionErro
 AB_DATASET = "ab"
 ANSWER_TAG_OPEN = "<answer>"
 ANSWER_TAG_CLOSE = "</answer>"
+CODE_FENCE = "```"
+SENTENCE_SUFFIX = string.whitespace + ".!?"
+ANSWER_LABEL = r"(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
 ANSWER_MARKER = re.compile(
     rf"{ANSWER_HEADING.pattern}|{ANSWER_TAG_OPEN}|{re.escape(BOXED)}"
-    r"|(?<!\w)(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
+    rf"|(?<!\w)(?:\*\*{ANSWER_LABEL}\*\*|__{ANSWER_LABEL}__|{ANSWER_LABEL})"
 )
 AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
 GRID_START = re.compile(r"\[\s*(?:\[|-?\d)")
@@ -155,44 +159,65 @@ def _checked_score(dataset: str, score: object) -> float:
     return float(score)
 
 
-def _has_competing_answer(dataset: str, text: str) -> bool:
+def _contains_answer_syntax(dataset: str, text: str) -> bool:
     if dataset == AB_DATASET:
         return AB_TOKEN.search(text) is not None
     return dataset == GAME_OF_LIFE and GRID_START.search(text) is not None
 
 
 def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | None:
-    value = text[marker.end() :].strip()
-    if marker[0].lower() == ANSWER_TAG_OPEN:
-        answer, closing, suffix = value.partition(ANSWER_TAG_CLOSE)
-        return answer.strip() if closing and not suffix.strip() else None
-    if marker[0] == BOXED:
-        boxed = extract_boxed(text[marker.start() :])
-        return boxed if value.endswith("}") and value[:-1].strip() == boxed else None
-    if text[: marker.start()].rpartition("\n")[2].strip():
+    prefix = text[: marker.start()]
+    if CODE_FENCE in prefix or _contains_answer_syntax(dataset, prefix):
         return None
+    if marker[0].lower() == ANSWER_TAG_OPEN or marker[0] == BOXED:
+        return text[marker.start() :]
+    if prefix.rpartition("\n")[2].strip():
+        return None
+    value = text[marker.end() :].strip()
     if ANSWER_HEADING.fullmatch(marker[0]):
-        boundary = NEXT_SECTION.search(value)
-        if boundary and _has_competing_answer(dataset, value[boundary.start() :]):
+        if ANSWER_HEADING.search(value):
             return None
+        boundary = NEXT_SECTION.search(value)
+        if boundary:
+            if boundary[0] == CODE_FENCE:
+                return value
+            suffix = value[boundary.start() :]
+            if CODE_FENCE in suffix or ANSWER_MARKER.search(suffix) or _contains_answer_syntax(dataset, suffix):
+                return None
         return extract_markdown_answer(text)
     return value
 
 
+def _unwrap_answer_wrappers(text: str) -> str | None:
+    while True:
+        if text.startswith(CODE_FENCE):
+            answer = unwrap_enclosing_fence(text).strip()
+            if answer == text:
+                return None
+            text = answer
+        elif text.lower().startswith(ANSWER_TAG_OPEN):
+            answer, closing, suffix = text[len(ANSWER_TAG_OPEN) :].partition(ANSWER_TAG_CLOSE)
+            if not closing or suffix.strip().strip(SENTENCE_SUFFIX):
+                return None
+            text = answer.strip()
+        elif text.startswith(BOXED):
+            text = text.rstrip(SENTENCE_SUFFIX).rstrip()
+            boxed = extract_boxed(text)
+            if boxed is None or not text.endswith("}") or text[len(BOXED) : -1].strip() != boxed:
+                return None
+            text = boxed
+        else:
+            return None if CODE_FENCE in text or ANSWER_MARKER.search(text) else text
+
+
 def _reply_candidate(dataset: str, reply: str) -> str | None:
     """Return candidate text, including an empty answer, or None for an ambiguous reply."""
+    if reply.count(CODE_FENCE) not in (0, 2):
+        return None
     text = unwrap_enclosing_fence(reply).strip()
-    if "```" in text:
-        return None
-    markers = list(ANSWER_MARKER.finditer(text))
-    if len(markers) > 1:
-        return None
-    if not markers:
-        return text
-    marker = markers[0]
-    if _has_competing_answer(dataset, text[: marker.start()]):
-        return None
-    return _explicit_answer(dataset, text, marker)
+    if marker := ANSWER_MARKER.search(text):
+        text = _explicit_answer(dataset, text, marker)
+    return _unwrap_answer_wrappers(text) if text is not None else None
 
 
 def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[str, dict], float]) -> tuple[float, str]:
@@ -202,7 +227,7 @@ def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[
     reward = _score_candidate(dataset, entry, answer, score_answer)
     if reward == 0.0 and dataset == AB_DATASET and (line := last_line(answer)) and line != answer:
         # An earlier A::B token can be a competing state, even when it appears in prose.
-        if not _has_competing_answer(dataset, answer.removesuffix(line)):
+        if not _contains_answer_syntax(dataset, answer.removesuffix(line)):
             return _score_candidate(dataset, entry, line, score_answer), line
     return reward, answer
 

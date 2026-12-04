@@ -32,7 +32,16 @@ batch = {
     "rewards": [-1.0, 1.0],
     "loss_masks": [[1, 1, 1] for _ in range(count)],
     "verification_results": [None] * count,
-    "evidence_messages": [None] * count,
+    # Distinct acting turns per row: the action rules stay silent so the
+    # marker-charge path (loop_advantages) is what the probe measures.
+    "evidence_messages": [
+        [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "turn one"},
+            {"role": "user", "content": "out"},
+            {"role": "assistant", "content": "turn two"},
+        ]
+    ] * count,
     "stop_reasons": ["stop"] * count,
     "error_treatments": [None] * count,
     "exception_types": [None] * count,
@@ -43,7 +52,6 @@ batch = {
     "loop_advantages": None,
     "reward_shaping_versions": None,
     "unshaped_rewards": None,
-    "action_identities": [["turn one", "turn two", "turn three", "turn four"]] * count,
     # One violated row whose single malformed span is located at response token 1.
     "reasoning_span_violations": [1, 0],
     "reasoning_span_violation_tokens": [[1], []],

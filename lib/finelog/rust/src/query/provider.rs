@@ -728,7 +728,11 @@ impl TableProvider for NamespaceProvider {
         match &self.inner {
             Inner::Listing(t) => {
                 let mut segment_paths = self.segment_paths_for_scan(state, filters, limit)?;
-                let needles = crate::query::trigram_prune::substring_needles_by_column(filters);
+                let needles = if self.segment_indexes_enabled && !segment_paths.is_empty() {
+                    crate::query::trigram_prune::substring_needles_by_column(filters)
+                } else {
+                    HashMap::new()
+                };
                 let key_ranges = crate::query::trigram_prune::string_column_ranges(filters);
                 let integer_ranges = crate::query::predicate::int_column_ranges(filters);
                 let admission = state.config().get_extension::<QueryCacheAdmission>();
@@ -2649,7 +2653,9 @@ mod tests {
         let indices = crate::indices::test_index_registry();
         let needles = HashMap::from([(
             "data".to_string(),
-            crate::query::trigram_prune::SubstringPredicate::Contains(vec!["DEBUG".to_string()]),
+            crate::query::trigram_prune::SubstringPredicate::Contains(vec![
+                crate::query::trigram_prune::TrigramNeedle::new("DEBUG").unwrap(),
+            ]),
         )]);
         let pruning = crate::query::trigram_prune::plan_segments(
             &paths,
@@ -2733,6 +2739,95 @@ mod tests {
         let probe = NamespaceProvider::build_with_local_artifacts(log_arrow(), &[path]).unwrap();
         let plan = probe.scan(&state, None, &[filter], None).await.unwrap();
         assert_prunes_to_span1(&plan, rg1_rows);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Parquet files read by any scan in `plan`.
+    fn scanned_files(plan: &Arc<dyn datafusion::physical_plan::ExecutionPlan>) -> Vec<String> {
+        let mut files: Vec<String> = plan
+            .children()
+            .into_iter()
+            .flat_map(scanned_files)
+            .collect();
+        if let Some(exec) = plan.downcast_ref::<DataSourceExec>() {
+            if let Some(config) = exec.data_source().downcast_ref::<FileScanConfig>() {
+                files.extend(
+                    config
+                        .file_groups
+                        .iter()
+                        .flat_map(|group| group.files())
+                        .map(|file| file.object_meta.location.to_string()),
+                );
+            }
+        }
+        files
+    }
+
+    #[tokio::test]
+    async fn sql_with_two_substrings_skips_segments_missing_either() {
+        let dir = tempdir("two_substring_segment_prune");
+        let index_config = crate::indices::SegmentIndexConfig::from_policies(
+            ["key", "data"],
+            &[],
+            &[],
+            Some("key".to_string()),
+        );
+        let segments = [
+            vec!["TPU v6e-4 ready", "TPU slice attached"],
+            vec!["idle heartbeat ok", "TPU heartbeat missed"],
+            vec!["checkpoint shard uploaded", "worker drained"],
+        ];
+        let mut paths = Vec::new();
+        for (index, rows) in segments.iter().enumerate() {
+            let first_seq = 10 * index as i64;
+            let batch = RecordBatch::try_new(
+                log_arrow(),
+                vec![
+                    Arc::new(Int64Array::from_iter_values(
+                        first_seq..first_seq + rows.len() as i64,
+                    )),
+                    Arc::new(StringArray::from(vec!["/system/worker"; rows.len()])),
+                    Arc::new(StringArray::from(rows.clone())),
+                ],
+            )
+            .unwrap();
+            let (path, _) = write_segment_to_dir(&dir, 1, index as i64 + 1, &batch).unwrap();
+            crate::indices::write_segment_index(&path, &[batch], &index_config).unwrap();
+            paths.push(path.to_string_lossy().into_owned());
+        }
+        let ctx = crate::query::make_ctx();
+        let provider = NamespaceProvider::build_with_local_artifacts(log_arrow(), &paths).unwrap();
+        ctx.register_table("logs", Arc::new(provider)).unwrap();
+        let file_name = |path: &String| path.rsplit('/').next().unwrap().to_string();
+
+        // Only the second segment holds both substrings. The first holds only
+        // "TPU", so it is skipped only if pruning checks every needle. The LIKE
+        // gives one predicate with two needles; the AND gives two predicates.
+        for condition in [
+            "data LIKE '%TPU%heartbeat%'",
+            "contains(data, 'TPU') AND contains(data, 'heartbeat')",
+        ] {
+            let frame = ctx
+                .sql(&format!(
+                    "SELECT data FROM logs WHERE {condition} ORDER BY seq"
+                ))
+                .await
+                .unwrap();
+            let plan = frame.clone().create_physical_plan().await.unwrap();
+            assert_eq!(
+                scanned_files(&plan)
+                    .iter()
+                    .map(file_name)
+                    .collect::<Vec<_>>(),
+                vec![file_name(&paths[1])],
+                "{condition}"
+            );
+            assert_eq!(
+                first_column_strings(&frame.collect().await.unwrap()),
+                vec!["TPU heartbeat missed".to_string()],
+                "{condition}"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

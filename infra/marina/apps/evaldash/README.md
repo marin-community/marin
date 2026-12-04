@@ -152,6 +152,10 @@ narrows the transcript to matching steps, and `?step=` links one step. A sample'
 payload, the trajectory, lives as an archive blob referenced by URI, so paging the light columns
 never materializes it.
 
+The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
+trajectory. The transcript shows messages in order and can display reasoning, token usage, and stop
+reasons alongside model replies. Nonempty extracted answers and references appear below it.
+
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
 captures the listed shards without modifying the archive and therefore has no commit token. Current
