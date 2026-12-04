@@ -387,13 +387,13 @@ fn memoize_rows<'a, K, T>(
             emit(None);
             continue;
         };
-        if let Some(cached) = memo.get(&cache_key) {
-            emit(cached.as_ref());
-        } else if memo.len() < MAX_JSON_MEMO_ENTRIES {
+        if memo.len() < MAX_JSON_MEMO_ENTRIES {
             let entry = memo
                 .entry(cache_key)
                 .or_insert_with(|| compute(row_text, row_key));
             emit(entry.as_ref());
+        } else if let Some(cached) = memo.get(&cache_key) {
+            emit(cached.as_ref());
         } else {
             emit(compute(row_text, row_key).as_ref());
         }
@@ -581,7 +581,7 @@ mod tests {
     use arrow::array::{Array, Float64Array, Int64Array, StringViewArray};
     use arrow::datatypes::{Field, Schema as ArrowSchema};
     use arrow::record_batch::RecordBatch;
-    use datafusion::prelude::SessionContext;
+    use datafusion::prelude::{SessionConfig, SessionContext};
 
     /// Register a `(id, l, r)` batch as table `t` and evaluate
     /// `SELECT {proj} AS m FROM t ORDER BY id` through a real `SessionContext`,
@@ -1178,10 +1178,10 @@ mod tests {
 
     #[tokio::test]
     async fn json_udfs_evaluate_interleaved_utf8_view_and_overflow_past_memo_cap() {
-        // Exceed `MAX_JSON_MEMO_ENTRIES` while interleaving repeated scrape-like
-        // documents, nulls, explicit JSON nulls, and malformed rows on `Utf8View`
-        // (the layout produced by Parquet scans).
-        let total = MAX_JSON_MEMO_ENTRIES + 256;
+        // Exceed `MAX_JSON_MEMO_ENTRIES` distinct non-NULL documents within one
+        // batch while interleaving repeated scrape-like documents, nulls,
+        // explicit JSON nulls, and malformed rows on `Utf8View`.
+        let total = MAX_JSON_MEMO_ENTRIES * 4;
         let mut docs: Vec<Option<String>> = Vec::with_capacity(total);
         let mut keys: Vec<Option<&str>> = Vec::with_capacity(total);
         for i in 0..total {
@@ -1206,6 +1206,10 @@ mod tests {
             });
         }
 
+        let distinct_non_null_docs: std::collections::HashSet<&str> =
+            docs.iter().filter_map(Option::as_deref).collect();
+        assert!(distinct_non_null_docs.len() > MAX_JSON_MEMO_ENTRIES);
+
         let schema = Arc::new(ArrowSchema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("doc", DataType::Utf8View, true),
@@ -1220,7 +1224,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let ctx = SessionContext::new();
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
         register_scalar_udfs(&ctx);
         ctx.register_batch("t", batch).unwrap();
 
