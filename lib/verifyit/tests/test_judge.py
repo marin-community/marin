@@ -45,6 +45,7 @@ class FakeJudgeServer(ThreadingHTTPServer):
     prompts: list[str]
     finish_reason: str
     requests: list[dict]
+    authorizations: list[str]
     finish_reasons: list[str]
     http_status: int
     message_fields: dict
@@ -61,6 +62,7 @@ class _Handler(BaseHTTPRequestHandler):
         server: FakeJudgeServer = self.server  # pyrefly: ignore[bad-assignment]
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
+        server.authorizations.append(self.headers.get("Authorization"))
         inputs = request.get("messages", request.get("input"))
         server.prompts.append(inputs if isinstance(inputs, str) else inputs[-1]["content"])
         reply = server.replies[min(len(server.prompts) - 1, len(server.replies) - 1)]
@@ -133,6 +135,7 @@ def fake_judge(monkeypatch):
     server.replies = ["SCORE: 1"]
     server.prompts = []
     server.requests = []
+    server.authorizations = []
     server.finish_reasons = []
     server.http_status = 200
     server.http_statuses = []
@@ -1523,3 +1526,41 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
         assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
     else:
         assert detail["response_message"]["content"]
+
+
+def test_judge_reply_uses_a_supplied_connection_over_the_environment(fake_judge, monkeypatch):
+    """A connection routes the call even with VERIFYIT_JUDGE_* pointing elsewhere."""
+    other = FakeJudgeServer(("127.0.0.1", 0), _Handler)
+    other.replies = ["different server"]
+    other.prompts = []
+    other.requests = []
+    other.authorizations = []
+    other.finish_reasons = []
+    other.http_status = 200
+    other.http_statuses = []
+    other.retry_after = None
+    other.message_fields = {}
+    other.response_fields = {}
+    other.raw_body = None
+    other.usage_tokens = []
+    other.finish_reason = "stop"
+    thread = threading.Thread(target=other.serve_forever, daemon=True)
+    thread.start()
+    try:
+        fake_judge.replies = ['{"sentence": "A.", "label": "supported"}']
+        connection = grade_judge.JudgeConnection(
+            base_url=f"http://127.0.0.1:{other.server_port}/v1",
+            api_key="explicit-key",
+            default_model="fixture-judge",
+        )
+        spec = JudgeSpec(references=("document",), exact_gate=False, model="fixture-judge")
+        reply = grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}], connection)
+        assert reply.text == "different server"  # served by the connection's endpoint
+        assert fake_judge.requests == []  # the environment endpoint is untouched
+        [request] = other.requests
+        assert request["model"] == "fixture-judge"
+        assert other.authorizations == ["Bearer explicit-key"]
+    finally:
+        other.shutdown()
+        other.server_close()
+        thread.join(timeout=5)
