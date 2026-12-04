@@ -91,6 +91,9 @@ would close the machine mid-grading.
 """
 NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
+MAX_CONCURRENT_UNPACKS = 2
+"""Rootfs unpacks a node runs at once; each writes a full image-sized tree under ``$TMPDIR``."""
+UNPACK_SLOT_PREFIX = "unpack-"
 FILE_SIZE_LIMIT = 1 << 30
 PROCESS_STOP_TIMEOUT = 1
 MAX_IDLE_CGROUPS = 1024
@@ -1114,7 +1117,7 @@ class LocalMachine:
             admission, handle = self._admission, self._admission_handle
             self._admission = self._admission_handle = None
             if admission is not None and handle is not None:
-                await asyncio.to_thread(admission.release, handle)
+                admission.release(handle)
 
     async def _destroy_resources(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
@@ -1241,6 +1244,13 @@ class MachineAdmission:
     ``flock`` per slot file, released automatically when its holder dies — an OOM-killed
     worker frees its slots without any cleanup path running.
 
+    Acquisition is asynchronous and threadless: each sweep takes every slot with
+    ``LOCK_EX | LOCK_NB`` and a short backoff separates sweeps, so any freed slot goes to
+    some waiter — not only the one file a blocking wait would have queued the world on — and
+    a cancelled acquire holds nothing, because the wait is an ``asyncio.sleep`` that takes
+    no lock. ``release`` is two immediate syscalls, safe on the event loop, so teardown
+    never queues behind a busy executor.
+
     The cap is advisory headroom, not a reservation: the local backend cannot reserve memory,
     so admission only prevents the startup-storm pattern where many in-flight unpacks and
     sandboxes accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit
@@ -1248,42 +1258,51 @@ class MachineAdmission:
     """
 
     SLOT_PREFIX = "admission-"
+    POLL_DELAY = 0.01
+    """The first backoff between full slot sweeps while waiting for a slot."""
+    MAX_POLL_DELAY = 0.2
+    """The backoff ceiling between sweeps; a freed slot waits at most this long."""
 
-    def __init__(self, limit: int | None, directory: Path):
+    def __init__(self, limit: int | None, directory: Path, *, slot_prefix: str = SLOT_PREFIX):
         if limit is not None and limit <= 0:
             raise ValueError("The concurrent local-machine limit must be positive")
         self.limit = limit
         self.directory = directory
+        self.slot_prefix = slot_prefix
+        if limit is not None:
+            # The slot files' directory is the image cache, which a first pull creates;
+            # admission must not depend on a pull having already happened.
+            directory.mkdir(parents=True, exist_ok=True)
 
     def slots(self) -> list[Path]:
         """The slot lock files for this admission limit."""
         if self.limit is None:
             return []
-        return [self.directory / f"{self.SLOT_PREFIX}{index}.lock" for index in range(self.limit)]
+        return [self.directory / f"{self.slot_prefix}{index}.lock" for index in range(self.limit)]
 
-    def acquire(self):
-        """Take one admission slot, blocking its thread until a slot frees; None disables admission.
+    async def acquire(self):
+        """Take one admission slot, waiting asynchronously until a slot frees; None disables admission.
 
         The returned handle owns the slot: callers close it (directly or via ``release``) to free
-        the slot, and the kernel drops the lock if the holder process dies.
+        the slot, and the kernel drops the lock if the holder process dies. Cancellation is
+        safe by construction — a cancelled waiter is asleep between sweeps, holding no lock,
+        so every slot is exactly as it found it.
         """
         if self.limit is None:
             return None
-        for slot in self.slots():
-            handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return handle
-            except OSError as error:
-                if error.errno != errno.EWOULDBLOCK:
+        delay = self.POLL_DELAY
+        while True:
+            for slot in self.slots():
+                handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return handle
+                except OSError as error:
                     handle.close()
-                    raise
-                handle.close()
-        # Every slot is held: queue on slot 0. The kernel grants the lock when a holder
-        # releases or dies, waking this worker without any cross-process coordination.
-        handle = open(self.slots()[0], "a+b")  # noqa: SIM115 - held until release or process death
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        return handle
+                    if error.errno != errno.EWOULDBLOCK:
+                        raise
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, self.MAX_POLL_DELAY)
 
     def release(self, handle) -> None:
         """Free a slot taken by ``acquire``; its holder's death also frees it via the kernel."""
@@ -1378,6 +1397,13 @@ class LocalMachineFactory:
         self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
         self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
+        # Unpacking a multi-gigabyte image writes the whole rootfs under the host's temporary
+        # directory, so its node-level bound is disk pressure, not machine memory: a few
+        # concurrent unpacks at a time regardless of the machine cap. The gate is a second
+        # cross-process admission over the same cache directory with its own slot prefix.
+        self.unpack_admission = MachineAdmission(
+            MAX_CONCURRENT_UNPACKS, self.image_cache.directory, slot_prefix=UNPACK_SLOT_PREFIX
+        )
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
@@ -1462,11 +1488,11 @@ class LocalMachineFactory:
         counts live machines, not just in-flight creations. The blocking slot wait runs off
         the event loop: a queued start must not stall every other rollout on this worker.
         """
-        handle = await asyncio.to_thread(self.admission.acquire)
+        handle = await self.admission.acquire()
         try:
             machine = await self._create(spec, peer=peer, aliases=aliases)
         except BaseException:
-            await asyncio.to_thread(self.admission.release, handle)
+            self.admission.release(handle)
             raise
         machine._admission = self.admission
         machine._admission_handle = handle
@@ -1559,12 +1585,19 @@ class LocalMachineFactory:
         machine = None
 
         async def prepare() -> PreparedLocalImage:
-            prepared = (
-                source
-                if isinstance(source, PreparedImage)
-                else await asyncio.to_thread(self.image_cache.prepare, source)
-            )
-            return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+            # The unpack gate is taken inside the preparation task so a cancelled
+            # creation frees its gate slot in the cleanup path below, after the
+            # trusted unpacker itself has stopped.
+            gate = await self.unpack_admission.acquire()
+            try:
+                prepared = (
+                    source
+                    if isinstance(source, PreparedImage)
+                    else await asyncio.to_thread(self.image_cache.prepare, source)
+                )
+                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+            finally:
+                self.unpack_admission.release(gate)
 
         preparation = asyncio.create_task(prepare())
         try:
