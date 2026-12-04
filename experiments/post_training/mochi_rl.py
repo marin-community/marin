@@ -22,7 +22,6 @@ from experiments.post_training.mochi_assets import (
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     Evaluation,
@@ -146,10 +145,6 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
                 "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
                 "compilation_config": {"mode": 3, "cudagraph_mode": "PIECEWISE", "splitting_ops": _SPLITTING_OPS},
             },
-            trajectory_retention=SAMPLED_TRAJECTORIES.replace(
-                max_bytes_per_step=64 * 1024**2,
-                max_bytes_per_run=512 * 1024**2,
-            ),
         ),
         trajectory_runner=sections.TrajectoryRunner(
             rollout_workers=sections.RolloutWorkers(num_workers=32, cpus_per_worker=2, start_interval_seconds=0)

@@ -28,6 +28,7 @@ from finestore.rl.run_records import (
     AttemptRecord,
     LaunchResult,
     LaunchState,
+    run_records_root,
 )
 from iris.cli.connect import connect_controller, rpc_client
 from iris.cluster.client.job_info import get_job_info
@@ -39,6 +40,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
+from skyrlrecipe.rules import sampled_trajectory_storage_requested
 
 from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
@@ -56,8 +58,8 @@ from marin.rollouts.catalog import RolloutRunKind, record_rollout_run, rollout_r
 _EXECUTION = "skyrl_execution"
 _MARINSKYRL_STAGING_ROOT = PurePosixPath("/tmp/marinskyrl")
 _TEMPORARY_OUTPUT_PREFIX = "skyrl"
-_TRACE_JOBS_SUBDIR = "trace_jobs"
 _TRAJECTORIES_SUBDIR = "trajectories"
+_TRACE_JOBS_SUBDIR = "trace_jobs"
 _CPU_DIAGNOSTIC_BYTES = 64 * 1024
 _LAUNCHER_CANCEL_GRACE_SECONDS = 10
 SKYRL_TEMPORARY_STORAGE_TTL_DAYS = 14
@@ -1070,6 +1072,10 @@ def run_skyrl(
 
 def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResult | None) -> None:
     output = config.output
+    launch = _parsed_config(config.launch_config_yaml)
+    skyrl = cast(dict[str, object], launch["skyrl"])
+    sampled = sampled_trajectory_storage_requested(skyrl)
+    records_uri = run_records_root(output.export_root)
     record_rollout_run(
         rollout_run_record(
             run_id=config.run_id,
@@ -1077,14 +1083,15 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
             run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
             producer="skyrl",
             status=status,
-            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR),
-            storage_format="skyrl_trajectory",
+            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR) if sampled else records_uri,
+            storage_format="skyrl_trajectory" if sampled else "finestore",
             artifact_uri=output.terminal_manifest_uri,
             model=config.model.identity,
             job_id=response.iris_job_id if response is not None else None,
             attributes={
                 "checkpoint_root": output.checkpoint_root,
                 "trace_jobs_uri": prefix_join(output.attempts_root, _TRACE_JOBS_SUBDIR),
+                **({"run_records_uri": records_uri} if sampled else {}),
             },
         )
     )
@@ -1186,10 +1193,8 @@ def _launch_config_yaml(
             "spill_backend": "local",
             "spill_dir": "/tmp/skyrl-ray-spill",
             "rendezvous_dir": prefix_join(output.attempts_root, "rendezvous"),
-            "log_dir": prefix_join(output.attempts_root, "ray-logs"),
             "rendezvous_timeout": 1800,
             "cluster_join_timeout": 1800,
-            "driver_liveness_timeout": 9000,
         },
         "artifacts": {
             **asdict(output),
