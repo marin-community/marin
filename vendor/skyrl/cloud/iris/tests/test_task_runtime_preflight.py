@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import sys
+from pathlib import Path
 
 import pytest
 from omegaconf import OmegaConf
 
 from cloud.iris import task_runtime
+from cloud.iris.task_runtime import LOCAL_SANDBOX_TOOLS
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
-SANDBOX_EXECUTABLES = ("bwrap", "skopeo", "umoci")
 
-
-@pytest.mark.parametrize("missing_tool", SANDBOX_EXECUTABLES)
+@pytest.mark.parametrize("missing_tool", LOCAL_SANDBOX_TOOLS)
 def test_node_startup_reports_missing_local_sandbox_tool(tmp_path, monkeypatch, missing_tool):
     document = raw_launch_config()
     document["run"]["export_hf"] = False
@@ -25,7 +25,7 @@ def test_node_startup_reports_missing_local_sandbox_tool(tmp_path, monkeypatch, 
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in SANDBOX_EXECUTABLES:
+    for tool in LOCAL_SANDBOX_TOOLS:
         if tool != missing_tool:
             executable = bin_dir / tool
             executable.write_text("#!/bin/sh\nexit 0\n")
@@ -33,8 +33,12 @@ def test_node_startup_reports_missing_local_sandbox_tool(tmp_path, monkeypatch, 
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(sys, "argv", ["task_runtime.py", "--config", str(config_path), "--environment-prepared"])
 
-    def fail_if_ray_starts(*args, **kwargs):
-        pytest.fail("The node attempted to start Ray with an incomplete LOCAL sandbox toolchain")
+    run_subprocess = task_runtime.subprocess.run
+
+    def fail_if_ray_starts(command, **kwargs):
+        if Path(command[0]).name == "ray" and command[1] == "start":
+            pytest.fail("The node attempted to start Ray with an incomplete LOCAL sandbox toolchain")
+        return run_subprocess(command, **kwargs)
 
     monkeypatch.setattr(task_runtime.subprocess, "run", fail_if_ray_starts)
     with pytest.raises(SystemExit, match=missing_tool):
