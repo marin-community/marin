@@ -2,37 +2,38 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import json
 
-from pydantic import TypeAdapter, ValidationError
-from pydantic_core import PydanticSerializationError, to_json
+from pydantic import ValidationError
 
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
-    CapturedStream,
-    ChatMessage,
-    GradeFailure,
-    GradeStatus,
-    GraderSource,
-    GradeVerdict,
-    GraderProcess,
-    ModelGeneration,
     RolloutArtifact,
     RolloutAttempt,
-    RolloutConversation,
     RolloutFailure,
-    RolloutGrade,
     RolloutLog,
-    RolloutMessage,
     RolloutMetric,
     RolloutOutcome,
     RolloutRecord,
-    RolloutToolCall,
-    UnansweredRequest,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, ModelRequest
+from rltypes.conversations import (
+    CapturedStream,
+    GradeFailure,
+    GraderProcess,
+    GraderSource,
+    GradeStatus,
+    GradeVerdict,
+    RolloutConversation,
+    RolloutGrade,
+)
+from rolloutengine.models import ConversationRecord, RolloutStep
+from rolloutengine.records import (
+    rollout_conversation,
+    rollout_json,
+    rollout_message_from_dict,
+    unanswered_request_record,
+)
 from skyrl_gym.task_records import StepReward, step_reward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
 from taskcompendium.runtime.grading import ProcessDiagnostics
@@ -45,8 +46,6 @@ from skyrl_train.trajectory_runners.types import BatchMetadata, RESPONSE_POLICY_
 
 _PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
 _GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
-_OBJECT = TypeAdapter(dict[str, object])
-_TOOL_CALLS = TypeAdapter(list[dict[str, object]])
 
 
 @dataclass(frozen=True)
@@ -120,8 +119,8 @@ class RolloutArchive:
                     attempt_id=self.attempt_id,
                     rollout_id=rollout.rollout_id,
                     conversation_index=len(conversations),
-                    messages=[_message(message) for message in request.messages],
-                    unanswered_request=_unanswered_request(request, context_rejected=True),
+                    messages=[rollout_message_from_dict(message) for message in request.messages],
+                    unanswered_request=unanswered_request_record(request, context_rejected=True, encode_options=_json),
                 )
             )
         attempt = RolloutAttempt(
@@ -157,12 +156,7 @@ class RolloutArchive:
 
 
 def _json(value: object) -> str:
-    payload = to_jsonable(value)
-    try:
-        return to_json(payload, inf_nan_mode="null").decode()
-    except PydanticSerializationError:
-        # Provider JSON can contain escaped lone surrogates, which have no UTF-8 encoding.
-        return json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return rollout_json(to_jsonable(value))
 
 
 def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
@@ -236,66 +230,8 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
     )
 
 
-def _tool_call(fields: dict[str, object]) -> RolloutToolCall:
-    fields = dict(fields)
-    call_id = fields.pop("id")
-    function = dict(_OBJECT.validate_python(fields.pop("function"), strict=True))
-    name = function.pop("name")
-    arguments = function.pop("arguments")
-    return RolloutToolCall.model_validate(
-        {
-            "id": call_id,
-            "name": name,
-            "arguments_json": _json(arguments),
-            "attributes_json": _json(fields) if fields else None,
-            "function_attributes_json": _json(function) if function else None,
-        },
-        strict=True,
-    )
-
-
-def _chat_message(message: Mapping[str, object]) -> ChatMessage:
-    attributes = dict(message)
-    role = attributes.pop("role")
-    content = content_json = None
-    if "content" in attributes:
-        match attributes.pop("content"):
-            case str(value):
-                # Arrow strings require UTF-8. Preserve malformed provider text in the raw message instead.
-                value.encode("utf-8")
-                content = value
-            case value:
-                content_json = _json(value)
-    tool_call_id = attributes.get("tool_call_id")
-    if tool_call_id is not None:
-        del attributes["tool_call_id"]
-    calls = attributes.get("tool_calls")
-    tool_calls = None
-    if calls is not None:
-        del attributes["tool_calls"]
-        tool_calls = [_tool_call(call) for call in _TOOL_CALLS.validate_python(calls, strict=True)]
-    return ChatMessage.model_validate(
-        {
-            "role": role,
-            "content": content,
-            "content_json": content_json,
-            "tool_calls": tool_calls,
-            "tool_call_id": tool_call_id,
-            "attributes_json": _json(attributes) if attributes else None,
-        },
-        strict=True,
-    )
-
-
-def _message(message: Mapping[str, object], generation: ModelGeneration | None = None) -> RolloutMessage:
-    try:
-        chat = _chat_message(message)
-    except (KeyError, UnicodeEncodeError, ValidationError):
-        return RolloutMessage(invalid_message_json=_json(message), generation=generation)
-    return RolloutMessage(message=chat, generation=generation)
-
-
-def _turn_grades(reward: StepReward) -> list[RolloutGrade]:
+def _turn_grades(step: RolloutStep) -> list[RolloutGrade]:
+    reward = step_reward(step.transition)
     return [
         _grade(grade, source)
         for source, grade in (
@@ -306,40 +242,20 @@ def _turn_grades(reward: StepReward) -> list[RolloutGrade]:
     ]
 
 
-def _unanswered_request(request: ModelRequest, *, context_rejected: bool = False) -> UnansweredRequest:
-    return UnansweredRequest(
-        prompt_token_ids=None if request.prompt_token_ids is None else list(request.prompt_token_ids),
-        request_options_json=_json(request.options),
-        context_rejected=context_rejected,
-    )
+def _turn_policy_steps(step: RolloutStep) -> list[int | None] | None:
+    policy_steps = step.turn.metadata.get(RESPONSE_POLICY_STEPS_KEY)
+    if policy_steps is None:
+        return None
+    return [None if policy_step == UNSTAMPED_POLICY_STEP else policy_step for policy_step in policy_steps]
 
 
 def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, index: int) -> RolloutConversation:
-    initial_messages = item.messages[: item.steps[0].message_index] if item.steps else item.messages
-    messages = [_message(message) for message in initial_messages]
-    for step in item.steps:
-        turn = step.turn
-        policy_steps = turn.metadata.get(RESPONSE_POLICY_STEPS_KEY)
-        generation = ModelGeneration(
-            prompt_token_ids=list(turn.prompt_token_ids),
-            response_token_ids=list(turn.response_token_ids),
-            request_options_json=_json(step.request_options),
-            logprobs=None if turn.logprobs is None else list(turn.logprobs),
-            response_policy_steps=(
-                None
-                if policy_steps is None
-                else [None if step == UNSTAMPED_POLICY_STEP else step for step in policy_steps]
-            ),
-            stop_reason=turn.stop_reason,
-            response_text=None if turn.text == turn.message.get("content") else turn.text,
-            grades=_turn_grades(step_reward(step.transition)),
-        )
-        messages.append(_message(turn.message, generation))
-        messages.extend(_message(message) for message in step.transition.observations)
-    return RolloutConversation(
+    return rollout_conversation(
+        item,
         attempt_id=attempt_id,
         rollout_id=rollout_id,
         conversation_index=index,
-        messages=messages,
-        unanswered_request=None if item.unanswered_request is None else _unanswered_request(item.unanswered_request),
+        step_grades=_turn_grades,
+        step_policy_steps=_turn_policy_steps,
+        encode_options=_json,
     )

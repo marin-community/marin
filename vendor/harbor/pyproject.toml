@@ -85,6 +85,7 @@ module-name = ["harbor", "harbor_config"]
 
 [tool.uv.sources]
 marin-finestore = { path = "../../lib/finestore", editable = true }
+marin-rltypes = { path = "../../lib/rltypes", editable = true }
 marin-rigging = { path = "../../lib/rigging", editable = true }
 marin-shellbox = { path = "../../lib/shellbox", editable = true }
 marin-finelog = { path = "../../lib/finelog", editable = true }

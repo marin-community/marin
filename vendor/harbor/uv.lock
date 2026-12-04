@@ -1955,6 +1955,7 @@ version = "0.1.0"
 source = { editable = "../../lib/finestore" }
 dependencies = [
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "pyarrow" },
     { name = "pydantic" },
 ]
@@ -1962,6 +1963,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "marin-rigging", editable = "../../lib/rigging" },
+    { name = "marin-rltypes", editable = "../../lib/rltypes" },
     { name = "pyarrow", specifier = ">=23.0.0" },
     { name = "pydantic", specifier = ">=2.0" },
 ]
@@ -2045,6 +2047,24 @@ test = [
     { name = "prometheus-client", specifier = ">=0.24" },
     { name = "pytest", specifier = ">=8.3.2" },
     { name = "pytest-asyncio" },
+    { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
+]
+
+[[package]]
+name = "marin-rltypes"
+version = "0.1.0"
+source = { editable = "../../lib/rltypes" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.0" }]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
 ]

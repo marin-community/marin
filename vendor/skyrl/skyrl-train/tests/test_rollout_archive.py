@@ -8,10 +8,6 @@ from types import SimpleNamespace
 import pytest
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
-    GradeFailure,
-    GradeStatus,
-    GradeVerdict,
-    GraderSource,
     TaskInputRow,
     iter_rollout_conversations,
     iter_rollouts,
@@ -22,6 +18,7 @@ from finestore.rl.rollouts import (
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
+from rltypes.conversations import GradeFailure, GraderSource, GradeStatus, GradeVerdict
 from rolloutengine.models import (
     ConversationRecord,
     ModelRequest,
@@ -30,6 +27,7 @@ from rolloutengine.models import (
     RolloutContractError,
     RolloutStep,
     TaskGradeSource,
+    TokenUsage,
     Transition,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -359,7 +357,15 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     options = {"tools": [{"name": "calculator"}]}
     episode_grade = GradeResult(Outcome.GRADED, 0.25)
     first = RolloutStep(
-        ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls", text="<tool>calculator</tool>"),
+        ModelTurn(
+            reply,
+            (1,),
+            (2,),
+            (-0.1,),
+            "tool_calls",
+            text="<tool>calculator</tool>",
+            usage=TokenUsage(prompt_tokens=10, completion_tokens=3),
+        ),
         Transition(
             done=False, observations=(observation,), data=StepReward(grade=episode_grade, task_grade=episode_grade)
         ),
@@ -448,6 +454,8 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
     assert json.loads(pending.invalid_message_json) == followup
     assert call.generation.prompt_token_ids == [1]
+    assert call.generation.usage is not None
+    assert (call.generation.usage.prompt_tokens, call.generation.usage.completion_tokens) == (10, 3)
     assert reply.generation.prompt_token_ids == [1, 2, 3]
     assert reply.generation.response_token_ids == [4, 5, 6]
     assert call.generation.response_policy_steps is None
