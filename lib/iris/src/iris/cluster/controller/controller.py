@@ -86,15 +86,14 @@ from iris.cluster.controller.native_proxy_metrics import (
     install_native_proxy_metrics,
     uninstall_native_proxy_metrics,
 )
-from iris.cluster.controller.ops.reconcile import apply_observation
+from iris.cluster.controller.ops.reconcile import PreparedReconcile, commit_observation, prepare_observation
 from iris.cluster.controller.ops.task import Assignment, finalize
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.projections.endpoints import EndpointsProjection
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.projections.worker_attrs import WorkerAttrsProjection
 from iris.cluster.controller.pruner import prune_old_data
-from iris.cluster.controller.reconcile import ControllerEffects, dispatch
-from iris.cluster.controller.reconcile.commit import commit_effects
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.dispatch import (
     DISPATCH_PROMOTION_RATE,
 )
@@ -109,8 +108,12 @@ from iris.cluster.controller.scheduling.scheduler import (
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
-from iris.cluster.controller.transition_reader import DbTransitionReader
-from iris.cluster.controller.worker_health import WorkerHealthTracker, WorkerLiveness
+from iris.cluster.controller.worker_health import (
+    WorkerHealthEvent,
+    WorkerHealthEventKind,
+    WorkerHealthTracker,
+    WorkerLiveness,
+)
 from iris.cluster.endpoints import TELEMETRY_ENDPOINT_PATH
 from iris.cluster.federation.availability import Promotion, QueuedCandidate
 from iris.cluster.federation.manager import (
@@ -1090,22 +1093,22 @@ class Controller:
         if run_schedule and inputs.queued_federation:
             federation_promotions = self._federation.plan_federation(inputs.queued_federation)
 
-        recon_effects: ControllerEffects | None = None
+        prepared_reconcile: PreparedReconcile | None = None
         reaped_workers: list[WorkerId] = []
         timeout_decisions: list[TerminalDecision] = []
+        observed_at = now
         if run_reconcile:
             timeout_decisions = self._timeout_decisions(inputs.timeout_rows, now.epoch_ms())
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
-            application = apply_observation(
-                DbTransitionReader(self._db),
-                observation.task_updates,
-                observation.worker_health_events,
-                worker_health=self._worker_health,
-                now=Timestamp.now(),
-            )
-            recon_effects = application.effects
-            reaped_workers = application.reaped_workers
+            observed_at = Timestamp.now()
+            if observation.task_updates:
+                with self._db.control_read_snapshot() as snap:
+                    prepared_reconcile = prepare_observation(snap, observation.task_updates, now=observed_at)
+            if observation.worker_health_events:
+                reaped_workers = self._worker_health.apply(
+                    observation.worker_health_events, now_ms=observed_at.epoch_ms()
+                )
 
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
@@ -1114,10 +1117,10 @@ class Controller:
                 AutoscaleRequest(residual_demand=residual_demand, worker_status=inputs.worker_status)
             )
 
-        confirmed_promotions = self._commit_tick(
+        confirmed_promotions, build_failed = self._commit_tick(
             sched_result=sched_result,
             backend_pins=backend_pins,
-            recon_effects=recon_effects,
+            prepared_reconcile=prepared_reconcile,
             timeout_decisions=timeout_decisions,
             pending_kicks=pending_kicks,
             auto_result=auto_result,
@@ -1150,6 +1153,12 @@ class Controller:
             if sched_result.assignments:
                 self._force_reconcile = True
                 self._tick_wake.set()
+
+        if build_failed:
+            reaped_workers = self._worker_health.apply(
+                [WorkerHealthEvent(worker_id, WorkerHealthEventKind.BUILD_FAILED) for worker_id in build_failed],
+                now_ms=observed_at.epoch_ms(),
+            )
 
         # Reaped workers are torn down only after their task transitions commit,
         # so teardown's fresh snapshot sees finalized attempts and skips them.
@@ -1264,14 +1273,14 @@ class Controller:
         *,
         sched_result: ScheduleResult | None,
         backend_pins: list[tuple[JobName, str]],
-        recon_effects: ControllerEffects | None,
+        prepared_reconcile: PreparedReconcile | None,
         timeout_decisions: list[TerminalDecision],
         pending_kicks: list[PendingKick],
         auto_result: AutoscaleResult | None,
         federation_promotions: list[Promotion],
         expired_queued_federation: list[JobName],
         now: Timestamp,
-    ) -> list[Promotion]:
+    ) -> tuple[list[Promotion], list[WorkerId]]:
         """Apply this tick's decisions and authored effects in one write transaction.
 
         Order within the transaction: schedule decisions, queued-handoff timeout
@@ -1279,16 +1288,16 @@ class Controller:
         finalizations, administrative kicks, and autoscaler state.
         A no-op tick opens no transaction.
 
-        Returns the federation promotions whose conditional CAS actually committed (a
-        concurrent cancel/terminalize between the tick's read and this write drops the
-        rest); the caller charges the reservation ledger for those.
+        Returns the committed federation promotions for the reservation ledger
+        and the build failures from the accepted reconcile projection.
         """
         autoscaler_state = auto_result.autoscaler_state if auto_result is not None else None
 
         has_sched = sched_result is not None and bool(
             sched_result.unschedulable or sched_result.assignments or sched_result.preemptions or backend_pins
         )
-        has_recon = recon_effects is not None and not recon_effects.is_empty
+        has_recon = prepared_reconcile is not None and not prepared_reconcile.effects.is_empty
+        build_failed = prepared_reconcile.effects.health.build_failed if prepared_reconcile is not None else []
         if not (
             has_sched
             or has_recon
@@ -1298,7 +1307,7 @@ class Controller:
             or federation_promotions
             or expired_queued_federation
         ):
-            return []
+            return [], build_failed
 
         confirmed: list[Promotion] = []
         with self._db.transaction() as cur:
@@ -1316,8 +1325,12 @@ class Controller:
             for promotion in federation_promotions:
                 if writes.promote_queued_handoff(cur, promotion.job_id, promotion.peer_id):
                     confirmed.append(promotion)
-            if has_recon and recon_effects is not None:
-                commit_effects(cur, recon_effects)
+            if prepared_reconcile is not None:
+                build_failed = commit_observation(
+                    cur,
+                    prepared_reconcile,
+                    earlier_writes=has_sched or bool(expired_queued_federation or confirmed),
+                )
             if timeout_decisions:
                 finalize(cur, timeout_decisions, now=now)
             if pending_kicks:
@@ -1329,7 +1342,7 @@ class Controller:
                     logger.info("Admin kick: finalized %d task attempt(s)", len(kick_decisions))
             if autoscaler_state is not None:
                 persist_autoscaler_state(cur, autoscaler_state)
-        return confirmed
+        return confirmed, build_failed
 
     def _commit_schedule_decisions(
         self,

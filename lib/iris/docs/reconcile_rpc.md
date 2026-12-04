@@ -41,12 +41,16 @@ sequenceDiagram
     Prov->>W: Reconcile(ReconcileRequest)
     W-->>Prov: ReconcileResponse(observed, health)
     Prov-->>Loop: ReconcileObservation<br/>(exact task updates + health events)
-    Loop->>Apply: apply_observation()
+    Loop->>Apply: prepare_observation()
     Apply->>DB: fresh transition snapshot
     Apply->>State: exact task updates
     State-->>Apply: transition effects
-    Apply->>Apply: apply health events
-    Apply-->>Loop: effects + reaped workers
+    Loop->>Apply: commit_observation()
+    opt Intervening writes
+        Apply->>DB: reload state inside the write transaction
+        Apply->>State: project observations again
+    end
+    Apply->>DB: commit effects
     Loop->>Prov: remove_capacity(reaped workers), after commit
 ```
 
@@ -63,11 +67,13 @@ each plan with its worker address and passes the complete target list through
 ([`backends/rpc/backend.py`](../src/iris/cluster/backends/rpc/backend.py))
 which fans them out concurrently, capped by `self.parallelism`. The backend
 translates worker-protocol responses into the same `TaskUpdate` records returned
-by a direct provider and returns `ReconcileObservation`. The controller-owned
-[`apply_observation`](../src/iris/cluster/controller/ops/reconcile.py) applies
-task and worker-health facts once; its task operation reloads current state after
-that I/O, and exact Attempt UIDs prevent late observations from mutating a
-recreated workload.
+by a direct provider and returns `ReconcileObservation`. The controller
+[projects task observations](../src/iris/cluster/controller/ops/reconcile.py)
+against a snapshot taken after that I/O. Exact Attempt UIDs identify the attempts
+being observed. The writer checks the snapshot's commit sequence and repeats the
+projection against current rows if state changed in the meantime. Transport
+health events apply when the backend responds. Build failures affect worker
+health once their task transitions commit.
 
 ## Worker side
 

@@ -150,9 +150,11 @@ Both backend implementations expose the same phase methods (plus on-demand
 
 Each phase returns a frozen result record. Every reconcile result has the same
 shape: exact task-attempt updates plus optional worker-health events. The
-controller loads a fresh post-I/O snapshot, validates Attempt UIDs, applies one
-state-machine path, accounts for worker health, commits effects, and only then
-requests physical capacity removal. It never asks a backend to mutate Iris state.
+controller loads a fresh post-I/O snapshot, validates Attempt UIDs, and applies
+one state-machine path. If another transaction commits or earlier tick phases
+write state before the reconcile effects are committed, the controller repeats
+that projection inside the write transaction. Physical capacity removal follows
+the commit. Backends report observations through the controller.
 
 `BackendDescriptor.kind` is presentation metadata. Its capabilities declare one
 reconciliation mechanism: `WORKER_FLEET` or `DIRECT_DISPATCH`; `AUTOSCALER` is

@@ -11,8 +11,8 @@ that drains it into the caller's write transaction. Kept separate from
 
 Row deltas flush via bulk ``executemany`` statements (one per entity group);
 audit log lines are deferred to ``cur``'s post-commit hooks so a rolled-back
-transaction leaves no observable trace. Health is owned by the controller and
-folded through a single ``apply`` site, so this sink never touches it.
+transaction leaves no observable trace. The controller applies worker health
+events outside the write transaction.
 """
 
 from sqlalchemy import bindparam, func
@@ -260,8 +260,7 @@ def commit_effects(
     actions are deferred to ``cur``'s post-commit hooks so a rolled-back
     transaction leaves no observable trace. Health is NOT mutated here:
     ``effects.health.build_failed`` rides back to the controller, which applies it
-    (with the backend's transport-observed events) through the single
-    ``WorkerHealthTracker.apply`` site.
+    after commit through ``WorkerHealthTracker.apply``.
 
     Attempt writes invalidate the derived-count cache through the cursor
     (``cur.caches[AttemptCountsProjection]``) — no cache reference is threaded here.
