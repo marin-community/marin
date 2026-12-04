@@ -33,8 +33,11 @@ The first argument is the Iris priority: `batch` for routine checks, `interactiv
 go to both launches, so `--dry-run` or `--limit 2` works too. `--evals` is refused, since each evaluation is in only
 one document; to run a subset, launch `chat.yaml` or `agent.yaml` directly. The script checks both launches, then
 submits two servers without waiting: one runs the chat evaluations and the other the agent evaluations, whose
-episodes have time limits that chat load would eat into. Each server runs all of its evaluations at once. On Mochi SFT
-step 400407 the run took about 2 h 10 min from submission, with each server on 16 GB200s. A model is served at its
+episodes have time limits that chat load would eat into. The agent server runs all six evaluations at once, and the
+chat server four at a time: each chat evaluation keeps up to 64 requests in flight, and a server on one machine queues
+256, rejecting the rest. A server spanning several machines, such as Mochi's on GB200s, has no such queue; raise
+`--chat-lanes` (up to 17) for it. On Mochi SFT step 400407, with every chat evaluation at once, the run took about
+2 h 10 min from submission, with each server on 16 GB200s. A model is served at its
 catalog window; the mini's reference runs served every model at 131,072 tokens.
 
 The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from the environment
