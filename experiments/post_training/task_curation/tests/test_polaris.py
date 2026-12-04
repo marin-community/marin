@@ -145,3 +145,17 @@ def test_choice_reference_with_mismatched_option_text_drops():
 def test_reference_and_option_text_agree_after_latex_normalization():
     task = task_of({"problem": AMC_PROBLEM, "answer": r"\textbf{(D)}\ 182"})
     assert reply_reward(task, "Answer: D") == 1.0
+
+
+def test_version_binds_the_retained_release_qualification():
+    """The converter version must match what the retained release was measured under.
+
+    The per-answer-type converter lands with the version pinned to the retained
+    release's measured qualification: the registry's census, dedup and retained
+    receipts bind ``2026.11.16.1``, and bumping the version without registering
+    the reconversion's fresh receipts makes every ``all_sources()`` path fail at
+    the landed tip (the LeetCode repair's lesson). The bump lands together with
+    the v6 population's fresh registration, which updates this assertion with
+    the new measured version.
+    """
+    assert RECIPE.version == "2026.11.16.1"

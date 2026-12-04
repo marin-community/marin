@@ -205,7 +205,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "POLARIS-Project/Polaris-Dataset-53K", REVISION, ("polaris-data-53K.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                version="2026.12.03.1",
+                version="2026.11.16.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(golden=reference_reply),
