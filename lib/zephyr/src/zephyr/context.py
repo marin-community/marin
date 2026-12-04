@@ -62,8 +62,8 @@ logger = logging.getLogger(__name__)
 # ceiling. Additional shards are pulled by these long-lived replicas.
 MAX_IRIS_WORKER_REPLICAS = 1_000
 MAX_EXECUTION_NAME_LENGTH = 64
-# Iris job tags of a pipeline's coordinator job; its workers inherit them.
-COORDINATOR_JOB_TAGS = JobTags(category=JobCategory.DATA_PROCESSING)
+# Iris job tags of a pipeline's coordinator job and its worker job.
+PIPELINE_JOB_TAGS = JobTags(category=JobCategory.DATA_PROCESSING)
 
 
 class IntraShardExecution(enum.StrEnum):
@@ -393,8 +393,7 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            # The workers are the coordinator's child job and inherit its category.
-            actor_config=ActorConfig(max_concurrency=100, tags=COORDINATOR_JOB_TAGS),
+            actor_config=ActorConfig(max_concurrency=100, tags=PIPELINE_JOB_TAGS),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]
@@ -413,7 +412,7 @@ class ZephyrContext:
                 self.stage_runner_factory,
                 ZephyrTaskResources.from_resource_config(self.resources),
                 self.resources,
-                ActorConfig(max_concurrency=100, max_task_retries=10),
+                ActorConfig(max_concurrency=100, max_task_retries=10, tags=PIPELINE_JOB_TAGS),
             ).result()
             ready_wait = float(os.environ.get("ZEPHYR_WORKERS_READY_WAIT") or 12 * 60 * 60)
             coordinator.worker_handles.remote(1, ready_wait).result(timeout=ready_wait)
