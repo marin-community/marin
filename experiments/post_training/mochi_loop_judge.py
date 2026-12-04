@@ -89,19 +89,20 @@ _ROLE_PLAN = SkyRLRolePlan(
 # --tasks; the selection name is pinned once it is published.
 _SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.6"
 
-# The six-family selection (#105 mix v2): exact shares per training update.
-# 11/11/11/11/10/10 groups at train_batch_size 64 sum to 64; the 11s are exact
-# fractions, the 10s are the remainder the last two families take. math_tir
-# returns with #12862's local backend (GHCR image preflight) and the fixed
-# calibforge; POLARIS v7 replaces v6.
+# The six-family selection (#105 mix v2, user directive 2026-12-04): exact shares
+# per training update. 11/11/11/11/10/10 groups at train_batch_size 64 sum to 64.
+# calibforge, curriculum_easy, polaris v7, and reasoning_gym v11 take 11; math_tir
+# (back with #12862's local backend) and SWE-rebench V2.1 take 10. terminal_pivot
+# is out of the mix by user directive, so the remote-judge grading session left
+# with it; the treatment's loop-judge endpoint stays.
 SIX_FAMILY_BATCH_MIX = BatchMix(
     {
         "calibforge": Fraction(11, 64),
         "curriculum_easy": Fraction(11, 64),
-        "math_tir": Fraction(11, 64),
+        "math_tir": Fraction(10, 64),
         "polaris": Fraction(11, 64),
-        "reasoning_gym": Fraction(10, 64),
-        "terminal_pivot": Fraction(10, 64),
+        "reasoning_gym": Fraction(11, 64),
+        "swe_rebench": Fraction(10, 64),
     }
 )
 
@@ -109,15 +110,22 @@ SIX_FAMILY_BATCH_MIX = BatchMix(
 # curriculum_easy and calibforge need task machines for their image/package
 # environments and get the default image_verifier shape (Daytona
 # 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
-# terminal_pivot grades through the deployed remote judge (.131's endpoint).
+# SWE-rebench V2.1 runs in the Daytona RL org on 8 shared digest-pinned
+# per-language snapshot bases, sized from its sealed release's execution
+# requirements (4cpu/8192MB/10240MB, agent 3000s, verifier 2400s).
 # math_tir returns on the local backend: its digest-pinned private image is
 # warmed by the launch-time image preflight (#12862), and the bare local
 # session entry also provides the factory for non-judge grader environments
 # without a Docker image (package_verifier, default backend local).
+# terminal_pivot left the mix by user directive (2026-12-04), so the
+# remote_judge grading session is gone with it; the treatment's loop-judge
+# endpoint stays.
 _TASK_SESSIONS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
+            # ttl must cover the attempt timeout (110min for the SWE-rebench
+            # maxima) plus machine startup; 150min leaves collection margin.
+            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 150},
             # math_tir's rows pin a private ghcr.io image; the local backend's
             # skopeo pull needs the read-only GHCR credential as an authfile.
             # image_preflight warms that image into each rollout node's on-disk
@@ -131,20 +139,20 @@ _TASK_SESSIONS = RecipePatch(
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,
             "nemotron_ultra": {"genrm": {"max_concurrent_comparisons": 64}},
-            "remote_judge": {
-                "base_url": "https://api.together.xyz/v1",
-                "api_key_env": "TOGETHER_API_KEY",
-            },
             "task_spec": {
                 # .131's session limits for canonical TaskSpec rows: the multi-turn
                 # budget of the context window (128 turns) and the timeouts that
                 # bound one attempt. Main's default session caps max_turns at 1,
-                # which would clamp every agentic task in the selection.
+                # which would clamp every agentic task in the selection. The turn
+                # and attempt timeouts cover SWE-rebench V2.1's declared maxima
+                # (agent 3000s + verifier 2400s + startup margin); the other
+                # families' tasks finish far below these caps, and AgentTimeoutError
+                # is masked in both arms either way.
                 "session": {
                     "max_turns": 128,
                     "model_turn_timeout": 1800,
-                    "total_turn_timeout": 1800,
-                    "attempt_timeout": 2280,
+                    "total_turn_timeout": 3600,
+                    "attempt_timeout": 6600,
                     "cleanup_timeout": 120,
                 },
                 "task_machine_by_dataset": {
@@ -169,6 +177,23 @@ _TASK_SESSIONS = RecipePatch(
                         "user": None,
                         "startup_timeout": 600,
                         "cleanup_timeout": 60,
+                    },
+                    # SWE-rebench V2.1's rows carry no required_backend; the
+                    # dataset binding routes them to Daytona. The shape matches
+                    # the sealed release's execution requirements; the agent
+                    # timeout needs the machine's startup + a 3000s agent
+                    # budget, and the run leases at most a quarter of the RL
+                    # org's shared machine budget at once.
+                    "ibragim-bad/SWE-rebench-V2.1": {
+                        "backend": "daytona",
+                        "cpus": 4,
+                        "memory_mb": 8192,
+                        "storage_mb": 10240,
+                        "gpus": 0,
+                        "network": "allow",
+                        "user": None,
+                        "startup_timeout": 1800,
+                        "cleanup_timeout": 120,
                     },
                 },
             },
@@ -374,8 +399,8 @@ _JUDGE_PATCH = RecipePatch(
             # Source-recipe launches write judge traces under attempts_root/loop-judge-traces.
             trace_root="",
             # The task worker runs outside the grading child, so the loop judge needs an
-            # explicit connection: the same Together endpoint and credential the remote_judge
-            # session uses, with the model this module pins.
+            # explicit connection: the Together endpoint with the model this module pins
+            # (the remote_judge grading session left the mix with terminal_pivot).
             judge_endpoint=sections.JudgeEndpoint(
                 base_url="https://api.together.xyz/v1",
                 api_key_env="TOGETHER_API_KEY",
@@ -422,8 +447,10 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         model=_INITIALIZER,
         speculative_decoding_model=_DSPARK,
         evaluations=(),
-        # terminal_pivot's remote-judge training tasks are admitted explicitly (#105).
-        admits_judged_training=True,
+        # No family in the mix-v2 selection grades training rows with a judge
+        # (terminal_pivot, the only judge-graded family, left by user directive),
+        # so the remote-judge admission gate stays closed.
+        admits_judged_training=False,
         batch_mix=SIX_FAMILY_BATCH_MIX,
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
