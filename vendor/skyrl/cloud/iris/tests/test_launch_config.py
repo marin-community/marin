@@ -23,6 +23,11 @@ from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+
+
+MATH_TIR_ROW = (
+    Path(__file__).resolve().parents[3] / "skyrl-train" / "tests" / "fixtures" / "retained_math_tir_row.json"
+)
 from finestore.rl.run_records import read_attempt, read_attempt_metrics, read_evaluations
 from cloud.iris import launch, skyrl_entrypoint, task_runtime, training_driver
 from cloud.iris.launch_config import LaunchTopology, load_launch_config, validate_launch_config
@@ -1554,3 +1559,121 @@ def test_resolved_nccl_buffers_override_inherited_small_buffer(
         nccl_buffer_size_bytes=resolved.trainer.policy.nccl_buffer_size_bytes
     )
     assert runtime_env["env_vars"]["NCCL_BUFFSIZE"] == "8388608"
+
+
+def _distinct_math_tir_rows(count: int = 18) -> list[str]:
+    """Serialized fixture rows with distinct task ids, for family-pool validation."""
+    row = json.loads(MATH_TIR_ROW.read_text())
+    return [json.dumps({**row, "id": f"math-tir-{index}"}) for index in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("memory", "reservation", "error"),
+    [
+        ("700GB", 8192, None),
+        ("700GB", None, None),
+        ("4GiB", 8192, "even one concurrent machine cannot fit"),
+    ],
+    ids=["roomy", "no-reservation", "cannot-fit"],
+)
+def test_launch_records_local_backend_registry_images_and_checks_fit(tmp_path, memory, reservation, error):
+    """The plan-time derivation records the image set and rejects an unfittable local machine."""
+    rows = _distinct_math_tir_rows()
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table({"family": ["math_tir"] * len(rows), TASK_SPEC_COLUMN: rows}),
+        data_path,
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
+         "relative_path": "tasks.parquet"}
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {"groups_per_family": {"math_tir": 8}, "max_staleness_steps": 1}
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    raw["iris"]["allocation"]["memory"] = memory
+    local: dict = {"registry_pull_token_env": "GH_GHCR_PULL"}
+    if reservation is not None:
+        local["task_spec"] = {
+            "task_machine_by_backend": {"local": {"backend": "local", "memory_mb": reservation}}
+        }
+    raw["skyrl"]["environment"] = {"task_sessions": {"local": local}}
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            load_launch_config(path)
+        return
+    resolved = load_launch_config(path)
+    recorded = OmegaConf.select(resolved, "skyrl.environment.task_sessions.local.registry_images")
+    assert recorded == [json.loads(rows[0])["environment_requirements"]["docker_image"]]
+
+
+def test_launch_requires_a_local_session_for_local_backend_rows(tmp_path):
+    """Local-backend rows with no local task session configured fail at plan time."""
+    rows = _distinct_math_tir_rows()
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table({"family": ["math_tir"] * len(rows), TASK_SPEC_COLUMN: rows}),
+        data_path,
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
+         "relative_path": "tasks.parquet"}
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {"groups_per_family": {"math_tir": 8}, "max_staleness_steps": 1}
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    with pytest.raises(ValueError, match="no local task session"):
+        load_launch_config(path)
+
+
+def test_local_backend_registry_images_derivation_reads_the_selection(tmp_path):
+    """The plan-time derivation returns the distinct digest-pinned local-backend image set."""
+    from cloud.iris.launch_config import local_backend_registry_images
+
+    row = json.loads(MATH_TIR_ROW.read_text())
+    other = json.loads(json.dumps(row))
+    other["environment_requirements"]["required_backend"] = "daytona"
+    unpinned = json.loads(json.dumps(row))
+    unpinned["environment_requirements"]["docker_image"] = "ghcr.io/example/img:latest"
+
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "family": ["math_tir"] * 3,
+                TASK_SPEC_COLUMN: [json.dumps(row), json.dumps(other), json.dumps(unpinned)],
+            }
+        ),
+        data_path,
+    )
+    inputs = {
+        "data_kind": "parquet",
+        "train_data": [
+            {
+                "kind": "directory",
+                "uri": str(tmp_path),
+                "identity": "fixture",
+                "local_path": str(tmp_path),
+                "relative_path": "tasks.parquet",
+            }
+        ],
+    }
+    assert local_backend_registry_images(inputs) == [row["environment_requirements"]["docker_image"]]
