@@ -5,7 +5,8 @@ Use this file for GitHub issues. Marin uses two issue styles with different expe
 ## Pick The Right Issue Type
 
 - Use a standard OSS issue for code behavior, bugs, feature requests, and refactors.
-- Use an experiment issue for learning that evolves over time.
+- Use an experiment issue in [Marin Logbooks](../research-engineering.md#start-with-a-decision-and-an-issue)
+  for iterative research. Link it from related Marin implementation trackers.
 
 ## Standard OSS Issues
 

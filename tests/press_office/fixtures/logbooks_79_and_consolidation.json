@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "revision": {
+    "marin": "1e93ce3da656533ab7a565b83226d1d2119e4c85",
+    "logbooks": "083dfe4ecd530ae2363d18848ced701ea3dba35d",
+    "website": "05fcf452e49a610590c524429a8f520d30efd940"
+  },
+  "window": {
+    "mode": "recorded public examples"
+  },
+  "stories": [],
+  "evidence": {
+    "https://github.com/marin-community/marin-logbooks/issues/79": {
+      "id": "marin-community/marin-logbooks:issue:79",
+      "kind": "issue",
+      "repo": "marin-community/marin-logbooks",
+      "url": "https://github.com/marin-community/marin-logbooks/issues/79",
+      "title": "Test value-guided resampling for SWE-bench rollouts",
+      "body": "## Summary\n\nTest whether a frozen value head improves SWE-bench Verified pass rate by selecting which partial rollout to continue.\n\n## Experiment\n\nUse issues held out from value-head training. For each issue, both arms receive the same two branches at four completed tool actions. Restore each branch's workspace and agent history. The value-guided arm chooses the higher-scored branch. The control chooses uniformly at random.\n\nUse the same continuation model, paired seeds, number of continuations, and action and token limits in both arms. Grade the resulting patches with the benchmark verifier. Measure paired pass-rate difference with issue-level uncertainty. Record which issues gain or lose a passing continuation, actual token use, and scoring overhead.\n\n## Status\n\nThe paired continuation pilot is complete. It exercised workspace replay, matched continuation budgets, and separate benchmark grading.\n\nThe offline Nebius transfer study is also complete. It evaluates the frozen head at matched action counts and gives every issue equal weight. The notebook records source revisions, the TPU scoring path, and the identical-prefix tie correction. The study artifacts hold the outcomes and limitations.\n\n## Research archive\n\n[Notebook at the Nebius completion commit](https://github.com/marin-community/marin-logbooks/blob/b2457996c3255735fd762f63106e6c40570ceb72/logbooks/79-value-resampling/notebook.md)\n",
+      "text": "## Summary\n\nTest whether a frozen value head improves SWE-bench Verified pass rate by selecting which partial rollout to continue.\n\n## Experiment\n\nUse issues held out from value-head training. For each issue, both arms receive the same two branches at four completed tool actions. Restore each branch's workspace and agent history. The value-guided arm chooses the higher-scored branch. The control chooses uniformly at random.\n\nUse the same continuation model, paired seeds, number of continuations, and action and token limits in both arms. Grade the resulting patches with the benchmark verifier. Measure paired pass-rate difference with issue-level uncertainty. Record which issues gain or lose a passing continuation, actual token use, and scoring overhead.\n\n## Status\n\nThe paired continuation pilot is complete. It exercised workspace replay, matched continuation budgets, and separate benchmark grading.\n\nThe offline Nebius transfer study is also complete. It evaluates the frozen head at matched action counts and gives every issue equal weight. The notebook records source revisions, the TPU scoring path, and the identical-prefix tie correction. The study artifacts hold the outcomes and limitations.\n\n## Research archive\n\n[Notebook at the Nebius completion commit](https://github.com/marin-community/marin-logbooks/blob/b2457996c3255735fd762f63106e6c40570ceb72/logbooks/79-value-resampling/notebook.md)\n",
+      "revision": "2026-11-27T07:51:27Z",
+      "state": "open",
+      "state_reason": null,
+      "labels": [
+        "agent-generated"
+      ],
+      "closed_at": null,
+      "links": [
+        "https://github.com/marin-community/marin-logbooks/blob/b2457996c3255735fd762f63106e6c40570ceb72/logbooks/79-value-resampling/notebook.md"
+      ],
+      "public": true
+    },
+    "https://github.com/marin-community/marin-logbooks/blob/13cb8f4fac64a95ccf9ab328720527b19113ac9f/logbooks/79-value-resampling/notebook.md": {
+      "id": "logbook:79-notebook",
+      "url": "https://github.com/marin-community/marin-logbooks/blob/13cb8f4fac64a95ccf9ab328720527b19113ac9f/logbooks/79-value-resampling/notebook.md",
+      "text": "---\ntitle: \"Value-guided resampling for SWE-bench rollouts\"\nsource_repository: \"marin-community/marin\"\ntask_issue: \"https://github.com/marin-community/marin-logbooks/issues/79\"\nrelated_issues: []\nresearch_branch: \"codex/79-value-resampling\"\nmarin_base_revision: \"2fa51cb69fe524239edb59660b4386b8394cc69c\"\narchive_template_revision: \"fc1cb30da0967f6ab78ffd47444ed9144f50cba9\"\nstatus: active\n---\n\n# Value-guided resampling for SWE-bench rollouts\n\n## Question and decision criteria\n\nDoes a frozen goal-conditioned value head improve pass rate by choosing which partial agent rollout receives the continuation budget? Compare the head's choice with a uniform choice from the same two branches on each held-out SWE-bench Verified issue. Use the same actor and paired seeds, with equal action and model-token limits. Grade fresh patches and report paired gains, losses, and actual cost.\n\n## Baseline\n\nThe scalar head reads a frozen Qwen3-4B-Instruct-2507 state before an agent action. The input contains the issue, the public success criterion, and observed agent actions and tool results. Training groups splits by issue and uses binary terminal verdicts. The long-context experiment preserves the goal and recent history within 65,536 tokens.\n\nThe offline diagnostic compares goal-only difficulty, terminal states, and same-issue prefixes at fixed action counts. Useful checks include a tiny balanced memorization fit and within-issue pass/fail concordance. The controlled experiment uses a cut after four completed actions and changes how branches are selected.\n\nThe research tree includes the [trajectory converter](../../experiments/post_training/goal_value/data.py), [frozen-backbone trainer](../../experiments/post_training/goal_value/train.py), and [typed-decision evaluator](../../experiments/post_training/goal_value/typed_decisions.py). The converter keeps one copy of each clean trajectory and indexes decision boundaries. Its goal combines the task with a public description of what counts as success. The trainer learns a linear head from binary outcomes and evaluates calibration and discrimination on task-disjoint splits.\n\nThe offline comparisons include released Clef and released and adapted Kev, which return yes/no probabilities, and frozen generative verifiers at 4B and 14B, which return PASS/FAIL probabilities after a short analysis. The paired terminal analysis uses the same held-out attempts and measures predictions before the last validation action, after its visible output, and around submission. The environment-selection analysis scores the goal before any agent action. The particle-selection analysis compares two attempts from the same task and checkpoint at the same completed-action count.\n\n## Entries\n\n### 2026-11-25 UTC — Define the continuation trial\n\nA branch must restore both its agent history and the workspace state visible at the cutoff. Prefer replay from an identical task image, with explicit checks for deterministic observations and file state. Run a feasibility trial through the patch verifier before expanding the paired comparison. Record the actor checkpoint, benchmark version, replay coverage, action and token allocations, and actual consumption with the experiment source revision.\n\n### 2026-11-25 UTC — Implement the paired continuation pilot\n\nThe runner replays four archived Bash actions in a private workspace at the verified instance base commit. It checks the recorded exit codes, scores the live observations with the frozen value head, ",
+      "revision": "13cb8f4fac64a95ccf9ab328720527b19113ac9f",
+      "public": true,
+      "links": [],
+      "recorded_excerpt": true
+    }
+  },
+  "sources": [
+    {
+      "id": "logbook:index/79-value-resampling.md",
+      "kind": "index",
+      "repo": "marin-community/marin-logbooks",
+      "url": "https://github.com/marin-community/marin-logbooks/blob/083dfe4ecd530ae2363d18848ced701ea3dba35d/index/79-value-resampling.md",
+      "title": "Value-guided resampling for SWE-bench rollouts",
+      "text": "# Value-guided resampling for SWE-bench rollouts\n\n- Task issue — [#79](https://github.com/marin-community/marin-logbooks/issues/79)\n- Status — Active. The matched-budget continuation pilot is complete.\n- Research branch — [codex/79-value-resampling](https://github.com/marin-community/marin-logbooks/tree/codex/79-value-resampling)\n- Notebook at commit — [Notebook](https://github.com/marin-community/marin-logbooks/blob/13cb8f4fac64a95ccf9ab328720527b19113ac9f/logbooks/79-value-resampling/notebook.md)\n- Marin contributions — None yet\n",
+      "revision": "083dfe4ecd530ae2363d18848ced701ea3dba35d",
+      "public": true,
+      "links": [
+        "https://github.com/marin-community/marin-logbooks/blob/13cb8f4fac64a95ccf9ab328720527b19113ac9f/logbooks/79-value-resampling/notebook.md",
+        "https://github.com/marin-community/marin-logbooks/issues/79",
+        "https://github.com/marin-community/marin-logbooks/tree/codex/79-value-resampling"
+      ]
+    },
+    {
+      "id": "marin-community/marin:issue:12240",
+      "kind": "issue",
+      "repo": "marin-community/marin",
+      "url": "https://github.com/marin-community/marin/issues/12240",
+      "title": "[experiment] Reduce Mochi SFT doom loops with online FTPO",
+      "body": "## TL;DR\n\nMeasure exact repetitive tails in Mochi SFT step 400407, then test whether online FTPO can halve per-domain incidence while retaining native task correctness. Baseline measurement precedes training.\n\n## Description\n\nAdapt the [Dr. Doom campaign](https://github.com/marin-community/marin/issues/9691) to Mochi. Preserve the exact tail-loop detector and FTPO objective. Use TP1/BF16 serving and Mochi's MuonH/R3 training path. The fixed, hashed evaluation panel covers math, instruction following, coding, reasoning_gym, structured outputs, and STEM MCQ. All graders are programmatic and fail closed.\n\n## Hypothesis or Goal\n\nFor each target domain, obtain a post-training loop upper bound no greater than half its confirmed baseline count on identical prompts. Extend low-incidence 32K cohorts from 128 to 256; fewer than 10 confirmed loops after extension makes a domain non-target. Non-target upper bounds may increase by at most three. Per-domain correctness may lose at most max(3, 5% of N) passes; pooled correctness may lose at most 2% of the panel.\n\n## Status\n\nNative-rendered cohort v2 is published and verified (manifest SHA-256 `1c2f2b83a3b895b518e7745d3a1fe05af857f56273449c6a3aad9087f9354af3`). Corrected S0 was submitted November 24 at 19:45:04 EST, runtime `2026.11.24.4`, source `1661a15e9f`, for 128 GB200 on cw-us-east-08a at production priority. Coordinator and GPU child are running. No valid incidence count is available yet; training remains pending.\n\nThe first S0 attempt was cancelled at 19:25 EST because preparation omitted the native answer-format instruction when hashing prompts. Its outputs and v1 hash table are excluded. V2 exactly matches the saved native prompt; all 512 original math tasks remain eligible.\n\nSeal the full baseline and sparse-domain reserves before S1. The executor clock remains November 24 17:46 EST through November 26 17:46 EST; start no training after November 26 13:46 EST.\n\n## Links\n\n- Prior campaign: https://github.com/marin-community/marin/issues/9691\n- Source branch: https://github.com/marin-community/marin/tree/benfeuer/mochi-doom-ftpo\n- Logbook: https://github.com/marin-community/marin-logbooks/blob/codex/77-mochi-doom-ftpo/logbooks/77-mochi-doom-ftpo/notebook.md\n\n## Decision Log\n\n- Freeze baseline prompts and detector before choosing target domains.\n- Keep circular but nonperiodic reasoning out of the exact-loop objective; report length stops and open reasoning spans separately.\n\n## Conclusion\n\nPending measurement.\n\n",
+      "text": "## TL;DR\n\nMeasure exact repetitive tails in Mochi SFT step 400407, then test whether online FTPO can halve per-domain incidence while retaining native task correctness. Baseline measurement precedes training.\n\n## Description\n\nAdapt the [Dr. Doom campaign](https://github.com/marin-community/marin/issues/9691) to Mochi. Preserve the exact tail-loop detector and FTPO objective. Use TP1/BF16 serving and Mochi's MuonH/R3 training path. The fixed, hashed evaluation panel covers math, instruction following, coding, reasoning_gym, structured outputs, and STEM MCQ. All graders are programmatic and fail closed.\n\n## Hypothesis or Goal\n\nFor each target domain, obtain a post-training loop upper bound no greater than half its confirmed baseline count on identical prompts. Extend low-incidence 32K cohorts from 128 to 256; fewer than 10 confirmed loops after extension makes a domain non-target. Non-target upper bounds may increase by at most three. Per-domain correctness may lose at most max(3, 5% of N) passes; pooled correctness may lose at most 2% of the panel.\n\n## Status\n\nNative-rendered cohort v2 is published and verified (manifest SHA-256 `1c2f2b83a3b895b518e7745d3a1fe05af857f56273449c6a3aad9087f9354af3`). Corrected S0 was submitted November 24 at 19:45:04 EST, runtime `2026.11.24.4`, source `1661a15e9f`, for 128 GB200 on cw-us-east-08a at production priority. Coordinator and GPU child are running. No valid incidence count is available yet; training remains pending.\n\nThe first S0 attempt was cancelled at 19:25 EST because preparation omitted the native answer-format instruction when hashing prompts. Its outputs and v1 hash table are excluded. V2 exactly matches the saved native prompt; all 512 original math tasks remain eligible.\n\nSeal the full baseline and sparse-domain reserves before S1. The executor clock remains November 24 17:46 EST through November 26 17:46 EST; start no training after November 26 13:46 EST.\n\n## Links\n\n- Prior campaign: https://github.com/marin-community/marin/issues/9691\n- Source branch: https://github.com/marin-community/marin/tree/benfeuer/mochi-doom-ftpo\n- Logbook: https://github.com/marin-community/marin-logbooks/blob/codex/77-mochi-doom-ftpo/logbooks/77-mochi-doom-ftpo/notebook.md\n\n## Decision Log\n\n- Freeze baseline prompts and detector before choosing target domains.\n- Keep circular but nonperiodic reasoning out of the exact-loop objective; report length stops and open reasoning spans separately.\n\n## Conclusion\n\nPending measurement.\n\n\n\n[https://github.com/marin-community/marin/issues/12240#issuecomment-7311096723] (2026-12-01T12:24:52Z)\n🤖 Consolidated into https://github.com/marin-community/marin/issues/12586, the single tracking issue for Mochi looping. The FTPO experiment continues as its SFT-time route, with records in https://github.com/marin-community/marin-logbooks/issues/77.",
+      "revision": "2026-12-01T12:24:54Z",
+      "state": "closed",
+      "state_reason": "not_planned",
+      "labels": [
+        "experiment",
+        "agent-generated"
+      ],
+      "closed_at": "2026-12-01T12:24:54Z",
+      "links": [
+        "https://github.com/marin-community/marin-logbooks/blob/codex/77-mochi-doom-ftpo/logbooks/77-mochi-doom-ftpo/notebook.md",
+        "https://github.com/marin-community/marin-logbooks/issues/77",
+        "https://github.com/marin-community/marin/issues/12240#issuecomment-7311096723",
+        "https://github.com/marin-community/marin/issues/12586",
+        "https://github.com/marin-community/marin/issues/9691",
+        "https://github.com/marin-community/marin/tree/benfeuer/mochi-doom-ftpo"
+      ],
+      "public": true
+    }
+  ]
+}

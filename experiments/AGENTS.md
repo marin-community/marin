@@ -10,6 +10,14 @@ experiment-specific tests beside the experiment, outside root `tests/**` and
 `lib/**`; library behavior keeps its normal library tests. Follow
 `/.agents/skills/write-pipeline/SKILL.md` when writing or revising a pipeline.
 
+## Research records
+
+Use the [research engineering workflow](../docs/dev-guide/research-engineering.md)
+for iterative design, sweeps, and research programs. Start in `marin-logbooks`
+and keep the coordinating issue, notebook, and trial code there. Link the
+logbook from any related Marin tracker or promotion PR. Keep maintained
+runnable recipes and one-off validation code here when they belong with Marin.
+
 ## Dataset Catalogs
 
 All dataset definitions live under `experiments/datasets/`, one leaf module per

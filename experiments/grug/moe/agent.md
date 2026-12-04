@@ -6,7 +6,7 @@ This workflow is designed to run end-to-end without human confirmation. The
 agent is authorized to:
 
 - Create branches, commit, and push without asking
-- Create GitHub experiment issues and post comments
+- Record authorized research in Logbooks and post updates there
 - Submit Iris jobs and kill only jobs submitted by self
 - Run experiments through both gates autonomously
 
@@ -114,40 +114,15 @@ Most promotable changes will land in one of three files:
 - `heuristic.py` — scaling heuristics (LR formula coefficients, depth/width formula, GQA ratio, per-batch-size epsilon/beta2 scaling).
 - `optimizer.py` — optimizer internals (AdamH components, parameter-group partitioning, per-group learning rates, weight decay).
 
-## Documentation & GitHub Issues
+## Research records
 
-Create a new branch for each experiment issue. Branch off `main`.
-
-Follow `docs/dev-guide/experiment-records.md` for explicitly requested research
-programs and their existing issue, W&B, or session records.
-
-Experiment issues should be titled `Agent MoE Experiment: [description]`.
-Include the exact prompt from the user that initiated the experiment in the
-issue body.
-
-After creating the issue, **add it as a sub-issue of #4281** (April 2026 MoE
-scaling tracking issue) using the GitHub GraphQL API. This is required — do not skip it. First get the node IDs, then
-call `addSubIssue`:
-
-```bash
-# 1. Get node IDs for the parent and the new issue
-gh api graphql -f query='
-query {
-  repository(owner: "marin-community", name: "marin") {
-    parent: issue(number: 4281) { id }
-    child: issue(number: <NEW_ISSUE_NUMBER>) { id }
-  }
-}'
-
-# 2. Add the sub-issue relationship
-gh api graphql -f query='
-mutation {
-  addSubIssue(input: {issueId: "<PARENT_ID>", subIssueId: "<CHILD_ID>"}) {
-    issue { number }
-    subIssue { number }
-  }
-}'
-```
+For an iterative MoE experiment, follow
+[Research Engineering](../../../docs/dev-guide/research-engineering.md).
+Use a coordinating issue in `marin-community/marin-logbooks` and keep the
+notebook, trial code, and evidence on the associated Marin-derived research
+branch. If the experiment relates to the
+[MoE scaling tracker](https://github.com/marin-community/marin/issues/4281),
+link the tracker from the Logbooks issue. Use Marin PRs for selected changes.
 
 ## Authentication
 

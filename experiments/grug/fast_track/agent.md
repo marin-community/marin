@@ -6,7 +6,7 @@ This workflow is designed to run end-to-end without human confirmation. The
 agent is authorized to:
 
 - Create branches, commit, and push without asking
-- Create GitHub experiment issues and post comments
+- Record authorized research in Logbooks and post updates there
 - Submit Iris jobs and kill only jobs submitted by self
 - Run the ladder and compare against the baseline autonomously
 
@@ -84,14 +84,14 @@ Most promotable changes land in one of these files:
 - `router_metrics.py` — routing-stats telemetry (logging-only; never feeds the loss).
 - `launch.py` — ladder rungs, budget resolution (`--match`), Iris/W&B wiring.
 
-## Documentation & GitHub Issues
+## Research records
 
-Create a new branch for each experiment issue, off `main`. Follow
-`docs/dev-guide/experiment-records.md` for explicitly requested research programs and
-their existing issue, W&B, or session records.
-
-Experiment issues should be titled `[fast-track] <description>` and include the exact prompt from
-the user that initiated the experiment. Label them `fast-track` and `agent-generated`.
+For iterative ladder comparisons, follow
+[Research Engineering](../../../docs/dev-guide/research-engineering.md).
+Coordinate in `marin-community/marin-logbooks` and keep the notebook and trial
+code on the Marin-derived research branch. Use the title
+`[fast-track] <description>` and link any related Marin tracker or contribution
+PR. One-off checks can use their existing issue or run report.
 
 ## Authentication
 
@@ -150,8 +150,8 @@ for r in runs:
 
 ## Final metrics to log
 
-When a run reaches `state=finished`, record one record per run (in the experiment
-issue; for baselines, also the README table). Capture:
+When a run reaches `state=finished`, record one entry per run in the chosen
+research record. Include maintained baseline results in the README table. Capture:
 
 **Description & config**
 - run description (1–3 lines): what the run is / what changed vs the baseline

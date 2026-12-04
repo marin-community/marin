@@ -17,7 +17,7 @@ guidelines.
   * documentation: a request to add documentation
   * infrastructure: address a problem with the performance or ergonomics of
     working on the cluster
-  * experiment: represents a machine learning experiment to test a hypothesis (see below)
+  * experiment: tracks an experiment-related task in Marin. See [where to start experiments](#experiments).
 - Comments on issues should also have sufficient context and be substantive.
   Minor edits should be made directly to the issue description.
 
@@ -54,59 +54,33 @@ description style, testing requirements, and self-review.
 
 # Experiments
 
-Experiments are the heart of the open development process.  An experiment represents
-a set of changes to the model building process (e.g., architectures, learning
-schedule, data), and the sequence of experiments over time represents a complete
-record of the development process.
+Use [Research Engineering](../dev-guide/research-engineering.md) when answering
+a question requires iterative experiments or comparing alternatives. Start with
+a coordinating issue in
+[marin-logbooks](https://github.com/marin-community/marin-logbooks) and a
+Marin-derived research branch there. Keep the notebook, trial code, and analysis
+on the research branch. Link any existing Marin issue that tracks the related
+engineering work.
 
-Each experiment is captured by:
-- a GitHub issue, which describes the experiment and hypothesis or goal, and
-- one or more PRs, which implement the experiment in code.
-
-The lifecycle of an experiment is as follows:
-- An GitHub issue is created.
-- A PR is created against this issue.  The PR should run a **sanity check**
-  experiment that can be run at very small scale on a local GPU.  The PR should
-  also do a **dry run of the full experiment** so that one can review the full
-  experiment and review the estimated cost before running it.
-- This PR is reviewed based on both the code and the result of the sanity check
-  experimental output.
-- If the PR is approved, then the **full experiment** is run.
-- Results and analyses are added to the GitHub issue.
+Use a Marin issue for a repository change, bug, or implementation decision.
+A one-off check can record its results in the existing issue or PR.
+[Experiment records](../dev-guide/experiment-records.md) describes when a
+conversation or run report is enough.
 
 ## Experiment issues
 
-In addition to the above guidelines for general issues, the description of an
-GitHub experiment issue should include the following:
-- A description of the set of change(s) to the system (e.g., trying 3 different
-  optimizers), as well as the regime that the experiments are going to be run
-  (e.g., 1.4B parameter models for 28B tokens), and the metrics that will be
-  used to evaluate the changes.
-- A **hypothesis or goal**, which is an a priori prediction of what the outcomes
-  will be (e.g., optimizer A will be faster). This serves as a
-  [preregistration](https://en.wikipedia.org/wiki/Preregistration).
-- Links to the following, which allow anyone to monitor the progress of an
-  experiment, which will be filled in over time:
-  * wandb report: a link to a wandb report that has all the training runs
-    corresponding to this experiment as well as more detailed analysis of the
-    results.
-
-As the experiment progresses, bugs are fixed, and analyses are conducted:
-- Make sure issue comments are added to capture the updated thinking.
-- The issue description should be updated with a short summary at the end to
-  capture a snapshot of the current status.
-
-Keep the scope of an experiment as small as possible, so that experiments do
-not stay open for long periods of time.  Follow up experiemnts can be handled
-in new issues that link to the original experiment issue.
+In the Logbooks issue, state the hypothesis or decision, the baseline,
+the comparison and metrics, and the evidence that would justify a choice.
+Update the issue at milestones with conclusions and links to pinned evidence.
+Keep detailed attempts and interpretation in the research notebook.
 
 ## Experiment PRs
 
-An experiment PR should contain a file
-`experiments/exp${GITHUB_ISSUE_NUMBER}_${DESCRIPTOR}.py` that contains the code
-for the experiment.  This file should take no arguments (aside from those the
-executor accepts), and running this experiment should launch all the relevant
-jobs for this experiment from start to finish.
+Once the research identifies a change Marin should maintain, open a contribution
+PR with the selected code and a `Research logbook:` link to the coordinating
+issue. Include a small sanity check or dry run when it helps reviewers validate
+the code or estimate the cost of a larger run. Maintained runnable recipes can
+live in `experiments/`.
 
 Experiments are defined using the [lazy artifact system](../explanations/lazy-artifacts.md),
 which represents a DAG of typed artifact handles. Each handle carries a recipe that
@@ -114,9 +88,8 @@ calls a (possibly remote, via Fray) function with a custom config.
 
 Notes:
 
-- In the top file-level docstring, include a brief summary of the experiment and
-  link to corresponding GitHub issue.  The summary should be similar to the
-  GitHub issue description, but should reference the code.
+- Include a brief summary of what the recipe runs in its module docstring.
+  Link the coordinating Logbooks issue or the Marin implementation issue.
 - Name artifact variables based on what they produce (e.g., `llama3_8b_model`
   rather than `llama_8b_model_step`).
 - Try to avoid using full GCS paths (e.g., gs://marin-us-central2/...).
