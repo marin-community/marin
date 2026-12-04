@@ -142,8 +142,8 @@ async def _acquire_machine(
     admission) has ``queues_starts`` set: its queue wait runs outside
     ``queue_timeout``, so a start queued behind the node's machine cap keeps its
     full startup budget for the work after the queue. Factories without the
-    attribute keep the previous behavior — the whole creation runs inside the
-    budget — because their queue, if any, is not observable from here.
+    attribute treat the whole creation as startup work, bounded by
+    ``queue_timeout``, because their queue, if any, is not observable from here.
     """
     machine_cleanup = cleanup
     if runtime.cleanup_timeout is not None:
@@ -174,7 +174,8 @@ async def _acquire_machine(
                 discard()
                 raise
         else:
-            # No observable queue: the whole creation is startup work, as before.
+            # No observable queue: the whole creation is startup work and runs
+            # under the budget.
             try:
                 async with asyncio.timeout(queue_timeout):
                     machine = await asyncio.shield(creation)
@@ -269,8 +270,8 @@ async def _prepare_machine(
     ``_acquire_machine`` waits for the factory's queue untimed and applies
     ``startup_timeout`` only to the machine's own startup work, so a start
     queued behind the node's machine cap keeps its full budget. Spec
-    preparation, resource installs, and setup commands share the same
-    budget as before.
+    preparation, resource installs, and setup commands each run under
+    ``startup_timeout``.
     """
     if runtime is None:
         return None

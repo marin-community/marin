@@ -93,12 +93,13 @@ def present_image(source: str) -> str:
 
 
 def node_id() -> str:
-    """This process's Ray node id, or the hostname when Ray is not initialized."""
+    """This process's Ray node id, or the hostname when Ray is absent or uninitialized."""
     try:
         import ray
 
         return ray.get_runtime_context().get_node_id()
-    except Exception:
+    except (ImportError, RuntimeError):
+        # Ray is not installed, or installed but not initialized in this process.
         return os.uname().nodename
 
 
@@ -285,8 +286,6 @@ async def preflight_images(
 
 def preflight_authfile(task_sessions) -> Path | None:
     """The registry authfile the local factory would use, or None when no credential is set."""
-    from marinskyrl.task_machine_factories import registry_authfile
-
     local = task_sessions.get("local")
     if local is None:
         return None
@@ -296,6 +295,8 @@ def preflight_authfile(task_sessions) -> Path | None:
     token = os.environ.get(str(token_env))
     if not token:
         raise ValueError(f"Missing credential environment variable: {token_env}")
+    from marinskyrl.task_machine_factories import registry_authfile
+
     return registry_authfile(token)
 
 

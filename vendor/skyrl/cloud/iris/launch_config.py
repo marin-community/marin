@@ -620,6 +620,97 @@ def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
                     )
 
 
+def local_backend_registry_images(inputs: dict[str, Any]) -> list[str]:
+    """The distinct registry images the selection's local-backend task requirements pin.
+
+    The same single-target selection read the family-pool and provider checks perform, before
+    any GPU allocation. Each distinct ``required_backend == "local"`` row's digest-pinned
+    ``docker_image`` reference becomes one preflight pull target per rollout node. Rows without
+    a local backend, without an image, or not digest-pinned contribute nothing (the preflight
+    only pulls what it can verify).
+    """
+    from marinskyrl.image_preflight import pinned_digest  # noqa: PLC0415 - optional rollout dependency
+
+    sources = [data_source(entry) for entry in inputs["train_data"]]
+    if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
+        return []
+    images: dict[str, None] = {}
+    for source in sources:
+        uri = join_resource_path(source.uri, source.relative_path)
+        filesystem, path = filesystem_and_path(uri)
+        with filesystem.open(path, "rb") as stream:
+            rows = parquet.ParquetFile(stream)
+            if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
+                continue
+            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+                for document in batch.column(0).to_pylist():
+                    task = json.loads(document)
+                    environment = task.get("environment_requirements") or {}
+                    if environment.get("required_backend") != "local":
+                        continue
+                    image = environment.get("docker_image")
+                    if image:
+                        try:
+                            pinned_digest(image)
+                        except ValueError:
+                            continue
+                        images.setdefault(image)
+    return list(images)
+
+
+def record_local_backend_registry_images(config: DictConfig) -> None:
+    """Record the selection's local-backend image set on the launch document for the preflight.
+
+    No images means no preflight: the recorded list is empty and worker startup skips straight
+    to its normal path. The admission cap must fit at least one machine of the local template's
+    declared size inside the allocated node memory; a cap that cannot fit even one machine is a
+    launch error, not a runtime stall.
+    """
+    import humanfriendly  # noqa: PLC0415
+    from loguru import logger  # noqa: PLC0415
+
+    if config.runtime.entrypoint != RL_ENTRYPOINTS[RLEntrypoint.TASKCOMPENDIUM]:
+        return
+    images = local_backend_registry_images(OmegaConf.to_container(config.inputs, resolve=True))
+    local = OmegaConf.select(config, "skyrl.environment.task_sessions.local")
+    if local is None:
+        if images:
+            raise ValueError(
+                "training rows require the local task-machine backend but no local task session "
+                "is configured; the image preflight cannot warm images without it"
+            )
+        return
+    with open_dict(config):
+        local.registry_images = list(images)
+    if not images:
+        return
+    logger.info(
+        "launch preflight derived {} local-backend registry image(s) for warm-up: {}",
+        len(images),
+        ", ".join(image.split("@", 1)[0] for image in images),
+    )
+    reservation = OmegaConf.select(
+        config, "skyrl.environment.task_sessions.local.task_spec.task_machine_by_backend.local.memory_mb"
+    )
+    memory = str(config.iris.allocation.memory)
+    node_mb = humanfriendly.parse_size(memory, binary=True) // (1024 * 1024)
+    if reservation is not None and node_mb > 0 and node_mb < int(reservation):
+        raise ValueError(
+            f"the local task machine reserves {int(reservation)} MiB but the launch allocates only "
+            f"{node_mb} MiB of node memory ({memory}); even one concurrent machine cannot fit"
+        )
+    # Secondary observation from the #105 OOM post-mortem, logged but not blocking: Ray's GCS
+    # task-event table saturates (100000 events) under local-backend retry storms and erodes
+    # dashboard and state-API responsiveness. Raising RAY_task_events_max_num_task_in_gcs on
+    # the head node is a tuning lever, not a correctness requirement.
+    logger.info(
+        "local task machines in play: {} MiB node / {} MiB per machine; consider raising "
+        "RAY_task_events_max_num_task_in_gcs on the head node for retry-storm observability",
+        node_mb,
+        reservation,
+    )
+
+
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
     """Derive placement from one role plan and check the requested allocation."""
     skyrl = config["skyrl"]

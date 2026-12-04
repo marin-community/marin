@@ -16,7 +16,6 @@ import pytest
 from shellbox.backends.local.images import (
     UNPACK_TREE_PREFIX,
     clone_rootfs,
-    prepare_local_image,
     unpack_cached_rootfs,
 )
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
@@ -81,8 +80,8 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     umoci = shutil.which("umoci")
     if umoci is None:
         pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    first = prepare_local_image(layered_oci_image, tmp_path / "first", umoci=Path(umoci))
-    second = prepare_local_image(layered_oci_image, tmp_path / "second", umoci=Path(umoci))
+    first = unpack_cached_rootfs(layered_oci_image, tmp_path / "first", Path(umoci))
+    second = unpack_cached_rootfs(layered_oci_image, tmp_path / "second", Path(umoci))
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert not (first.root / "data/deleted").exists()
     (first.root / "data/payload").write_bytes(b"changed")
@@ -186,7 +185,7 @@ def test_local_image_rejects_changed_or_invalid_identity_before_unpack(tmp_path,
         (image.layout / "index.json").write_text(json.dumps(index))
     destination = tmp_path / "unpacked"
     with pytest.raises(ValueError):
-        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
+        unpack_cached_rootfs(image, destination, tmp_path / "must-not-run")
     assert not destination.exists()
 
 

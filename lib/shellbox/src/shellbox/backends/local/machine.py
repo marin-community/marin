@@ -1339,9 +1339,9 @@ class MachineAdmission:
     work (rolloutengine's startup budget) exclude the queue wait from it.
 
     The cap is advisory headroom, not a reservation: the local backend cannot reserve memory,
-    so admission only prevents the startup-storm pattern where many in-flight unpacks and
-    sandboxes accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit
-    disables admission (the behavior before this guard).
+    so admission only prevents the startup-storm pattern where many in-flight sandboxes
+    accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit disables
+    admission entirely.
     """
 
     SLOT_PREFIX = "admission-"
@@ -1499,8 +1499,7 @@ class LocalMachineFactory:
         """Whether image machines start as private overlays of the cached rootfs.
 
         False means each start clones the cached rootfs instead: the same
-        private writable root at a per-start disk cost. Reported by the
-        start-latency repro so a node's unpack behavior is observable.
+        private writable root at a per-start disk cost.
         """
         return self._overlay_supported
 

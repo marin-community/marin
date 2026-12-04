@@ -39,6 +39,12 @@ IMAGE_DEFAULT = (
 )
 PULL_TOKEN_ENV = "GH_GHCR_PULL"
 """The canonical ghcr.io pull credential, projected into task containers by the launch contract."""
+STARTUP_BUDGET_SECONDS = 600
+"""The rollout's math_tir startup_timeout: the per-start budget the repro must fit inside.
+
+Mirrors the task-machine default in the skyrl-train session config; the repro's
+goal is showing starts complete well under it.
+"""
 
 
 def percentiles(samples: list[float]) -> dict[str, float]:
@@ -85,7 +91,9 @@ async def main() -> int:
     )
     args = parser.parse_args()
 
-    output = Path(args.output or os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / "start-latency.json"
+    output = (
+        Path(args.output) if args.output else Path(os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / "start-latency.json"
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, object] = {
@@ -182,7 +190,7 @@ async def main() -> int:
         try:
             # The same budget the rollout applies: a start that exceeds it is a
             # failure the distribution must show, not a hang.
-            async with asyncio.timeout(600):
+            async with asyncio.timeout(STARTUP_BUDGET_SECONDS):
                 machine = await factory.create(spec)
             # create resolves only once the keeper is up and the root pivoted:
             # this is the latency the rollout startup budget pays.
