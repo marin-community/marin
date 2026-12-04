@@ -117,9 +117,10 @@ A run complies if:
 - it was launched from a clean checkout;
 - its record succeeded and its step finished successfully;
 - its model, evaluation and runtime match the policy's;
-- its archive, in the run's own directory, shows the window it was served at, every selected trial finished,
-  and, for a full run, every item decided. A full run may leave out items its protocol excludes, such as ones
-  too long for its window, but not items it never inspected.
+- its archive is in the run's own directory and records the served window and completion of every selected
+  trial;
+- for a full run, the archive records a decision for every item. A protocol exclusion, such as exceeding the
+  context window, counts as a decision.
 
 A ⚠ marks a compliant run whose replies often hit their output cap or whose attempts often went unscored.
 
@@ -135,10 +136,10 @@ verdict beside the run's record as `policy-compliance.json`, and exits non-zero 
 
 ## Releasing
 
-A release pins, for each baseline and evaluation, the run that represents it:
+A release pins one compliant full run for each baseline and evaluation.
 
 1. Declare the version in a PR, smoke it with `--limit 20` until `status` is clean, then launch full runs.
-   Fix what breaks; a fixed evaluation bumps its benchmark's `VERSION` and reruns, and nothing else does.
+   If you fix a benchmark, bump its `VERSION` and rerun it.
 2. From a clean checkout of the newest commit on `origin/main`, run `release --dry-run`. It picks each pair's
    compliant full run, at that commit or an earlier one in its history, and lists any pair without one. Runs
    launched from a branch whose PRs reached `main` squashed, such as an integration branch, are outside that
@@ -149,13 +150,13 @@ A release pins, for each baseline and evaluation, the run that represents it:
    for side effects, and rerun an evaluation they affect by bumping its `VERSION`.
 4. `release` writes the manifest, `policy-releases/<version>.json` beside the eval records, and pushes the
    annotated tag `eval-policy-<version>` at the commit. The manifest pins each run's ID, commit, record digest,
-   archive version and scores. It is written once: a retry finishes an interrupted release, and a different
-   manifest for the same version is refused.
+   archive version and scores. Retry an interrupted release with the same manifest. `release` rejects a
+   different manifest for the same version.
 
 A released version launches only from its tag, so a model evaluated later, such as a training checkpoint, runs
 the released code; `verify` then records whether it complies.
 
 **Patches.** To fix a released version, declare a new version with `base="<released version>"` and bump the
 `VERSION` of each benchmark it fixes. `launch` and `release` keep each base release run whose inputs are
-unchanged apart from the version, and run only the rest. The same review of code changes applies: a carried
-run is only as good as the review of what changed since its commit.
+unchanged apart from the version, and run only the rest. Review evaluation-code changes since each carried
+run's commit.
