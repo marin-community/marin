@@ -38,7 +38,6 @@ REPLY_NOT_RUN = {
         ("Tool call error:", "this reply has no valid tool call", re.compile(r"<error>\s*(.*?)\s*</error>", re.DOTALL)),
     ),
 }
-_SENT_KEYS = ("role", "content", "tool_calls", "tool_call_id")
 
 
 def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -120,19 +119,31 @@ def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
     return {len(step["messages"]) - 1: step.get("turn") or {} for step in conversation.get("steps") or ()}
 
 
-def _prefix_digests(messages: Sequence[Mapping[str, Any]]) -> list[bytes]:
-    """A digest of each leading run of a conversation's messages, shortest first.
+def _step_ranges(step_ids: Sequence[int]) -> str:
+    """Step numbers as ranges, such as ``steps 4-9, 12``."""
+    ranges: list[list[int]] = []
+    for step_id in sorted(set(step_ids)):
+        if ranges and step_id == ranges[-1][1] + 1:
+            ranges[-1][1] = step_id
+        else:
+            ranges.append([step_id, step_id])
+    return "steps " + ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in ranges)
 
-    A message counts by what it says, since a harness may add fields, such as the reply's reasoning,
-    when it sends a message back.
+
+def _digests(messages: Sequence[Mapping[str, Any]]) -> tuple[list[bytes], list[bytes]]:
+    """A digest of each message, and of each leading run of the messages, shortest first.
+
+    A message counts by what it says, since a harness sending one back may add fields such as the
+    reply's reasoning, write empty content as null, and serialize tool arguments again.
     """
-    digests = []
+    each, leading = [], []
     running = hashlib.blake2b(digest_size=16)
     for message in messages:
-        said = [message.get(key) for key in _SENT_KEYS]
-        running.update(hashlib.blake2b(json.dumps(said, sort_keys=True).encode(), digest_size=16).digest())
-        digests.append(running.digest())
-    return digests
+        said = [message.get("role"), message.get("content") or "", _tool_calls(message), message.get("tool_call_id")]
+        each.append(hashlib.blake2b(json.dumps(said, sort_keys=True).encode(), digest_size=16).digest())
+        running.update(each[-1])
+        leading.append(running.digest())
+    return each, leading
 
 
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -145,20 +156,28 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     A harness starts a conversation whenever it opens a model session: one per request when it sends
     the whole history each time, or one per context handoff. Such a conversation opens with messages
     an earlier one already holds. Those appear once, and a conversation that does not simply carry on
-    from the one before it says on its first step which earlier step its context resumes from.
+    from the one before it says on its first step which earlier step its context resumes from. A
+    harness that compacts its context sends a summary followed by the recent messages it kept; those
+    appear once too, and the summary says which steps follow it.
     """
     steps: list[dict[str, Any]] = []
     prompt_tokens = completion_tokens = 0
     harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
     # The step that shows the last message of each leading run of messages seen so far.
     shown: dict[bytes, int] = {}
+    # The step that last showed each message.
+    said: dict[bytes, int] = {}
     for conversation in evidence.get("conversations") or ():
         messages = conversation.get("messages") or ()
         turns = _turns(conversation)
-        digests = _prefix_digests(messages)
+        each, digests = _digests(messages)
+        opening = min(turns, default=len(messages))
+        kept: list[int] = []
         restated = next((count for count in range(len(messages), 0, -1) if digests[count - 1] in shown), 0)
         resumed = shown[digests[restated - 1]] if restated else None
         carries_on = not steps or resumed == len(steps)
+        # The step showing the message before the current one, which a tool result answers.
+        before = resumed
         context = (
             None
             if carries_on
@@ -168,6 +187,12 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
             if index < restated:
                 continue
             role = message.get("role")
+            if restated < index < opening and each[index] in said and steps:
+                # Sent after new context, as a compaction keeps recent messages after its summary.
+                shown[digests[index]] = before = said[each[index]]
+                kept.append(before)
+                steps[-1].setdefault("annotations", {})["then_sent_again"] = _step_ranges(kept)
+                continue
             not_run = _not_run(harness, message.get("content")) if role == "user" else None
             if not_run and steps and steps[-1]["source"] == "agent":
                 # The reply keeps its text: nothing read out of it reached the terminal.
@@ -177,12 +202,12 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                     refused.get("annotations", {}).pop("task_complete", None)
                 refused.setdefault("annotations", {})["not_run"] = not_run
             # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
-            shown[digests[index]] = len(steps) + 1
-            if role == "tool" and steps and steps[-1]["source"] == "agent":
-                results = steps[-1].setdefault("observation", {"results": []})["results"]
+            if role == "tool" and before and steps[before - 1]["source"] == "agent":
+                results = steps[before - 1].setdefault("observation", {"results": []})["results"]
                 results.append({"source_call_id": message.get("tool_call_id"), "content": message.get("content")})
-                shown[digests[index]] = len(steps)
+                shown[digests[index]] = said[each[index]] = before
                 continue
+            shown[digests[index]] = said[each[index]] = before = len(steps) + 1
             answers_reply = (
                 index > 0
                 and messages[index - 1].get("role") == "assistant"
@@ -194,7 +219,7 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 # Terminus has no tool messages: its next prompt is the terminal after the reply's commands.
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
                 results.append({"content": message.get("content")})
-                shown[digests[index]] = len(steps)
+                shown[digests[index]] = said[each[index]] = before = len(steps)
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,

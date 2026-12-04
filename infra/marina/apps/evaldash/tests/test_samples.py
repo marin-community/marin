@@ -672,8 +672,14 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
     listing = {"role": "tool", "tool_call_id": "call-1", "content": "a.py"}
     rejected = {"role": "assistant", "content": "It is fixed."}
     correction = {"role": "user", "content": "Tool call error:\n\n<error>\nNo tool calls found.\n</error>"}
-    # The harness sends the history back with the reply's reasoning attached, and leaves a rejected reply out.
-    sent_back = [*task, {**looked, "reasoning": "Look first."}, listing]
+    # The harness sends the history back with the reply's reasoning attached, null for its empty content and
+    # its tool arguments serialized again, and leaves a rejected reply out.
+    resent_call = {"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}
+    sent_back = [
+        *task,
+        {"role": "assistant", "content": None, "tool_calls": [resent_call], "reasoning": "Look first."},
+        listing,
+    ]
     evidence = {
         "item": {"operation": {"kind": "agent_episode", "harness": {"kind": "mini-swe-agent"}}},
         "conversations": [
@@ -700,6 +706,39 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
         None,
         "this reply has no valid tool call (No tool calls found.)",
     ]
+
+
+def test_attempt_trajectory_shows_messages_kept_by_a_compaction_once() -> None:
+    def conversation(messages: list[dict]) -> dict:
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {}}]}
+
+    def call(name: str) -> dict:
+        tool_call = {"id": name, "function": {"name": "bash", "arguments": "{}"}}
+        return {"role": "assistant", "content": "", "tool_calls": [tool_call]}
+
+    def result(name: str) -> dict:
+        return {"role": "tool", "tool_call_id": name, "content": f"{name} output"}
+
+    start = [{"role": "system", "content": "Use the shell."}, {"role": "user", "content": "Fix the bug."}]
+    summary = {"role": "user", "content": "Earlier work, summarized."}
+    evidence = {
+        "conversations": [
+            conversation([*start, call("a")]),
+            conversation([*start, call("a"), result("a"), call("b")]),
+            # The harness compacts: a summary replaces the history, and the latest call and result follow it.
+            conversation([start[0], summary, call("b"), result("b"), call("c")]),
+        ]
+    }
+
+    steps = attempt_trajectory(evidence)["steps"]
+
+    assert [step["source"] for step in steps] == ["system", "user", "agent", "agent", "user", "agent"]
+    assert steps[4]["message"] == "Earlier work, summarized."
+    assert steps[4]["annotations"] == {
+        "context": "resumes the conversation as of step 1",
+        "then_sent_again": "steps 4",
+    }
+    assert steps[3]["observation"]["results"] == [{"source_call_id": "b", "content": "b output"}]
 
 
 def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_terminal_output() -> None:
