@@ -586,7 +586,8 @@ jobs:
             skyrl-train/tests/cpu/test_loop_detection.py \
             skyrl-train/tests/cpu/test_loop_penalty_shaping.py \
             skyrl-train/tests/cpu/test_loop_judge.py \
-            skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py
+            skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
+            skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
 
   unit_tests:
     name: unit-tests

@@ -17,7 +17,9 @@ from skyrl_train.rollout_diagnostics import CONSUMED_DISPOSITION, GroupDispositi
 from skyrl_train.timing_observability import PhaseBreakdown
 
 RolloutPhase = Literal["collect", "assemble", "finalize", "tokenize", "retain", "judge"]
-_PARENTS = {"rollout_tokenize": "rollout_collect", "rollout_retain": "rollout_finalize", "rollout_judge": "rollout_finalize"}
+# rollout_judge is intentionally absent: its span opens after finalize closes, so
+# parenting it there would double-count its time in the root residual.
+_PARENTS = {"rollout_tokenize": "rollout_collect", "rollout_retain": "rollout_finalize"}
 _CURRENT: ContextVar["RolloutObservation | None"] = ContextVar("rollout_observation", default=None)
 wait_seconds = telemetry.histogram("rollout_wait_seconds", unit="s")
 waits = telemetry.counter("rollout_waits", unit="{wait}")
