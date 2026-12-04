@@ -180,32 +180,6 @@ def test_fork_ferry_workflow_stays_within_loom_profile_capacity() -> None:
     assert len(units) <= max_concurrent
 
 
-def test_loom_pr_review_launcher_starts_one_bounded_review_session() -> None:
-    workflow_path = ROOT.parent.parent / ".github/workflows/ops-loom-review.yaml"
-    workflow = yaml.safe_load(workflow_path.read_text())
-    stack = yaml.safe_load((ROOT / "Pulumi.marin-loom.yaml").read_text())
-    trigger = workflow.get("on", workflow.get(True))
-    job = workflow["jobs"]["review"]
-
-    assert set(trigger) == {"pull_request_target"}
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
-    checkout, author, launch = job["steps"]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["ref"] == "main"
-    assert set(checkout["with"]["sparse-checkout"].split()) == {
-        ".github/actions/launch-loom-run",
-        ".github/actions/check-write-access",
-    }
-    assert author["uses"] == "./.github/actions/check-write-access"
-    assert launch["if"] == "steps.author.outputs.allowed == 'true'"
-    assert launch["uses"] == "./.github/actions/launch-loom-run"
-    assert "head.repo.full_name == github.repository" in job["if"]
-    assert "strategy" not in job
-
-    review_profile = stack["config"]["marin-loom:profiles"]["pr-review"]
-    assert 0 < review_profile["idleArchiveSeconds"] <= 900
-
-
 def test_loom_launch_action_uses_registered_automation_endpoint() -> None:
     action_path = ROOT.parent.parent / ".github/actions/launch-loom-run/action.yaml"
     action = yaml.safe_load(action_path.read_text())

@@ -2,9 +2,12 @@
 
 Open `/hublot/` in Marina and enter an exact Finelog run ID, Iris job path, or
 execution UID. A link with `?run=<execution-id>` opens the recorded run.
-Use the time bar to select a portion of it. Hublot searches the last seven
-days on the Marin Finelog hub and offers a UTC start date when lookup fails.
-If an ID matches multiple executions, choose one by cluster and job.
+Hublot searches the last seven days on the Marin Finelog hub. For older
+execution UIDs, it uses retained Iris attempt records to find a run's SkyRL
+telemetry. Iris began writing these records in November 2026. Coverage varies
+by cluster. If automatic lookup fails, try the run's UTC start date. Links
+opened with a date keep it in the URL. If a name matches multiple executions,
+choose one by cluster and job. The time bar controls the chart range.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
@@ -18,13 +21,24 @@ or KV cache usage when you select that tab. Each sampled point covers up to
 including charts you have yet to open. The bar at the bottom shows overall
 progress. Select **Load detail** to move a chart ahead of background reads.
 Select ten minutes or less for 10-second points and per-engine charts.
+Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
 ## Finelog reads
 
 Marina authorizes access to the named app and proxies its read API. Hublot
-looks up the controller start and end first. It reads settings with the
-timeline for the resolved window of 10 seconds to 7 days. The graph reads up to
+looks up the controller start and end first. It reads settings and recorded
+phases for the resolved window of 10 seconds to 7 days. Rollout metrics load
+after the timeline. Wide windows show counts, rates, and mean durations in
+time buckets. A finished attempt can add activity to earlier buckets. Hublot
+shows idle buckets between recorded attempts once the rollout pages finish.
+Zooming keeps cached rollout points visible while Hublot reads the selected
+range. Select ten minutes or less for individual attempts, wait
+distributions, and recorded tool breakdowns when the records fit. If the
+full step history exceeds the read limit, Hublot loads the recorded phases
+in pages and shows the timeline after those pages arrive. Opening Dispatch
+also loads the records needed for wait coverage and prompt occupancy.
+The graph reads up to
 twelve short slices, starting near recent activity. Open charts can read
 more samples while waiting for detail, up to 72 slices per overview.
 The first request reads up to four slices. Later requests read up to twelve
@@ -36,9 +50,10 @@ Each Marina worker runs one Hublot read at a time and waits at least two seconds
 after a background read before accepting another. Detail uses time buckets
 for long windows and engine samples for short ones. Changing the time range
 updates the queue to the new range.
-Finelog adds observed counter increments across engines,
-skips resets and gaps, and computes latency from matched request counts and
-duration totals. It averages gauges within each engine before combining engines.
+Finelog adds observed counter increments across engines and skips resets and
+gaps. For timing, Hublot matches each engine's request count and duration sum
+within 50 ms. A missing or ambiguous pair leaves a gap. Finelog averages
+gauges within each engine before combining engines.
 Counter reads include 15 seconds of samples on either side. The overview looks
 30 minutes ahead for spans that finish outside the window. Hublot asks for a
 shorter window when a read reaches the record, size, or time limit.

@@ -137,7 +137,8 @@ def resolved_serve_config(model: ModelConfig) -> ServeConfig:
     serve = model.serve
     if serve.backend is not ServeBackend.VLLM or not serve.auto_overrides:
         return serve
-    rendered_args = serve_config_vllm_args(serve)
+    # Only the flags auto overrides add are kept, so the rendering's geometry does not matter.
+    rendered_args = serve_config_vllm_args(serve, geometry=None)
     resolved_args, max_model_len = auto_serve_overrides(
         model.location, serve.max_model_len, rendered_args, revision=model.revision
     )
@@ -239,6 +240,7 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
             serve.vllm_batch_invariant,
             serve.vllm_use_flashinfer_sampler,
             serve.vllm_use_nccl_symm_mem,
+            serve.pipeline_layer_partition or None,
             serve.runai_streamer_concurrency,
             serve.runai_streamer_s3_request_timeout_ms,
         )
@@ -279,7 +281,7 @@ def inference_config_for_model(
         request_timeout_seconds = model.evaluation_request_timeout
     serve = resolved_serve_config(model)
     resolved_instances = serve.instances if instances is None else instances
-    geometry = serving_geometry(serve, accelerator)
+    geometry = serving_geometry(serve, accelerator, model.resource_hint)
     # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
@@ -306,7 +308,7 @@ def inference_config_for_model(
     worker_env = dict(env_vars)
     if serve.hf_hub_disable_xet:
         worker_env["HF_HUB_DISABLE_XET"] = "1"
-    extra_args = serve_config_vllm_args(serve)
+    extra_args = serve_config_vllm_args(serve, geometry=geometry)
     max_model_len = serve.max_model_len
 
     hint = model.resource_hint
