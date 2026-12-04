@@ -48,10 +48,12 @@ from shellbox.machine import (
     MachineTerminated,
     Mount,
     NetworkPolicy,
+    OutputRetention,
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    retain_stream,
 )
 from shellbox.process_session import SubprocessSession, acquire_owned, await_cleanup, finish_owned, own_cleanup
 from shellbox.task import Task, TaskSpec, single_container_task
@@ -162,6 +164,13 @@ class SystemDirectories(StrEnum):
     Files the host mounts inside overlaid directories stay read-only. Needs overlayfs and a temporary
     directory that is not itself on overlayfs.
     """
+
+
+def _tail_bytes(stream: io.RawIOBase | io.BufferedIOBase, count: int) -> bytes:
+    """The last ``count`` bytes of a seekable stream, without reading the whole file."""
+    position = stream.seek(0, os.SEEK_END)
+    stream.seek(max(0, position - count))
+    return stream.read(count)
 
 
 def _absolute_path(path: str) -> PurePosixPath:
@@ -1034,14 +1043,23 @@ class LocalMachine:
                 )
             stdout_file.seek(0)
             stderr_file.seek(0)
-            stdout = stdout_file.read(command.output_limit_bytes + 1)
-            stderr = stderr_file.read(command.output_limit_bytes + 1)
+            # The full streams are on disk, so the tail is available without buffering it in memory.
+            if command.retain_output is OutputRetention.TAIL:
+                stdout = _tail_bytes(stdout_file, command.output_limit_bytes + 1)
+                stderr = _tail_bytes(stderr_file, command.output_limit_bytes + 1)
+            else:
+                stdout = stdout_file.read(command.output_limit_bytes + 1)
+                stderr = stderr_file.read(command.output_limit_bytes + 1)
         assert process.returncode is not None
         code = process.returncode
+        retained_stdout, retained_stderr = (
+            retain_stream(stdout, command.output_limit_bytes, command.retain_output)[0],
+            retain_stream(stderr, command.output_limit_bytes, command.retain_output)[0],
+        )
         return Result(
             128 - code if code < 0 else code,
-            stdout[: command.output_limit_bytes],
-            stderr[: command.output_limit_bytes],
+            retained_stdout,
+            retained_stderr,
             len(stdout) > command.output_limit_bytes,
             len(stderr) > command.output_limit_bytes,
             ExitReason.EXITED,

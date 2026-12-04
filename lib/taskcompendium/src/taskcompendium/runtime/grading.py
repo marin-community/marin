@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 from shellbox.http_service import forward_http_posts
-from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, OutputRetention, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
@@ -79,7 +79,7 @@ JUDGE_RELAY_KEY = "machine-local-judge-relay"
 JUDGE_RELAY_ROUTES = MappingProxyType({"/v1/chat/completions": "/chat/completions", "/v1/responses": "/responses"})
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
-DIAGNOSTIC_OUTPUT_BYTES = 16_384
+DIAGNOSTIC_OUTPUT_BYTES = 262_144
 ROOT = "0"
 MISSING_CAPTURE_EXIT_CODE = 44
 LINKED_ARTIFACT_EXIT = 45
@@ -274,6 +274,7 @@ class ProcessDiagnostics(BaseModel):
     """The process fields present in a sandbox grader's diagnostics."""
 
     stdout: str | None = None
+    """The retained stdout; its end is the stream's true end when capture keeps the tail."""
     stderr: str | None = None
     exit_code: int | None = None
     exit_reason: ExitReason | None = None
@@ -378,6 +379,7 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
             env={**env, **grader.env},
             timeout=timeout,
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+            retain_output=OutputRetention.TAIL,
         )
     )
     diagnostics = _diagnostics(result)
@@ -426,6 +428,7 @@ async def _verifyit_reward(
             env=dict(env),
             timeout=timeout,
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+            retain_output=OutputRetention.TAIL,
         )
     )
     diagnostics = _diagnostics(result)

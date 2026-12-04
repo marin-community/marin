@@ -53,6 +53,7 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    OutputRetention,
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
@@ -389,22 +390,28 @@ class IrisMachine:
             await self._checked(f"printf '%s' {encoded} | base64 -d >> {quoted}")
 
     async def _download_bytes(
-        self, source: str, limit: int | None = None, *, caller_path: bool = False
+        self,
+        source: str,
+        limit: int | None = None,
+        *,
+        caller_path: bool = False,
+        retention: OutputRetention = OutputRetention.HEAD,
     ) -> tuple[bytes, bool]:
         quoted = shlex.quote(source)
         measured = self._path_checked(READ_FILE, source) if caller_path else self._checked(f"wc -c < {quoted}")
         size = int((await measured).strip())
         count = size if limit is None else min(size, limit)
         chunks = []
-        for offset in range(0, count, TRANSFER_CHUNK_BYTES):
-            length = min(TRANSFER_CHUNK_BYTES, count - offset)
-            encoded = await self._checked(f"tail -c +{offset + 1} {quoted} | head -c {length} | base64")
+        offset = size - count if retention is OutputRetention.TAIL else 0
+        for position in range(offset, offset + count, TRANSFER_CHUNK_BYTES):
+            length = min(TRANSFER_CHUNK_BYTES, offset + count - position)
+            encoded = await self._checked(f"tail -c +{position + 1} {quoted} | head -c {length} | base64")
             chunks.append(base64.b64decode(encoded))
             if len(chunks[-1]) != length:
                 # The pipeline reports only its encoder's status; a file that vanished reads as a short chunk.
                 if caller_path:
                     await self._path_checked(READ_FILE, source)
-                raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {offset} of {source}")
+                raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {position} of {source}")
         return b"".join(chunks), size > count
 
     async def _user_identity(self) -> tuple[str, str]:
@@ -474,8 +481,12 @@ class IrisMachine:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             try:
-                stdout, stdout_truncated = await self._download_bytes(stdout_path, command.output_limit_bytes)
-                stderr, stderr_truncated = await self._download_bytes(stderr_path, command.output_limit_bytes)
+                stdout, stdout_truncated = await self._download_bytes(
+                    stdout_path, command.output_limit_bytes, retention=command.retain_output
+                )
+                stderr, stderr_truncated = await self._download_bytes(
+                    stderr_path, command.output_limit_bytes, retention=command.retain_output
+                )
             except (GuestHelperFailed, MachineTerminated):
                 raise  # Known outcomes: a broken guest helper holds, and a dead or OOM-killed sandbox keeps its kind.
             except Exception as error:

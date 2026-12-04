@@ -586,8 +586,8 @@ package:
 The script puts `/tests` on its import path, reads `config.json` and the reply
 at `/app/answer.txt` (or the conversation at `/tests/conversation.json`), and
 prints the reward, fractional when the scorer is, as its last nonempty stdout
-line. The runtime keeps the first 16 KiB of stdout, so the script keeps its
-output below that. It exits nonzero when it cannot import its scorer or a
+line. The runtime keeps the last 256 KiB of stdout, so the script keeps the tail
+of its output, including its reward line, below that. It exits nonzero when it cannot import its scorer or a
 dependency, which the runtime reports as an infrastructure error, never a zero
 reward. The grader's environment supplies third-party dependencies only; scorer code
 always ships with the task.

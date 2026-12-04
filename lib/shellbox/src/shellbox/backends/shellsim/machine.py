@@ -42,6 +42,7 @@ from shellbox.machine import (
     ShellUpdate,
     UnsupportedMachineSpec,
     check_execution_requirements,
+    retain_stream,
 )
 
 DEFAULT_CPU_LIMIT = 10_000_000_000
@@ -254,22 +255,27 @@ class ShellSimMachine:
             return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
         except shellsim.SimulationError as error:
             stderr = str(error).encode()
-            limit = command.output_limit_bytes
+            retained, truncated = retain_stream(stderr, command.output_limit_bytes, command.retain_output)
             return Result(
                 SIMULATOR_PANIC_EXIT_CODE,
                 b"",
-                stderr[:limit],
+                retained,
                 False,
-                len(stderr) > limit,
+                truncated,
                 ExitReason.EXITED,
             )
-        limit = command.output_limit_bytes
+        retained_stdout, stdout_truncated = retain_stream(
+            result.stdout, command.output_limit_bytes, command.retain_output
+        )
+        retained_stderr, stderr_truncated = retain_stream(
+            result.stderr, command.output_limit_bytes, command.retain_output
+        )
         return Result(
             result.returncode,
-            result.stdout[:limit],
-            result.stderr[:limit],
-            len(result.stdout) > limit,
-            len(result.stderr) > limit,
+            retained_stdout,
+            retained_stderr,
+            stdout_truncated,
+            stderr_truncated,
             ExitReason.EXITED,
         )
 

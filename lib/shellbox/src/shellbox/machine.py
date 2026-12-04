@@ -51,6 +51,13 @@ class ExecutionRequirements(Protocol):
     def docker_image(self) -> str | None: ...
 
 
+class OutputRetention(StrEnum):
+    """Which end of an oversized output stream the limit retains."""
+
+    HEAD = "head"
+    TAIL = "tail"
+
+
 class ExitReason(StrEnum):
     EXITED = "exited"
     TIMED_OUT = "timed_out"
@@ -174,6 +181,9 @@ class Command:
     stdin: bytes = b""
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
+    """Bound on each retained output stream. ``None`` retains everything; negative values are rejected."""
+    retain_output: OutputRetention = OutputRetention.HEAD
+    """Which end of an oversized stream survives: the first bytes, or the last, where the summary and reward live."""
     user: str | None = None
 
 
@@ -185,6 +195,13 @@ class Result:
     stdout_truncated: bool
     stderr_truncated: bool
     reason: ExitReason
+
+
+def retain_stream(data: bytes, limit: int, retention: OutputRetention) -> tuple[bytes, bool]:
+    """Slice one bounded output stream to the retained end, reporting whether bytes were dropped."""
+    if len(data) <= limit:
+        return data, False
+    return (data[:limit] if retention is OutputRetention.HEAD else data[-limit:]), True
 
 
 class UnsupportedMachineSpec(ValueError):
