@@ -72,6 +72,17 @@ class SourceFormat(StrEnum):
 
 
 @dataclass(frozen=True)
+class AnnotatedSourceRow:
+    """A file reader's original record and fields supplied only to conversion."""
+
+    data: dict[str, Any]
+    annotations: dict[str, Any]
+
+
+type FileReader = Callable[[StoragePath, ConversionContext], Iterator[dict[str, Any] | AnnotatedSourceRow]]
+
+
+@dataclass(frozen=True)
 class SourceFiles:
     """Rows of one staged source and the provenance recorded on each task.
 
@@ -79,6 +90,7 @@ class SourceFiles:
     intended rows. ``read`` replaces the format reader for files that are not one record per row;
     ``parts`` replaces it for a file whose rows are expensive to produce but whose row count is known,
     such as a generator.
+    A file reader can attach converter-only fields with ``AnnotatedSourceRow``.
     Each callable also receives the source's conversion context.
     """
 
@@ -88,7 +100,7 @@ class SourceFiles:
     format: SourceFormat
     select: Callable[[dict[str, Any], ConversionContext], bool] | None = None
     decode: Callable[[dict[str, Any], ConversionContext], dict[str, Any]] | None = None
-    read: Callable[[StoragePath, ConversionContext], Iterator[dict[str, Any]]] | None = None
+    read: FileReader | None = None
     parts: FileParts | None = None
     prepared_component: str | None = None
     """Component predicate for acquisition-normalized JSONL; selectors still determine membership."""

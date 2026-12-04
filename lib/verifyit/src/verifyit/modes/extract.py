@@ -59,6 +59,8 @@ _CLAIM_EXPLANATION = re.compile(
     rf"(?:,\s*|\s+)(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
+MATH_ALTERNATIVE = r"\b(?:and|or|versus|alternatively)\b"
+_WRAPPED_ALTERNATIVE = re.compile(rf"{MATH_ALTERNATIVE}\s*$", re.IGNORECASE)
 _ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
@@ -149,7 +151,7 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
     return claim
 
 
-def final_math_claim(line: str) -> str:
+def final_math_claim(line: str, *, allow_explanation: bool = True) -> str:
     """Read a labelled claim, counting reply, or bare expression from the final line."""
     line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
@@ -162,7 +164,7 @@ def final_math_claim(line: str) -> str:
             after = closing + len(marker)
             line = line[:closing] + line[after:]
             outside = outside[:closing] + outside[after:]
-        explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
+        explanation = _CLAIM_EXPLANATION.search(outside, claim.end()) if allow_explanation else None
         end = explanation.start() if explanation else len(line)
         # A later answer label outside the supported claim boundaries can retract the value.
         if _ANSWER_RESTATEMENT.search(outside, end):
@@ -172,6 +174,45 @@ def final_math_claim(line: str) -> str:
         line = line[counting.start(1) : counting.end(1)]
 
     return _unwrap_bold_answer(line).removesuffix(".").rstrip()
+
+
+def _final_math_line_start(text: str) -> int:
+    line = last_line(text) or ""
+    start = len(text) - len(line)
+    for opening, closing in ((r"\[", r"\]"), ("$$", "$$")):
+        if text.endswith(closing) and (display_start := text.rfind(opening, 0, len(text) - len(closing))) >= 0:
+            start = min(start, text.rfind("\n", 0, display_start) + 1)
+    return start
+
+
+def single_math_claim(text: str) -> tuple[str, str]:
+    """Return the final claim and preceding line or block, or two blanks for competing claims."""
+    text = text.strip().removesuffix(".").rstrip()
+    start = _final_math_line_start(text)
+    previous = text[:start].rstrip()
+    claims = [
+        match
+        for match in re.finditer(_FINAL_CLAIM.pattern, _outside_braces(text), re.IGNORECASE | re.MULTILINE)
+        if match["colon"] is None
+    ]
+    if len(claims) > 1 or text.count(BOXED) > 1 or _WRAPPED_ALTERNATIVE.search(previous):
+        return "", ""
+    if claims and claims[0].start() < start and text[claims[0].end() : start].strip():
+        return "", ""
+
+    candidate = final_math_claim(text[start:], allow_explanation=False)
+    if BOXED in text:
+        value = strip_math_delimiters(candidate)
+        boxed = extract_boxed(value)
+        if (
+            not boxed
+            or not value.startswith(BOXED)
+            or value[len(BOXED) : -1].strip() != boxed
+            or not value.endswith("}")
+        ):
+            return "", ""
+        candidate = boxed
+    return candidate, final_math_claim(previous[_final_math_line_start(previous) :], allow_explanation=False)
 
 
 def collapse_whitespace(text: str) -> str:

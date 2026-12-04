@@ -30,14 +30,15 @@ from taskcompendium.models import (
     ArtifactKind,
     CommandSemantics,
     FileReward,
+    FinalMathAnswer,
     GraderMachine,
     MissingArtifactPolicy,
-    PlainText,
     ScriptGrader,
     StdoutReward,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
+    WholeTextAnswer,
     grader_environment,
     verifyit_answer_file,
     verifyit_spec,
@@ -45,6 +46,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import submission_instruction
 from verifyit.modes.extract import collapse_whitespace
 from verifyit.spec import (
     DEFAULT_WORKSPACE,
@@ -252,7 +254,7 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
-    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText):
+    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, WholeTextAnswer):
         raise UnsupportedHarborTask("Text extraction beyond plain text requires dedicated Harbor lowering")
     if task.final_tools:
         raise UnsupportedHarborTask("Final tool calls require dedicated Harbor lowering")
@@ -424,6 +426,8 @@ def harbor_payload(
             f"\n\nWrite your final answer to `{answer_path}`. "
             "The contents of this file are graded as your final response."
         )
+        if isinstance(task.answer_format, FinalMathAnswer):
+            prompt += f" {submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):
         raise UnsupportedHarborTask(f"gold_leak: {leak}")
     files["instruction.md"] = prompt.encode()
