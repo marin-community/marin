@@ -188,9 +188,10 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
         messages = conversation.get("messages") or ()
         turns = _turns(conversation)
         each, digests = _digests(messages)
-        opening = min(turns, default=len(messages))
         kept: list[int] = []
-        restated = next((count for count in range(len(messages), 0, -1) if digests[count - 1] in shown), 0)
+        # The messages sent before this conversation's first reply. A reply it recorded is always shown.
+        opening = min(turns, default=len(messages))
+        restated = next((count for count in range(opening, 0, -1) if digests[count - 1] in shown), 0)
         resumed = shown[digests[restated - 1]] if restated else None
         carries_on = not steps or resumed == len(steps)
         # The step showing the message before the current one, which a tool result answers.

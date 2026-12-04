@@ -123,6 +123,8 @@ test('output wrapped in a JSON object reads as lines, and other text is left as 
   })
   // a file the agent printed is its own text, even when it is JSON
   assert.equal(wrappedOutput('{"version": 18446744073709551615, "name": "pkg"}'), null)
+  // an id too long for a JavaScript number would be shown rounded
+  assert.equal(wrappedOutput('{"job": 18446744073709551615, "output": "a\\nb"}'), null)
   assert.equal(wrappedOutput('{not json'), null)
   assert.equal(wrappedOutput('total 0\ndrwxr-xr-x 2 root root'), null)
 })

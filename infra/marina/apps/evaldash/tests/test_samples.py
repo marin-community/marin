@@ -707,6 +707,36 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
     assert "No tool calls found." in steps[3]["annotations"]["not_run"]
 
 
+def test_attempt_trajectory_keeps_a_turn_that_repeats_an_earlier_one() -> None:
+    def conversation(usage: dict) -> dict:
+        messages = [{"role": "user", "content": "Is it done?"}, {"role": "assistant", "content": "Yes."}]
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {"usage": usage}}]}
+
+    evidence = {"conversations": [conversation({"prompt_tokens": 5}), conversation({"prompt_tokens": 7})]}
+
+    trajectory = attempt_trajectory(evidence)
+
+    assert [step["source"] for step in trajectory["steps"]] == ["user", "agent", "agent"]
+    assert trajectory["final_metrics"]["total_prompt_tokens"] == 12
+
+
+def test_mini_swe_agent_format_error_marks_the_reply_not_run() -> None:
+    # EvalDash's image does not carry the rollout engine; the repository's test environment does.
+    mini_swe = pytest.importorskip("rolloutengine.agents.mini_swe.agent")
+    task = [{"role": "user", "content": "Fix the bug."}]
+    reply = {"role": "assistant", "content": "It is fixed."}
+    evidence = {
+        "item": {"operation": {"harness": {"kind": "mini-swe-agent"}}},
+        "conversations": [
+            {"messages": [*task, reply], "steps": [{"messages": [*task, reply], "turn": {}}]},
+            # The prompt mini-swe-agent itself builds for a reply it could not act on.
+            {"messages": [*task, mini_swe.FormatError("No tool calls found.").message], "steps": []},
+        ],
+    }
+
+    assert "No tool calls found." in attempt_trajectory(evidence)["steps"][1]["annotations"]["not_run"]
+
+
 def test_attempt_trajectory_shows_messages_kept_by_a_compaction_once() -> None:
     def conversation(messages: list[dict]) -> dict:
         return {"messages": messages, "steps": [{"messages": messages, "turn": {}}]}

@@ -159,8 +159,12 @@ export function stepSummary(step: TranscriptStep): string {
  * The fields of text that wraps multi-line output in a JSON object, as a shell tool that reports
  * `{"returncode": 0, "output": "…"}` does, so the output reads as lines. Null for any other text.
  */
+const UNSAFE_INTEGER = /\d{16,}/
+
 export function wrappedOutput(text: string): Record<string, unknown> | null {
   if (!text.startsWith('{')) return null
+  // A number too long to hold exactly would be shown rounded, so such output stays as text.
+  if (UNSAFE_INTEGER.test(text)) return null
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
