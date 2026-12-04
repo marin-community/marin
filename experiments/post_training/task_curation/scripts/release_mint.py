@@ -190,7 +190,10 @@ def main() -> None:
         manifest["image_repin"] = {
             "image": args.repin_image,
             "shape": "docker_image + required_backend=local + capabilities=[] + final_tools->interaction_tools",
-            "reason": "Match the pinned parent's sandbox-image release shape (boot-probe verified); the conversion itself declares the agent capability",
+            "reason": (
+                "Match the pinned parent's sandbox-image release shape (boot-probe verified); "
+                "the conversion itself declares the agent capability"
+            ),
         }
 
     fs, _, (destination,) = fsspec.get_fs_token_paths(args.out)
