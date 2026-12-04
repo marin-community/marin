@@ -83,9 +83,11 @@ def bucket_file_info(url: str, paths: Iterable[str]) -> dict[str, BucketFile]:
 def read_bucket_files(url: str, paths: Sequence[str]) -> dict[str, bytes]:
     """Return the content of each of *paths*, relative to the bucket prefix *url*.
 
-    One download call covers up to ``BUCKET_READ_BATCH_FILES`` files, and each call spends one
-    metadata request however many files it names. Reading many small files one call at a time
-    runs into the Hub's request limit.
+    One download call covers up to ``BUCKET_READ_BATCH_FILES`` files. However many files it
+    names, a call makes the same three Hub requests: a ``paths-info`` lookup, a file-metadata
+    ``HEAD`` and a Xet token request. The bytes of each file then come from the Xet service, one
+    reconstruction per file. Reading many small files one call at a time runs into the Hub's
+    request limit.
 
     Raises:
         huggingface_hub.errors.EntryNotFoundError: If one of the files does not exist.
