@@ -98,8 +98,9 @@ class PromptDataset:
             desc=f"Filtering prompts longer than {self.max_prompt_length} tokens",
         )
         lengths = lengths_dataset.data.column(PROMPT_LENGTH_COLUMN).to_pylist()
-        self.longest_prompt_tokens = max(lengths) if lengths else 0
         eligible = [index for index, length in enumerate(lengths) if length <= max_prompt_length]
+        surviving_lengths = [lengths[index] for index in eligible]
+        self.longest_prompt_tokens = max(surviving_lengths) if surviving_lengths else 0
         self.dataframe = self.dataframe.select(eligible)
 
         self.prompts_dropped_too_long = input_rows - len(self.dataframe)

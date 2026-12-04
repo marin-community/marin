@@ -371,7 +371,8 @@ def test_dataset_records_longest_prompt_for_the_plan_time_response_cap(tmp_path,
     assert dataset.longest_prompt_tokens == len("word " * 90)
     strict = PromptDataset([str(path)], _StubTokenizer(), 200, num_workers=2)
     assert strict.prompts_dropped_too_long == 1
-    assert strict.longest_prompt_tokens == len("word " * 90)
+    # The longest SURVIVING prompt is recorded, never a length the filter already dropped.
+    assert strict.longest_prompt_tokens == len("word " * 30)
 
 
 def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prompt():

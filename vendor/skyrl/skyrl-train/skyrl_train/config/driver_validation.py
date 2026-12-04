@@ -577,7 +577,7 @@ def validate_prompt_and_response_fit(
             raise ValueError(
                 f"{name} prompts reach {longest} tokens and the response cap is {cap}, "
                 f"but the generation context limit is {limit}; "
-                "raise generator.max_input_length or lower the response cap"
+                "raise the serving window or lower the response cap"
             )
 
 

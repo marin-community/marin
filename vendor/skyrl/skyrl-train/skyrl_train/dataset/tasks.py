@@ -407,10 +407,11 @@ class SourceTaskDataset(TaskDataset):
             return super()._read_files_and_tokenize()
         lengths = prepared.data.column(PROMPT_LENGTH_COLUMN)
         length_values = lengths.to_pylist()
-        self.longest_prompt_tokens = max(length_values) if length_values else 0
+        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
+        surviving_lengths = [value for value in length_values if value <= self.max_prompt_length]
+        self.longest_prompt_tokens = max(surviving_lengths) if surviving_lengths else 0
         prepared = prepared.remove_columns(PROMPT_LENGTH_COLUMN).with_transform(_restore_task_prompts)
         logger.info("Total dataset size: {}", len(prepared))
-        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
         self.prompts_dropped_too_long = len(prepared) - len(eligible)
         self.dataframe = prepared.select(eligible.to_numpy()) if self.prompts_dropped_too_long else prepared
         logger.info("Filtered dataset size: {}", len(self.dataframe))
