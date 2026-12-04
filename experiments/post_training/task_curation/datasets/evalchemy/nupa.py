@@ -57,7 +57,7 @@ def sources() -> list[RlDataSource[EvalDataset]]:
                     build_path="Evalchemy",
                     origin=SourceOrigin.EVALCHEMY,
                     family="numeric-representation",
-                    tags=("eval", "source:evalchemy", "single-turn", "benchmark", "family:numeric-representation"),
+                    tags=("eval", "source:evalchemy", "benchmark", "family:numeric-representation"),
                     count=rows,
                     task_format=TaskFormat.TASKSPEC,
                 ),

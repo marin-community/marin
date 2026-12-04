@@ -185,3 +185,87 @@ def test_the_multiturnchat_ruling_carries_exactly_the_measured_125_rows():
     )
     # Every locator is a served-pin positional locator.
     assert all(entry.startswith("tasks.parquet:") for entry in by_reason["grader/empty-reply-passes"])
+
+
+CURRICULUM_EASY_SOURCE = "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
+CURRICULUM_EASY_CENSUS_RECEIPTS = (
+    "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+    "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815",
+)
+"""The sealed 48-row exclusion census the 2026-12-04 rulings cite (17 audit + 6 control + 25 prior)."""
+CURRICULUM_EASY_CONTROL_RECEIPTS = (
+    (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json",
+        "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+    ),
+    (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json",
+        "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+    ),
+)
+"""The two sealed refused-controls receipts the 6-row control ruling cites."""
+
+
+def test_the_curriculum_easy_ruling_carries_exactly_the_measured_42_rows():
+    """The 2026-12-04 curriculum-easy ruling: 17 audit rows + 25 prior f3/env rows.
+
+    The 17 audit rows are the #105 control audit's ungradeable tasks (comment
+    7410691106: missing grader-env dependencies, collection failures, fixture and
+    deliverable drift, unsatisfiable tests); every content-changing repair would edit
+    the hidden tests embedded in the task spec's verifier resources, changing task
+    identity, so the rows drop without repair. The 25 prior rows are the drops #12843
+    promised but never recorded (22 f3-census hard solution imports, 3 environment
+    build refusals), which the v2 release already omitted; recording them binds the
+    improve's conservation diff to drop exactly these rows against the served v1 pin.
+    Every entry cites the sealed census receipt pinned by URI and payload sha256.
+    """
+    entries = ruled_exclusions.load_ruled_exclusions(CURRICULUM_EASY_SOURCE)
+    assert len(entries) == 48
+    by_reason: dict[str, int] = {}
+    for entry in entries:
+        by_reason[entry.reason] = by_reason.get(entry.reason, 0) + 1
+        if entry.reason == "grader/noop-collection-defect":
+            assert [(ref.uri, ref.sha256) for ref in entry.evidence] == list(CURRICULUM_EASY_CONTROL_RECEIPTS)
+        else:
+            assert (entry.evidence[0].uri, entry.evidence[0].sha256) == CURRICULUM_EASY_CENSUS_RECEIPTS
+        assert entry.task_id.startswith("tasks.parquet:")
+    assert by_reason == {
+        "task/hard-solution-import": 22,
+        "environment/build-blocked": 3,
+        "task/unsatisfiable-tests": 6,
+        "task/missing-fixtures": 2,
+        "environment/missing-dependency": 2,
+        "task/instruction-test-drift": 2,
+        "environment/collection-failure": 1,
+        "environment/incompatible-venv": 1,
+        "task/deliverable-test-drift": 3,
+        "grader/noop-collection-defect": 6,
+    }
+    # No locator repeats; together the 48 cover the served pin's 505 minus the 457 candidate.
+    locators = [int(entry.task_id.split(":")[1]) for entry in entries]
+    assert len(set(locators)) == 48
+    assert all(0 <= locator < 505 for locator in locators)
+
+
+def test_the_curriculum_easy_control_ruling_carries_exactly_the_measured_6_rows():
+    """The 2026-12-04 control ruling (message c37ae47a): 6 grader-defect rows.
+
+    The improve prepare's sealed backend-oracle control pass measured 457 of 463
+    sampled rows all-pass while two attempts and an internal force-rerun failed on
+    exactly the same 6 tasks: their hidden tests hard-fail pytest collection when the
+    deliverable module is absent (the #12449 import-attribution family), so the
+    grader cannot produce a reward on the noop control — the same defect shape as the
+    selfinstruct grader/defect ruling 2026-11-29 (d572ac78ab). Every entry cites both
+    sealed refused-controls receipts (URI and payload sha256), one per attempt.
+    """
+    entries = ruled_exclusions.load_ruled_exclusions(CURRICULUM_EASY_SOURCE)
+    control = [entry for entry in entries if entry.reason == "grader/noop-collection-defect"]
+    assert len(control) == 6
+    assert {entry.task_id for entry in control} == {
+        "tasks.parquet:24",
+        "tasks.parquet:60",
+        "tasks.parquet:116",
+        "tasks.parquet:186",
+        "tasks.parquet:313",
+        "tasks.parquet:382",
+    }

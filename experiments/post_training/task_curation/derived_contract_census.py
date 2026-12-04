@@ -26,7 +26,6 @@ from taskcompendium.derived_contract import (
     DerivedContractSummary,
     derive_contract,
     summarize_contracts,
-    summary_contradictions,
 )
 from taskcompendium.grader_type import GraderType, judge_details
 from taskcompendium.identity import canonical_sha256
@@ -103,9 +102,6 @@ class DerivedContractReceipt(BaseModel):
     def contract_summary(self) -> DerivedContractSummary:
         """The lib summary this receipt records."""
         return DerivedContractSummary(**self.summary.model_dump())
-
-    def contradictions(self, declared_tags: frozenset[str]) -> tuple[str, ...]:
-        return summary_contradictions(declared_tags, self.contract_summary())
 
 
 def scan_population(population: SourceTextPopulation) -> tuple[DerivedContractSummary, str, int]:

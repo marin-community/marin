@@ -915,6 +915,21 @@ class Boxed(BaseAnswerFormat):
         return TextSubmission(text if boxed is None else boxed)
 
 
+class StatedFormat(BaseAnswerFormat):
+    r"""The whole final assistant message, with no appended answer-format instruction.
+
+    For conversations whose own text already states the answer contract, such as a boxed
+    requirement, an option-letter marker, a JSON schema, or a fenced code block. The
+    solver follows the source's stated contract; the grader reads the whole message.
+    """
+
+    kind: Literal["stated_format"] = "stated_format"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
@@ -977,7 +992,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -1026,7 +1041,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 

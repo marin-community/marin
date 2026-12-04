@@ -58,7 +58,7 @@ def fold_family_supersession(checkout: Path, source_id: str, admission_ref: Regi
     qualification supersedes nothing). The landing guarantees the selection:
     the admission and the record share one commit."""
     admission = IngestAdmission.model_validate(read_registry_document(admission_ref)[source_id])
-    if admission.policy.mode is not IngestMode.REPAIR:
+    if admission.policy.mode not in (IngestMode.REPAIR, IngestMode.IMPROVE):
         return None
     # The record anchors the admission receipt: the first 32 hex of the
     # pointer's digest identifies the authorizing receipt.

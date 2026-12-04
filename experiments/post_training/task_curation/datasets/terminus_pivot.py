@@ -88,7 +88,23 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "No terminal environment is executed. The 0.9 keystroke-similarity reward can reject valid "
                     "alternative command strings; adding a harmless shell comment to gold commands changes "
                     "reward from 1 to 0. Evidence: s3://marin-rno2a/marin/rl-data/atlas/ingest-a/"
-                    "2026.11.15.1/pivot-weak-grader-v1/evidence.json."
+                    "2026.11.15.1/pivot-weak-grader-v1/evidence.json. "
+                    "Template multiplicity measured on the 2026-12-02 pinned release (28,828 rows): 2,132 "
+                    "distinct task instructions; 28,803 rows (99.9%) share an instruction with another row "
+                    "(median multiplicity 10, max 134). In the 2026-12-04 #105 control sample, 213 of 396 "
+                    "task descriptions (94 groups) are byte-identical to another task's, yet every group's "
+                    "members differ in both pivot terminal history and teacher reference (median reference "
+                    "similarity 0.23) and carry distinct native_uids: regenerated instances of shared "
+                    "templates, not copies; all 28,828 rows have distinct deduplication keys. "
+                    "Frozen-terminal observations are a recording-harness defect: the Terminus-2 incremental "
+                    'pane capture re-emits the stale last pane line as "New Terminal Output" whenever the '
+                    "pane is unchanged, so 731 of 28,828 rows (2.54%, 65 templates) end in a byte-identical "
+                    "observation pair and 1,210 of 31,111 upstream rows end frozen; of 137 wedged stretches "
+                    "upstream, 97 later show the program's real output (slow commands) and 40 stay frozen "
+                    "(genuine hangs). The upstream release carries no raw pane buffers, so the true output "
+                    "in those stretches is not recoverable from the released data. The capture path is "
+                    "repaired for future recordings by the vendored-Harbor row-position incremental capture "
+                    "(port of marin-community/harbor PR #278)."
                 ),
             ),
             config=CurationRecipe(

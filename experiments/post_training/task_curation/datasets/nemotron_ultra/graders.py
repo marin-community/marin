@@ -271,7 +271,100 @@ JAILBREAK_POLICY_REQUIREMENTS = {
 INVALID_REASONING_GYM_ROWS = {
     "3fb53469-5bbd-4b76-b449-c0414766f760": (
         "The stored tsumego move I10 captures no stones: the target white chain retains liberties I13 and J12"
-    )
+    ),
+    # letter_jumble rows whose shown letters unscramble to more than one dictionary word from the
+    # source book, so the question does not determine the recorded reference.
+    "d93cb449-cde2-40dc-8e41-0e9464b34f56": (
+        "letter_jumble: the scrambled word for 'license' also unscrambles to 'silence', both in the source text"
+    ),
+    "6e23631d-a777-4837-9612-bdba23724aee": (
+        "letter_jumble: the scrambled word for 'any' also unscrambles to 'nay', both in the source text"
+    ),
+    "68c7a292-8d32-4f7e-888a-a2060d446908": (
+        "letter_jumble: the scrambled word for 'on' also unscrambles to 'no', both in the source text"
+    ),
+    "57b54788-ee9e-4772-9d1b-9b77a67ae489": (
+        "letter_jumble: the scrambled word for 'ANY' also unscrambles to 'nay', both in the source text"
+    ),
+    "149e6b24-dca8-4d18-9ef1-639e5e1a46df": (
+        "letter_jumble: the scrambled words for 'dear' and 'last' also unscramble to 'read' and 'salt'"
+    ),
+    "d0917f66-6e21-4023-8c51-f74d724a418d": (
+        "letter_jumble: the scrambled word for 'was' also unscrambles to 'saw', both in the source text"
+    ),
+    "0a6e2edb-7c5f-4f62-bc70-8d3acba7fee3": (
+        "letter_jumble: the scrambled word for 'are' also unscrambles to 'era', both in the source text"
+    ),
+    "4b3bc649-f782-4fe3-8751-d2a6ec1bb3d6": (
+        "letter_jumble: the scrambled word for 'are' also unscrambles to 'era', both in the source text"
+    ),
+    "59ad45f3-ebd1-45ff-a6f2-b8fd256c4a4e": (
+        "letter_jumble: the scrambled word for 'But' also unscrambles to 'tub', both in the source text"
+    ),
+    "c60eaccc-53c8-4657-96a1-55f31044f221": (
+        "letter_jumble: the scrambled word for 'are' also unscrambles to 'era', both in the source text"
+    ),
+    "1d95f900-4688-4bab-96e7-678516f877f5": (
+        "letter_jumble: the scrambled word for 'was' also unscrambles to 'saw', both in the source text"
+    ),
+    "b793b21f-80ff-43d9-b9ba-6fc8096034a5": (
+        "letter_jumble: the scrambled word for 'any' also unscrambles to 'nay', both in the source text"
+    ),
+    "1a4f18b6-b181-476c-a3a0-b3c7f20678e7": (
+        "letter_jumble: the scrambled word for 'Never' also unscrambles to 'verne', both in the source text"
+    ),
+    # propositional_logic rows whose premise conjunction is unsatisfiable: the generator drew
+    # contradictory premises, so every conclusion is vacuously entailed and the entailment grader
+    # would pay full reward for any parseable non-trivial formula. Verified by brute-force truth
+    # tables over each task's own variables and by sympy satisfiable().
+    "dcf84fe5-d0c6-4b36-b331-7a579b01d457": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "4fb18b2b-9e60-489d-af2b-65f51ba12e98": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "f7bbdbc9-e614-4e49-b9af-492655449ea5": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a52f8bfe-bf11-4600-9d97-82a8090ec7d2": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "ce7f3cef-5276-45fd-a584-3e1ffcc77f50": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a7e351af-bb9a-4d6d-8ab7-e74c3f06f4b6": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "5f9c09ed-c843-4a7e-935f-86819b653804": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "a0454418-ef68-45cc-bd9f-36bfe5a5eeba": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "ea3980c1-df1e-4294-af59-a0197da4d3d8": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "9dc119ab-4ecb-49aa-894a-deec0f1bcf81": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "40c0d962-39b6-48f6-97a9-3a36ee90381d": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
+    "75648131-4f91-47a4-a3da-b33cb5411b68": (
+        "propositional_logic: the premises are contradictory, so every conclusion is vacuously entailed and the"
+        " entailment grader would pay full reward for any parseable non-trivial formula"
+    ),
 }
 INVALID_CODE_ROWS = {
     "2a48b444-3b6f-498c-ba55-b9d6be73a0ed": (
@@ -393,7 +486,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     )
     package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following", "multi-turn")})
+    task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following")})
     return NormalizedTask(task, normalized.changes)
 
 

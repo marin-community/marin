@@ -25,6 +25,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.execution_applicability import is_nonagentic_task
 from taskcompendium.grading_environment import shared_integrity_issue
@@ -57,6 +58,7 @@ from experiments.post_training.task_curation.remediation_binding import (
     ArchivedRetainedBinding,
     StaticRetentionBinding,
     bind_archived_retained_release,
+    stripped_shape_tags,
 )
 from experiments.post_training.task_curation.retained_grading import RetainedGrading
 from experiments.post_training.task_curation.ruled_subset_evidence import (
@@ -104,7 +106,7 @@ class OracleAdmittedReleaseReceipt(BaseModel):
             if (
                 archived.info.id != self.source_id
                 or archived.pipeline_reference != self.original_pipeline
-                or archived.info != self.original_info
+                or stripped_shape_tags(archived.info) != stripped_shape_tags(self.original_info)
                 or self.archived_original.authority not in self.repair_evidence
             ):
                 raise ValueError("Archived oracle admission differs from its authorized retained baseline")
@@ -345,7 +347,7 @@ def bind_oracle_admitted_release(
         independent_qc=None,
         converted_examples=None,
         daytona_run_evidence=evidence.validation.uri,
-        tags=tuple(tag for tag in source.info.tags if tag not in {"excluded", "deprecated"}),
+        tags=tuple(tag for tag in source.info.tags if tag not in SHAPE_TAGS | {"excluded", "deprecated"}),
         notes=(
             f"Qualification retained {evidence.admitted_count}/{evidence.original_count}. "
             f"Typed exclusions: {dict(evidence.exclusion_counts)}. "
@@ -478,7 +480,7 @@ def main() -> None:
         intended_use=source.intended_use,
         task_format=item.task_format,
         original_pipeline=source.pipeline_reference,
-        original_info=source.info,
+        original_info=stripped_shape_tags(source.info),
         filtration=item.filtration,
         execution_release=item.execution_release,
         output_dedup=WithinSourceDedupEvidence.model_validate(metadata["dedup"]),

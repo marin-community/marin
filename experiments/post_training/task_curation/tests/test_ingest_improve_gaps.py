@@ -218,6 +218,17 @@ def test_route_paths_never_invent_a_class() -> None:
     assert route_paths(("environment_requirements.docker_build", "grader.kind")) is None
 
 
+def test_a_re_pinned_package_lock_routs_with_its_environment() -> None:
+    """A grader package lock that moves with its image digest is environment surface
+    (the curriculum-easy 2026-12-04 ruling): it routes to environment-rebuild beside the
+    docker fields, while a purely grader-side change still wins grader-repair."""
+    assert route_paths(("grader.environment.packages_lock",)) is ImprovementChange.GRADER_REPAIR
+    assert (
+        route_paths(("environment_requirements.docker_image", "grader.environment.packages_lock"))
+        is ImprovementChange.ENVIRONMENT_REBUILD
+    )
+
+
 def test_binding_gap_config_template_restates_the_served_pin(tmp_path: Path) -> None:
     gap = binding_gap()
     config = binding_reconciliation_config(

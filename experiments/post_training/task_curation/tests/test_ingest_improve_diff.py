@@ -173,6 +173,21 @@ def test_assert_allowed_fields_per_class() -> None:
     assert assert_allowed_fields(ImprovementChange.RULED_ROW_EXCLUSION, ()) is None
 
 
+def test_environment_rebuild_covers_a_re_pinned_grader_package_lock() -> None:
+    """A grader environment whose package lock moves with its image digest is one
+    environment rebuild (the curriculum-easy 2026-12-04 ruling): the lock is the
+    environment's own pinned dependency surface, so ``grader.environment.packages_lock``
+    sits inside the class's allowed prefixes like the docker fields beside it."""
+    paths = (
+        "environment_requirements.docker_image",
+        "grader.environment.docker_image",
+        "grader.environment.packages_lock",
+    )
+    assert assert_allowed_fields(ImprovementChange.ENVIRONMENT_REBUILD, paths) is None
+    with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*may not change"):
+        assert_allowed_fields(ImprovementChange.ENVIRONMENT_REBUILD, ("grader.environment.package_spec",))
+
+
 def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
     table = pa.table(
         {

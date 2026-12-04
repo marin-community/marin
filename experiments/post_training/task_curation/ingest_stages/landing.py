@@ -314,12 +314,17 @@ def stage_qualification(
         # claims document loses the superseded row and a content-addressed
         # decision records the retirement (the workflow replacement for hand
         # edits to the exclusion registry). A source with no manual claim row
-        # is a no-op; the family-supersession record folds in when the
-        # retained-receipt family holds an older row.
+        # is a no-op.
         retirement = retire_claim(checkout, admission.source_id, admission.policy, pointer, admission)
         if retirement is not None:
             changed.append(CLAIMS_DOCUMENT_RELPATH)
             changed.append(RECORD_DIRECTORY / (retirement.digest + ".json"))
+    if admission.policy.mode in (IngestMode.REPAIR, IngestMode.IMPROVE):
+        # The family-supersession record folds in when the retained-receipt
+        # family holds an older row: a repair replaces the measured
+        # predecessor's release, and an improve replaces the served release the
+        # improvement superseded — both leave the old retained-receipt row
+        # naming a pin the selection no longer carries.
         supersession = fold_family_supersession(checkout, admission.source_id, pointer)
         if supersession is not None:
             changed.append(supersession.relative_to(checkout))

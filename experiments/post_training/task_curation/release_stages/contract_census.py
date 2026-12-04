@@ -97,11 +97,6 @@ def _census_contracts(inputs: ContractCensusInputs, *, dry_run: bool) -> dict:
                 assert receipt is not None
         assert receipt is not None
         verify_contract(receipt, config, scan_digest)
-        contradictions = receipt.contradictions(frozenset(row["declaration"].get("tags", ())))
-        if contradictions:
-            raise ValueError(
-                f"declared contract tags contradict the measured population for {source_id}: {contradictions}"
-            )
         contracts.append(receipt.model_dump(mode="json"))
     proof = {
         "kind": "atlas-derived-contract-census",

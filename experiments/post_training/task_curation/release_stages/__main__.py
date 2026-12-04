@@ -349,7 +349,11 @@ def mode_release(args) -> int:
         # bundle bundles at the newest landed tip containing the freeze, and the
         # root job auto-resumes at the same version.
         submission = SimpleNamespace(
-            version=derived.release_id, plan=plan_ref["uri"], cluster=config.cluster, stage=[], job_name=None
+            version=derived.release_id,
+            plan=plan_ref["uri"],
+            cluster=config.cluster,
+            stage=[],
+            job_name=args.job_name,
         )
         return _submit_root(submission)
     plan = ReleasePlan.model_validate(derived.plan_document)
@@ -1583,6 +1587,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         help="The release config document (default: plans/<release>.json in this package)",
+    )
+    release_parser.add_argument(
+        "--job-name", help="Preallocated root job name for registration before the write-mode seal"
     )
     release_parser.add_argument("--dry-run", action="store_true", help="Derive and print; write nothing")
     release_parser.add_argument("--source", help="The census/corpus slice source for the preflight sweep")
