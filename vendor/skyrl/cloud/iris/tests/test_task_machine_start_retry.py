@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 from daytona import DaytonaConnectionError
+from finestore.rl.rollouts import read_rollout, read_rollout_group
+from finestore.rl.run_records import run_records_root
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -232,7 +234,8 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
 
 
 @pytest.mark.asyncio
-async def test_yaml_spec_worker_retries_machine_start():
+async def test_yaml_spec_worker_retries_machine_start(tmp_path):
+    attempt_id = "retry-fixture"
     directory = Path(__file__).resolve().parents[3] / "skyrl-train/skyrl_train/config"
     with initialize_config_dir(config_dir=str(directory), version_base=None):
         config = compose(
@@ -241,6 +244,8 @@ async def test_yaml_spec_worker_retries_machine_start():
                 "+environment.task_sessions.retry.max_retries=2",
                 "+environment.task_sessions.retry.wait_multiplier=2",
                 "+environment.task_sessions.retry.jitter=0",
+                f"trainer.export_path={tmp_path}",
+                f"+runtime.attempt_id={attempt_id}",
             ],
         )
     worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
@@ -262,6 +267,14 @@ async def test_yaml_spec_worker_retries_machine_start():
     assert result.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
+    final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
+    assert final is not None
+    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id)
+    assert [record.attempt.retry_index for record in records] == [0, 1, 2]
+    assert all(not record.conversations for record in records[:2])
+    assert len({record.attempt.rollout_id for record in records}) == 3
+    assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == ["start", "start", None]
+    assert {metric.name: metric.value for metric in final.attempt.metrics}["rollout_retries"] == 2
 
 
 @pytest.mark.asyncio
@@ -285,7 +298,10 @@ async def test_model_failure_after_sampled_work_does_not_restart(worker_config, 
     ids=["task-failure", "signal-exit"],
 )
 async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries, disposition):
-    environment = SHELL_ENVIRONMENT.model_copy(update={"setup_commands": (f"exit {exit_code}",)})
+    setup_error = "missing snapshot 2f18c31c8ad595a4ed0dbc9a5e592fd20b71318d"
+    environment = SHELL_ENVIRONMENT.model_copy(
+        update={"setup_commands": (f"echo '{setup_error}' >&2; exit {exit_code}",)}
+    )
     evidence = await rollout_evidence(
         worker_config,
         ResettingFactory(failures=0),
@@ -294,6 +310,7 @@ async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries
     )
     assert evidence.result.failure is not None
     assert evidence.result.failure.diagnostics["setup_exit_code"] == exit_code
+    assert evidence.result.failure.diagnostics["setup_stderr"] == setup_error
     assert evidence.result.failure.retry_disposition is disposition
     assert evidence.result.metrics["rollout_retries"] == retries
     assert len(evidence.waits) == retries

@@ -27,6 +27,10 @@ def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bo
     }
 
 
+class UnsupportedTask(ValueError):
+    """The harness cannot run this task, such as a task whose context or tools it does not accept."""
+
+
 class HarnessCleanup(Protocol):
     """The attempt's cleanup scope: it stops the agent before grading and releases what grading may use after it.
 
@@ -52,7 +56,7 @@ class HarnessContext:
 
     ``limits`` are the attempt's limits, for example to tell the model that one turn is left. ``machine`` is
     the prepared task machine, or ``None`` when the attempt has none. A harness may report its own events,
-    such as tool calls, to ``events``, and registers the close of its resources with ``cleanup``. ``run_id``
+    such as tool calls, to ``events``, and registers the close of its resources with ``cleanup``. ``rollout_id``
     identifies the attempt.
     """
 
@@ -61,7 +65,7 @@ class HarnessContext:
     machine: Machine | None
     events: EventSink
     cleanup: HarnessCleanup
-    run_id: str
+    rollout_id: str
     begin_turn_budget: Callable[[], None]
     """Start the total turn deadline after explicit agent setup. By default the first model request starts it."""
 
@@ -129,7 +133,10 @@ class Harness(Protocol):
         ...
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts."""
+        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts.
+
+        ``UnsupportedTask`` reports a task that the harness cannot run under any limits.
+        """
         ...
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:

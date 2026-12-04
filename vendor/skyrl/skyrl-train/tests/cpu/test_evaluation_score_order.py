@@ -10,9 +10,10 @@ from dataclasses import replace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.run_records import read_evaluations
+from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
+from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
 from rolloutengine.models import ModelTurn
@@ -26,7 +27,7 @@ from skyrl_train.dataset.tasks import write_tasks
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.evaluate import evaluate
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.evaluation_profiles import resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -178,10 +179,11 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 
 @pytest.mark.asyncio
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path):
+@pytest.mark.parametrize("dump_eval_results", [False, True], ids=["scores-only", "full-traces"])
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
-    config.trainer.dump_eval_results = False
+    config.trainer.dump_eval_results = dump_eval_results
     config.trainer.dump_grader_report = True
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
@@ -196,7 +198,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path)
     projection = WholeTaskProjection(config.generator)
     response = TrainingRollout(
         task_id="validation-task",
-        messages=(),
+        messages=({"role": "assistant", "content": "answer"},),
         prompt_token_ids=(1,),
         response_token_ids=(2,),
         loss_mask=(1,),
@@ -211,8 +213,9 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path)
     async with EvaluationPool(concurrency=1) as pool:
         await evaluate(loader, SimpleNamespace(run=run), config, 0, tokenizer, evaluation_pool=pool)
         named_loader = StatefulDataLoader([{"input": row}], collate_fn=list)
+        named_config = evaluation_profile_config(config, EvaluationProfile())
         await evaluate(
-            named_loader, SimpleNamespace(run=run), config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
+            named_loader, SimpleNamespace(run=run), named_config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
         )
 
     [saved] = read_evaluations(str(tmp_path), attempt_id="eval-attempt", step=0, evaluation="eval/")
@@ -229,6 +232,17 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path)
         key: [(row["task_id"], row["success_rate"]) for row in rows]
         for key, rows in report["evaluation_tasks"].items()
     } == {"0": [(task.id, 1.0)], "named/0": [(task.id, 1.0)]}
+
+    traces = list(iter_evaluation_traces(str(tmp_path), attempt_id="eval-attempt", step=0))
+    if not dump_eval_results:
+        assert not traces
+        return
+    trace, named = traces
+    assert (trace.evaluation, named.evaluation) == ("eval/", "eval/named/")
+    assert trace.task_id == named.task_id == task.id
+    assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
+    assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
+    assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():
@@ -271,7 +285,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                         turn,
                         TrainingTransition(done=last, reward=float(last)),
                         i,
-                        (),
+                        i,
                     )
                     for i, last in enumerate((False,) * (turn_count - 1) + (True,))
                 ),

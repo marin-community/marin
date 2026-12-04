@@ -26,8 +26,8 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import retry_with_backoff
 from rolloutengine.models import ModelRequest, ModelTurn
-from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import Backend
+from taskcompendium.runtime.local import local_factory
 
 # Bump when a reply's text changes so a resumed archive cannot mix grades of different replies.
 REPLY_REVISION = "2026.11.18.1"
@@ -112,7 +112,7 @@ def evaluate_reply(datasets: tuple[str, ...], output: str, config: EvaluationRun
             config,
             model,
             completion_model=model,
-            machine_factories={Backend.LOCAL: LocalMachineFactory()},
+            machine_factories={Backend.LOCAL: local_factory()},
             tokenizer=tokenizer,
         )
     )
