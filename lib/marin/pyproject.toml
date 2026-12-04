@@ -79,6 +79,10 @@ test = [
     # collecting them need both packages.
     "marin-shellbox[daytona]",
     "marin-marina",
+    # Atlas ingest imports Taskforge image building and native Harbor task hashing.
+    "marin-taskforge",
+    "shortuuid",
+    "dirhash>=0.5.0",
     # for scaling law plotting tests
     "plotly",
     # SOTOPIA length-control regression tests fit a logistic model.

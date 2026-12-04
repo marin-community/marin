@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
 from iris.cluster.bundle import MAX_BUNDLE_SIZE_BYTES
 from iris.cluster.client.bundle import collect_workspace_files, create_workspace_zip
 
@@ -89,6 +90,7 @@ def test_bundle_carries_the_machinery_and_the_sync_closure():
         ), f"bundle carries out-of-root file {carried}"
 
 
+@pytest.mark.timeout(180)
 def test_bundle_uv_sync_closure_succeeds():
     """The trimmed bundle builds: the container's scoped uv-sync succeeds in it.
 

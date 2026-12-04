@@ -220,7 +220,7 @@ def test_preparation_preserves_retained_identities_roles_and_reuses_completed_so
     if source_identity == "historical":
         payload = source.model_dump(mode="json")
         payload["declaration"].update(
-            id="MarinSkyRL:gsm8k", display_name="gsm8k", origin="OpenAI", upstream_dataset="gsm8k"
+            id="MarinSkyRL:gsm8k", display_name="MarinSkyRL · gsm8k", origin="OpenAI", upstream_dataset="gsm8k"
         )
         source = FrozenCoverageSource.model_validate(payload)
         expected_source = "OpenAI:gsm8k"

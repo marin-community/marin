@@ -1215,7 +1215,12 @@ def calibrate_cohort(
     *,
     trial_cleanup_grace_sec: float | None = None,
 ) -> int:
-    """Fold calibration into full-population oracle filtering; collect the same trials afterward."""
+    """Calibrate the population and persist its task map for collection or retry.
+
+    Returns:
+        Number of trials with verifier rewards and no exception. Zero is returned
+        after saving failed-attempt evidence; callers decide whether to fail.
+    """
     mappings = json.loads(task_map.read_text())
     # Finish the complete identity preflight before any trial can create a machine.
     task_ids = [task.id for task, _runtime in calibration_contracts(cohort, mappings)]
@@ -1531,7 +1536,12 @@ def retry_cohort(
     prepare_attempt: Callable[[Path, ExecutionRequirements], None] | None = None,
     host_admission: LocalHostAdmission | None = None,
 ) -> int:
-    """Run one approved fixed-backend phase using the normal three-attempt infrastructure budget."""
+    """Run an approved retry phase and persist its merged calibration history.
+
+    Returns:
+        Number of retry trials with verifier rewards and no exception. Zero is
+        returned after saving the retry evidence rather than raising.
+    """
     if destination.exists():
         raise FileExistsError(destination)
     plan = InfrastructureRetryPlan.model_validate_json(plan_path.read_text())

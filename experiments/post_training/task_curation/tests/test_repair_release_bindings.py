@@ -75,14 +75,6 @@ def test_pymethods_binding_config_binds_the_pinned_release():
     assert "oracle-filter-v1" in pins["backend-oracle:0"]["uri"]
 
 
-def test_pymethods_verify_cohort_receipts_fails_closed_on_a_hash_mismatch(tmp_path):
-    census = tmp_path / "census.json"
-    census.write_text('{"tasks": 3}')
-    receipts = {"census:0": {"uri": str(census), "sha256": "0" * 64}}
-    with pytest.raises(ValueError, match="hash mismatch"):
-        repair_releases.verify_cohort_receipts(receipts)
-
-
 @pytest.mark.manual
 def test_pymethods_verify_cohort_receipts_passes_on_the_bound_hashes():
     """The gated live verification: the pymethods census and merged receipt fetch

@@ -9,6 +9,7 @@ from functools import partial
 from typing import Literal
 
 from evalrecords.records import PromptFormat
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.corpus import ItemBuilder
 from taskcompendium.evaluation.spec import (
@@ -68,6 +69,7 @@ def evaluation_source(
     """
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             origin=SourceOrigin.EVALCHEMY,
             upstream_dataset=name,
             upstream_name=name,
@@ -107,6 +109,7 @@ def multiple_choice_evaluation(
     policy = template.fewshot
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset=name,
             upstream_name=name,
@@ -184,6 +187,7 @@ def lm_eval_multiple_choice(
     )
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset=name,
             upstream_name=name,
@@ -252,6 +256,7 @@ def text_generation_evaluation(
     """Bind a family's compiled demonstrations, scorer and sampling protocol."""
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset=name,
             upstream_name=name,
@@ -311,6 +316,7 @@ def _compile_lm_eval_text_generation(
     template = HarnessTemplate(name=dataset.name, num_fewshot=shots, fewshot_file=dataset.pool_file)
     source = RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset=dataset.name,
             upstream_name=dataset.name,

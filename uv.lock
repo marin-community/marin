@@ -4697,8 +4697,10 @@ vizier = [
 dev = [
     { name = "click" },
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "dirhash" },
     { name = "marin-marina" },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "mkdocs" },
     { name = "mkdocs-git-authors-plugin" },
@@ -4720,6 +4722,7 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
@@ -4745,8 +4748,10 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "dirhash" },
     { name = "marin-marina" },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "openapi-schema-validator" },
     { name = "plotly" },
@@ -4756,6 +4761,7 @@ test = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "universal-pathlib" },
 ]
 
@@ -4845,8 +4851,10 @@ provides-extras = ["gpu", "tpu", "cpu", "rocm", "vizier", "dedup", "datakit"]
 dev = [
     { name = "click", specifier = ">=8.0" },
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "mkdocs", specifier = ">=1.5.0" },
     { name = "mkdocs-git-authors-plugin", specifier = ">=0.9.0" },
@@ -4868,6 +4876,7 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = "==0.14.3" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
@@ -4893,8 +4902,10 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "openapi-schema-validator", specifier = "==0.6.3" },
     { name = "plotly" },
@@ -4904,6 +4915,7 @@ test = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "universal-pathlib" },
 ]
 

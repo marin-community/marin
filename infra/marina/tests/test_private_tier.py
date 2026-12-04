@@ -61,6 +61,9 @@ from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
 from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.tests.admission_fixtures import (
+    isolated_admission_census as isolated_admission_census,
+)
+from experiments.post_training.task_curation.tests.admission_fixtures import (
     load_fixture_catalog as load_surveyed_catalog,
 )
 from infra.marina.apps.rl_data_catalog.load import insert_rows
@@ -96,6 +99,8 @@ from infra.marina.apps.rl_data_catalog.tests.private_tier_fixtures import (
     restricted_declaration,
     write_review_rows,
 )
+
+pytestmark = pytest.mark.usefixtures("isolated_admission_census")
 
 OPEN_NOTES = "open-source-notes-served-while-open"
 OPEN_PROMPT = "Count public objects and report the total."

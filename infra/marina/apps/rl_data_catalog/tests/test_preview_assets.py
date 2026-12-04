@@ -12,7 +12,9 @@ from infra.marina.apps.rl_data_catalog.prepare_preview import APP_SOURCE, prepar
 
 
 @pytest.mark.timeout(180)
-def test_preview_build_and_verification_preserve_checkout_and_refuse_changed_generated_assets(tmp_path: Path) -> None:
+def test_preview_build_and_verification_preserve_checkout_and_refuse_changed_generated_assets(
+    tmp_path: Path, local_status_assets
+) -> None:
     checkout = release_check.ROOT
     tracked = release_check.git("ls-files", str(APP_SOURCE)).splitlines()
     original = {path: (checkout / path).read_bytes() for path in tracked}

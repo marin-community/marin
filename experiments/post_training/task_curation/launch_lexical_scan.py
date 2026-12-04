@@ -105,7 +105,8 @@ def refuse_foreign_artifacts(found: set[str], plan_text: str | None, source_slug
 
 def existing_artifacts(directory: str) -> tuple[set[str], str | None]:
     """Which plan files already occupy the directory, and its plan.tsv text if readable."""
-    configure_coreweave_s3()
+    if StoragePath(directory).scheme == "s3":
+        configure_coreweave_s3()
     found: set[str] = set()
     plan_text = None
     for name in PLAN_FILES:
