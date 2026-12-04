@@ -10,7 +10,7 @@ generates only its sampled rows. Its grader
 Python values, and rows whose entry a fresh dataset does not reproduce are rejected. A recorded
 wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
-Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to five pinned scorers.
+Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
 Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
 ``Integral`` the generator left unevaluated.
 """
@@ -40,7 +40,6 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
-    PlainText,
     ResourceGroups,
     TaskSpec,
     TextMessage,
@@ -62,6 +61,7 @@ from verifyit.modes.reasoning_gym_scorers import PYTHON_COMMENT, TASK_SOLVING_CL
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
 from experiments.post_training.task_curation.datasets.tasktrove.archives import (
     ANSWER_FILE_DELIVERY,
     TaskTroveConverter,
@@ -293,7 +293,7 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         "entry": entry,
         "generation": generation,
         "generator_version": GENERATOR_VERSION,
-        "answer_extraction": "Text after the last Answer: marker, stripped; otherwise stripped whole response",
+        "answer_extraction": "Whole reply, a single explicit answer, or an unambiguous A::B final line",
         "reward": "float(verifyit scorer repair or pinned reasoning_gym scorer)",
         "recorded_pinned_generator_controls": recorded.model_dump(mode="json"),
     }
@@ -311,7 +311,7 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         context=ConversationInput(events=(TextMessage(role="user", content=entry["question"]),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=reasoning_gym_answer_format(task_name),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
     )
@@ -362,7 +362,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         context=ConversationInput(events=(TextMessage(role="user", content=reply_instruction(instruction)),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=reasoning_gym_answer_format(dataset),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         tags=("reasoning", "reasoning-gym", dataset.replace("_", "-"), "nemotron"),
@@ -424,8 +424,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="reasoning-gym",
                 tags=("agentic", "multi-turn"),
-                count=14259,
-                notes="Preserve upstream fractional scoring with targeted repairs to five pinned scorers.",
+                notes="Preserve upstream fractional scoring with targeted repairs to pinned scorers.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
             config=CurationRecipe(
