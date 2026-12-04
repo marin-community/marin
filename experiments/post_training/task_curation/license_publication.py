@@ -198,7 +198,9 @@ def prepare_private_dataset(
     return PreparedPrivateDataset(source_id, repo, use, folder, hashes, lineage, license_source)
 
 
-def publish_private_dataset(prepared: PreparedPrivateDataset) -> PublishedPrivateDataset:
+def publish_private_dataset(
+    prepared: PreparedPrivateDataset, *, expected_parent: str | None = None
+) -> PublishedPrivateDataset:
     """Write a prepared private dataset and check every uploaded byte and its grant."""
     for name, digest in prepared.file_hashes.items():
         with (prepared.folder / name).open("rb") as stream:
@@ -245,6 +247,8 @@ def publish_private_dataset(prepared: PreparedPrivateDataset) -> PublishedPrivat
     initial = api.repo_info(prepared.repo, repo_type="dataset")
     if not initial.private:
         raise ValueError("Private publication destination is not private")
+    if expected_parent is not None and initial.sha != expected_parent:
+        raise ValueError(f"Publication parent changed: expected {expected_parent}, observed {initial.sha}")
     commit = api.upload_folder(
         repo_id=prepared.repo,
         repo_type="dataset",
@@ -289,6 +293,7 @@ def publish_licensed_population(
     use: str,
     lineage: dict | None = None,
     index_path: Path = LICENSE_RECEIPT_INDEX,
+    expected_parent: str | None = None,
 ) -> PublishedLicensedPopulation:
     """Publish a revision of an ingested source; its ingest licence record governs.
 
@@ -320,7 +325,7 @@ def publish_licensed_population(
         lineage=lineage,
         license_source=license_source,
     )
-    published = publish_private_dataset(prepared)
+    published = publish_private_dataset(prepared, expected_parent=expected_parent)
     return PublishedLicensedPopulation(
         source_id=source_id,
         repo=repo,

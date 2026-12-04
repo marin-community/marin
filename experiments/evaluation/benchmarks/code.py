@@ -6,6 +6,7 @@
 from dataclasses import replace
 from functools import partial
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     ChatGeneration,
@@ -49,6 +50,7 @@ def python_source(
     completion = suite == "humaneval"
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             id="Evalchemy:" + suite,
             upstream_dataset=suite,

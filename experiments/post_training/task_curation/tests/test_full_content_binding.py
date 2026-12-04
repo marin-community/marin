@@ -16,8 +16,10 @@ from finestore.rl.curation import (
     OversightLevel,
     QualityResultFinalization,
     SamplePanelCurrency,
-    SourceDeclaration,
     SourceQualityResult,
+)
+from finestore.rl.curation import (
+    QualifiedSourceDeclaration as SourceDeclaration,
 )
 from finestore.schema import arrow_schema
 from marin.execution.artifact import RECORD_FILENAME, read_record, write_record

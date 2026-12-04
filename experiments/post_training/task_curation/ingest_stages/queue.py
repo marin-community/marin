@@ -117,7 +117,7 @@ def claim_queue(path: Path, policy: IngestConfig, selection: QueueSelection) -> 
     """Claim once while preserving unrelated concurrent edits and refusing row changes."""
     if selection.source_id != policy.source_id or selection.policy_sha256 != policy.digest():
         raise ValueError("queue selection belongs to another policy")
-    # macOS /usr/bin/lockf uses BSD flock locks, as does main-source sync.
+    # Main-source sync uses the same BSD flock lock.
     # Refuse a busy queue immediately; a command retry is finite and explicit.
     with (path.parent / CANDIDATES_LOCK_NAME).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

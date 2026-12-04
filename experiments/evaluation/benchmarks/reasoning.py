@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -145,6 +146,7 @@ def choice_dataset(
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset=name,
             upstream_name=benchmark,

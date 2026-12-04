@@ -1136,3 +1136,27 @@ def test_private_publication_reuse_refuses_another_declared_pin(tmp_path, monkey
     )
     with pytest.raises(ValueError, match="declares another licence source"):
         license_publication.publish_private_dataset(prepared)
+
+
+def test_private_publication_refuses_a_stale_repair_parent(tmp_path, monkeypatch):
+    card = b"---\nlicense: mit\n---\n# Dataset\n"
+    receipt = source_receipt(card)
+    (tmp_path / "README.md").write_bytes(card)
+    (tmp_path / "tasks.parquet").write_bytes(b"frozen replacement rows")
+
+    class Hub:
+        def create_repo(self, **kwargs):
+            pass
+
+        def repo_info(self, dataset, **kwargs):
+            return SimpleNamespace(private=True, sha="b" * 40)
+
+        def upload_folder(self, **kwargs):
+            raise AssertionError("a repair must not overwrite a concurrently advanced release")
+
+    monkeypatch.setattr(license_publication, "HfApi", Hub)
+    prepared = license_publication.prepare_private_dataset(
+        receipt.source_id, "open-athena/fixture", tmp_path, ("README.md", "tasks.parquet"), receipt, use="train"
+    )
+    with pytest.raises(ValueError, match="Publication parent changed"):
+        license_publication.publish_private_dataset(prepared, expected_parent="a" * 40)

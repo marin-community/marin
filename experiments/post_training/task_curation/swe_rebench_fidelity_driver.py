@@ -43,9 +43,6 @@ from daytona import (
     DaytonaConfig,
     Resources,
 )
-from harbor.host_capabilities import host_capabilities_from_environment
-from harbor.models.trial.config import TrialConfig
-from harbor.trial.trial import Trial
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
@@ -119,6 +116,11 @@ def trial_config(package: Path, trials_dir: Path, agent: dict, name: str) -> dic
 
 async def run_trial(config_path: Path) -> dict:
     """Run one production trial in-process and return its result summary."""
+
+    # Harbor is an optional, separately locked runtime; pure inspection needs no Harbor installation.
+    from harbor.host_capabilities import host_capabilities_from_environment  # noqa: PLC0415
+    from harbor.models.trial.config import TrialConfig  # noqa: PLC0415
+    from harbor.trial.trial import Trial  # noqa: PLC0415
 
     config = TrialConfig.model_validate_json(config_path.read_text())
     trial = await Trial.create(

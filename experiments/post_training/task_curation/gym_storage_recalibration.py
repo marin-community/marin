@@ -60,6 +60,7 @@ from experiments.post_training.task_curation.license_publication import publish_
 from experiments.post_training.task_curation.oracle_filter import (
     CALIBRATION_ATTEMPT_TIMEOUT,
     calibrate_cohort,
+    require_graded_trials,
     row_task,
 )
 
@@ -677,7 +678,7 @@ def run_calibration_source(
         (output / "pack-summary.json").write_text((work / "pack-summary.json").read_text())
         calibration_dir = work / "calibration"
         try:
-            calibrate_cohort(
+            graded = calibrate_cohort(
                 Path(pack["cohort"]),
                 Path(pack["task_map"]),
                 calibration_dir,
@@ -686,6 +687,7 @@ def run_calibration_source(
                 concurrency,
                 calibration_solutions=Path(pack["calibration_solutions"]),
             )
+            require_graded_trials(graded)
         except Exception:
             # Preserve the failing attempt's evidence before the scratch disappears: the
             # harbor log, the recorded result and a fresh inspection of the package.

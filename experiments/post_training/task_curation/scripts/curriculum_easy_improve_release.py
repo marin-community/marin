@@ -27,11 +27,14 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import pandas as pd
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.license_publication import publish_licensed_population
 
 SERVED_REPO = "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1"
 SERVED_REVISION = "7a71017f7c78bfc7938a42e28709467fa0b08908"
@@ -329,7 +332,6 @@ def main() -> None:
     parser.add_argument("--upload", action="store_true", help="Create the candidate repo and upload evidence")
     args = parser.parse_args()
 
-    api = HfApi()
     served_path = hf_hub_download(SERVED_REPO, "tasks.parquet", repo_type="dataset", revision=SERVED_REVISION)
     v2_path = hf_hub_download(V2_REPO, "tasks.parquet", repo_type="dataset", revision=V2_REVISION)
     served = pd.read_parquet(served_path)
@@ -437,17 +439,16 @@ def main() -> None:
     with open(lineage_path, "w") as stream:
         json.dump(lineage, stream, indent=1)
 
-    api.create_repo(CANDIDATE_REPO, repo_type="dataset", private=True, exist_ok=True)
-    api.upload_file(
-        path_or_fileobj=candidate_path, path_in_repo="tasks.parquet", repo_id=CANDIDATE_REPO, repo_type="dataset"
+    published = publish_licensed_population(
+        RULED_SOURCE_ID,
+        CANDIDATE_REPO,
+        Path(root),
+        ("tasks.parquet", "improvement-lineage.json"),
+        body="# Curriculum easy\n\n" + lineage["ruling"] + "\n",
+        pretty_name="Curriculum easy ruled-row-exclusion candidate",
+        use="train",
     )
-    api.upload_file(
-        path_or_fileobj=lineage_path,
-        path_in_repo="improvement-lineage.json",
-        repo_id=CANDIDATE_REPO,
-        repo_type="dataset",
-    )
-    print("candidate revision:", api.repo_info(CANDIDATE_REPO, repo_type="dataset").sha)
+    print("candidate revision:", published.revision)
 
 
 if __name__ == "__main__":

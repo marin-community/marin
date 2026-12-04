@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
+from finestore.rl.curation import TaskFormat
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
@@ -179,12 +180,7 @@ def publish_fixture(tmp_path: Path, benchmark: str, rows: list[dict], *, context
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
             publish_evaluation_corpus(
-                recipe,
-                protocol,
-                item_builder,
-                context,
-                str(root),
-                output,
+                recipe, protocol, item_builder, context, str(root), output, declared_task_format=TaskFormat.TASKSPEC
             )
     finally:
         client.shutdown()

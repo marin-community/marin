@@ -14,6 +14,7 @@ from evalrecords.records import JudgeIdentity
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
+from finestore.rl.curation import TaskFormat
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity, run_evaluation
 from rolloutengine.chat import ChatModel
@@ -108,7 +109,15 @@ def published_corpora(tmp_path):
                     expected_population=3,
                 )
                 output = tmp_path / (benchmark + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    chat_item,
+                    context,
+                    str(source),
+                    str(output),
+                    declared_task_format=TaskFormat.TASKSPEC,
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -389,7 +398,15 @@ def mixed_corpora(tmp_path):
                     likelihood_metrics=likelihoods,
                 )
                 output = tmp_path / (benchmark + "-mixed-corpus")
-                publish_evaluation_corpus(recipe, protocol, mixed_item, context, str(primary), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    mixed_item,
+                    context,
+                    str(primary),
+                    str(output),
+                    declared_task_format=TaskFormat.TASKSPEC,
+                )
                 roots.append(str(output))
     finally:
         client.shutdown()
@@ -452,7 +469,9 @@ def publish_policy_corpus(tmp_path, rows, converter=convert_mixed_row):
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            publish_evaluation_corpus(recipe, protocol, policy_item, context, str(source), output)
+            publish_evaluation_corpus(
+                recipe, protocol, policy_item, context, str(source), output, declared_task_format=TaskFormat.TASKSPEC
+            )
     finally:
         client.shutdown()
     return output

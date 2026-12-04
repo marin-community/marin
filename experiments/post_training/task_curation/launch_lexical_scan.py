@@ -134,6 +134,7 @@ def main() -> None:
         required=True,
         help="The source keying the artifact directory (lexical-scan/<source-slug>/<artifact-version>/).",
     )
+    parser.add_argument("--artifact-root", default=LEXICAL_SCAN_ROOT)
     parser.add_argument("--job-name", default="atlas-taskspec-lexical-scan")
     parser.add_argument("--max-workers", default="16")
     parser.add_argument("--cpu", default="16")
@@ -142,7 +143,7 @@ def main() -> None:
     parser.add_argument("--timeout", default="259200", help="Job timeout in seconds (default: three days).")
     args = parser.parse_args()
 
-    paths = artifact_paths(args.source_slug, args.artifact_version)
+    paths = artifact_paths(args.source_slug, args.artifact_version, root=args.artifact_root)
     directory = paths["artifact_dir"]
     found, existing_plan = existing_artifacts(directory)
     refuse_foreign_artifacts(found, existing_plan, args.source_slug, directory)

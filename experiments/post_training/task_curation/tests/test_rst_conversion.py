@@ -47,6 +47,7 @@ def test_rst_source_configuration_and_verifier_survive_calibrated_export(tmp_pat
             source=Source(dataset=DATASET, revision=REVISION, row="fixture", importer_revision=VERSION),
             data={
                 "archive_links": {},
+                "directory_metadata": {},
                 "archive_sha256": hashlib.sha256(b"fixture archive").hexdigest(),
                 "files": {name: base64.b64encode(value).decode() for name, value in files.items()},
                 "file_metadata": {

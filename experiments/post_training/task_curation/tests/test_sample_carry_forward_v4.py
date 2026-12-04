@@ -17,8 +17,13 @@ from experiments.post_training.task_curation.sample_carry_forward_v4 import earl
 FIXTURE = Path(__file__).with_name("fixtures") / "actor_census_receipt_v4_rst.json"
 
 
-def test_earlier_population_resolves_through_the_census_record():
+def test_earlier_population_resolves_through_the_census_record(tmp_path):
     receipt = ActorCensusReceipt.model_validate(json.loads(FIXTURE.read_text()))
     assert receipt.input.dataset_revision == "269ce8ab72c2002fa24c19ef70110651f157da10"
+    record = tmp_path / "census.json"
+    record.write_text(
+        json.dumps({"result": {"input_artifact": "memory://fixture/rst-repaired-admission-v4/rst-population"}})
+    )
+    receipt = receipt.model_copy(update={"input": receipt.input.model_copy(update={"evidence_url": str(record)})})
     population = earlier_population_path(receipt)
     assert population.endswith("rst-repaired-admission-v4/rst-population")

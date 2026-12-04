@@ -64,6 +64,7 @@ dependencies = [
     "marin-taskforge",
     # The vendored harbor_config's task-id models (the native-shape census imports them).
     "shortuuid",
+    "dirhash>=0.5.0",
     # StructEval's local grader tests use the parser pinned in its runtime environment.
     "xmltodict==0.14.2",
 ]

@@ -52,7 +52,12 @@ fi
 
 if [[ -z ${ATLAS_PUSH_LOCKED:-} ]]; then
   echo "waiting for the atlas-push lock (up to ${wait_s}s)..." >&2
-  exec env ATLAS_PUSH_LOCKED=1 /usr/bin/lockf -k -t "$wait_s" "$LOCK" "$0" --test "$test_cmd" --who "$who" --what "$what" --waivers "$waiver_file" --registry-update "$registry_update"
+  case "$(uname -s)" in
+    Linux) locker=(flock --timeout "$wait_s" "$LOCK") ;;
+    Darwin) locker=(/usr/bin/lockf -k -t "$wait_s" "$LOCK") ;;
+    *) echo "unsupported lock platform: $(uname -s)" >&2; exit 2 ;;
+  esac
+  exec env ATLAS_PUSH_LOCKED=1 "${locker[@]}" "$0" --test "$test_cmd" --who "$who" --what "$what" --waivers "$waiver_file" --registry-update "$registry_update"
 fi
 
 top=$(git rev-parse --show-toplevel)

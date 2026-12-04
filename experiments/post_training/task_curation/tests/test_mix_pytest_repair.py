@@ -185,4 +185,5 @@ def test_binding_declares_the_repair_contract() -> None:
         MIX11_REPO,
         MIX8_REPO,
         "open-athena/task-trove-laion-mix-h8-original-tests-v2-0a779549-taskcompendium-20261112",
+        "open-athena/task-trove-laion-mix-h11-single-skill-only-v2-8d3e081c-taskcompendium-20261112",
     }

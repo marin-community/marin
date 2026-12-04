@@ -41,8 +41,8 @@ generalizes the e2egit curl-repair-20261130a republish (commits
 - ``--baked-setup`` removes setup commands the image baked in, verbatim by
   exact string; every other command survives;
 - ``repair-provenance.json`` lands beside the rows recording the changed
-  fields, the input and output release pins, every (context, image) binding,
-  and the ruling;
+  fields, the input release pin, every (context, image) binding and the ruling;
+  the returned report also records the output pin;
 - the rewrite commits to the SAME release repository as a new revision, so
   every prior revision stays byte-identical history.
 
@@ -62,9 +62,11 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
+from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.license_publication import publish_licensed_population
 
 PROVENANCE_FILENAME = "repair-provenance.json"
 TASKS_FILENAME = "tasks.parquet"
@@ -550,21 +552,22 @@ def republish(
         reason=reason,
         task_count=task_count,
     )
-    rows_revision = api_commit(
-        repo=repo,
-        parent=revision,
-        message=f"{repair_name}: rewrite the build contexts to digest-pinned images ({task_count} specs)",
-        files={TASKS_FILENAME: tasks_out},
-    )
-    provenance["output_revision"] = rows_revision
     provenance_out = scratch / PROVENANCE_FILENAME
     provenance_out.write_text(json.dumps(provenance, indent=2) + "\n")
-    head_revision = api_commit(
-        repo=repo,
-        parent=rows_revision,
-        message=f"{repair_name}: the repair provenance",
-        files={PROVENANCE_FILENAME: provenance_out},
+    published = publish_licensed_population(
+        next(iter(by_context.values())).source_id,
+        repo,
+        scratch,
+        (TASKS_FILENAME, PROVENANCE_FILENAME),
+        body=f"# {repair_name}\n\n{reason}\n",
+        pretty_name=repair_name,
+        use="train",
+        expected_parent=revision,
     )
+    # The embedded provenance cannot name its own commit. The returned report
+    # records that pin; rows and provenance are published atomically.
+    head_revision = published.revision
+    provenance["output_revision"] = head_revision
     provenance["head_revision"] = head_revision
     print(
         json.dumps(
@@ -574,18 +577,6 @@ def republish(
         )
     )
     return provenance
-
-
-def api_commit(*, repo: str, parent: str, message: str, files: dict[str, Path]) -> str:
-    """Commit the staged files at a parent revision; return the new revision."""
-    commit = HfApi().create_commit(
-        repo_id=repo,
-        repo_type="dataset",
-        parent_commit=parent,
-        commit_message=message,
-        operations=[CommitOperationAdd(path_in_repo=name, path_or_fileobj=path) for name, path in files.items()],
-    )
-    return commit.oid
 
 
 def _provenance(

@@ -6,11 +6,15 @@
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from huggingface_hub.hf_api import RepoFile
 
+from experiments.post_training.task_curation import license_publication
+from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.rewrite_release_images import (
     PROVENANCE_FILENAME,
     SUPERSEDED_REWRITES_KEY,
@@ -25,6 +29,7 @@ from experiments.post_training.task_curation.rewrite_release_images import (
     serialize,
     verify_bindings,
 )
+from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 
 REPO = "open-athena/test-release"
 REVISION = "b" * 40
@@ -245,30 +250,61 @@ def storage(monkeypatch):
 
 
 class FakeHfApi:
-    """Records create_commit calls; returns sequential fake revisions."""
+    """In-memory Hub boundary with atomic uploads and revision-specific readback."""
 
     def __init__(self):
         self.commits: list[dict] = []
         self._next = iter("abcdef")
+        self.head = REVISION
+        self.folders = {}
 
-    def create_commit(self, *, repo_id, repo_type, parent_commit, commit_message, operations):
+    def create_repo(self, **kwargs):
+        pass
+
+    def list_repo_tree(self, repo, **kwargs):
+        return [RepoFile(path="README.md", size=100, oid="a" * 40)]
+
+    def repo_info(self, repo, **kwargs):
+        return SimpleNamespace(private=True, sha=kwargs.get("revision", self.head))
+
+    def upload_folder(self, *, repo_id, repo_type, folder_path, allow_patterns, parent_commit, commit_message):
+        assert parent_commit == self.head
         revision = "f" + next(self._next) + "e" * 38
         self.commits.append(
             {
                 "repo_id": repo_id,
                 "parent": parent_commit,
                 "revision": revision,
-                "message": commit_message,
-                "operations": [(operation.path_in_repo, operation.path_or_fileobj) for operation in operations],
+                "operations": [(name, folder_path / name) for name in allow_patterns],
             }
         )
-        return type("Commit", (), {"oid": revision})()
+        self.head = revision
+        self.folders[revision] = folder_path
+        return SimpleNamespace(oid=revision)
 
 
 @pytest.fixture
 def hf(monkeypatch, tmp_path):
     api = FakeHfApi()
-    monkeypatch.setattr("experiments.post_training.task_curation.rewrite_release_images.HfApi", lambda: api)
+    monkeypatch.setattr(license_publication, "HfApi", lambda: api)
+    card = b"---\nlicense: mit\n---\n# Upstream\n"
+    upstream = tmp_path / "upstream-readme.md"
+    upstream.write_bytes(card)
+    receipt = fixture_license("TaskTrove:test-source", REPO, REVISION).model_copy(
+        update={
+            "evidence": [
+                license_evidence(
+                    f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/README.md", card, "dataset_card"
+                )
+            ],
+        }
+    )
+    monkeypatch.setattr(license_publication, "read_license_receipts", lambda _path: {receipt.source_id: receipt})
+
+    def license_download(repo, name, *, repo_type, revision):
+        return str(api.folders[revision] / name) if revision in api.folders else str(upstream)
+
+    monkeypatch.setattr(license_publication, "hf_hub_download", license_download)
     local = tmp_path / "tasks.parquet"
     pq.write_table(release_table(), local)
     monkeypatch.setattr(
@@ -732,7 +768,7 @@ def test_serialize_round_trips_each_style():
     assert serialize(document, "spaced") == '{"id": "task-0"}'
 
 
-def test_republish_commits_tasks_then_provenance(storage, hf):
+def test_republish_atomically_preserves_rows_provenance_and_license(storage, hf):
     staged_fixtures(storage)
     provenance = republish(
         repo=REPO,
@@ -744,16 +780,23 @@ def test_republish_commits_tasks_then_provenance(storage, hf):
         repair_name="image-rewrite-test",
         reason="the declared context was unresolved",
     )
-    assert len(hf.commits) == 2
-    first, second = hf.commits
+    assert len(hf.commits) == 1
+    first = hf.commits[0]
     assert first["parent"] == REVISION
-    assert first["message"].startswith("image-rewrite-test: rewrite the build contexts")
-    assert [name for name, _ in first["operations"]] == ["tasks.parquet"]
-    tasks_path = first["operations"][0][1]
-    assert second["parent"] == first["revision"]
-    assert [name for name, _ in second["operations"]] == ["repair-provenance.json"]
-    assert provenance["output_revision"] == first["revision"]
-    assert provenance["head_revision"] == second["revision"]
+    files = dict(first["operations"])
+    assert set(files) == {
+        "tasks.parquet",
+        "repair-provenance.json",
+        "README.md",
+        "UPSTREAM_README.md",
+        "publication-provenance.json",
+    }
+    tasks_path = files["tasks.parquet"]
+    embedded = json.loads(files["repair-provenance.json"].read_text())
+    assert embedded["source_revision"] == REVISION
+    assert embedded["output_revision"] is None
+    assert provenance["output_revision"] == provenance["head_revision"] == first["revision"]
+    assert "license_source:" in files["README.md"].read_text()
 
     committed = pq.read_table(tasks_path)
     assert committed.num_rows == 3
@@ -983,7 +1026,7 @@ def test_rewrite_is_idempotent_through_its_own_per_context_output(storage, hf, m
         repair_name="per-context-rewrite-test",
         reason="each row binds its declared context",
     )
-    assert len(hf.commits) == 2
+    assert len(hf.commits) == 1
     assert second_pass["changed_fields"] == []
     assert second_pass["output_revision"] == rows_revision
     assert second_pass["head_revision"] == rows_revision
