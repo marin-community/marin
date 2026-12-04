@@ -1756,7 +1756,7 @@ def test_heartbeat_failures_fail_actor_context(stalled):
         target=worker._heartbeat_loop,
         kwargs={
             "coordinator": MagicMock(heartbeat=Heartbeat()),
-            "interval": 0.01,
+            "interval": 1.0 if stalled else 0.01,
             "max_consecutive_failures": 3,
             "heartbeat_timeout": 0.05,
         },

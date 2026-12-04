@@ -498,9 +498,7 @@ class ZephyrWorker:
         while not self._shutdown_event.is_set():
             try:
                 snapshots = self._heartbeat_counter_snapshots()
-                coordinator.heartbeat.remote(self._worker_id, snapshots).result(
-                    timeout=interval * max_consecutive_failures
-                )
+                coordinator.heartbeat.remote(self._worker_id, snapshots).result(timeout=heartbeat_timeout)
                 heartbeat_count += 1
                 consecutive_failures = 0
                 if heartbeat_count % 10 == 1:
