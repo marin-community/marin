@@ -182,6 +182,8 @@ class PolicyMegatronConfig(Section):
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = field("fully_reshardable")
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
+    checkpoint_max_staged_host_bytes: PositiveInt = field(17179869184)
+    "Each policy rank waits for buffer space if its S3 checkpoint share exceeds this budget."
     check_train_eval_parity: bool = field(False)
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
@@ -257,6 +259,8 @@ class RefMegatronConfig(Section):
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = unset_field()
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
+    checkpoint_max_staged_host_bytes: int = unset_field()
+    "Each policy rank waits for buffer space if its S3 checkpoint share exceeds this budget."
     check_train_eval_parity: bool = unset_field()
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
@@ -446,8 +450,8 @@ class RolloutBuffer(Section):
     prompt waits until the prompt order offers it again."""
     max_unusable_groups: PositiveInt = field(3)
     """How many unusable groups in a row (every sample masked, or too few graded samples for the group baseline) a
-    prompt may produce before it sits out 10 training steps. A prompt stays in rotation when one batch needs every
-    prompt still offered."""
+    prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
+    open batches and one spare."""
     max_in_flight: PositiveInt | None = field(None)
     """Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up. Elsewhere null
     bounds generation only by staleness."""
@@ -739,7 +743,6 @@ class TrajectoryRetention(Section):
     required: bool = field(False)
     publish_timeout_seconds: int = field(120)
     shutdown_timeout_seconds: int = field(30)
-    redact_fields: tuple[str, ...] = field([])
     model_path: str = unset_field()
     model_source_identity: str = unset_field()
     model_checkpoint_step: NonNegativeInt | None = field(None)
@@ -811,7 +814,7 @@ class Generator(Section):
     weight_sync_pause_timeout_seconds: int | float = field(30.0)
     "Deadline for every engine to acknowledge a weight-sync pause or resume."
     error_handling: ErrorHandling = Field(default_factory=ErrorHandling)
-    "Mask unknown terminal failures and zero rewards for known agent errors."
+    "Terminal-error treatment by name/category; unknown failures use the configured default treatment."
     chat_template: ChatTemplate | None = Field(default_factory=ChatTemplate)
     chat_template_kwargs: OpenMap = field({})
     engine_init_kwargs: OpenMap = field({})
@@ -826,6 +829,7 @@ class Generator(Section):
     eval_n_samples_per_prompt: int = field(1)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
+    "Sampled export for static preference pairs."
     apply_overlong_filtering: bool = field(False)
     rope_scaling: OpenMap = unset_field()
     rope_theta: int | float = unset_field()

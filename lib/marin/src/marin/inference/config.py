@@ -27,7 +27,7 @@ from marin.inference.vllm_release_schema import CUDA_TOOLCHAIN_VERSION_BY_BACKEN
 WORKER_PYTHON_VERSION = "3.12"
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
-DEFAULT_CUDA_VLLM_VERSION = "0.25.1"
+DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
 VLLM_TOPOLOGY_ALIASES = {
@@ -168,10 +168,11 @@ class EffectiveServing:
 
 
 # This standard set includes families consumed by Marin's inference dashboards or needed for
-# basic serving diagnosis: request volume, latency, scheduler pressure, KV-cache use, and
-# preemption. Selection is made per complete Prometheus family and was sized against Marin's
-# pinned GPU and TPU vLLM definitions using representative label cardinalities. Add a family
-# only for a concrete consumer, and recheck that the complete selected scrape fits the limit.
+# basic serving diagnosis: request volume, latency, scheduler pressure, KV-cache use, prefix-cache
+# hit rate (hits / queries, both counted in tokens), and preemption. Selection is made per complete
+# Prometheus family and was sized against Marin's pinned GPU and TPU vLLM definitions using
+# representative label cardinalities. Add a family only for a concrete consumer, and recheck that
+# the complete selected scrape fits the limit.
 STANDARD_VLLM_METRIC_FAMILIES = frozenset(
     {
         "vllm:e2e_request_latency_seconds",
@@ -181,6 +182,8 @@ STANDARD_VLLM_METRIC_FAMILIES = frozenset(
         "vllm:num_preemptions",
         "vllm:num_requests_running",
         "vllm:num_requests_waiting",
+        "vllm:prefix_cache_hits",
+        "vllm:prefix_cache_queries",
         "vllm:prompt_tokens",
         "vllm:request_queue_time_seconds",
         "vllm:request_success",
@@ -392,7 +395,8 @@ class VllmRouterConfig:
 class VllmEngineConfig:
     """vLLM runtime and native arguments.
 
-    Iris geometry owns topology in multi-task and routed deployments.
+    Iris serving geometry supplies GPU topology when configured.
+    Single-host TPU deployments pass data-parallel size in ``extra_args``.
     Single-task serving without a router allows native overrides.
     vLLM YAML ``--config`` is unsupported.
     """
@@ -425,8 +429,6 @@ class VllmEngineConfig:
             raise ValueError("a vLLM release pin requires the Marin CUDA fork")
         if self.nightly is not None and (self.source is not VllmSource.UPSTREAM or self.version is None):
             raise ValueError("a vLLM nightly pin requires upstream vLLM and an exact version")
-        if self.router is not None and self.launcher is VllmLauncherType.TPU:
-            raise ValueError("session routing is supported by CUDA vLLM")
         extra_metric_families = _normalize_vllm_metric_families(
             self.extra_metric_families,
             source="VllmEngineConfig.extra_metric_families",
@@ -580,7 +582,7 @@ class IrisConfig:
 class RemoteInferenceConfig:
     """Remote serving; ``instances`` counts independent servers.
 
-    Multi-task geometry uses one coordinated vLLM group and stream loading.
+    Multi-task geometry uses one coordinated vLLM group; with local staging, each task stages its own copy.
     Session routing requires ``instances=1``, ``broker=None``.
     """
 
@@ -614,12 +616,10 @@ class RemoteInferenceConfig:
         native_group = uses_native_vllm_group(geometry)
         if native_group or session_routing:
             if not isinstance(self.engine, VllmEngineConfig):
-                raise ValueError("native GPU serving requires the vLLM backend")
+                raise ValueError("native serving and session routing require the vLLM backend")
             if geometry is not None:
                 validate_serving_geometry_args(self.engine.extra_args)
         else:
             return
-        if native_group and self.model.object_store_load_mode is not ObjectStoreLoadMode.STREAM:
-            raise ValueError("multi-task GPU serving requires shared weights with stream loading")
         if self.instances != 1 or self.broker is not None:
-            raise ValueError("native GPU serving requires one instance and no broker")
+            raise ValueError("native multi-task or session-routed serving requires one instance and no broker")

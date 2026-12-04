@@ -65,9 +65,30 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
-Default math references must parse as one whole LaTeX expression. Each member of a LIST
-reference must parse separately. A partial parse makes the task invalid; TaskCompendium rejects
-such a row during conversion as `invalid_reference`.
+Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
+introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
+can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
+`Correction:`, or a phrase such as `I was wrong:` can introduce a replacement. Both `**` and `__`
+can enclose a correction label, the answer label, the value, or the answer label and value together.
+A label's colon may sit inside or outside its bold markers. The claim ends at explanations
+introduced by `because`, `since`, `, which`, or a sentence starting with `I`, `we`, `this`, `that`,
+`it`, or `the`. LaTeX groups keep their contents, including words and punctuation. The grader removes
+the surrounding bold and a trailing period, then parses the whole expression.
+An answer label inside the explanation makes the earlier claim ambiguous and yields zero unless
+it begins a separate claim at a supported boundary.
+An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
+
+For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
+the correct letter or an equivalent value. A reply that gives both must match both.
+A single uppercase letter from A through E is read as a label.
+When symbolic parsing yields no expression, a partial expression, or an undefined value,
+the grader compares the choice value as text, ignoring whitespace and LaTeX spacing commands.
+It also removes outer math delimiters and a trailing period.
+
+Other default math references, including lists of choice labels such as `(A) and (C)`,
+must parse as one whole LaTeX expression. Each member of a LIST reference must parse separately.
+TaskCompendium rejects partial parses and undefined expressions during conversion as
+`invalid_reference`.
 
 Scalar `MathSpec` contracts may set `positive_symbols = ["a_1", "a_2"]` when the public problem
 explicitly states those symbols are positive. If ordinary comparison fails, the grader checks
@@ -197,6 +218,8 @@ The rubric decides how the prepared answer is scored:
 - `whole`: the whole reply is the label.
 - `json`: the reply is a JSON object, optionally in a Markdown code fence, and its `label_field`
   member is the label. A boolean member is read as the label `true` or `false`.
+- `pattern`: the last match of the first `verdict_patterns` entry that matches is the label, so the
+  judge may name other labels while explaining its verdict.
 
 `label_case = "upper"` matches labels and pairwise verdicts case-insensitively.
 `strip_reasoning_blocks` removes reasoning blocks from the judge's reply before the label or verdict
@@ -223,7 +246,11 @@ usage). An exhausted retry remains `infra_error`, with the available attempt dia
 For each model reply, the judge allows up to three API attempts (one request plus two retries)
 for transient HTTP or connection failures and shares a 180-second budget across them, including
 retry delays. Set `transport_attempts` and `transport_budget` (seconds) to change those limits.
-`parse_attempts` limits requests for another reply after a malformed score or label.
+`parse_attempts` limits parse attempts on the original prompt, with completion-budget retries
+counted within an attempt. If every label parse attempt fails, VerifyIT makes one corrective
+request with the budget that produced the last complete reply and records `strict_format_retry`
+in the verdict detail.
+A malformed corrective reply is an infrastructure error.
 
 ## Install and use
 

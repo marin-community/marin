@@ -21,7 +21,7 @@ from iris.cluster.controller.schema import jobs_table, tasks_table, user_budgets
 from iris.cluster.types import TERMINAL_JOB_STATES, USER_JOB_STATES
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import AuthzAction, authorize
-from iris.rpc.proto_display import job_state_friendly, task_state_friendly
+from iris.rpc.proto_display import PRIORITY_BAND_VALUES, job_state_friendly, task_state_friendly
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +112,7 @@ def set_user_budget(
     if not request.user_id:
         raise ConnectError(Code.INVALID_ARGUMENT, "user_id is required")
     max_band = request.max_band or job_pb2.PRIORITY_BAND_INTERACTIVE
-    if max_band not in (
-        job_pb2.PRIORITY_BAND_PRODUCTION,
-        job_pb2.PRIORITY_BAND_SYSTEM,
-        job_pb2.PRIORITY_BAND_INTERACTIVE,
-        job_pb2.PRIORITY_BAND_BATCH,
-    ):
+    if max_band not in PRIORITY_BAND_VALUES:
         raise ConnectError(Code.INVALID_ARGUMENT, f"Invalid max_band: {request.max_band}")
     with dependencies.db.transaction() as tx:
         writes.set_user_budget(tx, request.user_id, request.budget_limit, max_band, Timestamp.now())

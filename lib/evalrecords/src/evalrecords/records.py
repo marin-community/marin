@@ -190,6 +190,7 @@ class ModelServeConfig(BaseModel):
     tensor_parallel_size: int | None
     data_parallel_size: int | None
     pipeline_parallel_size: int = 1
+    pipeline_layer_partition: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None
@@ -422,6 +423,8 @@ class EvaluationOverrides(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
     concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
@@ -451,6 +454,8 @@ class ResolvedEvaluationSelection(BaseModel):
     benchmark: str
     protocol: str
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The selected trial count; None runs the benchmark's default, which the corpus protocol records."""
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
 
@@ -464,6 +469,7 @@ class EvaluationSelection(BaseModel):
     label: str | None = None
     protocol: str | None = None
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0)
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
     run: EvaluationOverrides = Field(default_factory=EvaluationOverrides)
@@ -477,6 +483,8 @@ class EvaluationSelection(BaseModel):
             parts.append(self.protocol)
         if self.num_fewshot is not None:
             parts.append(f"{self.num_fewshot}shot")
+        if self.trials is not None:
+            parts.append(f"{self.trials}trial")
         if self.prompt_format is not None:
             parts.append(self.prompt_format)
         return "-".join(parts)
@@ -502,6 +510,7 @@ class CuratedSettings(BaseModel):
 
     max_tokens: int | None = Field(default=None, gt=0)
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     judge: JudgeIdentity | None = None
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)

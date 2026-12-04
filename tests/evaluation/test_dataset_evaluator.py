@@ -15,20 +15,21 @@ from evalrecords.records import (
     TaskMachineBackend,
     TaskMachineSettings,
 )
+from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import DatasetEvaluator, runtime_config
 from marin.evaluation.hardware import Platform
-from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig
+from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
 from marin.evaluation.task_worker import (
     DAYTONA_API_KEY,
     DAYTONA_EGRESS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
-    DaytonaConnection,
     machine_factories,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
+from shellbox.backends.daytona.connection import DaytonaConnection
 
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, prepare_evaluation_batch
@@ -144,6 +145,21 @@ def test_runs_take_mini_swe_agents_history_format_from_the_models_agent_argument
     assert ("mini_swe_model_format" in config.model_dump(mode="json")) is (model_format is MiniSweModelFormat.K2_HORIZON)
 
 
+@pytest.mark.parametrize(("agent_arguments", "interleaved"), [("{}", False), ("{interleaved_thinking: true}", True)])
+def test_runs_take_terminus_reasoning_replay_from_the_models_catalog_entry(
+    created, tmp_path, agent_arguments, interleaved
+):
+    entry = tmp_path / "model.yaml"
+    entry.write_text(f"name: solver\nlocation: example/solver\nagent:\n  agent_kwargs: {agent_arguments}\n")
+    model = replace(load_model_config(entry), revision="pinned", tokenizer_revision="tokenizer-pin")
+
+    config = runtime_config(model, CuratedSettings(), SESSION)
+
+    assert config.terminus_interleaved_thinking is interleaved
+    # Runs of models that do not replay reasoning keep their identity.
+    assert ("terminus_interleaved_thinking" in config.model_dump(mode="json")) is interleaved
+
+
 @pytest.mark.parametrize("backend", list(TaskMachineBackend))
 def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_for_daytona(created, submitted, backend):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
@@ -158,6 +174,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
     assert (task_machine.backend, task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    assert submitted["tags"] == job_pb2.JobTags(category="evaluation")
     environment = submitted["environment"]
     assert (environment.secrets.get(DAYTONA_API_KEY) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona

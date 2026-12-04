@@ -102,6 +102,7 @@ CURATION_VERSION = "2026.10.12.1"
 QUICK_VERSION = "2026.10.14.1"
 URL_CHUNK_BYTES = 1024 * 1024
 URL_TIMEOUT = 60
+WEB_SCHEMES = frozenset({"http", "https"})
 IMAGE_MACHINE_CPUS = 4
 INPUT_OVERRIDES_REVISION = "2"
 
@@ -202,7 +203,7 @@ class HarborHubSource:
 
 @dataclass(frozen=True)
 class HarborRepoSource:
-    """Harbor task packages, one top-level directory each, from a pinned Hugging Face dataset repository.
+    """Harbor task packages directly under ``root`` of a pinned Hugging Face dataset repository.
 
     Acquisition stages each package as a reproducible archive in Harbor Hub's layout, so ``read`` sees
     the same files as for a ``HarborHubSource``.
@@ -211,6 +212,7 @@ class HarborRepoSource:
     repo: str
     revision: str
     read: FileReader
+    root: str = field(default="", metadata={"fingerprint_omit_value": ""})
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
@@ -687,6 +689,7 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
             "harbor_repository": source.repo,
             "revision": source.revision,
             "archive_revision": PACKAGE_ARCHIVE_REVISION,
+            **({"root": source.root} if source.root else {}),
         }
     if isinstance(source, HarborArchiveSource):
         return {
@@ -701,14 +704,15 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
 
 
 def download_hosts(recipe: CurationRecipe) -> tuple[str, ...]:
-    """Hosts to grant in addition to Iris's default Hugging Face access."""
+    """Web hosts to grant in addition to Iris's default Hugging Face access; object storage needs no egress rule."""
     hosts: set[str] = set()
     for source in (recipe.source, *recipe.inputs.values()):
         if isinstance(source, HarborHubSource):
             hosts.add(REGISTRY_HOST)
         elif isinstance(source, UrlSource | HarborArchiveSource):
-            if host := urlsplit(source.url).hostname:
-                hosts.add(host)
+            url = urlsplit(source.url)
+            if url.scheme in WEB_SCHEMES and url.hostname:
+                hosts.add(url.hostname)
     return tuple(sorted(hosts))
 
 
@@ -779,7 +783,7 @@ def download_source(request: DownloadRequest, *, campaign: CampaignRuntime) -> N
                 source.prepare(task.destination_path, campaign.context)
         return
     if isinstance(source, HarborRepoSource):
-        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path))
+        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path), root=source.root)
         return
     if isinstance(source, HarborHubSource):
         acquire_release(f"{source.name}@{source.revision}", StoragePath(request.output_path), ())

@@ -99,6 +99,19 @@ Ordinary benchmark defaults are available through `--evals math500,gsm8k` withou
 a selection file. The repository's curated suite choices and run overrides live in
 `experiments/evaluation/configs/evaluations.yaml`.
 
+Use the selection ledger's source-row locators in `source_rows` to select a fixed subset. Each
+locator matches a row in every partition where it appears. A locator missing from all partitions
+stops the run. The setting contributes to the run ID, giving subset runs
+their own results.
+
+```yaml
+evaluations:
+  ifbench-subset:
+    benchmark: ifbench
+    run:
+      source_rows: ["data/train-00000-of-00001.parquet:0", "data/train-00000-of-00001.parquet:7"]
+```
+
 Exactly one of `--model <registry-key>` or `--model-config <path>` is required.
 The latter accepts a model catalog YAML for a new export without adding it to the
 registry. `record.json` stores the normalized model schema under `model.config`
@@ -116,7 +129,9 @@ Shot count configures the benchmark's protocol builder. Curation compiles the
 selected demonstrations before inference. `prompt_format: chat` or `completion`
 selects a supported request format; otherwise planning resolves it for the model
 and records the explicit choice. `protocol` selects a named benchmark-owned preset,
-such as GSM8K's `cot` protocol. Unsupported combinations fail before launch.
+such as GSM8K's `cot` protocol. `trials` selects a trial count the benchmark
+declares, such as `trials: 1` for GPQA Diamond; without it the benchmark runs its
+default count. Unsupported combinations fail before launch.
 MMLU owns its subject partitions; `partitions: [abstract_algebra]` selects one
 without naming a separate smoke dataset. Likelihood evaluations score supplied
 continuations and have no generation output budget.
@@ -225,7 +240,10 @@ Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 Curated agent benchmarks on Daytona use the same eval-org key as Harbor:
 `DAYTONA_EVAL_API_KEY` from the launch environment, then the `DAYTONA_EVAL_API_KEY`
 secret in the `hai-gcp-models` GCP project. The evaluation worker receives it as its
-`DAYTONA_API_KEY` secret and may reach `app.daytona.io`. Judged agent graders use the
+`DAYTONA_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on
+Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
+the agent's changes execute only on Daytona. Graders run on the task machines' backend
+in general, and in the worker's local sandbox when a run has no task machines. Judged agent graders use the
 curated `judge`, `judge_endpoint` and `judge_api_key` run settings; task machines
 receive no judge credentials.
 
@@ -284,6 +302,33 @@ Means, instruction weights, classification rates, perplexity and grouped scores 
 from protocol metadata. Dataset snapshot identities and the summary revision keep
 different protocols distinct in dashboard comparisons. See
 [evaluation tasks](../references/evaluation-tasks.md) for the raw contract.
+
+### Review a launch in EvalDash
+
+Open [EvalDash](https://marina.oa.dev/evaldash/) and paste the launch ID into
+**Search runs**. **Launches** groups evaluations that share a launch ID.
+Open a launch title to see its evaluations and their status. To find failures
+across launches, open **All runs**, clear any launch or search filter, and set
+**Filters → Status** to `failed`. Copy the URL to share that search.
+
+![Recent evaluation launches with their completion counts](../images/evaldash-launches.png)
+
+Open a run to see its score, interval, and any ungraded items. **Samples**
+opens its recorded examples. Choose **Incorrect** and **Open viewer** to
+inspect a prediction alongside the reference answer and the grader's evidence.
+
+![A graded MMLU sample with the predicted and target choices marked](../images/evaldash-sample.png)
+
+For a head-to-head review, open **Compare**, choose two to four models and
+select a benchmark. **Shared only** lists settings scored by every model.
+**All recorded** includes settings with partial coverage and shows the model count beside each. For
+a review starting from one specific setting, find it in **Benchmarks**, then
+check the models and choose **Compare**.
+
+Follow one model’s symbol down the overview to scan its scores.
+Choose a benchmark and **Fit to scores** to inspect small
+differences and their intervals. **Full scale** restores the full percentage
+axis for binary metrics. Open a source link to inspect the run behind an estimate.
 
 ## Use the shared launcher in a pipeline
 

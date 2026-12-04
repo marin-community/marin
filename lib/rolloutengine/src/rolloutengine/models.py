@@ -10,11 +10,14 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.task_errors import ErrorIdentity
 from shellbox.machine import NetworkPolicy
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.reasoning_markup import ReasoningViolation
+
+CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
 
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
@@ -92,6 +95,21 @@ class ModelResponseError(ValueError):
             self.response = json.loads(self.response_json, parse_constant=lambda _value: None)
 
 
+class ModelRequestError(RuntimeError):
+    """A request failure that can carry the tokens rendered by the transport."""
+
+    prompt_token_ids: tuple[int, ...] | None = None
+
+
+class RenderedRequestFailure(ModelRequestError):
+    """Carry the rendered prompt while preserving the transport's failure identity."""
+
+    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+        self.error = error
+        self.prompt_token_ids = prompt_token_ids
+        super().__init__(str(error))
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -161,21 +179,13 @@ class ContextRejected(Exception):
 class GenerationLimitReached(Exception):
     """The rendered prompt leaves no permitted generation budget.
 
-    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt without
-    rendering it. The engine records them only when no turn of the conversation completed.
+    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt
+    before rendering it.
     """
 
     def __init__(self, prompt_token_ids: tuple[int, ...]):
         self.prompt_token_ids = prompt_token_ids
         super().__init__("The prompt reached the configured generation limit")
-
-
-@dataclass(frozen=True)
-class RolloutFailure:
-    """Safe failure fields for consumers of a rollout record."""
-
-    exception_type: str
-    diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -194,6 +204,8 @@ class ConversationRecord:
     """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
     steps: tuple["RolloutStep", ...] = ()
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
+    unanswered_request: ModelRequest | None = None
+    """The last sent model request when the conversation ended without its response."""
 
 
 @dataclass(frozen=True)
@@ -204,7 +216,7 @@ class Rollout:
     each conversation as a sample, or only the last one.
     """
 
-    run_id: str
+    rollout_id: str
     """The ID of the attempt, the same as in its events."""
     conversations: tuple[ConversationRecord, ...]
     """One record for each conversation that the harness started, in order."""
@@ -214,8 +226,18 @@ class Rollout:
     """The last step's metrics, and engine values such as the count of undelivered events."""
     outputs: dict[str, bytes] = field(default_factory=dict)
     """The files under ``TaskSpec.output_paths``, by path. The engine reads them after the harness ends."""
-    failure: RolloutFailure | None = None
-    """For an interrupted attempt: the exception type and the operation that failed."""
+    failure: ErrorIdentity | None = None
+    """For an interrupted attempt: the failure identity with its exception name, category, cause,
+    operation, provider status, and retry disposition."""
+
+    rejected_request: ModelRequest | None = None
+    """The terminal rejected request when the harness could have recovered but ended instead."""
+
+
+class TaskGradeSource(StrEnum):
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
 
 
 @dataclass(frozen=True)
@@ -224,10 +246,9 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn.
-
-    Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
-    """
+    """The result of task grading or the reason the submission could not be graded."""
+    grade_source: TaskGradeSource | None = None
+    """Which part of task grading produced evidence for this attempt."""
 
 
 class RolloutOperation(StrEnum):
@@ -262,12 +283,19 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult):
+    def __init__(
+        self,
+        rollout: Rollout,
+        operation: RolloutOperation,
+        grade: GradeResult,
+        grade_source: TaskGradeSource | None = None,
+    ):
         super().__init__(rollout, operation)
         self.grade = grade
+        self.grade_source = grade_source
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade)
+        return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
 class RolloutEnded(Exception):
@@ -284,6 +312,8 @@ class LimitReached(RolloutEnded):
 
 class RolloutContractError(ValueError):
     """Rollout evidence violates the exact-token contract."""
+
+    partial_rollout: GradedRollout | None = None
 
 
 @dataclass(frozen=True)
@@ -310,6 +340,7 @@ class RolloutStep:
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
     messages: tuple[dict[str, Any], ...]
     """The chat at this step, through the turn's message."""
+    request_options: dict[str, Any] = field(default_factory=dict)
 
 
 class RolloutEventType(StrEnum):
@@ -445,16 +476,16 @@ RolloutEventPayload = (
 
 @dataclass(frozen=True)
 class RolloutEvent:
-    """One event of the attempt that ``RolloutEngine.run_task`` started with ``run_id`` for task ``task_id``.
+    """One event of the attempt that ``RolloutEngine.run_task`` started with ``rollout_id`` for task ``task_id``.
 
     ``index`` is the event's position in the attempt, counted when the engine emits it, so a missing index
-    is an event that the observer did not receive. ``(run_id, index)`` identifies the event, because each
-    ``run_task`` call has its own ``run_id``. The last events of an attempt can be lost without a gap,
+    is an event that the observer did not receive. ``(rollout_id, index)`` identifies the event, because each
+    ``run_task`` call has its own ``rollout_id``. The last events of an attempt can be lost without a gap,
     so the events are complete when ``AttemptEnded`` is among them and every lower index is present.
     ``emitted_at`` is the wall-clock time of the emit in seconds since the epoch, because delivery is later.
     """
 
-    run_id: str
+    rollout_id: str
     task_id: str
     index: int
     emitted_at: float
