@@ -50,6 +50,31 @@ ORDER BY bucket_start_utc
 
 `memory_mb` is sampled current memory; `memory_peak_mb` is the attempt's cumulative peak. Values are MiB despite the names. `count(*)` exposes partial buckets and gaps. Query the regional deployment if recent hub rows appear incomplete.
 
+### Compute by job category
+
+Job tags are in `iris.controller_db__job_config.tags`, a JSON object with the keys `category` and `gh_issue`; untagged
+jobs have NULL. A job has two categories: its own, and its root job's, which says what the job tree is for. They differ
+where a library tags the jobs it starts, such as an `evaluation` root whose model servers are `inference`. To total
+compute by purpose, group by the root's. Join the config table twice, once on the job and once on its root:
+
+```sql
+SELECT json_get(r.tags, 'category') AS root_category,
+       json_get(c.tags, 'category') AS job_category,
+       count(*) AS jobs
+FROM "iris.controller_db__job_config" c
+LEFT JOIN "iris.controller_db__job_config" r
+  ON r.cluster = c.cluster AND r.root_job_id = c.root_job_id
+ AND r.root_submitted_at_ms = c.root_submitted_at_ms
+ AND r.job_id = c.root_job_id AND r.submitted_at_ms = c.root_submitted_at_ms
+ AND r.ts >= now() - INTERVAL '37 days'
+WHERE c.ts >= now() - INTERVAL '7 days'
+GROUP BY root_category, job_category
+ORDER BY jobs DESC
+```
+
+The root's window is longer because a root may have been submitted weeks before its children. For accelerator-hours,
+add the attempts join from the query in `lib/iris/docs/observability-rows.md`.
+
 ### Missing federated logs
 
 Use the exact attempt-suffixed log key on both stores:

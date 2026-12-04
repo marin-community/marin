@@ -54,6 +54,9 @@ Resolve the launch blockers first:
 Before launching, print and validate:
 
 - Exact command line, with secrets scrubbed.
+- Job tags on the root job: `--tracking-category` (`pre-training` for a base or MoE training run) and
+  `--tracking-gh-issue` with the experiment issue. Child jobs inherit both; see
+  [job tags](../use-iris/references/job-tags.md).
 - Source git SHA for this launched instance. Avoid dirty trees unless the user explicitly wants one; if dirty is approved, log the diff or patch identity.
 - Pinned durable output root. Mutable and development runs must use a caller-owned
   `users/<username>/...` path below `MARIN_PREFIX`; do not write run data below a cluster's

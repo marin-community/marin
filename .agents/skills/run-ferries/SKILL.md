@@ -15,10 +15,14 @@ and record run details in the associated issue.
 ### Canary lane (steady-state run)
 Launch the existing canary script as-is and monitor it. Get explicit requester approval before launch unless they explicitly waived it.
 
+Tag the launch `ci-testing`, and add `--tracking-gh-issue <owner>/<repo>#<n>` when the run has an associated issue.
+See [job tags](../use-iris/references/job-tags.md) for the tracking flags.
+
 Launch (TPU):
 ```bash
 uv run iris --config=lib/iris/config/marin.yaml \
   job run --memory=16G --disk=16G --cpu=1 --extra=tpu \
+  --tracking-category ci-testing \
   -- python -m experiments.ferries.canary_ferry
 ```
 
@@ -26,6 +30,7 @@ Launch (GPU / CoreWeave):
 ```bash
 uv run iris --cluster=cw-us-east-02a \
   job run --memory=16G --disk=16G --cpu=1 --extra=cpu \
+  --tracking-category ci-testing \
   -e MARIN_PREFIX s3://marin-us-east-02a/marin \
   -e CANARY_ACCELERATOR gpu \
   -- python -m experiments.ferries.canary_ferry
