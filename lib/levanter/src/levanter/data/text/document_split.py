@@ -4,12 +4,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Content-keyed train/validation split of a cache's documents.
-
-A document's side depends only on its own content: a keyed hash of its tokens is compared to a fixed fraction.
-Adding, removing, or reordering other documents never moves a document between train and validation, and
-identical documents always land on the same side.
-"""
+"""Split cache rows into training and validation by row content."""
 
 import hashlib
 from collections.abc import Sequence
@@ -26,11 +21,10 @@ _READ_CHUNK_TOKENS = 1 << 24
 
 
 def heldout_document_mask(cache: TreeCache[dict], fraction: float) -> np.ndarray:
-    """Return a boolean mask over the cache's documents, True for held-out (validation) documents.
+    """Return a boolean mask with True for validation rows.
 
-    A document is held out when the keyed hash of its contents, read as a number in [0, 1), is below
-    ``fraction``. The hash covers every field of the document in sorted field order. Training and validation
-    datasets ask for the same mask, so it is computed once per cache directory, row count, and fraction.
+    A row enters validation when the keyed hash of all its fields, scaled to [0, 1), falls below ``fraction``.
+    Each process caches masks by cache directory, row count, and fraction.
     """
     if not 0 < fraction < 1:
         raise ValueError(f"Held-out document fraction must be in (0, 1), got {fraction}")

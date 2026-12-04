@@ -932,11 +932,9 @@ class LmDataConfig:
     mixture_block_size: int = 2048
     max_train_batches: dict[str, int] | None = None
     num_validation_sequences: dict[str, int] | None = None
-    """Per-component number of packed sequences to hold out for validation.
+    """Per-component number of training sequences to hold out for validation.
 
-    Which sequences are held out depends on the dataset's length, so rebuilding a cache with a different row count
-    moves previously held-out documents into training. Use ``validation_document_fraction`` for a split that stays
-    fixed across rebuilds.
+    A cache rebuild that changes the dataset length can change which documents are held out.
     """
     shuffle_before_trainval_split: bool = True
     """Whether to shuffle the dataset before splitting off validation sequences.
@@ -950,14 +948,12 @@ class LmDataConfig:
     validation_document_fraction: dict[str, float] | None = field(
         default=None, metadata={"fingerprint_omit_value": None}
     )
-    """Per-component fraction of training-cache documents to hold out for validation, chosen by content.
+    """Per-component fraction of training-cache documents to hold out for validation.
 
-    A document is held out when a keyed hash of its tokens falls below the fraction, so its side does not change
-    when other documents are added, removed, or reordered, and identical documents stay together. Train and
-    validation pack only their own documents. Unlike ``num_validation_sequences``, which takes a sequence count
-    after packing, the held-out size varies with the data. The component must keep documents whole: a packed or
-    chat format, or a prebuilt cache whose rows are documents. Hashing reads the component's whole cache once per
-    process.
+    A keyed hash of all fields in a cache row determines its split. Adding, removing, or reordering other rows
+    preserves membership for rows whose fields stay the same. Train and validation pack their documents separately.
+    Use a packed or chat format, or a prebuilt cache with one document per row. Hashing reads the full cache when
+    a process first computes its mask.
     """
     prior_context_phases: list[ContextPhaseConfig] = field(default_factory=list)
     """Earlier context phases of the run, oldest first, each at a different sequence length than the next. When
