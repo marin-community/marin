@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec, honor_declared_startup
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import Backend, MachineFactory, NetworkPolicy, PackageSpec
 from taskcompendium.models import (
@@ -182,9 +182,10 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
     """The ``MachineRuntimeSpec`` of a machine with ``requirements``.
 
     Pass requirements already resolved for the available factories with ``host_requirements``.
+    A task-declared ``startup_timeout`` raises the effective budget above the host's setting.
     """
     backend = machine_backend(requirements)
-    return MachineRuntimeSpec(
+    runtime = MachineRuntimeSpec(
         backend=backend.value,
         network=settings.network,
         cpus=None if backend is Backend.SHELLSIM else settings.limits.cpus,
@@ -195,6 +196,7 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
         startup_timeout=settings.startup_timeout,
         cleanup_timeout=settings.cleanup_timeout,
     )
+    return honor_declared_startup(runtime, requirements.startup_timeout)
 
 
 def machine_backend(requirements: EnvironmentRequirements) -> Backend:

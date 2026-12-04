@@ -178,6 +178,19 @@ def test_shellsim_binding_omits_host_cpu_allocation() -> None:
     assert spec.task_machine is not None and spec.task_machine.cpus is None
 
 
+def test_a_task_declared_startup_budget_raises_the_lowered_machine_timeout() -> None:
+    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
+    declared = requirements(image=GRADER_BASE_IMAGE).model_copy(update={"startup_timeout": 2400.0})
+    task = arithmetic_task(environment_requirements=declared)
+    settings = lowering_settings(policy)
+    spec = lower_with_settings(task, settings, {"gvisor": AvailableFactory(Backend.GVISOR)})
+    assert settings.task_machine is not None
+    assert settings.task_machine.startup_timeout is not None
+    assert settings.task_machine.startup_timeout < declared.startup_timeout
+    assert spec.task_machine is not None
+    assert spec.task_machine.startup_timeout == 2400.0
+
+
 @pytest.mark.parametrize("tool_type", [SubmitTool, ValidateTool])
 # Full S 20261108 d01.discrete.graph-analysis/06 (also cardinality-analysis/04 and optimization.formulation/04):
 # a missing judge reference must return author feedback during parsing and programmatic preflight.

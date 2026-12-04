@@ -19,7 +19,12 @@ from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, TaskRolloutSpec
+from rolloutengine.models import (
+    TASK_ROLLOUT_COLUMN,
+    MachineRuntimeSpec,
+    TaskRolloutSpec,
+    honor_declared_startup,
+)
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
@@ -243,7 +248,11 @@ def source_row_task(
         if machine is None
         else EnvironmentRequirements.model_validate(machine["requirements"])
     )
-    runtime = None if machine is None else MachineRuntimeSpec.model_validate(machine["runtime"])
+    runtime = (
+        None
+        if machine is None
+        else honor_declared_startup(MachineRuntimeSpec.model_validate(machine["runtime"]), requirements.startup_timeout)
+    )
     task = source_task(prompt, row, config, source, environment=requirements)
     return rollout_spec(task, session, task_machine=runtime)
 
@@ -276,7 +285,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         by_semantics = config.get("task_machine_by_command_semantics", {})
         machine = by_semantics.get(task.environment_requirements.command_semantics)
     task_machine = (
-        MachineRuntimeSpec.model_validate(machine)
+        _machine_with_declared_startup(machine, task.environment_requirements)
         if machine is not None and task_machine_reason(task) is not None
         else None
     )
@@ -284,9 +293,14 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
         machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
-        verifier = MachineRuntimeSpec.model_validate(machine)
+        verifier = _machine_with_declared_startup(machine, grader_build)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def _machine_with_declared_startup(machine: dict, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
+    """The launch-configured machine with the environment's declared startup minimum honored."""
+    return honor_declared_startup(MachineRuntimeSpec.model_validate(machine), requirements.startup_timeout)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:

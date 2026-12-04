@@ -982,6 +982,16 @@ def test_grader_machines_have_their_task_machines_resources():
     assert grader == run_default.model_copy(update={"cpus": 4, "memory_mb": 8192, "storage_mb": 10240})
 
 
+def test_grader_machines_honor_a_declared_startup_minimum():
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=f"grader@sha256:{'a' * 64}",
+        startup_timeout=900.0,
+    )
+    run_default = machine_runtime(backend="daytona", network=NetworkPolicy.DENY)
+    assert grader_machine(run_default, environment, None) == run_default.model_copy(update={"startup_timeout": 900.0})
+
+
 @dataclass
 class MixedEndpoint:
     requests: list[tuple[str, dict]] = field(default_factory=list)
@@ -1623,6 +1633,35 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
     await run_evaluation((corpus,), str(tmp_path / "supplied"), supplied, model, **arguments)
 
     assert [spec.env["SEARCH_API_KEY"] for spec in factory.created] == ["search-key"]
+
+
+@pytest.mark.asyncio
+async def test_episode_task_machines_honor_a_declared_startup_budget(tmp_path, run_config):
+    def convert_slow_start_row(row: RawRow, context: ConversionContext):
+        task = convert_episode_row(row, context)
+        environment = task.environment_requirements.model_copy(update={"startup_timeout": 900.0})
+        return task.model_copy(update={"environment_requirements": environment})
+
+    corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_slow_start_row)
+    factory = FlakyProviderFactory()
+    factory.failures = 0
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 1))
+
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "task_machine": machine_runtime(backend="shellsim", startup_timeout=60.0),
+        }
+    )
+    arguments = {
+        "machine_factories": {"shellsim": factory},
+        "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    }
+    await run_evaluation((corpus,), str(tmp_path / "results"), config, model, **arguments)
+    # The episode's environment declares 900s; the run's machine configures 60s; the created machine carries 900s.
+    assert [spec.startup_timeout for spec in factory.created] == [900.0]
 
 
 @pytest.mark.asyncio

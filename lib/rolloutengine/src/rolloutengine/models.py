@@ -537,6 +537,32 @@ class MachineRuntimeSpec(BaseModel):
     cleanup_timeout: float | None = Field(gt=0)
 
 
+MAX_DECLARED_STARTUP_TIMEOUT = 3600.0
+"""Upper bound on a task-declared environment startup budget, in seconds.
+
+A launch's machine selection may keep its own default above this bound, but a TaskSpec
+declaring more than one hour of environment start fails plan-time validation instead of
+silently holding a rollout worker.
+"""
+
+
+def honor_declared_startup(runtime: MachineRuntimeSpec, declared: float | None) -> MachineRuntimeSpec:
+    """Raise a machine's start deadline to a task-declared minimum.
+
+    ``declared`` is a TaskSpec's ``environment_requirements.startup_timeout``: the budget
+    a task says its environment needs. The effective deadline is the larger of it and the
+    machine's configured ``startup_timeout``. A declared value above
+    ``MAX_DECLARED_STARTUP_TIMEOUT`` raises ``ValueError``.
+    """
+    if declared is None:
+        return runtime
+    if declared > MAX_DECLARED_STARTUP_TIMEOUT:
+        raise ValueError(f"Task-declared startup timeout {declared} exceeds the maximum {MAX_DECLARED_STARTUP_TIMEOUT}")
+    if runtime.startup_timeout is None or declared > runtime.startup_timeout:
+        return runtime.model_copy(update={"startup_timeout": declared})
+    return runtime
+
+
 class RolloutLimits(BaseModel):
     """Turn, token, and time limits for one attempt.
 
