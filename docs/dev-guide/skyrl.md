@@ -587,48 +587,30 @@ warning, omits the step's reference metrics and JSONL, and continues training.
 
 ## Outcome-gated loop judge
 
-`generator.loop_judge.enabled=true` enables the frozen-rubric loop judge in
-TaskCompendium rollout workers. The launch derives `trace_root` as
-`<ctx.output_path>/trace_jobs/loop_judge_traces` and owns that path; the recipe
-never sets it, and the worker rejects a non-object-store prefix. The worker calls VerifyIt's
-`judge_reply` with GLM-5.3-Flash, endpoint-default sampling, and low reasoning
-effort. Configure the judge endpoint through the job's `remote_judge` session or
-the `VERIFYIT_JUDGE_*` environment.
+`generator.loop_judge.enabled=true` (default off) enables the frozen-rubric LLM
+loop judge in TaskCompendium rollout workers. Judging needs a judge endpoint:
+set the job's `environment.task_sessions.remote_judge` session (`base_url` and
+`api_key_env`) — a launch with judging enabled and no session fails at launch
+translation. The launch also derives the trace root as
+`<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-Each failed trajectory is judged on its own — including failures inside mixed
-pass/fail prompt groups. The callback judges verified failures with a
-nonpositive raw outcome and an eligible loss mask. It skips passes,
-baseline-excluded trajectories, and missing verdicts. It restores each
-assistant turn's reasoning tokens from that turn's own sampled tokens, using
-the same head/tail truncation as the validated replay; a multi-turn
-conversation never repeats earlier turns or tool observations inside an
-assistant message. Only `looping` or `rambling` flags apply `-penalty` to the
-terminal reward; `off_policy` is diagnostic. Raw verifier rewards remain in
-`unshaped_rewards`. The judge penalty adds to existing reward shaping.
-Evaluation records verdicts without changing evaluation rewards.
+**Which rows are judged:** each verified failure with a nonpositive raw outcome
+and an eligible loss mask, individually — including failures inside mixed
+pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
+judged (eval rows record verdicts without changing rewards).
 
-`max_concurrent` bounds calls per worker across concurrent batches. Calls run in
-threads so other rollout work can continue; a group's admission waits for its
-verdict. Transport or parse failures apply no penalty and increment
-`generate/loop_judge/fail_closed`, split into `fail_closed_transport` and
-`fail_closed_parse` so provider outages are not conflated with strict-schema
-rejections; the trace's `error.cause` records the same classification. Every
-attempted call writes a JSON trace with
-its input, verdict, reply, provider reasoning, token usage, latency, and error
-before applying a penalty. Storage errors propagate to prevent learning from
-unrecorded verdicts. The trace prefix must be private and retained for archival;
-it is independent of the sampled trajectory-retention byte limits.
+**Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
+terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
+charge is recorded under the row's `reward_shaping_components.loop_judge`, on
+top of existing shaping. Raw verifier rewards remain in `unshaped_rewards`.
 
-`reward_floor` (default −2.0, `0` disables) clamps the terminal reward of a
-judged failed row after the judge penalty is applied, so the combined shaping
-stack cannot push a charged failure below the floor. The clamp never raises a
-reward above its pre-judge value: judging can only charge a row, never rescue
-it. When the floor binds, `generate/loop_judge/floor_clipped_delta` accumulates
-the clamped distance (negative) and the delta is added back to the reward; the
-per-row `reward_shaping_components.loop_judge` records the net applied charge,
-so component sums stay equal to the reward actually applied. It never applies to
-passes, unjudged rows, or eval rows.
+**Failure behavior:** judge transport or parse failures apply no penalty and
+count under `generate/loop_judge/fail_closed_transport` / `fail_closed_parse`.
+Trace-storage errors fail the run rather than train on an unrecorded verdict.
+Every attempted call writes a JSON trace (input, verdict, reply, usage,
+latency, error) to the trace root before any penalty applies.
 
-Per-step `generate/loop_judge/` counters sum calls, flags, failures, token counts,
-latency, and penalties across consumed groups. Divide `latency_total` by `calls`
-for mean call latency. The callback is disabled by default.
+**Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
+failures, token counts, latency, and penalties; `latency_total / calls` is the
+mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
+worker; a group's admission waits for its verdicts.

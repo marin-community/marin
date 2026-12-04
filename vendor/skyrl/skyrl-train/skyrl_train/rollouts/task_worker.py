@@ -805,6 +805,12 @@ class TaskRolloutWorkerSpec:
         judge_config = task_sessions.get("remote_judge")
         judge = None if judge_config is None else RemoteJudgeSettings(**dict(judge_config)).connection()
         runner_config = self.config.generator
+        if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
+            raise ValueError(
+                "generator.loop_judge.enabled=true requires environment.task_sessions.remote_judge "
+                "with base_url and api_key_env; the judge endpoint must not be discovered only at "
+                "the first judged failure"
+            )
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
         client = DirectModelClient(inference)

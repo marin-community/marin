@@ -277,6 +277,25 @@ def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[st
         generator["loop_judge"] = judge
 
 
+def _reject_loop_judging_without_a_judge_session(
+    generator: Dict[str, Any], environment: Dict[str, Any]
+) -> None:
+    """Reject judging at launch when no judge endpoint is configured.
+
+    A missing endpoint otherwise surfaces as ``InvalidTask`` on the first judged
+    failure, after the fleet has started; the launch fails before then.
+    """
+    if not generator.get("loop_judge", {}).get("enabled"):
+        return
+    sessions = environment.get("task_sessions", {})
+    if sessions.get("remote_judge") is None:
+        raise ValueError(
+            "generator.loop_judge.enabled=true requires environment.task_sessions.remote_judge "
+            "to name the judge endpoint and credential; judging without one fails at the first "
+            "judged failure"
+        )
+
+
 def _skyrl_config_sections(
     parsed: ParsedRLConfig,
     exp_args: Mapping[str, Any],
@@ -307,6 +326,7 @@ def _skyrl_config_sections(
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
     _apply_trajectory_retention_path(generator, experiments_dir, job_name)
     _apply_loop_judge_trace_root(generator, exp_args)
+    _reject_loop_judging_without_a_judge_session(generator, environment)
     if exp_args.get("trajectory_root"):
         generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
     if exp_args.get("resume_checkpoint_count") is not None:

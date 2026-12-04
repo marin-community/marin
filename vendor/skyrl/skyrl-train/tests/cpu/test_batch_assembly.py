@@ -326,8 +326,25 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
                 "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
                 "trainer.algorithm.advantage_estimator": "rloo_n",
                 "trainer.algorithm.group_advantage_min_size": 2,
+                "generator.trajectory_reward_shaping.enabled": True,
             },
             None,
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "rloo_n",
+                "trainer.algorithm.group_advantage_min_size": 2,
+                "generator.loop_judge.enabled": True,
+            },
+            None,
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "rloo_n",
+            },
+            "rloo_clamp_all_fail_positive_advantage does nothing without",
         ),
         ({"batch.loop_advantages": [[0.0, 0.1]] * 4}, "g0.*nonzero loop credit"),
         ({"batch.teacher_evidence": [None] * 4}, "g0.*teacher evidence"),

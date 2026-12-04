@@ -190,6 +190,12 @@ _JUDGE_PATCH = RecipePatch(
             max_concurrent=4,
         ),
     ),
+    # The judge endpoint is run-only configuration, like the pool pin: the preset
+    # ships a placeholder session so a treatment launch fails loudly at the launch
+    # translation when no endpoint was supplied, and the run command overrides it.
+    environment=sections.Environment(
+        task_sessions={"remote_judge": {"base_url": "required", "api_key_env": "VERIFYIT_JUDGE_API_KEY"}}
+    ),
 )
 
 _CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL)

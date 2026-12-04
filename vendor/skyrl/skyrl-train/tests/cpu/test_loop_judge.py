@@ -6,10 +6,12 @@ import json
 import threading
 
 import pytest
+from omegaconf import DictConfig, OmegaConf
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
+from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
 from skyrl_train.trajectory_runners.types import BatchMetadata, PreferenceRequestBatch, TrajectoryID
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from verifyit.modes.grade_judge import JudgeReply
@@ -271,3 +273,27 @@ def test_worker_config_rejects_non_durable_trace_roots():
         LoopJudgeConfig.from_mapping({"enabled": True, "trace_root": ""})
     config = LoopJudgeConfig.from_mapping({"enabled": True, "trace_root": "s3://bucket/runs/loop_judge_traces"})
     assert config.max_concurrent == 4
+
+
+def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch: pytest.MonkeyPatch):
+    """A missing judge endpoint must surface at worker build, not at the first judged failure."""
+    monkeypatch.setenv("JUDGE_KEY", "test-key")
+
+    def config(with_session: bool) -> DictConfig:
+        sessions = {"retry": {"policy": "never"}, "max_verifier_workers": 0}
+        if with_session:
+            sessions["remote_judge"] = {"base_url": "https://judge.internal", "api_key_env": "JUDGE_KEY"}
+        return OmegaConf.create(
+            {
+                "generator": {"loop_judge": {"enabled": True}},
+                "environment": {"task_sessions": sessions},
+                "trajectory_runner": {"max_concurrent_tasks": 1},
+                "trainer": {"step_wise_training": False},
+            }
+        )
+
+    # Without a remote_judge session the worker build refuses judging up front,
+    # before any rollout can generate a batch that would need the endpoint.
+    spec = TaskRolloutWorkerSpec(config(False), [])
+    with pytest.raises(ValueError, match="remote_judge"):
+        spec.build(Tokenizer(), None)
