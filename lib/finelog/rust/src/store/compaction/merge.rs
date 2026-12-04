@@ -20,16 +20,13 @@ use arrow::datatypes::{DataType, Schema as ArrowSchema, SchemaRef};
 use arrow::error::ArrowError;
 use arrow::row::{Row, RowConverter, Rows, SortField};
 
+use crate::store::segment::BATCH_VALUE_BYTES;
+
 /// Rows per output batch from the k-way merge. This is a batching decision only:
 /// the writer accumulates across batches and cuts row groups at its own
 /// byte-derived stride (see
 /// [`crate::store::segment::segment_writer_properties_with_max_rows`]).
 const MERGE_CHUNK_ROWS: usize = 16_384;
-
-/// Byte budget shared by `Utf8` and `Binary` columns. Arrow uses i32
-/// offsets for each of these columns, so gathering 2 GiB in one column
-/// overflows `interleave`.
-const MERGE_CHUNK_VALUE_BYTES: usize = 1 << 30;
 
 /// Project `batch` onto `target_schema`, additive-null-filling any target column
 /// absent from the batch.
@@ -207,7 +204,7 @@ impl Ord for HeapEntry<'_> {
 /// The implicit `seq` sort key makes every row's key unique, so the merge is
 /// order-independent regardless of input order.
 pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
-    merge_runs_in_chunks(runs, MERGE_CHUNK_ROWS, MERGE_CHUNK_VALUE_BYTES)
+    merge_runs_in_chunks(runs, MERGE_CHUNK_ROWS, BATCH_VALUE_BYTES)
 }
 
 /// The value bytes of each row in `batch`'s i32-offset string and binary

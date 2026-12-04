@@ -25,10 +25,16 @@ use crate::store::compaction::merge::{
     merge_row_converter, merge_runs, project_to_schema, sort_batch_to_run, sort_col_indices,
     SortedRun,
 };
-use crate::store::segment::{read_segment_footer, segment_writer_properties_with_partition};
+use crate::store::segment::{
+    byte_bounded_batch_rows, read_segment_footer, segment_writer_properties_with_partition,
+};
 use crate::store::table_state::LocalArtifacts;
 use crate::store::types::{seg_filename, LocalSegment, SegmentLocation, SegmentRow};
 
+/// The most rows a compaction-side read decodes per batch. Far above the
+/// 1,024-row arrow default, which shredded a 46k-row segment into ~45 batches
+/// and multiplied the k-way merge's fan-in by the same factor; a segment of wide
+/// string or binary rows reads in fewer (see [`byte_bounded_batch_rows`]).
 pub const READ_BATCH_ROWS: usize = 65_536;
 
 fn now_ms() -> i64 {
@@ -531,26 +537,23 @@ pub fn read_segment_projected(
     path: &Path,
     columns: Option<&[&str]>,
 ) -> Result<Vec<RecordBatch>, StatsError> {
-    // Far above the 1,024-row arrow default, which shredded a 46k-row segment
-    // into ~45 batches and multiplied the k-way merge's fan-in and per-chunk
-    // interleave setup by the same factor. Bounded so one batch's decoded Utf8
-    // stays well under the 2^31 offset ceiling even for high-ratio log text.
     let file = std::fs::File::open(path)
         .map_err(|e| StatsError::Internal(format!("open merge input {}: {e}", path.display())))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| StatsError::Internal(format!("parquet reader {}: {e}", path.display())))?
-        .with_batch_size(READ_BATCH_ROWS);
+        .map_err(|e| StatsError::Internal(format!("parquet reader {}: {e}", path.display())))?;
+    let descr = builder.parquet_schema();
+    let indices: Vec<usize> = (0..descr.num_columns())
+        .filter(|&i| columns.is_none_or(|wanted| wanted.contains(&descr.column(i).name())))
+        .collect();
+    let batch_rows = byte_bounded_batch_rows(builder.metadata(), &indices, READ_BATCH_ROWS);
     let builder = match columns {
         None => builder,
-        Some(wanted) => {
-            let descr = builder.parquet_schema();
-            let indices: Vec<usize> = (0..descr.num_columns())
-                .filter(|&i| wanted.contains(&descr.column(i).name()))
-                .collect();
-            let mask = ProjectionMask::leaves(descr, indices);
+        Some(_) => {
+            let mask = ProjectionMask::leaves(builder.parquet_schema(), indices);
             builder.with_projection(mask)
         }
-    };
+    }
+    .with_batch_size(batch_rows);
     let reader = builder
         .build()
         .map_err(|e| StatsError::Internal(format!("parquet reader build: {e}")))?;
