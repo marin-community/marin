@@ -30,6 +30,7 @@ from tabulate import tabulate
 from iris.cli.connect import iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, JobFailedError
 from iris.client.workload import JobStatus, TaskStatus
 from iris.cluster.constraints import (
@@ -50,14 +51,11 @@ from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_
 from iris.cluster.redaction import redact_submit_argv
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
-    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
-    JobCategory,
     JobName,
     ResourceSpec,
-    gh_issue_url,
     gpu_device,
     tpu_device,
 )
@@ -80,7 +78,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_JOB_LIST_LIMIT = 50
 _SYSTEM_PRIORITY_NAME = "system"
 _SYSTEM_REASON_PATTERN = re.compile(r"\b(?:hero|finelog|iris)\b", re.IGNORECASE)
-_FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
 
 
 def _remote_client(ctx: click.Context) -> IrisClient:
@@ -240,15 +237,6 @@ def _validate_egress_allow(ctx: click.Context, param: click.Parameter, value: tu
     except ValueError as e:
         raise click.BadParameter(str(e)) from e
     return value
-
-
-def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        return gh_issue_url(value)
-    except ValueError as e:
-        raise click.BadParameter(str(e)) from e
 
 
 def _find_closest(value: str, known: set[str]) -> str | None:
@@ -1082,28 +1070,8 @@ Examples:
         "EGRESS_POLICY_ALLOWLIST, by default or by --egress-policy."
     ),
 )
-@click.option(
-    "--tracking-category",
-    type=click.Choice([category.value for category in JobCategory]),
-    default=None,
-    help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-    + _FINELOG_NOTICE,
-)
-@click.option(
-    "--tracking-gh-issue",
-    type=str,
-    default=None,
-    callback=_normalize_gh_issue,
-    help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
-)
-@click.option(
-    "--description",
-    type=str,
-    default=None,
-    help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
-    "not inherit it. " + _FINELOG_NOTICE,
-)
+@tracking_options
+@description_option
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
