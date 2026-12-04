@@ -82,6 +82,10 @@ class ChatMessage:
             wire["role"] = self.role
         if self.content is not None:
             wire["content"] = self.content
+        elif self.role == "assistant" and self.tool_calls is not None and "content" not in wire:
+            wire["content"] = None
+        elif self.role == "assistant" and self.tool_calls is not None and "content" not in wire:
+            wire["content"] = None
         if self.reasoning_content is not None:
             wire["reasoning_content"] = self.reasoning_content
         if self.tool_calls is not None:

@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from rltypes.rollouts import ChatMessage
+from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from verifyit.spec import (
     ExactSpec,
     JudgeSpec,
@@ -239,13 +239,6 @@ def render_instruction(task: TaskSpec) -> str:
     return f"{format_conversation(task.context)}\n\n{submission_instruction(task.answer_format)}\n"
 
 
-def _wire_message(message: ChatMessage) -> dict[str, Any]:
-    wire = message.to_wire()
-    if message.role == "assistant" and message.tool_calls and "content" not in wire:
-        wire["content"] = None
-    return wire
-
-
 def chat_request(task: TaskSpec) -> dict[str, Any]:
     """Prepare the conversation and tools for the task's answer format."""
     unsupported = unsupported_direct_chat_features(task)
@@ -253,7 +246,7 @@ def chat_request(task: TaskSpec) -> dict[str, Any]:
         raise NotImplementedError(f"Direct chat cannot satisfy requirements: {', '.join(unsupported)}")
     require_submission_compatibility(task)
     answer_format = visible_format(task.answer_format)
-    messages = [_wire_message(message) for message in task.context]
+    messages = chat_messages_to_wire(task.context)
     instruction = submission_instruction(answer_format)
     if instruction:
         messages.append({"role": "user", "content": instruction})
