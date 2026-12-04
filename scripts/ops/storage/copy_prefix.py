@@ -77,6 +77,7 @@ from typing import Any, Protocol
 
 import click
 from fray.types import ResourceConfig
+from huggingface_hub.utils import disable_progress_bars
 from iris.cli.connect import open_iris_client
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
@@ -611,6 +612,9 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
         _report(f"shard {shard.shard_id}: read {len(shard.files)} files in {time.monotonic() - started:.0f}s")
 
         started = time.monotonic()
+        # The upload draws a stack of tqdm bars on stderr. A worker has no terminal, so each
+        # refresh would reach the task log as blank lines and carriage-return fragments.
+        disable_progress_bars()
         xet_hashes = upload_verified_bucket_files(
             shard.destination_url, {path: Path(scratch) / name for path, name in local_names.items()}
         )
