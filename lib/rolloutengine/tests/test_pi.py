@@ -275,8 +275,25 @@ async def unavailable_tokenizer(payload: dict[str, Any]) -> Any:
     raise AssertionError("This request does not tokenize")
 
 
-def turn(message: dict[str, Any], stop_reason: str = "stop", **metadata) -> ModelTurn:
-    return ModelTurn(message, (), (), None, stop_reason, metadata=metadata, usage=TokenUsage(7, 3))
+def turn(
+    message: dict[str, Any],
+    stop_reason: str = "stop",
+    *,
+    reasoning: str | None = None,
+    refusal: str | None = None,
+    **metadata,
+) -> ModelTurn:
+    return ModelTurn(
+        message,
+        (),
+        (),
+        None,
+        stop_reason,
+        reasoning=reasoning,
+        refusal=refusal,
+        metadata=metadata,
+        usage=TokenUsage(7, 3),
+    )
 
 
 @pytest.mark.parametrize(

@@ -271,7 +271,7 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
 
 def _process(result: Result) -> GraderProcess:
     return GraderProcess(
-        exit_reason=result.reason.value,
+        exit_reason="timed_out" if result.reason is ExitReason.TIMED_OUT else "exited",
         exit_code=result.exit_code,
         stdout=CapturedStream(text=result.stdout.decode(errors="replace"), truncated=result.stdout_truncated),
         stderr=CapturedStream(text=result.stderr.decode(errors="replace"), truncated=result.stderr_truncated),
