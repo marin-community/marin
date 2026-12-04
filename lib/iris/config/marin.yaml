@@ -346,7 +346,7 @@ user_budgets:
       - eczech
       - ryan
       - mwittmann
-    budget_limit: 0
+    budget_limit: 250000
     max_band: PRIORITY_BAND_PRODUCTION
   # Loom service jobs keep their existing Interactive budget.
   - user_ids: [loom]
