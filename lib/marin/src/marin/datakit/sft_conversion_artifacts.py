@@ -104,6 +104,7 @@ def placeholder_tool_arguments(messages: list[dict]) -> list[PlaceholderArgument
     A value counts as a placeholder when it is a fill-in token such as ``YOUR_API_KEY``, ``api_key_here`` or
     ``<ACCESS_TOKEN>``, or an ascending digit run such as ``1234`` or ``123456``. A value that appears in an earlier
     system, user, or tool turn is grounded and not reported. Invented values that look plausible are out of scope.
+    Tool-call arguments that are not valid JSON raise ``json.JSONDecodeError``.
     """
     findings = []
     context = ""
@@ -118,10 +119,7 @@ def placeholder_tool_arguments(messages: list[dict]) -> list[PlaceholderArgument
             function = call.get("function") or {}
             arguments = function.get("arguments")
             if isinstance(arguments, str):
-                try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
-                    continue
+                arguments = json.loads(arguments)
             for path, value in _scalar_arguments(arguments, ""):
                 if _is_placeholder(value) and value.casefold() not in context:
                     findings.append(PlaceholderArgument(index, str(function.get("name", "")), path, value))

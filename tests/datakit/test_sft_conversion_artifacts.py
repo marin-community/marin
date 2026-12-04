@@ -130,7 +130,7 @@ def test_grounded_or_real_values_are_not_reported(context, arguments):
     assert placeholder_tool_arguments(messages) == []
 
 
-def test_placeholder_in_later_turn_is_not_grounded_by_its_own_response():
+def test_tool_result_echo_grounds_a_later_placeholder():
     messages = [
         {"role": "user", "content": "Send the report."},
         _call({"api_key": "YOUR_API_KEY"}, name="send"),
