@@ -13,6 +13,7 @@ import errno
 import json
 import math
 import os
+import re
 import tarfile
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
@@ -50,6 +51,7 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
     VerifyitGrader,
+    deliverable_roots,
     grader_workspace,
     judge_spec,
     under_grader_root,
@@ -275,6 +277,49 @@ def _infra_error(message: str, failure: GradingFailure, diagnostics: dict[str, A
     return GradeResult(Outcome.INFRA_ERROR, None, message, diagnostics=diagnostics, failure=failure)
 
 
+def _grade_command_failed(
+    result: Result, diagnostics: dict[str, Any], deliverable_roots: tuple[str, ...] = ()
+) -> GradeResult:
+    """Type a failed grader command by the defect its own stderr names.
+
+    A traceback naming a module the task's grading environment does not provide
+    (its grade script imports a harness the declared packages never installed)
+    is the task's own defect, not fleet infrastructure: the verdict is an
+    invalid task so the source is held for repair instead of churning
+    grader-infrastructure escalations. A missing module the agent was supposed
+    to deliver is the opposite case - a failed submission scored 0 - and any
+    other failure stays infrastructure, fail closed.
+    """
+    stderr = diagnostics.get("stderr")
+    text = stderr if isinstance(stderr, str) else ""
+    match = re.search(r"^ModuleNotFoundError: No module named '([^']+)'", text, re.MULTILINE)
+    if match is not None:
+        module = match.group(1)
+        expected = PurePosixPath(*Path(*module.split(".")).with_suffix(".py").parts)
+        if any(_module_under_root(expected, root) for root in deliverable_roots):
+            return GradeResult(
+                Outcome.SUBMISSION_FAILURE,
+                0.0,
+                f"The submission did not deliver module {module!r}",
+                diagnostics=diagnostics,
+                failure=GradingFailure.EXECUTION,
+            )
+        message = f"The task's grading environment does not provide module {module!r}"
+        return GradeResult(
+            Outcome.INVALID_TASK, None, message, diagnostics=diagnostics, failure=GradingFailure.EXECUTION
+        )
+    return _infra_error(
+        f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
+    )
+
+
+def _module_under_root(expected: PurePosixPath, root: str) -> bool:
+    """Whether a missing module's file resolves under one declared deliverable root."""
+    if root == ".":
+        return True
+    return expected.is_relative_to(PurePosixPath(root))
+
+
 def _reward_value(data: bytes, file_format: RewardFileFormat, key: str) -> tuple[float, dict | None]:
     detail = None
     if file_format == RewardFileFormat.JSON:
@@ -335,7 +380,11 @@ async def _file_reward(
 
 
 async def _script_reward(
-    machine: Machine, grader: ScriptGrader, timeout: float | None, preparation_timeout: float | None
+    machine: Machine,
+    grader: ScriptGrader,
+    timeout: float | None,
+    preparation_timeout: float | None,
+    deliverable_roots: tuple[str, ...] = (),
 ) -> GradeResult:
     if isinstance(grader.reward, FileReward):
         paths = tuple(file.path for file in grader.reward.files)
@@ -353,14 +402,10 @@ async def _script_reward(
         return _infra_error("Grader command timed out", GradingFailure.TIMEOUT, diagnostics)
     if isinstance(grader.reward, FileReward):
         if result.exit_code != 0 and any(file.format is RewardFileFormat.VERDICT_JSON for file in grader.reward.files):
-            return _infra_error(
-                f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
-            )
+            return _grade_command_failed(result, diagnostics, deliverable_roots)
         return await _file_reward(machine, grader.reward, timeout, diagnostics)
     if result.exit_code != 0:
-        return _infra_error(
-            f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
-        )
+        return _grade_command_failed(result, diagnostics, deliverable_roots)
     lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
     try:
         reward = float(lines[-1])
@@ -421,6 +466,7 @@ class _SandboxGrading:
     limit: float | None
     collect: tuple[VerifierCommand, ...]
     artifacts: tuple[VerifierArtifact, ...]
+    deliverable_roots: tuple[str, ...] = ()
 
 
 def _sandbox_grading(task: TaskSpec, task_machine: Machine | None, timeout: float | None) -> _SandboxGrading:
@@ -449,7 +495,19 @@ def _sandbox_grading(task: TaskSpec, task_machine: Machine | None, timeout: floa
             limit = grader.timeout
         else:
             limit = min(timeout, grader.timeout)
-        grading = _SandboxGrading(grader, None, grader.environment, grader.cwd, limit, grader.collect, grader.artifacts)
+        workspace = (
+            task.environment_requirements.working_directory if task.environment_requirements is not None else None
+        )
+        grading = _SandboxGrading(
+            grader,
+            None,
+            grader.environment,
+            grader.cwd,
+            limit,
+            grader.collect,
+            grader.artifacts,
+            deliverable_roots=deliverable_roots(task.output_paths, workspace),
+        )
     else:
         raise TypeError(
             f"Sandbox grading requires a verifyit grader with an environment or a script grader, not {grader.kind}"
@@ -688,6 +746,7 @@ async def _grade_staged(
                         reply_status_archive=reply_status_archive,
                         preparation_timeout=machine_spec.startup_timeout,
                         user=setup_user(factory.backend),
+                        deliverable_roots=grading.deliverable_roots,
                     )
             finally:
                 await machine.close()
@@ -711,6 +770,7 @@ async def _grade_on(
     reply_status_archive: Path | None,
     preparation_timeout: float | None,
     user: str | None,
+    deliverable_roots: tuple[str, ...] = (),
 ) -> GradeResult:
     await _install_grading_archive(machine, archive_path, preparation_timeout, user)
     await _run_checked(
@@ -742,7 +802,7 @@ async def _grade_on(
         assert runtime_sha256 is not None
         return await _verifyit_reward(machine, spec, workspace, timeout, runtime_sha256)
     assert isinstance(grader, ScriptGrader)
-    return await _script_reward(machine, grader, timeout, preparation_timeout)
+    return await _script_reward(machine, grader, timeout, preparation_timeout, deliverable_roots)
 
 
 async def _install_grading_archive(

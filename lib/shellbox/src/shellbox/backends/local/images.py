@@ -59,6 +59,15 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
             f"OCI image preparation requires umoci ({umoci}); install it on the host "
             "or pass LocalMachineFactory(umoci=Path(...))"
         ) from error
+    except subprocess.CalledProcessError as error:
+        stdout = (error.stdout or b"").decode(errors="replace").strip()
+        stderr = (error.stderr or b"").decode(errors="replace").strip()
+        raise RuntimeError(
+            f"umoci unpack failed with exit code {error.returncode} for image "
+            f"{image.manifest_digest} into {directory}"
+            + (f"; stdout: {stdout}" if stdout else "")
+            + (f"; stderr: {stderr}" if stderr else "")
+        ) from error
     metadata = json.loads((directory / "umoci.json").read_text())
     unpacked_digest = metadata["from_descriptor_path"]["descriptor_walk"][-1]["digest"]
     if unpacked_digest != image.manifest_digest:

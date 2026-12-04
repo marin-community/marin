@@ -186,6 +186,41 @@ def test_local_image_rejects_changed_or_invalid_identity_before_unpack(tmp_path,
     assert not destination.exists()
 
 
+def test_local_image_unpack_failure_surfaces_umoci_output(tmp_path, layered_oci_image):
+    image = layered_oci_image
+    umoci = tmp_path / "umoci"
+    umoci.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stderr.write('rm: cannot remove bundle/rootfs: Read-only file system\\n')\n"
+        "sys.stdout.write('unpacked 3 of 4 layers\\n')\n"
+        "raise SystemExit(1)\n"
+    )
+    umoci.chmod(0o755)
+    destination = tmp_path / "unpacked"
+    with pytest.raises(RuntimeError) as raised:
+        prepare_local_image(image, destination, umoci=umoci)
+    message = str(raised.value)
+    assert "umoci unpack failed with exit code 1" in message
+    assert image.manifest_digest in message
+    assert "Read-only file system" in message
+    assert "unpacked 3 of 4 layers" in message
+    assert not destination.exists()
+
+
+def test_local_image_unpack_failure_without_output_keeps_a_bounded_message(tmp_path, layered_oci_image):
+    image = layered_oci_image
+    umoci = tmp_path / "umoci"
+    umoci.write_text(f"#!{sys.executable}\nimport sys\nraise SystemExit(1)\n")
+    umoci.chmod(0o755)
+    with pytest.raises(RuntimeError) as raised:
+        prepare_local_image(image, tmp_path / "unpacked", umoci=umoci)
+    message = str(raised.value)
+    assert "umoci unpack failed with exit code 1" in message
+    assert "stdout" not in message
+    assert "stderr" not in message
+
+
 def test_pinned_registry_image_reuses_verified_local_layout_offline(tmp_path, layered_oci_image, monkeypatch):
     image = layered_oci_image
     cache_dir = tmp_path / "cache"

@@ -506,6 +506,62 @@ async def test_script_verdict_retains_unscored_failures(tmp_path, script_grading
         assert result.error == "unavailable dependency"
 
 
+@pytest.mark.parametrize(
+    "script,output_paths,working_directory,expected_status,expected_reward,expected_error",
+    [
+        (
+            b"from leetcode_harness import harness_reward\n",
+            (),
+            None,
+            Outcome.INVALID_TASK,
+            None,
+            "The task's grading environment does not provide module 'leetcode_harness'",
+        ),
+        (
+            b"import solution\n",
+            ("/workspace/solution.py",),
+            "/workspace",
+            Outcome.SUBMISSION_FAILURE,
+            0.0,
+            "The submission did not deliver module 'solution'",
+        ),
+        (
+            b"raise RuntimeError('grader setup failed')\n",
+            (),
+            None,
+            Outcome.INFRA_ERROR,
+            None,
+            "Grader command failed: exited, exit=1",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_script_grader_missing_module_classifies_defect_by_provenance(
+    tmp_path, script_grading_task, script, output_paths, working_directory, expected_status, expected_reward, expected_error
+):
+    requirements = script_grading_task.environment_requirements
+    if working_directory is not None:
+        requirements = requirements.model_copy(update={"working_directory": working_directory})
+    task = script_grading_task.model_copy(
+        update={
+            "grader": script_grading_task.grader.model_copy(
+                update={
+                    "argv": ("python3", "/tests/grade.py"),
+                    "reward": FileReward(
+                        files=(RewardFile(path="/logs/verifier/verdict.json", format=RewardFileFormat.VERDICT_JSON),)
+                    ),
+                }
+            ),
+            "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
+            "output_paths": output_paths,
+            "environment_requirements": requirements,
+        }
+    )
+    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    assert (result.status, result.reward) == (expected_status, expected_reward), result.error
+    assert result.error == expected_error
+
+
 def test_script_judge_receives_explicit_connection_without_serializing_credentials(tmp_path, shell_task, judge_server):
     script = (
         b"import json, sys\nfrom dataclasses import asdict\nfrom pathlib import Path\n"
