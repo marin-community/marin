@@ -535,7 +535,13 @@ _PRESETS = (
         name="train-long-rno2a",
         recipe=replace(
             _PACKED_TRAIN_LONG_RECIPE,
-            layout=replace(_PACKED_TRAIN_LONG_RECIPE.layout, name="p40-rno2a", cluster=_RENO_CLUSTER),
+            # Scratch: a week, so a 32-node Exp7 SFT chained in front of RL finishes inside the coordinator deadline.
+            layout=replace(
+                _PACKED_TRAIN_LONG_RECIPE.layout,
+                name="p40-rno2a",
+                cluster=_RENO_CLUSTER,
+                coordinator_timeout_hours=168,
+            ),
         ),
     ),
     _TRAIN_MEDIUM_AGENTIC,
