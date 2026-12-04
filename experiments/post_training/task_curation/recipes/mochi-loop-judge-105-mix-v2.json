@@ -3,7 +3,8 @@
     "in_process",
     "package",
     "image",
-    "remote_judge"
+    "remote_judge",
+    "harness"
   ],
   "exclusions": [
     {

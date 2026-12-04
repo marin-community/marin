@@ -56,7 +56,7 @@ def build_selection(recipe_path: Path) -> dict:
     client = LocalClient(max_threads=1)
     with ExitStack() as cleanup, set_current_client(client), artifact_prefix(ARTIFACT_ROOT):
         cleanup.callback(client.shutdown)
-        [parent] = run(task_selection_step({}, candidates), max_concurrent=1, force_run_failed=False)
+        [parent] = run(task_selection_step({}, candidates), max_concurrent=1, force_run_failed=True)
         with TemporaryDirectory(prefix="mix-v2-panel-") as temporary:
             path = Path(temporary) / "train.parquet"
             copy(str(StoragePath(parent.path) / "train.parquet"), str(path))
@@ -79,7 +79,7 @@ def build_selection(recipe_path: Path) -> dict:
             seed=recipe.seed,
             local_success_families=LOCAL_SUCCESS_FAMILIES,
         )
-        [result] = run(task_selection_step({}, recipe), max_concurrent=1, force_run_failed=False)
+        [result] = run(task_selection_step({}, recipe), max_concurrent=1, force_run_failed=True)
     if result.path != str(selection_root):
         raise ValueError(f"Unexpected selection output: {result.path}")
     summary = json.loads((selection_root / "summary.json").read_text())

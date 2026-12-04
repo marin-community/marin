@@ -4,9 +4,12 @@
 import hashlib
 import json
 from collections import Counter
+from pathlib import Path
 
 import pyarrow.parquet as pq
 from finestore.rl.strata import TaskStrata
+from marin.execution.step_status import StatusFile
+from rigging.filesystem.step_status import STATUS_FAILED
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
@@ -36,6 +39,9 @@ from experiments.post_training.task_curation.selection import TASK_SCHEMA, TASK_
 
 def test_mix_v2_builds_all_remaining_rows_after_freezing_each_family(tmp_path, monkeypatch):
     monkeypatch.setattr(mix_v2, "ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    checked_in_recipe = json.loads(
+        (Path(mix_v2.__file__).parent.parent / "task_curation/recipes/mochi-loop-judge-105-mix-v2.json").read_text()
+    )
     evidence = tmp_path / "validation.json"
     evidence.write_text("{}")
     releases = []
@@ -88,11 +94,13 @@ def test_mix_v2_builds_all_remaining_rows_after_freezing_each_family(tmp_path, m
         ],
         "seed": 20261204,
         "validation_per_family": 1,
-        "admitted_graders": ["harness"],
+        "admitted_graders": checked_in_recipe["admitted_graders"],
         "released": releases,
     }
     path = tmp_path / "recipe.json"
     path.write_text(json.dumps(recipe))
+    candidates = tmp_path / "artifacts/rl-data/task-selection/fixture-mix-mix-v2-candidates/2026.12.04.1"
+    StatusFile(str(candidates), worker_id="fixture").write_status(STATUS_FAILED)
     receipt = mix_v2.build_selection(path)
     assert receipt["training_family_counts"] == dict.fromkeys(mix_v2.FAMILIES, 2)
     assert receipt["training_rows"] == 12
