@@ -383,6 +383,9 @@ def test_native_composition_reports_failure(monkeypatch, case, expected):
     with pytest.raises(gate.InvalidComparison, match=re.escape(expected)) as failure:
         gate.compose_configs(["launch.yaml"])
     assert "fixture-abcdefghijklmnopqrstuvwxyz" not in str(failure.value)
+    if case == "redacted-timeout":
+        assert "Compose document 1/1" in str(failure.value)
+        assert "120" in str(failure.value)
 
 
 def test_reused_native_composer_matches_fresh_process(selection, native_composer, monkeypatch, tmp_path):

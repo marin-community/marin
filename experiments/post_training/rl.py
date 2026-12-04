@@ -25,6 +25,7 @@ from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial, wraps
+from itertools import islice
 from pathlib import Path
 from typing import Protocol
 
@@ -854,13 +855,19 @@ def _submit_from_launcher(
         environment["MARIN_PREFIX"] = recipe.run_prefix(preset)
     submission_path = context.params["control_handoff"]
     if submission_path:
+        value_counts = {
+            flag: option.nargs
+            for option in context.command.get_params(context)
+            if isinstance(option, click.Option) and not option.is_flag
+            for flag in option.opts
+        }
         remaining = iter(argv)
         forwarded = []
         for arg in remaining:
-            if arg == "--control-handoff":
-                next(remaining)
-            elif not arg.startswith("--control-handoff="):
-                forwarded.append(arg)
+            flag, assigned, _ = arg.partition("=")
+            values = list(islice(remaining, 0 if assigned else value_counts.get(flag, 0)))
+            if flag != "--control-handoff":
+                forwarded.extend([arg, *values])
         argv = tuple(forwarded)
     job = submit_or_run(
         module,

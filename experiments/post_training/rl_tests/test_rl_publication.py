@@ -261,6 +261,12 @@ def test_nightly_retries_publication_and_refills_deficit(
         recorded_runs(preset.name, run, control=True)
     marina = FakeMarina(monkeypatch, initial=rl_index.list_attempts())
     launcher = FakeLauncher(monkeypatch, table=table)
+    description = "--control-handoff=notes"
+
+    def launch_with_description(argv, *, check):
+        return launcher.run([*argv, "--description", description], check=check)
+
+    monkeypatch.setattr(nightly.subprocess, "run", launch_with_description)
 
     submissions = iter((("first", "3"), ("refill", "2")))
 
@@ -281,7 +287,10 @@ def test_nightly_retries_publication_and_refills_deficit(
             "--version",
             recipe.RUN_ARTIFACT_VERSION,
             "--run",
+            "--description",
+            description,
         ]
+        assert request["description"] == description
         assert not pending.exists()
 
     iris = FakeIris(monkeypatch, on_submit=observe_submit)

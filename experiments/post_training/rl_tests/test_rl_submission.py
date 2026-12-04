@@ -103,6 +103,8 @@ def test_wait_reports_native_and_gate_exit_codes(
 )
 def test_tracking_issue_refuses_invalid_references_and_legacy_spelling(flag, issue, message):
     arguments = ["--preset", "speed-short", "--version", "dev", "--plan", flag, issue]
+    if flag == "--issue":
+        arguments.append("--help")
 
     refused = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(arguments)), arguments)
 
