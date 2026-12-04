@@ -43,7 +43,6 @@ def _trace(observation: str, **assistant_fields) -> list[dict]:
             {"reasoning_content": "I should list the files."},
             _observation("Extra text detected before JSON object"),
         ),
-        # Other diagnostics stay, mixed with a stale one.
         (
             _observation("Extra text detected before JSON object", "Field 'plan' should be a string"),
             {},
@@ -64,7 +63,6 @@ def test_stale_extra_text_warnings_are_removed(observation, assistant_fields, ex
     [
         # A parse error is a real failure of the previous response.
         _trace(f"ERROR: No valid JSON object found\n\n{TERMINAL}"),
-        # Only non-stale warnings.
         _trace(_observation("Field 'plan' should be a string")),
         # The assistant content is not a bare JSON object, so the warning may be true.
         [
@@ -110,12 +108,10 @@ def test_explicit_placeholders_are_reported(arguments, path, value):
 @pytest.mark.parametrize(
     ("context", "arguments"),
     [
-        # The user supplied the value, so the call is grounded.
         ("My key is YOUR_API_KEY, use it.", {"api_key": "YOUR_API_KEY"}),
         ("The code you received is 1234.", {"verification_code": "1234"}),
         # A tool result supplied it.
         ("", {"order_id": "123456"}),
-        # Real-looking values are not placeholders.
         ("Look up order A-77.", {"order_id": "A-77", "api_key": "sk-9f3k2", "count": 12}),
         ("Find keys.", {"query": "your keys", "limit": 123}),
     ],

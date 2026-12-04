@@ -1,16 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Detect and repair deterministic conversion artifacts in OpenAI-format SFT chats.
-
-Two artifacts are covered:
-
-- Terminus harness warnings that no longer apply. The Terminus converter re-serializes each assistant command as
-  bare JSON and drops incidental prose around it, but the next observation still carries the harness complaint
-  about that prose. :func:`drop_stale_json_warnings` removes only the complaints the converted turn cannot trigger.
-- Explicit placeholder tool arguments, such as ``"YOUR_API_KEY"`` or an ungrounded ``"123456"``, that the
-  assistant invented instead of taking from the conversation. :func:`placeholder_tool_arguments` reports them.
-"""
+"""Repair stale Terminus warnings and detect placeholder arguments in OpenAI-format SFT chats."""
 
 import json
 import re
@@ -44,10 +35,10 @@ class PlaceholderArgument:
 def drop_stale_json_warnings(messages: list[dict]) -> tuple[list[dict], int]:
     """Remove Terminus "extra text" warnings that the preceding converted assistant turn cannot trigger.
 
-    A warning about text after the JSON object is stale when the assistant content is a bare JSON object. A warning
-    about text before it is stale only when the turn also kept no reasoning, since rendered reasoning precedes the
-    JSON. Other warnings, and observations that report an error, are kept. Returns the messages and the number of
-    observations rewritten.
+    The Terminus converter serializes commands as bare JSON objects, making trailing-text warnings stale.
+    A leading-text warning is also stale if the turn has no retained reasoning, which would render before the JSON.
+    Preserve other warnings and error observations. When the last warning is removed, keep only the terminal output.
+    Return the messages and the number of rewritten observations.
     """
     repaired = []
     rewritten = 0
@@ -83,7 +74,6 @@ def _is_bare_json_object(content: object) -> bool:
 
 
 def _without_warnings(content: str, stale: set[str]) -> str:
-    """Drop stale items from a harness warning list, or the whole header when none remain."""
     warnings_text, separator, terminal_output = content.removeprefix(WARNING_HEADER).partition("\n\n")
     if not separator:
         return content
@@ -99,11 +89,11 @@ def _without_warnings(content: str, stale: set[str]) -> str:
 
 
 def placeholder_tool_arguments(messages: list[dict]) -> list[PlaceholderArgument]:
-    """Return explicit placeholder values in assistant tool calls that no earlier non-assistant turn supplies.
+    """Return ungrounded placeholder values in assistant tool calls.
 
-    A value counts as a placeholder when it is a fill-in token such as ``YOUR_API_KEY``, ``api_key_here`` or
-    ``<ACCESS_TOKEN>``, or an ascending digit run such as ``1234`` or ``123456``. A value that appears in an earlier
-    system, user, or tool turn is grounded and not reported. Invented values that look plausible are out of scope.
+    Placeholders include fill-in tokens such as ``YOUR_API_KEY`` and ``<ACCESS_TOKEN>``, and prefixes of
+    ``1234567890`` with at least four digits. A case-insensitive substring match in earlier non-assistant text
+    grounds the value.
     Tool-call arguments that are not valid JSON raise ``json.JSONDecodeError``.
     """
     findings = []
