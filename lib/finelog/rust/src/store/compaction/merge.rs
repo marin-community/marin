@@ -214,7 +214,7 @@ pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
 }
 
 /// The value bytes of each row in `batch`'s i32-offset string and binary
-/// columns, summed per row.
+/// columns, summed per row, or `None` when `batch` has no such column.
 fn row_value_bytes(batch: &RecordBatch) -> Option<Vec<usize>> {
     let offset_columns: Vec<&[i32]> = batch
         .columns()
