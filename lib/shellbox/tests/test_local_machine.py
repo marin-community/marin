@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import pytest
+from shellbox.backends.local import images as images_module
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
     NPROC_HEADROOM,
@@ -1837,3 +1838,32 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local bubblewrap backend requires Linux")
+def test_image_bundles_share_the_rootfs_cache_device():
+    """The factory's clone targets must sit on the cache's device (st_dev).
+
+    A clone across filesystems cannot reflink: cp --reflink=auto silently
+    pays a full multi-GiB copy per machine start (#12489), which is what
+    killed the repro pod and defeats unpack-once. The production cache root
+    (TMPDIR-rooted, marinskyrl's local_image_cache_root) keeps the invariant
+    on every host: the probe either passes — bundles beside the cache — or
+    falls back to the temp root the cache already lives under. This fails
+    when a layout change splits the cache and the clones across devices.
+    """
+    cache = Path(tempfile.gettempdir()) / ".cache/shellbox/images"
+    factory = LocalMachineFactory(image_cache=cache)
+    assert factory.bundle_parent.stat().st_dev == factory.image_cache.directory.stat().st_dev
+    if not factory.overlay_supported:
+        # The clone path actually used: the probe must pass in this direction.
+        assert factory.reflink_supported
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local bubblewrap backend requires Linux")
+def test_reflink_required_fails_closed_when_clones_would_full_copy(tmp_path, monkeypatch):
+    """A host that cannot reflink or overlay rejects image machines at construction."""
+    monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: False)
+    monkeypatch.setattr(images_module, "image_bundle_parent", lambda cache: Path(tempfile.gettempdir()))
+    with pytest.raises(SandboxUnavailable, match="reflink"):
+        LocalMachineFactory(image_cache=tmp_path / "cache", reflink_required=True)

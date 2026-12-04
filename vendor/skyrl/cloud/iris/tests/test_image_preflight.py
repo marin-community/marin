@@ -9,6 +9,7 @@ network.
 
 import asyncio
 import json
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ from marinskyrl.image_preflight import (
     bytes_on_disk,
     cache_lock_path,
     pinned_digest,
+    preflight_cache_root,
     preflight_images,
     present_image,
     resolve_umoci,
@@ -36,6 +38,20 @@ UNPINNED = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox:latest"
 
 def test_present_image_strips_the_digest():
     assert present_image(PINNED) == "ghcr.io/marin-community/rl-data-nemo-skills-sandbox"
+
+
+def test_preflight_cache_root_sits_on_the_temp_filesystem():
+    """The preflight warms the temp-filesystem cache the task factory clones from.
+
+    The $HOME default crosses filesystems in rollout pods (writable layer to
+    /tmp emptyDir), so clones full-copy; the temp root keeps digest trees and
+    clone bundles on one device. It must stay in agreement with
+    marinskyrl.task_machine_factories.local_image_cache_root.
+    """
+    from marinskyrl.task_machine_factories import local_image_cache_root
+
+    assert preflight_cache_root() == Path(tempfile.gettempdir()) / ".cache/shellbox/images"
+    assert local_image_cache_root() == preflight_cache_root()
 
 
 def test_pinned_digest_extracts_the_sha():
