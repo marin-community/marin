@@ -10,6 +10,7 @@ puts that evidence into the same shape as an agent run's.
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,13 +18,25 @@ ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 TERMINUS_HARNESS = "terminus-2"
 TERMINUS_COMMAND_TOOL = "bash_command"
 MINI_SWE_HARNESS = "mini-swe-agent"
-# How each harness opens its next prompt when it ran nothing from a reply, with the reason shown for it.
+# How each harness opens its next prompt when it ran nothing from a reply, the reason shown for it,
+# and where that prompt states the harness's own error.
 REPLY_NOT_RUN = {
     TERMINUS_HARNESS: (
-        ("Previous response had parsing errors:", "the harness could not parse this reply"),
-        ("ERROR!! NONE of the actions you just requested were performed", "this reply ran past the output limit"),
+        (
+            "Previous response had parsing errors:",
+            "the harness could not parse this reply",
+            # The parser's error, without the preview of the reply it appends.
+            re.compile(r"^ERROR: (.*?)(?: \| Content(?: preview)?: .*)?$", re.MULTILINE),
+        ),
+        (
+            "ERROR!! NONE of the actions you just requested were performed",
+            "this reply ran past the output limit",
+            re.compile(r"because you (exceeded [^.]*)\."),
+        ),
     ),
-    MINI_SWE_HARNESS: (("Tool call error:", "this reply has no valid tool call"),),
+    MINI_SWE_HARNESS: (
+        ("Tool call error:", "this reply has no valid tool call", re.compile(r"<error>\s*(.*?)\s*</error>", re.DOTALL)),
+    ),
 }
 _SENT_KEYS = ("role", "content", "tool_calls", "tool_call_id")
 
@@ -51,7 +64,11 @@ def _not_run(harness: object, answer: object) -> str | None:
     """Why the harness ran nothing from a reply, read from the prompt it sent next, or None if it ran."""
     if not isinstance(answer, str):
         return None
-    return next((reason for opening, reason in REPLY_NOT_RUN.get(harness, ()) if answer.startswith(opening)), None)
+    for opening, reason, stated in REPLY_NOT_RUN.get(harness, ()):
+        if answer.startswith(opening):
+            error = stated.search(answer)
+            return f"{reason} ({error.group(1)})" if error else reason
+    return None
 
 
 def _terminus_reply(content: object) -> dict[str, Any] | None:

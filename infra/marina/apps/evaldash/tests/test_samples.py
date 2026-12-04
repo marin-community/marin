@@ -671,7 +671,7 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
     looked = {"role": "assistant", "content": "", "tool_calls": [call]}
     listing = {"role": "tool", "tool_call_id": "call-1", "content": "a.py"}
     rejected = {"role": "assistant", "content": "It is fixed."}
-    correction = {"role": "user", "content": "Tool call error:\n\nEvery response must call a tool."}
+    correction = {"role": "user", "content": "Tool call error:\n\n<error>\nNo tool calls found.\n</error>"}
     # The harness sends the history back with the reply's reasoning attached, and leaves a rejected reply out.
     sent_back = [*task, {**looked, "reasoning": "Look first."}, listing]
     evidence = {
@@ -698,7 +698,7 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
     assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
     assert [step.get("annotations", {}).get("not_run") for step in steps[2:4]] == [
         None,
-        "this reply has no valid tool call",
+        "this reply has no valid tool call (No tool calls found.)",
     ]
 
 
@@ -710,7 +710,15 @@ def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_termina
     listed = reply(analysis="Nothing yet.", plan="List files.", commands=[{"keystrokes": "ls\n", "duration": 0.1}])
     screen = {"role": "user", "content": "New Terminal Output:\nroot@box:/app# ls\na.py"}
     broken = {"role": "assistant", "content": '{"analysis": "Write it.", "commands": [{"keystrokes": "cat > a.py'}
-    rejection = {"role": "user", "content": "Previous response had parsing errors:\nERROR: Invalid JSON"}
+    rejection = {
+        "role": "user",
+        "content": (
+            "Previous response had parsing errors:\n"
+            "ERROR: Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59)"
+            " | Content preview: '{\"analysis\"'...\n\n"
+            "Please fix these issues and provide a proper JSON response."
+        ),
+    }
     prefixed = {
         "role": "assistant",
         "content": "<tool_call>\n" + reply(analysis="Done.", plan="", commands=[], task_complete=True)["content"],
@@ -737,7 +745,12 @@ def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_termina
     assert ran["observation"]["results"] == [{"content": screen["content"]}]
     # The harness could not read this reply and ran none of it, so it keeps its text.
     assert (unread["message"], unread["tool_calls"]) == (broken["content"], [])
-    assert unread["annotations"] == {"not_run": "the harness could not parse this reply"}
+    assert unread["annotations"] == {
+        "not_run": (
+            "the harness could not parse this reply"
+            " (Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59))"
+        )
+    }
     assert unread["observation"]["results"] == [{"content": rejection["content"]}]
     assert finished["message"] == "**Before the JSON**\n\n<tool_call>\n\n**Analysis**\n\nDone."
     assert finished["annotations"]["task_complete"] == "true"
