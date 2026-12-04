@@ -425,6 +425,8 @@ Answer formats preserve the task's advertised functions. `AnswerCall` adds `subm
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
 
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
+
 ## Optional terminal ejection
 
 `enable_ejection(task)` adds the reserved `eject_button(reason)` final tool. Use it on
