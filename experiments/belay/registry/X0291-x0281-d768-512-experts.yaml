@@ -1,0 +1,12 @@
+id: X0291
+slug: x0281-d768-512-experts
+name: X0281 d768 + 512 experts
+category: Recipe stacks
+summary: 🤖 Drafted by a research harness; its reasoning and sources are below.
+source: intake
+status: approved
+track: competitive-d768
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7296418735
+  author: XiaoyuanWang111
+  approved_by: ClassicLarry
