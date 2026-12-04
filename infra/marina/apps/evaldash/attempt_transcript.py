@@ -37,10 +37,14 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
     """Each recorded model turn by the index of the message it produced.
 
-    A step records the conversation up to and including its reply, so the reply is its last message.
-    An assistant message with no turn came from the task's prompt.
+    Steps store ``message_index`` directly; older archived blobs repeated the conversation prefix
+    in ``messages``, where the reply is the last entry. An assistant message with no turn came
+    from the task's prompt.
     """
-    return {len(step["messages"]) - 1: step.get("turn") or {} for step in conversation.get("steps") or ()}
+    return {
+        step["message_index"] if "message_index" in step else len(step["messages"]) - 1: step.get("turn") or {}
+        for step in conversation.get("steps") or ()
+    }
 
 
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:

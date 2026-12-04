@@ -258,7 +258,7 @@ class RolloutEngine:
             model_message_indices = ()
         else:
             messages = conversation.messages
-            model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
+            model_message_indices = tuple(step.message_index for step in conversation.steps)
         started = time.monotonic()
         failure = None
         deadline = asyncio.timeout(spec.limits.verifier_timeout)
