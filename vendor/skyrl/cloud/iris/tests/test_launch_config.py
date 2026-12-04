@@ -1640,7 +1640,7 @@ def test_launch_requires_a_local_session_for_local_backend_rows(tmp_path):
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
 
-    with pytest.raises(ValueError, match="no local task session"):
+    with pytest.raises(ValueError, match="no configured factory: local"):
         load_launch_config(path)
 
 

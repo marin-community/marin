@@ -327,6 +327,7 @@ def load_launch_config(path: Path) -> DictConfig:
             _validate_launch_task_providers(OmegaConf.to_container(config.inputs, resolve=True))
             _validate_launch_task_machines(config)
             _validate_launch_loop_judge(config)
+            record_local_backend_registry_images(config)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
