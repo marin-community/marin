@@ -123,6 +123,7 @@ impl AsyncFileReader for ObjectRangeReader {
                         .as_any()
                         .downcast_ref::<CachedParquetMetaData>()
                     {
+                        super::record_metadata_cache_hit();
                         return Ok(Arc::clone(metadata.parquet_metadata()));
                     }
                 }

@@ -26,6 +26,7 @@ pub mod udf;
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,11 @@ use datafusion::catalog::TableProvider;
 use datafusion::common::config::Dialect;
 use datafusion::common::TableReference;
 use datafusion::error::Result as DFResult;
+use datafusion::execution::cache::cache_manager::{
+    CacheManagerConfig, CachedFileMetadataEntry, DEFAULT_METADATA_CACHE_LIMIT,
+};
+use datafusion::execution::cache::default_cache::DefaultCache;
+use datafusion::execution::cache::Cache;
 use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::execution::session_state::SessionStateBuilder;
@@ -171,30 +177,52 @@ fn query_pool_bytes() -> usize {
     }
 }
 
-fn build_runtime_env(
-    memory_pool_bytes: usize,
-    metadata_cache_bytes: Option<usize>,
-) -> Arc<RuntimeEnv> {
-    let mut builder = RuntimeEnvBuilder::new()
-        .with_memory_pool(Arc::new(GreedyMemoryPool::new(memory_pool_bytes)));
-    if let Some(bytes) = metadata_cache_bytes {
-        builder = builder.with_metadata_cache_limit(bytes);
-    }
-    builder.build_arc().expect("build query RuntimeEnv")
+type ParquetMetadataCache = DefaultCache<object_store::path::Path, CachedFileMetadataEntry>;
+
+/// The process-wide DataFusion runtime and the Parquet metadata cache it uses.
+///
+/// Finelog builds the cache itself so that it keeps the concrete type: the byte
+/// total DataFusion maintains is only readable there, not through the
+/// `FileMetadataCache` trait object the runtime hands out.
+struct QueryRuntime {
+    env: Arc<RuntimeEnv>,
+    metadata_cache: Arc<ParquetMetadataCache>,
 }
 
-static SHARED_RUNTIME_ENV: OnceLock<Arc<RuntimeEnv>> = OnceLock::new();
+fn build_runtime(memory_pool_bytes: usize, metadata_cache_bytes: Option<usize>) -> QueryRuntime {
+    let metadata_cache_bytes = metadata_cache_bytes.unwrap_or(DEFAULT_METADATA_CACHE_LIMIT);
+    let metadata_cache =
+        Arc::new(ParquetMetadataCache::new(metadata_cache_bytes).with_name("FinelogMetadataCache"));
+    let cache_manager = CacheManagerConfig::default()
+        .with_file_metadata_cache(Some(Arc::clone(&metadata_cache) as _))
+        .with_metadata_cache_limit(metadata_cache_bytes);
+    let env = RuntimeEnvBuilder::new()
+        .with_memory_pool(Arc::new(GreedyMemoryPool::new(memory_pool_bytes)))
+        .with_cache_manager(cache_manager)
+        .build_arc()
+        .expect("build query RuntimeEnv");
+    QueryRuntime {
+        env,
+        metadata_cache,
+    }
+}
 
-fn configured_runtime_env(metadata_cache_mb: Option<usize>) -> Arc<RuntimeEnv> {
+static SHARED_RUNTIME: OnceLock<QueryRuntime> = OnceLock::new();
+
+fn configured_runtime(metadata_cache_mb: Option<usize>) -> QueryRuntime {
     let memory_pool_bytes = query_pool_bytes();
     let metadata_cache_bytes = metadata_cache_mb.map(|mb| mb.saturating_mul(MEBIBYTE));
-    let runtime = build_runtime_env(memory_pool_bytes, metadata_cache_bytes);
+    let runtime = build_runtime(memory_pool_bytes, metadata_cache_bytes);
     tracing::info!(
         memory_pool_limit_mb = memory_pool_bytes / MEBIBYTE,
-        metadata_cache_limit_mb = runtime.cache_manager.get_metadata_cache_limit() / MEBIBYTE,
+        metadata_cache_limit_mb = runtime.metadata_cache.cache_limit() / MEBIBYTE,
         "query engine configured"
     );
     runtime
+}
+
+fn shared_runtime() -> &'static QueryRuntime {
+    SHARED_RUNTIME.get_or_init(|| configured_runtime(None))
 }
 
 /// Initialize the process-wide DataFusion runtime before serving requests.
@@ -203,8 +231,8 @@ fn configured_runtime_env(metadata_cache_mb: Option<usize>) -> Arc<RuntimeEnv> {
 /// entry point calls this once with its parsed CLI configuration; library users
 /// that only call [`make_ctx`] receive the default.
 pub fn configure_query_runtime(metadata_cache_mb: Option<usize>) -> Result<(), &'static str> {
-    SHARED_RUNTIME_ENV
-        .set(configured_runtime_env(metadata_cache_mb))
+    SHARED_RUNTIME
+        .set(configured_runtime(metadata_cache_mb))
         .map_err(|_| "query runtime is already initialized")
 }
 
@@ -217,9 +245,7 @@ pub fn configure_query_runtime(metadata_cache_mb: Option<usize>) -> Result<(), &
 /// OOM-killing the process (which surfaces to clients as a dropped connection /
 /// 502).
 fn shared_runtime_env() -> Arc<RuntimeEnv> {
-    SHARED_RUNTIME_ENV
-        .get_or_init(|| configured_runtime_env(None))
-        .clone()
+    Arc::clone(&shared_runtime().env)
 }
 
 /// Register a remote object store so scans can read `base_url` objects
@@ -239,8 +265,11 @@ pub fn register_scan_object_store(
 /// Occupancy of the process-wide parquet metadata cache.
 ///
 /// The cache holds decoded footers, so it is what stands between a query and a
-/// re-parse of every segment's row-group statistics. `size_bytes` at the limit
-/// with a low hit count says the working set of footers no longer fits.
+/// re-parse of every segment's row-group statistics. `size_bytes` is what the
+/// cache charges against `limit_bytes`, keys included. `hits` counts scans that
+/// found their footer cached since the process started. `size_bytes` at the
+/// limit with a hit count that barely moves says the working set of footers no
+/// longer fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetadataCacheStats {
     pub limit_bytes: usize,
@@ -249,23 +278,30 @@ pub struct MetadataCacheStats {
     pub hits: usize,
 }
 
-/// Read the shared metadata cache's occupancy.
-pub fn metadata_cache_stats() -> MetadataCacheStats {
-    cache_stats_of(&shared_runtime_env())
+/// Cached footers served to a scan since the process started.
+static METADATA_CACHE_HITS: AtomicUsize = AtomicUsize::new(0);
+
+/// Count one scan that found its footer in the metadata cache.
+pub(crate) fn record_metadata_cache_hit() {
+    METADATA_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
 }
 
-fn cache_stats_of(runtime: &RuntimeEnv) -> MetadataCacheStats {
-    let cache_manager = &runtime.cache_manager;
-    let entries = cache_manager.get_file_metadata_cache().list_entries();
+/// Read the shared metadata cache's occupancy.
+///
+/// Every number is one the cache or Finelog already keeps, so the read is
+/// constant-time. Listing the cache's entries instead recomputes each footer's
+/// heap size under the lock that every scan's footer lookup also takes.
+pub fn metadata_cache_stats() -> MetadataCacheStats {
+    cache_stats_of(shared_runtime())
+}
+
+fn cache_stats_of(runtime: &QueryRuntime) -> MetadataCacheStats {
+    let cache = &runtime.metadata_cache;
     MetadataCacheStats {
-        limit_bytes: cache_manager.get_metadata_cache_limit(),
-        size_bytes: entries.values().fold(0_usize, |total, entry| {
-            total.saturating_add(entry.size_bytes)
-        }),
-        entries: entries.len(),
-        hits: entries
-            .values()
-            .fold(0_usize, |total, entry| total.saturating_add(entry.hits)),
+        limit_bytes: cache.cache_limit(),
+        size_bytes: cache.memory_used(),
+        entries: cache.len(),
+        hits: METADATA_CACHE_HITS.load(Ordering::Relaxed),
     }
 }
 
@@ -574,7 +610,6 @@ pub(crate) fn truncate_sql_for_log(sql: &str) -> String {
 /// errored — a slow *failed* query (e.g. `ResourcesExhausted` after a long scan)
 /// is exactly the case worth seeing.
 fn log_slow_query(
-    ctx: &SessionContext,
     elapsed: Duration,
     kind: &str,
     sql: &str,
@@ -587,7 +622,7 @@ fn log_slow_query(
     }
     let preview = truncate_sql_for_log(sql);
     let rows_str = rows.map_or_else(|| "ERR".to_string(), |n| n.to_string());
-    let cache = cache_stats_of(&ctx.runtime_env());
+    let cache = metadata_cache_stats();
     let timings = timings.unwrap_or_default();
     tracing::warn!(
         kind,
@@ -715,7 +750,7 @@ pub async fn run_query_over(
         .ok()
         .map(|r| r.batches.iter().map(|b| b.num_rows()).sum());
     let timings = result.as_ref().ok().map(|result| result.timings);
-    log_slow_query(ctx, elapsed, "Query", sql, rows, timings);
+    log_slow_query(elapsed, "Query", sql, rows, timings);
     if let Some(trace) = &mut trace {
         trace.finish(&result);
     }
@@ -782,7 +817,7 @@ pub async fn fetch_log_rows(
         .ok()
         .map(|result| result.batches.iter().map(|batch| batch.num_rows()).sum());
     let timings = collected.as_ref().ok().map(|result| result.timings);
-    log_slow_query(ctx, elapsed, "FetchLogs", &sql, rows, timings);
+    log_slow_query(elapsed, "FetchLogs", &sql, rows, timings);
     let result = collected.and_then(|collected| decode_log_rows(&collected.batches, include_key));
     if let Some(trace) = &mut trace {
         trace.finish(&result);
@@ -846,6 +881,52 @@ mod tests {
     use crate::store::ipc::{decode_one_record_batch, encode_ipc};
     use crate::test_support::unique_dir;
     use datafusion::arrow::array::Int64Array;
+
+    #[test]
+    fn metadata_cache_stats_report_what_the_runtime_caches() {
+        use datafusion::arrow::array::RecordBatch;
+        use datafusion::arrow::datatypes::{DataType, Field, Schema};
+        use datafusion_datasource_parquet::CachedParquetMetaData;
+        use parquet::arrow::ArrowWriter;
+        use parquet::file::metadata::ParquetMetaDataReader;
+
+        let limit_bytes = 8 * MEBIBYTE;
+        let runtime = build_runtime(MIN_QUERY_POOL_BYTES, Some(limit_bytes));
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let batch =
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1, 2]))])
+                .unwrap();
+        let mut file = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut file, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let footer = ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes::Bytes::from(file))
+            .unwrap();
+        let footer_bytes = footer.memory_size();
+        let location = object_store::path::Path::from("table/seg_L0_000000000001.parquet");
+        let meta = object_store::ObjectMeta {
+            location: location.clone(),
+            last_modified: Default::default(),
+            size: 1,
+            e_tag: None,
+            version: None,
+        };
+
+        // Insert the way a scan does: through the cache the runtime hands out.
+        runtime.env.cache_manager.get_file_metadata_cache().put(
+            &location,
+            CachedFileMetadataEntry::new(
+                meta,
+                Arc::new(CachedParquetMetaData::new(Arc::new(footer))),
+            ),
+        );
+
+        let stats = cache_stats_of(&runtime);
+        assert_eq!(stats.limit_bytes, limit_bytes);
+        assert_eq!(stats.entries, 1);
+        assert!(stats.size_bytes >= footer_bytes, "{stats:?}");
+    }
 
     #[test]
     fn query_namespaces_resolves_joins_ctes_and_explain_without_decoys() {
