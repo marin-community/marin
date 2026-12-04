@@ -276,7 +276,6 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
                 str(config.artifacts.export_root), GRADER_REPORTS_DIR, str(config.run.attempt_id)
             ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
-            "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
             "export_hf_artifact": bool(config.run.export_hf),
             "seed": int(config.run.seed),
         },

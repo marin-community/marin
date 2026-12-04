@@ -15,7 +15,6 @@ from skyrl_train.trajectory_runners.types import (
     TaskRequestBatch,
     PreferenceRequestBatch,
 )
-from skyrl_train.trajectory_runners.trajectory_retention import RETENTION_METRIC_PREFIX
 from skyrl_train.metric_names import (
     ENVIRONMENT_METRIC_PREFIX,
     GENERATE_OUTCOME_METRIC_PREFIX,
@@ -515,7 +514,6 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
         for name, value in output.items():
             if name.startswith(
                 (
-                    RETENTION_METRIC_PREFIX,
                     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
                     TASK_ROLLOUT_METRIC_PREFIX,
                     GENERATE_OUTCOME_METRIC_PREFIX,

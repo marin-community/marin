@@ -123,7 +123,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.trajectory_retention", "generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",

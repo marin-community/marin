@@ -6,8 +6,13 @@ generating rollouts. Each prompt is leased with ``n_samples_per_prompt=2``; repe
 trainer's group machinery delivers adjacent rows that the DPO loss pairs in order.
 """
 
+import asyncio
+import json
 from collections.abc import Mapping
+from uuid import uuid4
 
+from finestore.rl.preference_pairs import PreferenceCompletion, PreferencePairLog, PreferencePairRow
+from finestore.rl.run_records import EVAL_ONLY_STEP
 from loguru import logger
 from omegaconf import DictConfig
 from transformers import PreTrainedTokenizerBase
@@ -16,7 +21,6 @@ from skyrl_train.dataset.preference_pairs import PreferencePairFormat, completio
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch
 from skyrl_train.rollout_observability import rollout_phase
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink, make_trajectory_sink, retain_trajectories
 from skyrl_train.trajectory_runners.types import (
     TrajectoryBatch,
     PreferenceRequestBatch,
@@ -48,26 +52,34 @@ class PreferencePairTrajectoryRunner:
         max_generate_length: int,
         max_input_length: int,
         generator_config: DictConfig,
+        records_uri: str,
+        attempt_id: str,
+        dump_preference_pairs: bool,
     ):
         self.tokenizer = tokenizer
         self.data_format = data_format
         self.max_generate_length = max_generate_length
         self.max_input_length = max_input_length
         self.generator_config = generator_config
-        self._sink: RetentionSink | None = None
+        self.records_uri = records_uri
+        self.attempt_id = attempt_id
+        self.dump_preference_pairs = dump_preference_pairs
+        self._pair_log: PreferencePairLog | None = None
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
-        batch = await self.run(task.request)
+        if not isinstance(task.request, PreferenceRequestBatch):
+            raise TypeError("The preference-pair runner requires a preference request")
+        batch = await self.run(task.request, lease_id=task.lease.lease_id)
         return await write_trajectory_batch(task, writer, batch)
 
     async def startup(self) -> None:
-        self._sink = make_trajectory_sink(self.generator_config, self.tokenizer)
-        self._sink.bind_runner(type(self).__name__)
+        if self.dump_preference_pairs:
+            self._pair_log = await asyncio.to_thread(PreferencePairLog, self.records_uri)
 
     async def shutdown(self) -> None:
-        if self._sink is not None:
-            self._sink.close()
-            self._sink = None
+        if self._pair_log is not None:
+            log, self._pair_log = self._pair_log, None
+            await asyncio.to_thread(log.close)
 
     async def start_eval_session(self, *, run_name: str, eval_step: int, val_set_name: str | None = None) -> None:
         logger.warning("preference-pair evaluation replays the fixed dataset completions without generation")
@@ -116,7 +128,7 @@ class PreferencePairTrajectoryRunner:
             ) != (0, 1):
                 raise ValueError("preference pairs require trajectory IDs ordered as repetition 0 then 1")
 
-    async def run(self, input_batch: PreferenceRequestBatch) -> TrajectoryBatch:
+    async def run(self, input_batch: PreferenceRequestBatch, *, lease_id: str | None = None) -> TrajectoryBatch:
         self._validate_request(input_batch)
         prompts = input_batch.prompts
         preferences = input_batch.preferences
@@ -184,7 +196,38 @@ class PreferencePairTrajectoryRunner:
             "pair_roles": pair_roles,
         }
         batch = finalize_trajectory_batch(input_batch, batch, self.generator_config)
-        if self._sink is not None:
-            with rollout_phase("retain"):
-                await retain_trajectories(self._sink, input_batch, batch)
+        self._archive_pairs(input_batch, batch, lease_id)
         return batch
+
+    def _archive_pairs(self, request: PreferenceRequestBatch, batch: TrajectoryBatch, lease_id: str | None) -> None:
+        metadata = request.batch_metadata
+        if self._pair_log is None or metadata is None:
+            return
+        pair_id_prefix = lease_id or uuid4().hex
+        step = EVAL_ONLY_STEP if metadata.global_step is None else metadata.global_step
+        response_ids = batch["response_ids"]
+        loss_masks = batch["loss_masks"]
+        with rollout_phase("retain"):
+            self._pair_log.write(
+                [
+                    PreferencePairRow(
+                        attempt_id=self.attempt_id,
+                        pair_id=f"{pair_id_prefix}:{index // 2}",
+                        phase=metadata.training_phase,
+                        step=step,
+                        evaluation=metadata.evaluation,
+                        native_uid=request.metadata[index].uid,
+                        data_source=request.metadata[index].data_source,
+                        prompt_messages_json=(
+                            json.dumps(request.prompts[index]) if self.data_format is PreferencePairFormat.TEXT else None
+                        ),
+                        prompt_token_ids=batch["prompt_token_ids"][index],
+                        chosen=self._completion(response_ids[index], loss_masks[index]),
+                        rejected=self._completion(response_ids[index + 1], loss_masks[index + 1]),
+                    )
+                    for index in range(0, len(request.prompts), 2)
+                ]
+            )
+
+    def _completion(self, token_ids: list[int], loss_mask: list[int]) -> PreferenceCompletion:
+        return PreferenceCompletion(text=self.tokenizer.decode(token_ids), token_ids=token_ids, loss_mask=loss_mask)

@@ -42,7 +42,6 @@ from skyrl_train.group_admission import (
     NoGroupAdvantage,
     resolve_group_advantage_invariant,
 )
-from skyrl_train.trajectory_runners.trajectory_retention_config import parse_trajectory_retention_config
 
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
@@ -289,7 +288,6 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         raise ValueError(f"generator.backend must be 'vllm', got {cfg.generator.backend!r}")
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
-    parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (

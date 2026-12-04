@@ -326,6 +326,7 @@ trainer:
   tracker_commit_each_step: true
   dump_data_batch: false
   dump_eval_results: true
+  dump_preference_pairs: true
   dump_grader_report: false
   grader_report_dir: ${trainer.export_path}
   log_level: "INFO"
@@ -484,36 +485,6 @@ generator:
       # `rollout` subtracts it once from the reward. `marker` subtracts it from the loop credit at the token
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
-
-  # Sampled export for static preference pairs.
-  trajectory_retention:
-    enabled: true
-    output_path: ${trainer.export_path}/training_trajectories
-    # The initiator names the run so retained trajectories and telemetry share an identity.
-    run_id: "${oc.env:SKYRL_RUN_ID,${trainer.run_name}}"
-    phases: [train]
-    sample_count_per_step: 1
-    sample_fraction: 0.0
-    # null uses sample_fraction for evaluation as well.
-    eval_sample_fraction: null
-    always_retain_failures: true
-    always_retain_non_terminating: true
-    always_retain_loops: true
-    accepted_stop_reasons: ${generator.trajectory_reward_shaping.non_termination.accepted_stop_reasons}
-    reward_below: null
-    reward_above: null
-    # Set either bound to null to make that dimension unlimited.
-    max_bytes_per_step: 838860800
-    max_bytes_per_run: 26843545600
-    required: false
-    publish_timeout_seconds: 120
-    shutdown_timeout_seconds: 30
-    model_path: ${trainer.policy.model.path}
-    model_source_identity: ${trainer.policy.model.source_identity}
-    # Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance.
-    model_checkpoint_step: null
-    resume_path: ${trainer.resume_path}
-    inference_backend: ${generator.backend}
 
   apply_overlong_filtering: false
 

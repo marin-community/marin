@@ -1,6 +1,5 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
-import json
 from typing import Any
 
 import numpy as np
@@ -21,8 +20,3 @@ def to_jsonable(value: Any) -> Any:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return [to_jsonable(item) for item in value]
     return str(value)
-
-
-def canonical_json_bytes(value: Any) -> bytes:
-    """Encode a value using the canonical representation used for content hashes."""
-    return json.dumps(to_jsonable(value), sort_keys=True, separators=(",", ":")).encode("utf-8")

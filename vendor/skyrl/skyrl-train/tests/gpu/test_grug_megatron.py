@@ -935,7 +935,6 @@ def test_megatron_worker_batches_match_driver_update(tmp_path):
     cfg.trainer.training_metrics = True
     cfg.trainer.rollout_buffer.max_staleness_steps = 0
     cfg.trainer.rollout_buffer.max_in_flight = 3
-    cfg.generator.trajectory_retention.enabled = False
     cfg.data.shuffle = False
     # The prompt pool needs one spare beyond the three open rollout slots.
     dataset = SourceTaskDataset(

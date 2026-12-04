@@ -443,8 +443,9 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `(attempt_id, step, evaluation, task_id)`. Evaluators without rollout IDs use
 `evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
 `finestore.rl.rollouts` reads native train and eval transcripts and their
-attempts from the same store. See the [SkyRL guide](../../docs/dev-guide/skyrl.md)
-for the reader entry points.
+attempts. `finestore.rl.preference_pairs` reads static DPO pairs, keyed by
+`(attempt_id, pair_id)`, from the same store. See the
+[SkyRL guide](../../docs/dev-guide/skyrl.md) for the reader entry points.
 
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,

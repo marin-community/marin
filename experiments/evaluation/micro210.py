@@ -73,6 +73,8 @@ def generation_config(config: dict, judge: JudgeConfig) -> dict:
     # SkyRLGenerationPlan supplies the entrypoint and placement mode.
     del config["entrypoint"]
     del config["trainer"]["placement"]["colocate_all"]
+    # The pinned protocol still names the retired ZIP export.
+    del config["generator"]["trajectory_retention"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
@@ -191,7 +193,6 @@ def _micro210_step(
         run = builder(context)
         document = yaml.safe_load(run.launch_config_yaml)
         document["ray"].update(evaluation_policy["ray_timeouts"])
-        document["skyrl"]["generator"]["trajectory_retention"]["run_id"] = binding.run_id
         rendered = yaml.safe_dump(document)
         return Micro210Run(
             replace(run, launch_config_yaml=rendered),
