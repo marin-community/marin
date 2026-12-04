@@ -288,8 +288,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     source=tasktrove_source(config),
                     convert=TaskTroveConverter(config, convert_openqa),
                     # Conversion drops the source's boxed-answer demand so the judge sees
-                    # plain prose.
-                    version="5",
+                    # plain prose. The check's letter-marker pattern previously matched
+                    # prose ("a positive integer") as a demand.
+                    version="6",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,
                     grader=GRADER_PACKAGES,

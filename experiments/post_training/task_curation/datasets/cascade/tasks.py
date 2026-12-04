@@ -90,7 +90,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "nvidia/Nemotron-Cascade-2-RL-data", REVISION, (f"{subset}/train.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                version="2026.11.15.2",
+                # The check's letter-marker pattern previously matched prose
+                # ("a positive integer") as a demand.
+                version="2026.12.03.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(),
