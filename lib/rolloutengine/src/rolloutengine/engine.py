@@ -36,7 +36,6 @@ from rolloutengine.models import (
     RolloutContractError,
     RolloutObserver,
     TaskRolloutSpec,
-    effective_cleanup_timeout,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
 from rolloutengine.validation import validate_spec
@@ -131,7 +130,8 @@ class RolloutEngine:
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
         events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)
-        cleanup_timeout = effective_cleanup_timeout(spec.limits)
+        cleanup_timeout = spec.limits.cleanup_timeout
+        assert cleanup_timeout is not None
         attempt = _Attempt(
             spec,
             harness,

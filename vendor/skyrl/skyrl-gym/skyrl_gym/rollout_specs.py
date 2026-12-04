@@ -44,6 +44,9 @@ def rollout_spec(
             shell_tool=ShellToolConfig.model_validate(shell_tool),
         )
         harness += ":" + json.dumps(shell_settings.model_dump(), sort_keys=True, separators=(",", ":"))
+    missing = set(ExecutionLimits.model_fields) - set(settings)
+    if missing:
+        raise ValueError(f"Missing required rollout limit settings: {sorted(missing)}")
     return TaskRolloutSpec(
         task=task,
         harness=harness,

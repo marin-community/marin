@@ -31,18 +31,6 @@ class MachineResources(BaseModel):
     gpus: int = Field(default=0, ge=0)
     network: NetworkPolicy = NetworkPolicy.DENY
 
-    def override(self, other: "MachineResources") -> "MachineResources":
-        """Apply resource overrides from ``other`` onto ``self``, keeping ``self`` where ``other`` is ``None``."""
-        return self.model_copy(
-            update={
-                "cpus": self.cpus if other.cpus is None else other.cpus,
-                "memory_mb": self.memory_mb if other.memory_mb is None else other.memory_mb,
-                "storage_mb": self.storage_mb if other.storage_mb is None else other.storage_mb,
-                "gpus": other.gpus,
-                "network": other.network,
-            }
-        )
-
 
 class Backend(StrEnum):
     DOCKER = "docker"

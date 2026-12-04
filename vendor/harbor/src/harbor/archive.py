@@ -293,6 +293,7 @@ def _trial_rollout_attempt(
     *,
     trajectory: Trajectory | None,
     artifacts: list[RolloutArtifact],
+    repetition_index: int = 0,
 ) -> RolloutAttempt:
     """Normalize one finished Harbor trial into a canonical FineStore RolloutAttempt."""
     rewards = _numeric_rewards(result)
@@ -355,7 +356,7 @@ def _trial_rollout_attempt(
         evaluation=dataset,
         evaluation_step=_EVAL_ONLY_STEP,
         group_id=f"{dataset}:{result.task_name}",
-        repetition_index=0,
+        repetition_index=repetition_index,
         retry_index=0,
         finished_at_ms=(
             int(result.finished_at.timestamp() * 1000)
@@ -455,11 +456,14 @@ class TrialArchive:
                 self._write_attempt_safely(native)
         self._store.flush()
         reader = ReadView(self._root)
-        for result in trial_results:
+        task_counts: dict[str, int] = {}
+        for result in sorted(trial_results, key=lambda item: item.trial_name):
+            rep_index = task_counts.get(result.task_name, 0)
+            task_counts[result.task_name] = rep_index + 1
             with self._lock:
                 written = result.trial_name in self._written_trial_ids
             if not written:
-                self._write_result_safely(result, reader)
+                self._write_result_safely(result, reader, repetition_index=rep_index)
 
     def _write_attempt_safely(self, result: TrialResult) -> None:
         try:
@@ -472,9 +476,11 @@ class TrialArchive:
                 exc_info=True,
             )
 
-    def _write_result_safely(self, result: TrialResult, reader: ReadView) -> None:
+    def _write_result_safely(
+        self, result: TrialResult, reader: ReadView, *, repetition_index: int = 0
+    ) -> None:
         try:
-            self._write_result(result, reader)
+            self._write_result(result, reader, repetition_index=repetition_index)
         except Exception as error:
             self._record_error(error)
             logger.warning(
@@ -567,7 +573,9 @@ class TrialArchive:
                     )
             self._attempt_digests[result.id] = fingerprint
 
-    def _write_result(self, selected: TrialResult, reader: ReadView) -> None:
+    def _write_result(
+        self, selected: TrialResult, reader: ReadView, *, repetition_index: int = 0
+    ) -> None:
         prefix = f"sources/harbor/{selected.trial_name}/attempts/{selected.id}"
         if not _attempt_is_complete(reader, prefix):
             raise ValueError(
@@ -643,6 +651,7 @@ class TrialArchive:
                 self._dataset,
                 trajectory=trajectory,
                 artifacts=artifacts,
+                repetition_index=repetition_index,
             )
             transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
             if conversation is not None:

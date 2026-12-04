@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage
 
-from taskcompendium.identity import semantic_fingerprint
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import validate_task_prefix
 
 EVALUATION_SCHEMA_VERSION = 4
@@ -368,4 +368,4 @@ class EvaluationProtocol(EvaluationModel):
 
     @property
     def fingerprint(self) -> str:
-        return semantic_fingerprint(self)
+        return canonical_sha256(self.model_dump(mode="json"))

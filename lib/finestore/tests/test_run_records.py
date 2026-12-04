@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl.rollouts import RolloutAttempt, RolloutGrade, RolloutLog, RolloutOutcome, RolloutRecord
 from finestore.rl.run_records import (
     ATTEMPTS_TABLE,
     EVALUATIONS_TABLE,
@@ -17,15 +18,18 @@ from finestore.rl.run_records import (
     LaunchResult,
     LaunchState,
     MetricRow,
+    attempt_evidence_digest,
     read_attempt,
     read_attempt_metrics,
     read_evaluations,
     register_run_tables,
     run_records_root,
     update_attempt,
+    use_canonical_rollouts,
     write_evaluations,
 )
 from finestore.store import DataStore
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
 
 def _write(export_root, attempt_id, metrics=None, **fields):
@@ -212,3 +216,79 @@ def test_attempt_updates_preserve_other_writers_and_explicit_null_clears(tmp_pat
         update_attempt(clear, AttemptRecord(run_id="history", attempt_id=attempt_id, vllm_version=None))
     cleared = read_attempt(root, attempt_id)
     assert cleared.vllm_version is None and cleared.parent == parent and cleared.result == stored.result
+
+
+def test_evidence_digest_keeps_evaluations_when_v1_rollouts_coexist(tmp_path):
+    mixed_export = str(tmp_path / "mixed")
+    canonical_export = str(tmp_path / "canonical")
+    _write(mixed_export, "a1", {1: {"loss": 0.5}})
+    _write(canonical_export, "a1", {1: {"loss": 0.5}})
+
+    eval_row = EvaluationTaskRow.model_validate(
+        {
+            "attempt_id": "a1",
+            "step": 1,
+            "evaluation": "eval/",
+            "panel_name": "eval-lite",
+            "panel_version": "v1",
+            "task_id": "t1",
+            "data_source": "fixture",
+            "strata": {"family": "math"},
+            "score": 1.0,
+            "outcome": "graded",
+            "error_type": None,
+            "answers": [
+                {
+                    "ordinal": 0,
+                    "native_uid": "0",
+                    "optimization_reward": 1.0,
+                    "verifier_score": 1.0,
+                    "raw_verifier_score": 1.0,
+                    "score_min": 0.0,
+                    "score_max": 1.0,
+                    "verification_status": "graded",
+                    "passed": True,
+                    "outcome": "graded",
+                    "error_type": None,
+                    "error_treatment": None,
+                }
+            ],
+        }
+    )
+    write_evaluations(mixed_export, [eval_row])
+    legacy_digest = attempt_evidence_digest(mixed_export, "a1")
+
+    rollout = RolloutAttempt(
+        schema_version=1,
+        attempt_id="a1",
+        rollout_id="r0",
+        phase="eval",
+        evaluation="eval/",
+        evaluation_step=1,
+        group_id="t1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="0",
+        harness="exact_chat",
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+    )
+    for export in (mixed_export, canonical_export):
+        log = RolloutLog(run_records_root(export))
+        try:
+            log.write([RolloutRecord(rollout, ())], {})
+        finally:
+            log.close()
+
+    assert not use_canonical_rollouts(ReadView(run_records_root(mixed_export)))
+    assert attempt_evidence_digest(mixed_export, "a1") == legacy_digest
+    assert use_canonical_rollouts(ReadView(run_records_root(canonical_export)))
+    assert attempt_evidence_digest(canonical_export, "a1") != legacy_digest

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from rltypes.execution import ExecutionLimits
 from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
 from rltypes.rollouts import (
@@ -26,7 +26,6 @@ from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
-DEFAULT_CLEANUP_TIMEOUT = 30.0
 
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
@@ -376,10 +375,6 @@ class MachineRuntimeSpec(BaseModel):
         )
 
 
-def effective_cleanup_timeout(limits: ExecutionLimits) -> float:
-    return DEFAULT_CLEANUP_TIMEOUT if limits.cleanup_timeout is None else limits.cleanup_timeout
-
-
 class TaskRolloutSpec(BaseModel):
     """An unchanged task definition and the choices that run it.
 
@@ -399,6 +394,13 @@ class TaskRolloutSpec(BaseModel):
     ``VERIFYIT_JUDGE_API_KEY``."""
     limits: ExecutionLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
+
+    @field_validator("limits")
+    @classmethod
+    def _require_cleanup_timeout(cls, value: ExecutionLimits) -> ExecutionLimits:
+        if value.cleanup_timeout is None:
+            raise ValueError("TaskRolloutSpec.limits.cleanup_timeout must be explicit")
+        return value
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

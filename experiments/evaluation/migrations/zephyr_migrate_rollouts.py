@@ -102,7 +102,7 @@ from finestore.store import DataStore, Transaction
 from fray.client import Client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from marin.rollouts.evaluation import REUSED_FROM_RUN, run_identity
+from marin.rollouts.evaluation import REUSED_FROM_RUN, primary_passed, run_identity
 from rigging.filesystem.cluster_config import (
     StoreType,
     get_bucket_location,
@@ -118,7 +118,7 @@ from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.rollouts import ToolCall
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, MetricKind
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol
 from taskcompendium.identity import canonical_sha256
 from zephyr import counters
 from zephyr.context import ZephyrContext
@@ -609,13 +609,6 @@ def _upgrade_run_descriptor(run: Mapping[str, Any]) -> tuple[dict[str, Any], boo
     return {**run, "datasets": upgraded_datasets}, changed
 
 
-def _curated_primary_passed(
-    protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None
-) -> bool | None:
-    primary_kind = next(m.kind for m in protocol.metrics if m.name == protocol.primary_metric)
-    return score == 1 if primary_kind is MetricKind.BINARY and score is not None else grade_passed
-
-
 def _build_curated_failure(
     raw_failure: Any, failure_evidence: Any, *, outcome: Outcome, is_likelihood: bool
 ) -> RolloutFailure | None:
@@ -702,7 +695,7 @@ def _curated_grades(
                 source=GraderSource.TASK_GRADING,
                 status=outcome_status,
                 score=primary_score,
-                verdict=_verdict_from_passed(_curated_primary_passed(protocol, primary_score)),
+                verdict=_verdict_from_passed(primary_passed(protocol, primary_score)),
                 reason=attempt.error or raw_blob.get("error"),
                 method="taskcompendium:likelihood",
                 metric=protocol.primary_metric,
@@ -740,6 +733,8 @@ def _curated_grades(
             if sample is not None and sample.grading is not None
             else f"taskcompendium:{_as_mapping(_as_mapping(raw_blob.get('task')).get('grader')).get('kind', 'grader')}"
         )
+        raw_weights = g_detail.get("metric_weights") if isinstance(g_detail, Mapping) else None
+        metric_weights = {str(k): float(v) for k, v in raw_weights.items()} if isinstance(raw_weights, Mapping) else None
         return [
             RolloutGrade(
                 source=GraderSource.TASK_GRADING,
@@ -753,6 +748,7 @@ def _curated_grades(
                 method=method,
                 metric=protocol.primary_metric,
                 extracted=extracted,
+                metric_weights=metric_weights,
                 detail_json=None if g_detail is None else rollout_json(g_detail),
                 diagnostics_json=rollout_json(diagnostics) if diagnostics else None,
                 duration_seconds=raw_grade.get("duration_seconds"),
@@ -765,6 +761,8 @@ def _curated_grades(
         # Unwrap legacy GradeResult wrapper so metric_weights sits at top level.
         if isinstance(parsed_detail, dict) and isinstance(parsed_detail.get("detail"), dict):
             parsed_detail = parsed_detail["detail"]
+        raw_weights = parsed_detail.get("metric_weights") if isinstance(parsed_detail, Mapping) else None
+        metric_weights = {str(k): float(v) for k, v in raw_weights.items()} if isinstance(raw_weights, Mapping) else None
         return [
             RolloutGrade(
                 source=GraderSource.TASK_GRADING,
@@ -778,6 +776,7 @@ def _curated_grades(
                 metric=sample.grading.metric or protocol.primary_metric,
                 filter=sample.grading.filter,
                 extracted=sample.extracted,
+                metric_weights=metric_weights,
                 detail_json=None if parsed_detail is None else rollout_json(parsed_detail),
             )
         ]
@@ -924,7 +923,7 @@ def _convert_curated_attempt(
                 reward=primary_score,
                 reason=attempt.error or (grades[0].reason if grades else None),
             ),
-            passed=_curated_primary_passed(protocol, primary_score, grade_passed),
+            passed=primary_passed(protocol, primary_score, grade_passed),
             target_text=target_text,
             choices=choices,
             failure=_build_curated_failure(
@@ -2034,6 +2033,7 @@ def discover_targets(
         raise ValueError("Specify exactly one of target_prefix or in_place=True")
 
     records_by_results: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    discovered_from_records: set[str] = set()
     source_prefix_by_results: dict[str, str] = {}
 
     for prefix in records_prefixes:
@@ -2041,13 +2041,14 @@ def discover_targets(
             if not record.results_path:
                 continue
             results_root = str(StoragePath(record.results_path))
+            discovered_from_records.add(results_root)
             source_prefix_by_results.setdefault(results_root, prefix)
             if target_prefix is not None:
                 records_by_results[results_root].append(
                     (record_url, mirror_target_path(record_url, target_prefix, source_prefix=prefix))
                 )
 
-    candidate_roots = {str(StoragePath(root)) for root in roots} | set(records_by_results)
+    candidate_roots = {str(StoragePath(root)) for root in roots} | discovered_from_records
     for rl_root in discover_rl_roots(rl_prefixes):
         norm = str(StoragePath(rl_root))
         candidate_roots.add(norm)

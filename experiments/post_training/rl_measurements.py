@@ -20,7 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from finestore.reader import ReadView
 from finestore.rl.rl_progress import Comparison, ComparisonRole, EvaluationScore, Invariant
-from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, read_rollout_attempts
+from finestore.rl.rollouts import read_rollout_attempts
 from finestore.rl.run_records import (
     AttemptRecord,
     LineageEntry,
@@ -28,6 +28,7 @@ from finestore.rl.run_records import (
     read_attempt_metrics,
     read_evaluations,
     run_records_root,
+    use_canonical_rollouts,
 )
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
@@ -211,10 +212,13 @@ def read_answers(
     record, launch = _selected_evaluation_record(run_output, launch, attempt)
     prefix = native_prefix(launch, evaluation.name)
     view = ReadView(run_records_root(launch.export_root))
-    if ROLLOUT_ATTEMPTS_TABLE in view.table_names():
+    if use_canonical_rollouts(view):
         rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
-        if rollouts:
-            return answer_table_from_rollouts(evaluation.name, rollouts)
+        if not rollouts:
+            raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
+        return answer_table_from_rollouts(evaluation.name, rollouts)
+    # Legacy fallback for historical/live SkyRL runs that still populate ``evaluations``; removed once
+    # SkyRL stops calling ``write_evaluations`` and historical run-records are migrated.
     tasks = read_evaluations(launch.export_root, attempt_id=record.attempt_id, evaluation=prefix)
     if not tasks:
         raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
