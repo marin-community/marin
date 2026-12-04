@@ -456,6 +456,7 @@ def test_score_na_marks_an_entry_with_no_potential_score() -> None:
 def test_comment_track_defaults_to_speedrun_and_unknown_is_refused() -> None:
     assert tracks_of_comment("Try sqrt-softplus routing.") == ((Track.SPEEDRUN,), True)
     assert tracks_of_comment("**Track:** moe-d768\nTry sqrt-softplus routing.") == ((Track.MOE_D768,), False)
+    assert tracks_of_comment("Track: Custom\nStudy. Run the d1024 baseline.") == ((Track.CUSTOM,), False)
     with pytest.raises(SystemExit, match="not one of"):
         tracks_of_comment("Track: competitive-d2048\nTry sqrt-softplus routing.")
     with pytest.raises(SystemExit, match="not one of"):
