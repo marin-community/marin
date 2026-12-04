@@ -38,8 +38,7 @@ Map requests for a short loop, quick loop or long loop to the corresponding pres
    `WANDB_ENTITY` chooses the team, defaulting to `marin-community`.
    For `train-long-checkpoint-eval`, check the recipe's [Daytona requirements](../../../docs/recipes/rl-experiments.md#agentic-checkpoint-evaluation).
 5. Pass `--issue ISSUE_NUMBER` if the experimenter supplied an issue number. It also tags the run's
-   Iris jobs with the issue, so their compute is attributed to it. A launcher already running
-   inside an Iris job runs the graph in place and sets no tags; the jobs take that job's. If the context leaves
+   Iris jobs with that issue for compute attribution. If the context leaves
    tracking undecided, ask whether to open a new issue, use an existing one, or run without an issue.
    Replace `--plan` with `--run` to submit and add `--wait` for the final report.
    Use a background process and record its process and job IDs so a yielded tool call

@@ -267,7 +267,9 @@ def test_submission_exit_codes_and_publication_retries(
             lambda *args, **kwargs: pytest.fail("Cached coordinator run invoked native execution"),
         )
     arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--run"]
-    if case != "data-short":
+    if case == "child":
+        arguments.extend(["--tracking-gh-issue", "marin-community/marin#73"])
+    elif case != "data-short":
         arguments.extend(["--issue", "73"])
     if case != "unexpected":
         arguments.append("--wait")
@@ -401,3 +403,18 @@ def test_submission_exit_codes_and_publication_retries(
     else:
         cached = next(row for row in published[previously_published:] if row["attempt_id"] == "native-0")
         assert cached["issue"] == 73
+
+
+@pytest.mark.parametrize(
+    ("flag", "issue", "message"),
+    [
+        ("--tracking-gh-issue", "other-org/other-repo#73", "is not in marin-community/marin"),
+        ("--issue", "https://github.com/marin-community/marin/pull/73", "is not an issue"),
+    ],
+)
+def test_the_issue_flags_refuse_what_is_not_a_marin_issue(flag, issue, message):
+    arguments = ["--preset", "speed-short", "--version", "dev", "--plan", flag, issue]
+
+    refused = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(arguments)), arguments)
+
+    assert refused.exit_code == 4 and message in refused.output

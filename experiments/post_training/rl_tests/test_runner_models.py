@@ -8,7 +8,6 @@ from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -599,59 +598,3 @@ def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, t
     (step,) = experiment.runs
     document = yaml.safe_load(materialized_config(step, str(scratch)).launch_config_yaml)
     assert document["run"]["export_hf"] is False
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["73", "marin-community/marin#73", "Marin-Community/Marin#73", "https://github.com/marin-community/marin/issues/73"],
-)
-def test_the_issue_option_takes_a_number_the_short_form_or_the_url(text):
-    assert rl._issue_number(None, None, text) == 73
-
-
-@pytest.mark.parametrize(
-    ("text", "message"),
-    [
-        ("other-org/other-repo#73", "is not in marin-community/marin"),
-        ("https://github.com/other-org/other-repo/issues/73", "is not in marin-community/marin"),
-        ("0", "is not an issue"),
-        ("#73", "is not an issue"),
-        ("https://github.com/marin-community/marin/pull/73", "is not an issue"),
-    ],
-)
-def test_the_issue_option_refuses_another_repository_and_other_forms(text, message):
-    with pytest.raises(click.BadParameter, match=message):
-        rl._issue_number(None, None, text)
-
-
-@pytest.mark.parametrize(
-    ("stored", "flag", "expected"),
-    [
-        ({"a": None, "b": None}, None, None),
-        ({"a": None, "b": None}, 73, 73),
-        ({"a": 73, "b": None}, None, 73),
-        ({"a": 73, "b": 73}, 73, 73),
-        ({"a": 73, "b": 74}, None, None),
-    ],
-    ids=["new-run", "flag", "resume-without-flag", "resume-with-flag", "runs-stored-under-two-issues"],
-)
-def test_a_launch_keeps_the_issue_its_runs_are_stored_under(monkeypatch, stored, flag, expected):
-    monkeypatch.setattr(
-        rl.rl_publication,
-        "read_attempts",
-        lambda export, view=None: {"attempt": SimpleNamespace(issue=stored[export.split("/")[-2]])},
-    )
-    runs = tuple(SimpleNamespace(path=lambda prefix, name=name: f"{prefix}/{name}") for name in stored)
-    preset = SNOWBALL.by_name["train-long"]
-
-    assert rl._launch_issue(rl.RLExperiment(runs=runs), preset, flag) == expected
-
-
-def test_a_launch_refuses_an_issue_other_than_the_stored_one(monkeypatch):
-    monkeypatch.setattr(
-        rl.rl_publication, "read_attempts", lambda export, view=None: {"attempt": SimpleNamespace(issue=73)}
-    )
-    run = SimpleNamespace(path=lambda prefix: f"{prefix}/a")
-
-    with pytest.raises(click.BadParameter, match="conflicting lineage issues"):
-        rl._launch_issue(rl.RLExperiment(runs=(run,)), SNOWBALL.by_name["train-long"], 74)
