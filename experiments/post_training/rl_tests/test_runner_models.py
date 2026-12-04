@@ -18,7 +18,7 @@ from marin.rl.skyrl import skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, rl_publication
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
@@ -282,6 +282,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         monkeypatch.delenv("MARIN_PREFIX", raising=False)
     fake_s3(monkeypatch)
     monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_args: MemoryFileSystem())
+    monkeypatch.setattr(rl_publication, "read_attempts", lambda _export, *, view=None: {})
     monkeypatch.setattr(rl, "_follow_detached", lambda *_args: str(tmp_path / "follower.log"))
     graph = []
 
