@@ -1168,7 +1168,6 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
     assert json.loads(reader.read_blob(RUN_OBJECT))["config"]["generation_extra_body"] == {"skip_special_tokens": False}
     records = list(iter_rollouts(output))
     attempts = [record.attempt for record in records]
-    assert len([attempt for attempt in attempts if attempt.outcome.status is Outcome.GRADED]) == 13
     # Both trials of chat/truncated end at the output limit; likelihood scoring has no stop reason.
     assert Counter((attempt.outcome.status.value, attempt.stop_reason) for attempt in attempts) == {
         ("graded", "stop"): 9,
@@ -1177,9 +1176,8 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         ("infra_error", None): 1,
         ("invalid_task", None): 1,
     }
-    invalid = [attempt for attempt in attempts if attempt.outcome.status is Outcome.INVALID_TASK]
-    assert len(invalid) == 1
-    assert invalid[0].retry_index == 0
+    [invalid] = [attempt for attempt in attempts if attempt.outcome.status is Outcome.INVALID_TASK]
+    assert invalid.retry_index == 0
     assert {m.name: m.value for m in next(a for a in attempts if a.evaluation == "sandbox").metrics} == {"accuracy": 1}
     sandbox_wire = next(
         body for _, body in endpoint.requests if body.get("messages", [{}])[-1].get("content") == "chat/sandbox"
@@ -1188,7 +1186,6 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
     assert "seed" not in sandbox_wire
     assert "top_p" not in sandbox_wire
     chat = [record for record in records if record.attempt.evaluation == "chat"]
-    assert len(chat) == 8
     assert sorted({m.name: m.value for m in r.attempt.metrics}["accuracy"] for r in chat) == [0, 0, 1, 1, 1, 1, 1, 1]
     assert any(
         completion_text(_attempt_diagnostics(r.attempt)["evaluation_raw_message"], r.attempt.stop_reason, "combine")

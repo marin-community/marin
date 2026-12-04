@@ -393,7 +393,7 @@ def _eval_metrics(protocol: EvaluationProtocol, grade: GradeResult) -> dict[str,
 
 
 def primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
-    """Resolve the binary pass verdict for a curated evaluation protocol's primary metric."""
+    """Use the binary primary score when present, otherwise use the grader's verdict."""
     primary_kind = next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
     if primary_kind is MetricKind.BINARY and score is not None:
         return score == 1
