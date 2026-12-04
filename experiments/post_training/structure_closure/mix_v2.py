@@ -39,8 +39,6 @@ def build_selection(recipe_path: Path) -> dict:
     """Freeze a fresh panel from eligible candidates, exclude it, and verify the final publication."""
     recipe_bytes = recipe_path.read_bytes()
     recipe = SelectionRecipe.model_validate_json(recipe_bytes)
-    if "PENDING_CALIBFORGE_V3_PIN" in recipe_bytes.decode():
-        raise ValueError("Replace the calibforge v3 release pin before building")
     if recipe.family_limits != dict.fromkeys(FAMILIES) or recipe.sources or recipe.heldout:
         raise ValueError("Mix v2 requires all eligible rows from exactly six released families")
     if {source.family for source in recipe.released} != FAMILIES or len(recipe.released) != len(FAMILIES):

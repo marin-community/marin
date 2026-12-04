@@ -9,8 +9,8 @@
     {
       "format": "task_spec",
       "rows": 384,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.mix-v2.1/protocol_full.parquet",
-      "version": "2026.12.04.mix-v2.1"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.2/protocol_full.parquet",
+      "version": "2026.12.04.2"
     }
   ],
   "family_limits": {
@@ -29,15 +29,15 @@
       "family": "calibforge",
       "format": "lowered",
       "license": "other",
-      "rows": 1,
-      "sha256": "PENDING_CALIBFORGE_V3_PIN",
-      "uri": "PENDING_CALIBFORGE_V3_PIN",
+      "rows": 1347,
+      "sha256": "7c27917f314aed49ddf6b69fd0136fab9d406b322c7151f5765b04d18b8cea86",
+      "uri": "hf://datasets/open-athena/calibforge-v3-rebuilt-taskcompendium-20261204@41eb4e300b959ab388d6788619dcb896aa6dd79d/tasks.parquet",
       "validation_receipt": {
         "checks": [],
-        "sha256": "PENDING_CALIBFORGE_V3_PIN",
-        "uri": "PENDING_CALIBFORGE_V3_PIN"
+        "sha256": "6b70dd5ab39adbb29d453028e4e348ac1727062fbee37b7ed198b1998cb0c371",
+        "uri": "hf://datasets/open-athena/calibforge-v3-rebuilt-taskcompendium-20261204@41eb4e300b959ab388d6788619dcb896aa6dd79d/README.md"
       },
-      "version": "2026.12.04.3"
+      "version": "2026.12.04.2"
     },
     {
       "agentic": true,
@@ -129,5 +129,5 @@
   "seed": 20261204,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.04.1"
+  "version": "2026.12.04.2"
 }

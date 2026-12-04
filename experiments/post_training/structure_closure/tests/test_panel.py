@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from collections import Counter
 
@@ -19,6 +20,7 @@ from taskcompendium.models import (
 )
 from zephyr.writers import write_parquet_file
 
+from experiments.post_training.structure_closure import mix_v2
 from experiments.post_training.structure_closure.panel import (
     FAMILIES,
     PanelTask,
@@ -30,6 +32,75 @@ from experiments.post_training.structure_closure.panel import (
     replace_panel_family,
 )
 from experiments.post_training.task_curation.selection import TASK_SCHEMA, TASK_SPEC_COLUMN
+
+
+def test_mix_v2_builds_all_remaining_rows_after_freezing_each_family(tmp_path, monkeypatch):
+    monkeypatch.setattr(mix_v2, "ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    evidence = tmp_path / "validation.json"
+    evidence.write_text("{}")
+    releases = []
+    for family in sorted(mix_v2.FAMILIES):
+        rows = []
+        for index in range(66):
+            identifier = f"{family}-{index}"
+            task = TaskSpec(
+                id=identifier,
+                source=Source(dataset=family, revision="fixture", row=identifier, importer_revision="1"),
+                context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {identifier}"),)),
+                environment_requirements=EnvironmentRequirements(),
+                answer_type=AnswerType.TEXT,
+                answer_format=PlainText(),
+                grader=NoGrader(reason="Regional publication fixture"),
+                tags=("harbor",),
+            )
+            rows.append({TASK_SPEC_COLUMN: task.model_dump_json(), **TaskStrata(family=family).model_dump()})
+        path = tmp_path / f"{family}.parquet"
+        write_parquet_file(iter(rows), str(path), schema=TASK_SCHEMA)
+        releases.append(
+            {
+                "family": family,
+                "uri": str(path),
+                "format": "task_spec",
+                "rows": len(rows),
+                "version": "2026.12.04.1",
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "agentic": False,
+                "license": "fixture",
+                "validation_receipt": {
+                    "uri": str(evidence),
+                    "sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                },
+            }
+        )
+    recipe = {
+        "name": "fixture-mix",
+        "version": "2026.12.04.1",
+        "sources": {},
+        "family_limits": dict.fromkeys(mix_v2.FAMILIES),
+        "heldout": [],
+        "exclusions": [
+            {
+                "uri": str(tmp_path / "panel/protocol_full.parquet"),
+                "format": "task_spec",
+                "rows": 384,
+                "version": "2026.12.04.2",
+            }
+        ],
+        "seed": 20261204,
+        "validation_per_family": 1,
+        "admitted_graders": ["harness"],
+        "released": releases,
+    }
+    path = tmp_path / "recipe.json"
+    path.write_text(json.dumps(recipe))
+    receipt = mix_v2.build_selection(path)
+    assert receipt["training_family_counts"] == dict.fromkeys(mix_v2.FAMILIES, 2)
+    assert receipt["training_rows"] == 12
+    assert receipt["excluded_panel_ids"] == 384
+    assert receipt["panel_id_overlap"] == receipt["panel_digest_overlap"] == 0
+    panel = json.loads((tmp_path / "panel/panel.json").read_text())
+    assert panel["full_family_counts"] == dict.fromkeys(mix_v2.FAMILIES, 64)
+    assert panel["monitor_family_counts"] == dict.fromkeys(mix_v2.FAMILIES, 16)
 
 
 def test_frozen_panel_is_order_independent_nested_and_preserves_canonical_tasks(tmp_path):
