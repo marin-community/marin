@@ -1,0 +1,129 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The three #105 arms compose over a selection whose SWE-rebench rows are harness-graded."""
+
+import json
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import yaml
+from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata
+from marin.execution.lazy import ArtifactStep, materialized_config
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.runtime.resources import inline_resource
+
+from experiments.post_training import rl_compose
+from experiments.post_training.mochi_closure_compiler import MOCHI_CLOSURE_COMPILER_TREATMENT
+from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE
+from experiments.post_training.skyrl_test_support import selection_summary
+from experiments.post_training.task_curation.selection import (
+    SELECTION_PREFIX,
+    SUMMARY_FILENAME,
+    TASK_MANIFEST_FILENAME,
+    TASK_MANIFEST_SCHEMA,
+    TASK_SCHEMA,
+    TRAIN_FILENAME,
+    GraderKind,
+    _selection_row,
+    task_records,
+)
+from experiments.post_training.task_curation.swe_rebench_training import SWE_REBENCH_DATASET
+
+ARMS = (
+    MOCHI_LOOP_JUDGE.by_name["mochi-loop-judge-control"],
+    MOCHI_LOOP_JUDGE.by_name["mochi-loop-judge-treatment"],
+    MOCHI_CLOSURE_COMPILER_TREATMENT,
+)
+VERSION = "2026.12.04.2"
+SIX_FAMILIES = {
+    "calibforge": 32,
+    "curriculum_easy": 32,
+    "math_tir": 32,
+    "polaris": 32,
+    "reasoning_gym": 32,
+    "swe_rebench": 32,
+}
+
+
+def _swe_task():
+    package = {
+        "task.toml": (
+            b'[verifier]\nenvironment_mode = "shared"\ntimeout_sec = 2400.0\nuser = "root"\n'
+            b'[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n'
+            b"[environment]\ncpus = 4\nmemory_mb = 8192\nstorage_mb = 10240\n"
+            b'allow_internet = true\nworkdir = "/testbed"\n'
+            b'[environment.setup]\ncommand = "touch /testbed/setup"\ntimeout_sec = 1800.0\n'
+        ),
+        "environment/Dockerfile": (
+            ("FROM ghcr.io/open-athena/swe-rebench-python-base@sha256:" + "b" * 64 + "\nWORKDIR /testbed\n").encode()
+        ),
+        "instruction.md": b"Fix the repository.\n",
+        "tests/test.sh": b"test -f /testbed/setup && printf 1 > /logs/verifier/reward.txt\n",
+    }
+    return TaskSpec(
+        id="swe:fixture",
+        source=Source(dataset=SWE_REBENCH_DATASET, revision="release", row="fixture", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Fix the repository.\n"),)),
+        environment_requirements=EnvironmentRequirements(setup_commands=("touch /testbed/setup",)),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=NoGrader(reason="The native Harbor Trial executes this package's declared verifier"),
+        resources=ResourceGroups(verifier=tuple(inline_resource(name, contents) for name, contents in package.items())),
+        tags=("harbor", "agentic"),
+    )
+
+
+def _mochi_selection(tmp_path):
+    """A fixture selection shaped like the published mix-v2 build: SWE-rebench rows as harness wrappers."""
+    task = _swe_task()
+    strata = TaskStrata(family="swe_rebench", source=SWE_REBENCH_DATASET, agentic=True)
+    root = tmp_path / SELECTION_PREFIX.split("/")[-1] / "mochi-loop-judge-105"
+    root.mkdir(parents=True)
+    pq.write_table(
+        pa.Table.from_pylist(list(task_records(iter([task]), {task.id: strata})), TASK_SCHEMA),
+        root / TRAIN_FILENAME,
+    )
+    row = _selection_row(task, strata, state=MembershipState.ACTIVE)
+    pq.write_table(
+        pa.Table.from_pylist([row.model_dump(mode="json")], TASK_MANIFEST_SCHEMA), root / TASK_MANIFEST_FILENAME
+    )
+    summary = selection_summary(910)
+    summary["harness_graded_datasets"] = [SWE_REBENCH_DATASET]
+    summary["training_family_counts"] = dict(SIX_FAMILIES)
+    summary["grader_kind_counts"]["train"] = {
+        GraderKind.HARNESS: 32,
+        GraderKind.IN_PROCESS: 160,
+    }
+    (root / SUMMARY_FILENAME).write_text(json.dumps(summary))
+    definition = SelectionDefinition(
+        name="mochi-loop-judge-105",
+        version=VERSION,
+        sampling="fixed",
+        task_files=(TRAIN_FILENAME,),
+        active_files=(TRAIN_FILENAME,),
+    )
+    return ArtifactStep.adopt(f"{SELECTION_PREFIX}/{definition.name}", VERSION, str(root))
+
+
+def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(rl_compose, "artifact_prefix", lambda cluster: str(tmp_path))
+    selection = _mochi_selection(tmp_path)
+    for preset in ARMS:
+        spec = rl_compose.run_spec(preset, name=f"{preset.name}-fixture-plan", tasks=selection)
+        config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
+        (training,) = config["inputs"]["train_data"]
+        assert training["identity"].startswith("rl-data/task-selection/mochi-loop-judge-105-native@"), training[
+            "identity"
+        ]
+        assert training["relative_path"] == "train.parquet"

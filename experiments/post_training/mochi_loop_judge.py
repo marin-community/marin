@@ -191,7 +191,11 @@ _TASK_SESSIONS = RecipePatch(
                     # the sealed release's execution requirements; the agent
                     # timeout needs the machine's startup + a 3000s agent
                     # budget, and the run leases at most a quarter of the RL
-                    # org's shared machine budget at once.
+                    # org's shared machine budget at once. The user is the
+                    # integrity contract's agent uid: the agent cannot reach the
+                    # protected grading root, while the verifier's root view
+                    # (the runtime strips the user override for grading) keeps
+                    # the controller's own grader-uid drop authoritative.
                     "ibragim-bad/SWE-rebench-V2.1": {
                         "backend": "daytona",
                         "cpus": 4,
@@ -199,7 +203,7 @@ _TASK_SESSIONS = RecipePatch(
                         "storage_mb": 10240,
                         "gpus": 0,
                         "network": "allow",
-                        "user": None,
+                        "user": "10001",
                         "startup_timeout": 1800,
                         "cleanup_timeout": 120,
                     },

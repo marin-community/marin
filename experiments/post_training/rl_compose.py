@@ -76,6 +76,10 @@ from experiments.post_training.task_curation.selection import (
     TASK_SPEC_COLUMN,
     GraderKind,
 )
+from experiments.post_training.task_curation.swe_rebench_training import (
+    SWE_REBENCH_DATASET,
+    native_swe_rebench_selection,
+)
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
 
 REPO_ROOT = find_project_root(Path(__file__))
@@ -493,14 +497,23 @@ def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) 
     legacy = set(summary.get("harness_graded_datasets", ()))
     if not legacy:
         return selection
-    if unsupported := legacy - {SWESMITH_DATASET}:
+    if unsupported := legacy - {SWESMITH_DATASET, SWE_REBENCH_DATASET}:
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
-    spec_path = "environment.task_sessions.task_spec"
-    harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
-    machine = get_path(authored, f"{spec_path}.task_machine_by_dataset.{SWESMITH_DATASET}")
-    if harness != PI_HARNESS or machine is MISSING:
-        raise click.BadParameter("SWESmith training requires the Pi harness and a task machine")
-    return native_swesmith_selection(selection)
+    if legacy == {SWESMITH_DATASET, SWE_REBENCH_DATASET}:
+        raise click.BadParameter("Harness-graded datasets require separate selections")
+    # Dataset names are mapping keys, not dotted-path segments: a name may itself
+    # contain a dot, so the binding map is read by direct key.
+    bindings = get_path(authored, "environment.task_sessions.task_spec.task_machine_by_dataset")
+    machines = {} if bindings is MISSING else dict(bindings)
+    if legacy == {SWESMITH_DATASET}:
+        harnesses = get_path(authored, "environment.task_sessions.task_spec.harness_by_dataset")
+        harness = MISSING if harnesses is MISSING else harnesses.get(SWESMITH_DATASET, MISSING)
+        if harness != PI_HARNESS or SWESMITH_DATASET not in machines:
+            raise click.BadParameter("SWESmith training requires the Pi harness and a task machine")
+        return native_swesmith_selection(selection)
+    if SWE_REBENCH_DATASET not in machines:
+        raise click.BadParameter("SWE-rebench training requires a task machine")
+    return native_swe_rebench_selection(selection)
 
 
 def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:

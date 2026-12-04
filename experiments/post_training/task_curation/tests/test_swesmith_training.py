@@ -141,7 +141,7 @@ def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, 
 
 def test_native_selection_rejects_changed_bootstrap_or_execution_identity(task):
     modified = task.model_copy(update={"environment_requirements": EnvironmentRequirements(setup_commands=("true",))})
-    with pytest.raises(ValueError, match="does not match the admitted SWESmith setup"):
+    with pytest.raises(ValueError, match="does not match the admitted long-loop-smartie-swesmith setup"):
         lower_swesmith_task(modified, SWESMITH_MACHINE, {})
     with pytest.raises(UnsupportedHarborFeature, match="deployment expects learner"):
         lower_swesmith_task(task, SWESMITH_MACHINE.model_copy(update={"user": "learner"}), {})
