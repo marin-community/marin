@@ -73,8 +73,8 @@ A human then decides what happens. Never work around a refusal.
    - **If it prints a `MAINTAINER NOTE`:** a maintainer re-queued the idea with instructions. Follow them; they
      settle any check they address (for example, how a port keeps a house rule), and list each choice they fix in
      `--defaults`.
-2. **Check 1, house rules.** Does the idea ask for anything in section 8? A maintainer note that says how to meet
-   the rule settles it.
+2. **Check 1, house rules.** Does the idea ask for anything in section 8? A study checks only the operational
+   rules. A maintainer note that says how to meet the rule settles it.
    - **If yes, or you cannot tell:** run section 6 with `--idea-id <N>` and the title
      `"Idea #<N> may break house rule: <rule>"`. Stop working on this idea.
 3. **Check 2, category.** Pick the listed category whose name best matches the idea. If none clearly matches,
@@ -407,6 +407,9 @@ handled, so a session whose only escalations are those is not blocked.
 
 ## 8. House rules (an idea that asks for any of these goes to section 6)
 
+**Recipe rules.** They keep a verdict comparable to its baseline, so they bind every idea except a study (a
+`custom` idea), which has no verdict and may break any of them:
+
 - Removing the final-logit (lm_head) z-loss, or keeping Muon momentum in less than float32.
 - A new or modified tokenizer, or any change to tokenization. Reading the current 16k vocabulary (for example
   grouping tokens by their decoded bytes) is allowed.
@@ -417,8 +420,11 @@ handled, so a session whose only escalations are those is not blocked.
 - Anything that would stop d1024 from fitting on 8xH100.
 - A full-width routed write outside the final two layers.
 - Sequence-length or batch-size warmups, token-superposition training, or Inkling `rel_extent` above 2048.
+
+**Operational rules.** They bind every idea, studies included:
+
 - Anything touching GB200 or the hero run, including a study run on `hero-mfu` or at production priority.
-- A study that needs new model code, or its approved budget raised.
+- Raising a study's approved budget.
 - Setting or raising an idea's priority: only an approver grants it, on the admin page.
 - Starting, stopping or changing an Iris cluster, or touching a job Belay did not submit.
 

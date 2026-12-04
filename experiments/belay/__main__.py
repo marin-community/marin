@@ -491,8 +491,8 @@ def print_idea_brief(idea: Idea, tracks: tuple[Track, ...], defaulted: bool) -> 
     if (idea.note or "").startswith(MAINTAINER_NOTE):
         print(f"MAINTAINER NOTE (follow it; it settles the checks it addresses):\n{idea.note}\n")
     print(
-        "Check 1, house rules: if the idea asks for anything in RUNBOOK.md section 8, run section 6 and stop, unless "
-        "the maintainer note says how to meet the rule; then follow the note."
+        "Check 1, house rules: if the idea asks for anything in RUNBOOK.md section 8 (a study: only its operational "
+        "rules), run section 6 and stop, unless the maintainer note says how to meet the rule; then follow the note."
     )
     print(f"Check 2, category (the best match; 'Unsorted' if none): {', '.join(categories())}")
     print("Check 3, settings: the fields below that make the change. If none does, the idea needs code (section 1b).")
