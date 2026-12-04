@@ -28,21 +28,32 @@ RL_PRODUCER_NAMESPACES = (
 
 
 def producers_query(namespace: str, run: str, clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
-    """Return the SQL that rolls one namespace up into producer rows."""
+    """Return the SQL that rolls one namespace up into producer rows.
+
+    The rollup pre-aggregates per name and label JSON in one pass, then groups by the
+    extracted producer identity. Grouping directly on the extracted labels scans and
+    parses every row before any reduction, which does not finish inside the query
+    deadline for a live run's tens of millions of rows.
+    """
     cluster_values = ", ".join(sql_string(cluster) for cluster in clusters)
-    return f"""SELECT service AS producer,
+    return f"""WITH per_name AS (
+    SELECT service, resource_attributes_json, execution_uid, attributes_json, name,
+           COUNT(*) AS records, MAX(timestamp_ms) AS last_record_ms
+    FROM "{namespace}"
+    WHERE run_id IN ({sql_string(run)})
+      AND COALESCE(NULLIF("cluster", ''), 'marin') IN ({cluster_values})
+      AND timestamp_ms >= {start_ms}
+      AND timestamp_ms < {end_ms}
+    GROUP BY 1, 2, 3, 4, 5
+)
+SELECT service AS producer,
        COALESCE(json_get(resource_attributes_json, 'role'), '') AS role,
        COALESCE(execution_uid, '') AS attempt,
        COALESCE(json_get(attributes_json, 'metric_source'), '') AS metric_source,
        COUNT(DISTINCT name) AS signals,
-       COUNT(*) AS records,
-       MAX(timestamp_ms) AS last_record_ms
-FROM "{namespace}"
-WHERE run_id IN ({sql_string(run)})
-  AND COALESCE(NULLIF("cluster", ''), 'marin') IN ({cluster_values})
-  AND timestamp_ms >= {start_ms}
-  AND timestamp_ms < {end_ms}
-GROUP BY 1, 2, 3, 4"""
+       SUM(records) AS records,
+       MAX(last_record_ms) AS last_record_ms
+FROM per_name GROUP BY 1, 2, 3, 4"""
 
 
 def check_window(start_ms: int, end_ms: int) -> None:

@@ -36,6 +36,35 @@ _CORE_NAMES = (
     "ray_spill_manager_objects_bytes",
 )
 
+# The engine views each read a narrow metric family, so each one gets its own source bound to
+# that family. One source over every family cannot finish inside the query deadline at the
+# tens of millions of rows a live run forwards per hour.
+_ENGINE_NAME_PREDICATES = {
+    "engine_tokens": "name IN ('generation_tokens_total', 'prompt_tokens_total')",
+    "engine_queue": "name IN ('num_requests_running', 'num_requests_waiting', 'kv_cache_usage_perc')",
+    "engine_latency": "(name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')",
+    "engine_prefix_cache": "name IN ('prefix_cache_hits_total', 'prefix_cache_queries_total')",
+    "engine_preemptions": "name = 'num_preemptions_total'",
+    "engine_finish": "name = 'request_success_total'",
+}
+
+# Node-level Ray, control-plane and engine names heartbeat on every node a run occupies, so
+# their presence marks a node as the run's for that bucket. GPU attribution reads them instead
+# of comparing every run's row counts on the node, which scans the whole cluster's rows.
+_ENGINE_PRESENCE_NAMES = (
+    "generation_tokens_total",
+    "prompt_tokens_total",
+    "num_requests_running",
+    "num_requests_waiting",
+    "kv_cache_usage_perc",
+    "prefix_cache_hits_total",
+    "prefix_cache_queries_total",
+    "num_preemptions_total",
+    "request_success_total",
+)
+_CONTROL_PLANE_NAMES = ("lifecycle", "policy_step", "rollout_call")
+_NODE_PRESENCE_NAMES = (*_ENGINE_PRESENCE_NAMES, *_CONTROL_PLANE_NAMES, *_CORE_NAMES)
+
 
 _DCGM_SERIES = (
     "gpu_utilization_percent",
@@ -50,12 +79,20 @@ _DCGM_DEVICE = ("gpu_power_watts", *_DCGM_COUNTERS)
 
 
 def _run_nodes_cte(bucket: str, clusters_sql: str, run_sql: str, start_ms: int, end_ms: int) -> str:
-    """Attribute selected node buckets to the run with the most observations across all runs."""
+    """Attribute selected node buckets to the run with the most presence observations.
+
+    Ray, control-plane and engine names heartbeat on every node a run occupies, so counting
+    only them identifies each node's dominant run. Counting every name instead reads all
+    rows of every run sharing the node, which does not finish inside the query deadline
+    once runs forward tens of millions of rows per hour.
+    """
+    presence = f"name IN ({sql_values(_NODE_PRESENCE_NAMES)})"
     return f"""selected_nodes AS (
     SELECT DISTINCT COALESCE(NULLIF(cluster, ''), 'marin') AS origin_cluster,
            node_name AS node
     FROM "telemetry_v1.marinskyrl"
     WHERE service = 'marinskyrl' AND run_id = {run_sql} AND node_name <> ''
+      AND {presence}
       AND COALESCE(NULLIF(cluster, ''), 'marin') IN ({clusters_sql})
       AND timestamp_ms >= {start_ms} AND timestamp_ms < {end_ms}
 ), run_node AS (
@@ -66,14 +103,15 @@ def _run_nodes_cte(bucket: str, clusters_sql: str, run_sql: str, start_ms: int, 
                node_name AS node,
                run_id AS run,
                ROW_NUMBER() OVER (
-                   PARTITION BY COALESCE(NULLIF(cluster, ''), 'marin'), {bucket}, node_name
-                   ORDER BY COUNT(*) DESC, run_id
-               ) AS rn
+                    PARTITION BY COALESCE(NULLIF(cluster, ''), 'marin'), {bucket}, node_name
+                    ORDER BY COUNT(*) DESC, run_id
+                ) AS rn
         FROM selected_nodes
         JOIN "telemetry_v1.marinskyrl"
           ON COALESCE(NULLIF(cluster, ''), 'marin') = selected_nodes.origin_cluster
          AND node_name = selected_nodes.node
         WHERE service = 'marinskyrl' AND node_name <> ''
+          AND {presence}
           AND timestamp_ms >= {start_ms} AND timestamp_ms < {end_ms}
         GROUP BY 1, 2, 3, 4
     ) WHERE rn = 1
@@ -171,39 +209,50 @@ LIMIT {RL_MAX_CORE_ROWS + 1}
 """.strip()
     engine_sql = f"""
 WITH engine_rows AS (
-    SELECT * FROM "telemetry_v1.vllm" WHERE service = 'vllm'
-    UNION ALL
-    SELECT * FROM "telemetry_v1.marinskyrl"
-    WHERE service = 'marinskyrl' AND json_get(attributes_json, 'metric_source') = 'vllm'
-), selected AS (
     SELECT timestamp_ms, seq, service, run_id, execution_uid, node_name, process_index,
-           name, resource_attributes_json, attributes_json, value,
-           value - LAG(value) OVER (
-               PARTITION BY service, run_id, execution_uid, node_name, process_index,
-                            name, resource_attributes_json, attributes_json
-               ORDER BY timestamp_ms, seq
-           ) AS delta
-    FROM engine_rows
-    WHERE run_id = {run_sql}
+           name, resource_attributes_json, attributes_json, value
+    FROM "telemetry_v1.vllm"
+    WHERE service = 'vllm' AND run_id = {run_sql}
       AND COALESCE(NULLIF(cluster, ''), 'marin') IN ({clusters_sql})
       AND timestamp_ms >= {start_ms} AND timestamp_ms < {end_ms}
-      AND (name IN ('generation_tokens_total', 'prompt_tokens_total', 'num_requests_running',
-                    'num_requests_waiting', 'kv_cache_usage_perc', 'prefix_cache_hits_total',
-                    'prefix_cache_queries_total', 'num_preemptions_total', 'request_success_total')
-           OR name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')
+      AND ({{name_predicate}})
+    UNION ALL
+    SELECT timestamp_ms, seq, service, run_id, execution_uid, node_name, process_index,
+           name, resource_attributes_json, attributes_json, value
+    FROM "telemetry_v1.marinskyrl"
+    WHERE service = 'marinskyrl' AND run_id = {run_sql}
+      AND COALESCE(NULLIF(cluster, ''), 'marin') IN ({clusters_sql})
+      AND timestamp_ms >= {start_ms} AND timestamp_ms < {end_ms}
+      AND ({{name_predicate}})
+), per_series_bucket AS (
+    SELECT service, run_id, execution_uid, node_name, process_index, name,
+           resource_attributes_json, attributes_json, {bucket} AS t,
+           MIN(value) AS first_value, MAX(value) AS last_value,
+           SUM(value) AS sum_value, COUNT(value) AS sample_count
+    FROM engine_rows
+    GROUP BY service, run_id, execution_uid, node_name, process_index, name,
+             resource_attributes_json, attributes_json, {bucket}
+), lagged AS (
+    SELECT t, name, json_get(attributes_json, 'finished_reason') AS finished_reason,
+           first_value, last_value, sum_value, sample_count,
+           LAG(last_value) OVER (
+               PARTITION BY service, run_id, execution_uid, node_name, process_index,
+                            name, resource_attributes_json, attributes_json
+               ORDER BY t
+           ) AS previous_value
+    FROM per_series_bucket
 )
-SELECT {bucket} AS t,
-       name,
-       json_get(attributes_json, 'finished_reason') AS finished_reason,
-       SUM(value) AS sum_value,
-       COUNT(value) AS sample_count,
-       SUM(GREATEST(delta, 0)) FILTER (WHERE delta IS NOT NULL) AS delta_sum
-FROM selected
+SELECT t, name, finished_reason,
+       SUM(sum_value) AS sum_value,
+       SUM(sample_count) AS sample_count,
+       SUM(GREATEST(last_value - COALESCE(previous_value, first_value), 0))
+           FILTER (WHERE previous_value IS NOT NULL) AS delta_sum
+FROM lagged
 GROUP BY 1, 2, 3
-ORDER BY t, name, finished_reason
+ORDER BY 1, 2, 3
 LIMIT {RL_MAX_ENGINE_ROWS + 1}
 """.strip()
-    views = {
+    core_views = {
         "critical_path": (
             """
 SELECT t, phase || ' · ' || outcome AS series,
@@ -215,65 +264,19 @@ WHERE statistic = 'aggregate'
 GROUP BY 1, 2 ORDER BY 1
 """.strip()
         ),
-        "engine_tokens": (
-            f"""
-SELECT t,
-       SUM(CASE WHEN name = 'generation_tokens_total' THEN delta_sum END) / ({bucket_ms} / 1000.0) AS generation,
-       SUM(CASE WHEN name = 'prompt_tokens_total' THEN delta_sum END) / ({bucket_ms} / 1000.0) AS prompt
-FROM engine WHERE delta_sum IS NOT NULL GROUP BY 1 ORDER BY 1
-""".strip()
-        ),
-        "engine_queue": (
-            """
-SELECT t,
-       SUM(CASE WHEN name = 'num_requests_running' THEN sum_value END)
-           / NULLIF(SUM(CASE WHEN name = 'num_requests_running' THEN sample_count END), 0) AS running,
-       SUM(CASE WHEN name = 'num_requests_waiting' THEN sum_value END)
-           / NULLIF(SUM(CASE WHEN name = 'num_requests_waiting' THEN sample_count END), 0) AS waiting,
-       SUM(CASE WHEN name = 'kv_cache_usage_perc' THEN sum_value END)
-           / NULLIF(SUM(CASE WHEN name = 'kv_cache_usage_perc' THEN sample_count END), 0) AS kv_cache
-FROM engine GROUP BY 1 ORDER BY 1
-""".strip()
-        ),
-        "engine_latency": (
-            """
-SELECT t, replace(replace(name, '_sum', ''), '_count', '') AS series,
-       SUM(CASE WHEN name LIKE '%_sum' THEN delta_sum END)
-           / NULLIF(SUM(CASE WHEN name LIKE '%_count' THEN delta_sum END), 0) AS value
-FROM engine WHERE delta_sum IS NOT NULL AND (name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')
-GROUP BY 1, 2 ORDER BY 1
-""".strip()
-        ),
-        "engine_prefix_cache": (
-            """
-SELECT t, 'hit rate' AS series,
-       SUM(CASE WHEN name = 'prefix_cache_hits_total' THEN delta_sum END)
-           / NULLIF(SUM(CASE WHEN name = 'prefix_cache_queries_total' THEN delta_sum END), 0) AS value
-FROM engine WHERE delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1
-""".strip()
-        ),
-        "engine_preemptions": (
-            "SELECT t, 'preemptions' AS series, SUM(delta_sum) AS value FROM engine "
-            "WHERE name = 'num_preemptions_total' AND delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1"
-        ),
         "straggler": (
             "SELECT t, 'p99 / p50' AS series, p99 / NULLIF(p50, 0) AS value FROM core "
             "WHERE statistic = 'percentile' AND name = 'phase_duration_seconds' "
             "AND clock_domain = 'critical_path' AND phase = 'rollout_or_inference_wait' ORDER BY 1"
         ),
-        "engine_finish": (
-            "SELECT t, finished_reason AS series, SUM(delta_sum) AS value FROM engine "
-            "WHERE name = 'request_success_total' AND finished_reason IS NOT NULL "
-            "AND delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1"
-        ),
         "ray_object_store": (
             """
 SELECT t,
        SUM(CASE WHEN name = 'ray_object_store_used_memory' THEN sum_value END)
-           / NULLIF(SUM(CASE WHEN name IN ('ray_object_store_used_memory',
-                                           'ray_object_store_available_memory')
-                             THEN sum_value END), 0)
-           AS object_store_used_fraction
+            / NULLIF(SUM(CASE WHEN name IN ('ray_object_store_used_memory',
+                                            'ray_object_store_available_memory')
+                              THEN sum_value END), 0)
+            AS object_store_used_fraction
 FROM core WHERE metric_source = 'ray' AND source_temporality = 'current_snapshot'
 GROUP BY 1 ORDER BY 1
 """.strip()
@@ -289,24 +292,72 @@ GROUP BY 1, 2 ORDER BY 1
 """.strip()
         ),
     }
+    engine_views = {
+        "engine_tokens": (
+            f"""
+SELECT t,
+       SUM(CASE WHEN name = 'generation_tokens_total' THEN delta_sum END) / ({bucket_ms} / 1000.0) AS generation,
+       SUM(CASE WHEN name = 'prompt_tokens_total' THEN delta_sum END) / ({bucket_ms} / 1000.0) AS prompt
+FROM engine_tokens WHERE delta_sum IS NOT NULL GROUP BY 1 ORDER BY 1
+""".strip()
+        ),
+        "engine_queue": (
+            """
+SELECT t,
+       SUM(CASE WHEN name = 'num_requests_running' THEN sum_value END)
+           / NULLIF(SUM(CASE WHEN name = 'num_requests_running' THEN sample_count END), 0) AS running,
+       SUM(CASE WHEN name = 'num_requests_waiting' THEN sum_value END)
+           / NULLIF(SUM(CASE WHEN name = 'num_requests_waiting' THEN sample_count END), 0) AS waiting,
+       SUM(CASE WHEN name = 'kv_cache_usage_perc' THEN sum_value END)
+           / NULLIF(SUM(CASE WHEN name = 'kv_cache_usage_perc' THEN sample_count END), 0) AS kv_cache
+FROM engine_queue GROUP BY 1 ORDER BY 1
+""".strip()
+        ),
+        "engine_latency": (
+            """
+SELECT t, replace(replace(name, '_sum', ''), '_count', '') AS series,
+       SUM(CASE WHEN name LIKE '%_sum' THEN delta_sum END)
+           / NULLIF(SUM(CASE WHEN name LIKE '%_count' THEN delta_sum END), 0) AS value
+FROM engine_latency WHERE delta_sum IS NOT NULL AND (name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')
+GROUP BY 1, 2 ORDER BY 1
+""".strip()
+        ),
+        "engine_prefix_cache": (
+            """
+SELECT t, 'hit rate' AS series,
+       SUM(CASE WHEN name = 'prefix_cache_hits_total' THEN delta_sum END)
+           / NULLIF(SUM(CASE WHEN name = 'prefix_cache_queries_total' THEN delta_sum END), 0) AS value
+FROM engine_prefix_cache WHERE delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1
+""".strip()
+        ),
+        "engine_preemptions": (
+            "SELECT t, 'preemptions' AS series, SUM(delta_sum) AS value FROM engine_preemptions "
+            "WHERE name = 'num_preemptions_total' AND delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1"
+        ),
+        "engine_finish": (
+            "SELECT t, finished_reason AS series, SUM(delta_sum) AS value FROM engine_finish "
+            "WHERE name = 'request_success_total' AND finished_reason IS NOT NULL "
+            "AND delta_sum IS NOT NULL GROUP BY 1, 2 ORDER BY 1"
+        ),
+    }
+    views = {**core_views, **engine_views}
+    engine_sources = {
+        view: SourceQuery(view, engine_sql.format(name_predicate=predicate), RL_MAX_ENGINE_ROWS)
+        for view, predicate in _ENGINE_NAME_PREDICATES.items()
+    }
     sources = {
         "core": SourceQuery("core", core_sql, RL_MAX_CORE_ROWS),
-        "engine": SourceQuery("engine", engine_sql, RL_MAX_ENGINE_ROWS),
+        **engine_sources,
     }
     source_group = "all"
     if view is not None:
         if view not in views:
             raise ValueError(f"unknown RL overview view {view!r}")
-        source_groups = {
-            "critical_path": "phases",
-            "straggler": "phases",
-            "ray_object_store": "ray",
-            "ray_spill": "ray",
-        }
-        source_group = source_groups.get(view, "engine")
-        source_name = "engine" if source_group == "engine" else "core"
-        sources = {source_name: sources[source_name]}
-        views = {name: sql for name, sql in views.items() if source_groups.get(name, "engine") == source_group}
+        source_group = "core" if view in core_views else view
+        wanted = [name for name in views if ("core" if name in core_views else name) == source_group]
+        selected = ("core",) if source_group == "core" else (source_group,)
+        sources = {name: sources[name] for name in selected}
+        views = {name: sql for name, sql in views.items() if name in wanted}
     return DashboardDataset(
         name="RL overview",
         cache_key=(clusters, run, start_ms, end_ms, bucket_ms, source_group),
