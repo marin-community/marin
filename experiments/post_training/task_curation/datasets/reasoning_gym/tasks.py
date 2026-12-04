@@ -347,7 +347,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         return source_defect("invalid_entry", "Entry answer must be a string")
     reference = data.get("answer")
     if reference is not None:
-        # The grader scores only the last Markdown answer section of a reply that has one.
+        # The grader scores only the Markdown answer section of a reply that has one.
         reference = extract_markdown_answer(reference) or reference
     if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
