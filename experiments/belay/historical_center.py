@@ -23,7 +23,11 @@ def build(rung, store, name):
     _, options = arm.ladder_label(variant, 1.0, 0.05, 0.05, steps=steps, r0_mult=8**0.5)
     table = arm.air_table("air", steps, alpha_div=4.0, cumulative_mult=1.05)
     options, _ = arm.elt_table_extras(options, table, steps)
-    options, _ = arm.embed_lr_mult_extras((*options, "radial_muonh_cap=2"), 4.0)
+    if os.environ.get(arm.ADAM_ALIGN_ENV):
+        # Node aam (2026-12-04): X0281s Adam side in place of the recipes embedding LR x4 (adam_align).
+        options, _ = arm.adam_align_extras((*options, "radial_muonh_cap=2"))
+    else:
+        options, _ = arm.embed_lr_mult_extras((*options, "radial_muonh_cap=2"), 4.0)
     # Node pinb (2026-12-02): RADIAL_PIN / RADIAL_PIN_RHO put a (bounded) pin on the learned radii; unset: as before.
     options, _ = arm.radial_pin_extras(options)
     config, _ = arm.build_config(
@@ -46,6 +50,8 @@ def main():
     os.environ.setdefault("MARIN_PREFIX", arm.DATA_PREFIX)
     os.environ.setdefault("MARIN_TEMP_PREFIX", store + "/tmp")
     _, pin_label = arm.radial_pin_extras(())
+    _, align_label = arm.adam_align_extras(())
+    pin_label += align_label
     name = os.environ["LOOP_RUN_ID"] + "-d1536-historical-center" + pin_label + "-s0"
     cfg = build("d1536", store, name)
     t = cfg.trainer.trainer
@@ -99,6 +105,8 @@ def main():
     want_pin = os.environ.get("RADIAL_PIN") or ""
     want_rho = float(os.environ.get("RADIAL_PIN_RHO") or 0.0)
     assert (opt.radial_muonh, opt.radial_muonh_cap, opt.radial_pin, opt.radial_pin_rho) == ("softcap", 2.0, want_pin, want_rho), opt
+    want_align = os.environ.get(arm.ADAM_ALIGN_ENV) or ""
+    assert (opt.adam_align, opt.embed_lr_mult) == (want_align, 1.0 if want_align else 4.0), opt
     assert (
         cfg.trainer.save_checkpoints
         and cfg.trainer.grad_accum_microbatches == 4
