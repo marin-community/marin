@@ -112,7 +112,6 @@ the cluster config's `user_budgets` list. The Marin cluster uses these tiers:
 | --- | --- | ---: |
 | Production | `PRODUCTION` | 250,000 |
 | Loom service jobs | `INTERACTIVE` | 75,000 |
-| Existing Batch grant | `BATCH` | Unlimited |
 | Collaborator Scavenger | `SCAVENGER` | Unlimited |
 
 Owners without a saved budget row use the small default INTERACTIVE budget.
