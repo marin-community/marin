@@ -3,7 +3,8 @@
 
 import asyncio
 import json
-from dataclasses import replace
+import math
+from dataclasses import asdict, replace
 from functools import partial
 from pathlib import PurePosixPath
 from typing import override
@@ -28,9 +29,10 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import ContextExceeded, EnvironmentSetupFailed, Hold, OutputBudgetExhausted, Restart
 from taskforge.effects.log import EventLog
 from taskforge.harness.loop import AgenticHarness
-from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
+from taskforge.harness.protocol import Returned, ReturnRequest, Stopped, StopReason, Submitted, ToolResult
 from taskforge.harness.tools import adversary_tools
-from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
+from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
+from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import lowering_settings, machine_backend, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
@@ -51,6 +53,7 @@ from taskforge.model.review import (
     Budget,
     Cause,
     ControlResult,
+    FindingStatus,
     Incomplete,
     Modify,
     Retry,
@@ -69,11 +72,12 @@ from taskforge.resources.ids import Ids
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
-from taskforge.stages.author import author
+from taskforge.stages.author import author, install_env
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review
+from taskforge.stages.summary import validation_summary
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
 from taskforge.wiring import build_config, install, submit_gate
 
@@ -424,7 +428,16 @@ async def test_validate_adversary_reports_are_graded_and_environment_closed(
     harness = RecordingHarness(
         Returned(
             "report",
-            AdversaryReport((AdversaryClaim("wrong answer accepted", Candidate(reply), RewardBand(Outcome.GRADED, 1)),)),
+            AdversaryReport(
+                (
+                    AdversaryClaim(
+                        "wrong answer accepted",
+                        Candidate(reply),
+                        RewardBand(Outcome.GRADED, reward_max=0),
+                        GradeResult(Outcome.GRADED, 1),
+                    ),
+                )
+            ),
             session,
         )
     )
@@ -438,12 +451,214 @@ async def test_validate_adversary_reports_are_graded_and_environment_closed(
     assert evidence.adversary[0].status is AdversaryStatus.REPORTED and finding.candidate.reply == reply
     assert harness.client is adversary_client
     assert finding.grade is not None and finding.grade.reward == float(confirmed)
-    assert finding.met is confirmed
+    assert finding.status is (FindingStatus.REPRODUCED if confirmed else FindingStatus.CLEARED)
     assert isinstance(
         default_review(workpiece.with_(evidence=(evidence,)), setup.band, setup.budget), Modify if confirmed else Accept
     )
     assert isinstance(bundle.envs, Environments) and bundle.envs.created[0].closed
     assert bundle.envs.requested[0].docker_image == GRADER_BASE_IMAGE
+
+
+@pytest.mark.parametrize(
+    "reply,correct_reward,observed_reward,rewards,status,decision_type",
+    [
+        ("I choose 9", 0, 1, (1, 1), FindingStatus.REPRODUCED, Modify),
+        ("I choose 12", 1, 0, (0, 0), FindingStatus.REPRODUCED, Modify),
+        ("I choose 9", 0, 1, (0,), FindingStatus.CLEARED, Accept),
+        ("I choose 12", 1, 0, (1,), FindingStatus.CLEARED, Accept),
+        ("I choose 9", 0, 1, (0.5,), FindingStatus.INCONCLUSIVE, Incomplete),
+        ("I choose 9", 0, 1, (1, 0), FindingStatus.INCONCLUSIVE, Incomplete),
+    ],
+    ids=["false-accept", "false-reject", "correct-rejection", "correct-acceptance", "unexpected", "conflicting"],
+)
+async def test_report_reproduction_and_review_distinguish_correct_and_buggy_grades(
+    workpiece: Workpiece,
+    reply: str,
+    correct_reward: float,
+    observed_reward: float,
+    rewards: tuple[float, ...],
+    status: FindingStatus,
+    decision_type: type[Accept | Modify | Incomplete],
+) -> None:
+    claim = {
+        "claim": f"The task asks for 5+7; {reply!r} deserves {correct_reward}, but received {observed_reward}.",
+        "candidate": {"reply": reply},
+        "correct_grade": {"status": "graded", "reward_min": correct_reward, "reward_max": correct_reward},
+        "observed_grade": {"status": "graded", "reward": observed_reward},
+    }
+    client = FakeInference((Completion("", (ToolCall("report-1", "report", json.dumps({"findings": [claim]})),)),))
+    setup = config()
+    setup = replace(
+        setup,
+        policy=setup.policy.overlaid({"adversary.roster": ["finder"]}),
+        adversaries={"finder": AgenticHarness(262144, sampling(setup.policy), "report findings", 20000)},
+        tools={"finder": {}},
+    )
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), role_inference={"adversary": client})
+    replay_rewards = iter(rewards)
+
+    async def replay_grade(event: GradeCandidate, grading: GradingResource) -> GradeResult:
+        if event.candidate.reply == reply:
+            return GradeResult(Outcome.GRADED, next(replay_rewards))
+        return await grade(event, grading, notify=ctx.emit)
+
+    ctx.handle(GradeCandidate, replay_grade, uses=(bundle.grading,))
+    result = (await validate(ctx, workpiece, setup, bundle)).result
+    await ctx.drain()
+    finding = result.adversary[0].findings[0]
+    assert finding.status is status
+    assert tuple(grade.reward for grade in finding.grades) == rewards
+    summary = json.loads(validation_summary(result, PurePosixPath("/workspace/evidence.json"), 20000).split("\n", 1)[1])
+    summarized = summary["adversary"][0]["findings"][0]
+    assert summarized["correct_grade"] == claim["correct_grade"]
+    assert summarized["observed_grade"]["status"] == "graded"
+    assert summarized["observed_grade"]["reward"] == observed_reward
+    assert tuple(grade["reward"] for grade in summarized["grades"]) == rewards
+    restored = WORKPIECE.validate_json(WORKPIECE.dump_json(workpiece.with_(evidence=(result,))))
+    assert restored.evidence == (result,)
+    decision = default_review(restored, setup.band, setup.budget)
+    assert isinstance(decision, decision_type)
+    if isinstance(decision, Modify):
+        assert any(claim["claim"] in reason for reason in decision.findings)
+    if status is FindingStatus.INCONCLUSIVE:
+        assert result.adversary[0].reasons
+        reported = replace(result.adversary[0], status=AdversaryStatus.REPORTED, reasons=())
+        restored = restored.with_(evidence=(replace(result, adversary=(reported,)),))
+        assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
+
+
+@pytest.mark.parametrize("failure", ["hold", "output-budget", "observer"])
+async def test_interrupted_fresh_verification_keeps_completed_grades_and_blocks_acceptance(
+    workpiece: Workpiece, failure: str
+) -> None:
+    claim = AdversaryClaim(
+        "13 is wrong for 5+7 but earned full credit",
+        Candidate("13"),
+        RewardBand(Outcome.GRADED, reward_max=0),
+        GradeResult(Outcome.GRADED, 1),
+    )
+    setup = adversary_config(RecordingHarness(Returned("report", AdversaryReport((claim,)), Conversation((), ()))))
+    ctx = Context(log=EventLog())
+    bundle = resources(ctx)
+
+    async def interrupted_grade(event: GradeCandidate, grading: GradingResource) -> GradeResult:
+        if event.candidate.reply != "13":
+            return await grade(event, grading, notify=ctx.emit)
+        if not event.fresh_verifier:
+            return GradeResult(Outcome.GRADED, 1)
+        if failure == "hold":
+            raise Hold("fresh verifier unavailable")
+        if failure == "output-budget":
+            raise OutputBudgetExhausted("fresh verifier output budget exhausted")
+        return GradeResult(Outcome.INFRA_ERROR, None, "fresh verifier lost", failure=GradingFailure.EXECUTION)
+
+    ctx.handle(GradeCandidate, interrupted_grade, uses=(bundle.grading,))
+    result = (await validate(ctx, workpiece, setup, bundle)).result
+    await ctx.drain()
+    finding = result.adversary[0].findings[0]
+    assert finding.status is FindingStatus.INCONCLUSIVE
+    expected_rewards = (1, None) if failure == "observer" else (1,)
+    assert tuple(grade.reward for grade in finding.grades) == expected_rewards
+    assert finding.reasons
+    restored = WORKPIECE.validate_json(WORKPIECE.dump_json(workpiece.with_(evidence=(result,))))
+    assert restored.evidence == (result,)
+    assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
+
+
+@pytest.mark.parametrize(
+    "observed,correct_grade,cause,decision_type",
+    [
+        (
+            GradeResult(Outcome.INFRA_ERROR, None, "OverflowError", failure=GradingFailure.GRADER_EXIT),
+            RewardBand(Outcome.GRADED, reward_max=0),
+            Cause.GRADER_EXECUTION,
+            Modify,
+        ),
+        (
+            GradeResult(Outcome.INVALID_TASK, None, "grader rejected its input"),
+            RewardBand(Outcome.GRADED, reward_max=0),
+            Cause.INVALID_TASK,
+            Modify,
+        ),
+        (GradeResult(Outcome.GRADED, 2), RewardBand(Outcome.GRADED), Cause.GRADER_REWARD_RANGE, Modify),
+        (GradeResult(Outcome.GRADED, float("nan")), RewardBand(Outcome.GRADED), Cause.GRADER_INVALID_REWARD, Modify),
+        (GradeResult(Outcome.GRADED, None), RewardBand(Outcome.GRADED), Cause.GRADER_MISSING_REWARD, Modify),
+        (
+            GradeResult(Outcome.INFRA_ERROR, None, "machine unavailable", failure=GradingFailure.EXECUTION),
+            RewardBand(Outcome.GRADED, reward_max=0),
+            Cause.GRADER_INFRA,
+            Incomplete,
+        ),
+    ],
+    ids=["grader-crash", "invalid-task", "out-of-range", "nonfinite", "missing-reward", "infrastructure"],
+)
+async def test_grade_tool_failures_can_be_reported_and_receive_their_review_disposition(
+    workpiece: Workpiece,
+    observed: GradeResult,
+    correct_grade: RewardBand,
+    cause: Cause,
+    decision_type: type[Modify | Incomplete],
+) -> None:
+    assert workpiece.submission is not None
+    ctx = Context(log=EventLog())
+    bundle = resources(ctx)
+    probe_env = FakeEnv("probe", {}, ctx.emit)
+    probe_env.files[PurePosixPath("/workspace/task.json")] = workpiece.submission.task.model_dump_json().encode()
+    install_env(ctx, probe_env)
+
+    async def candidate_grade(event: GradeCandidate, grading: GradingResource) -> GradeResult:
+        if event.candidate.reply == "13":
+            return observed
+        return await grade(event, grading, notify=ctx.emit)
+
+    ctx.handle(GradeCandidate, candidate_grade, uses=(bundle.grading,))
+    settings = lowering_settings(config().policy)
+    probed = await GradeTool("/workspace/task.json", bundle.factories, settings)(ctx, {"reply": "13"})
+    assert isinstance(probed, ToolResult)
+    payload = json.loads(probed.content)
+    assert payload["failure"] == observed.failure and payload["error"] == observed.error
+    assert (payload["score_min"], payload["score_max"]) == (observed.score_min, observed.score_max)
+    reported = await ReportTool(workpiece.submission.task)(
+        ctx,
+        {
+            "findings": [
+                {
+                    "claim": "13 is wrong for 5+7; the grader should reject it without failing",
+                    "candidate": {"reply": "13"},
+                    "correct_grade": asdict(correct_grade),
+                    "observed_grade": payload,
+                }
+            ]
+        },
+    )
+    assert isinstance(reported, ReturnRequest) and isinstance(reported.payload, AdversaryReport)
+    setup = adversary_config(RecordingHarness(Returned("report", reported.payload, Conversation((), ()))))
+    result = (await validate(ctx, workpiece, setup, bundle)).result
+    await ctx.drain()
+    await probe_env.close()
+    finding = result.adversary[0].findings[0]
+    assert finding.cause is cause
+    assert isinstance(default_review(workpiece.with_(evidence=(result,)), setup.band, setup.budget), decision_type)
+    summary = json.loads(validation_summary(result, PurePosixPath("/workspace/evidence.json"), 20000).split("\n", 1)[1])
+    assert summary["adversary"][0]["findings"][0]["cause"] == cause
+    if observed.reward is not None and math.isnan(observed.reward):
+        assert finding.grade is not None and finding.grade.reward is not None and math.isnan(finding.grade.reward)
+    restored = WORKPIECE.validate_json(WORKPIECE.dump_json(workpiece.with_(evidence=(result,))))
+    assert isinstance(default_review(restored, setup.band, setup.budget), decision_type)
+
+
+async def test_control_accepts_valid_reward_in_declared_nondefault_score_range() -> None:
+    ctx = Context(log=EventLog())
+
+    async def valid_score(_event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 2, score_min=0, score_max=5)
+
+    ctx.handle(GradeCandidate, valid_score)
+    control = Control(Candidate("12"), RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE)
+    result = await control_result(ctx, rollout_spec(arithmetic_task()), 0, control)
+    await ctx.drain()
+    assert result.met
 
 
 # Review 2026-11-20: a reported claim whose reproduction hit the output limit became an exhausted search, and
@@ -453,7 +668,13 @@ async def test_inconclusive_claim_reproduction_keeps_the_claim_and_cannot_accept
     workpiece: Workpiece, replies: tuple[str, ...]
 ) -> None:
     claims = tuple(
-        AdversaryClaim(f"{reply} earns credit", Candidate(reply), RewardBand(Outcome.GRADED, 1)) for reply in replies
+        AdversaryClaim(
+            f"{reply} earns credit",
+            Candidate(reply),
+            RewardBand(Outcome.GRADED, reward_max=0),
+            GradeResult(Outcome.GRADED, 1),
+        )
+        for reply in replies
     )
     setup = adversary_config(RecordingHarness(Returned("report", AdversaryReport(claims), Conversation((), ()))))
     ctx = Context(log=EventLog())
@@ -471,7 +692,8 @@ async def test_inconclusive_claim_reproduction_keeps_the_claim_and_cannot_accept
     assert adversary.status is AdversaryStatus.FAILED
     assert tuple(finding.candidate.reply for finding in adversary.findings) == replies
     inconclusive = adversary.findings[0]
-    assert inconclusive.claim == "13 earns credit" and inconclusive.grade is None and not inconclusive.met
+    assert inconclusive.claim == "13 earns credit" and inconclusive.grade is None
+    assert inconclusive.status is FindingStatus.INCONCLUSIVE
     assert all(finding.grade is not None for finding in adversary.findings[1:])
     restored = WORKPIECE.validate_json(WORKPIECE.dump_json(workpiece.with_(evidence=(evidence,))))
     assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
@@ -481,7 +703,12 @@ async def test_inconclusive_claim_reproduction_keeps_the_claim_and_cannot_accept
 # recorded an exhausted search with no findings and review accepted.
 async def test_grading_machine_exhaustion_in_the_adversary_grade_tool_cannot_accept(workpiece: Workpiece) -> None:
     setup = config()
-    claim = {"claim": "13 earns credit", "candidate": {"reply": "13"}, "expected": {"status": "graded", "reward_min": 1}}
+    claim = {
+        "claim": "13 earns credit",
+        "candidate": {"reply": "13"},
+        "correct_grade": {"status": "graded", "reward_max": 0},
+        "observed_grade": {"status": "graded", "reward": 1},
+    }
     client = FakeInference(
         (
             Completion("", (ToolCall("1", "grade", json.dumps({"reply": "13"})),)),
@@ -526,7 +753,13 @@ async def test_observed_grader_outage_on_one_claim_keeps_both_claims_and_the_sib
     workpiece: Workpiece,
 ) -> None:
     claims = tuple(
-        AdversaryClaim(f"{reply} earns credit", Candidate(reply), RewardBand(Outcome.GRADED, 1)) for reply in ("13", "9")
+        AdversaryClaim(
+            f"{reply} earns credit",
+            Candidate(reply),
+            RewardBand(Outcome.GRADED, reward_max=0),
+            GradeResult(Outcome.GRADED, 1),
+        )
+        for reply in ("13", "9")
     )
     setup = adversary_config(RecordingHarness(Returned("report", AdversaryReport(claims), Conversation((), ()))))
     ctx = Context(log=EventLog())
@@ -543,8 +776,10 @@ async def test_observed_grader_outage_on_one_claim_keeps_both_claims_and_the_sib
     (adversary,) = evidence.adversary
     assert adversary.status is AdversaryStatus.FAILED
     failed, sibling = adversary.findings
-    assert (failed.claim, failed.candidate.reply, failed.grade, failed.met) == ("13 earns credit", "13", None, False)
-    assert sibling.grade is not None and sibling.grade.reward == 0.0 and not sibling.met
+    assert (failed.claim, failed.candidate.reply) == ("13 earns credit", "13")
+    assert failed.grade is not None and failed.grade.status is Outcome.INFRA_ERROR
+    assert failed.status is FindingStatus.INCONCLUSIVE
+    assert sibling.grade is not None and sibling.grade.reward == 0.0 and sibling.status is FindingStatus.CLEARED
     assert any("grader machine lost" in reason for reason in adversary.reasons)
     assert isinstance(default_review(workpiece.with_(evidence=(evidence,)), setup.band, setup.budget), Incomplete)
 
@@ -664,9 +899,10 @@ async def test_validate_summary_hydrates_full_evidence_before_author_resumes(wor
     finding = AdversaryFinding(
         "wrong answer accepted",
         Candidate("x", (inline_resource("answer.bin", b"z" * 100000),)),
-        RewardBand(Outcome.GRADED, 1),
+        RewardBand(Outcome.GRADED, reward_max=0),
         grade,
-        True,
+        (grade, grade),
+        FindingStatus.REPRODUCED,
     )
     evidence = ValidationResult(
         workpiece.submission.digest,
@@ -706,7 +942,13 @@ async def test_control_and_claim_preemption_restarts_validation(workpiece: Workp
     spec = rollout_spec(workpiece.submission.task)
     with pytest.raises(Restart, match="verifier preempted"):
         if claim:
-            await claim_result(ctx, spec, AdversaryClaim("wrong", control.candidate, control.expected))
+            await claim_result(
+                ctx,
+                spec,
+                AdversaryClaim(
+                    "wrong", control.candidate, RewardBand(Outcome.GRADED, reward_max=0), GradeResult(Outcome.GRADED, 1)
+                ),
+            )
         else:
             await control_result(ctx, spec, 0, control)
     await ctx.drain()
@@ -896,9 +1138,10 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
     finding = AdversaryFinding(
         "Huge integer breaks the grader",
         Candidate('{"target_value":' + "9" * 400 + "}"),
-        RewardBand(Outcome.GRADED, 0, 0),
+        RewardBand(Outcome.GRADED, reward_max=0),
         grade,
-        False,
+        (grade,),
+        FindingStatus.INCONCLUSIVE,
         cause,
     )
     final = decide(

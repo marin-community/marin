@@ -21,8 +21,8 @@ from taskforge.effects.issues import Hold
 from taskforge.model.review import Cause, Incomplete, Modify, Reject, Retry
 from taskforge.model.verdict import grader_checks
 
-# One review disposition per cause; solver generation limits are handled as failed trials. GRADER_INFRA
-# has none: the grader_infra_unavailable observer holds validation before review sees such a grade.
+# Solver generation limits count as failed trials. Infrastructure grades retained in adversary
+# evidence remain incomplete after their observer hold is collected.
 CAUSE_DECISIONS = MappingProxyType(
     {
         None: None,
@@ -30,6 +30,7 @@ CAUSE_DECISIONS = MappingProxyType(
         Cause.NO_GRADE: Retry,
         Cause.BUDGET_EXHAUSTED: Reject,
         Cause.GENERATION_LIMIT: Incomplete,
+        Cause.GRADER_INFRA: Incomplete,
         Cause.GRADER_MISSING_REWARD: Modify,
         Cause.GRADER_EMPTY_REWARD: Modify,
         Cause.GRADER_INVALID_REWARD: Modify,

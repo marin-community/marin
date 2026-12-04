@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 from typing import override
 
+from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import TaskSpec
 
 from taskforge.effects.context import Context
@@ -18,7 +19,12 @@ from taskforge.model.controls import Candidate, RewardBand
 class AdversaryClaim:
     claim: str
     candidate: Candidate
-    expected: RewardBand
+    correct_grade: RewardBand
+    observed_grade: GradeResult
+
+    def __post_init__(self) -> None:
+        if self.correct_grade.met_by(self.observed_grade):
+            raise ValueError("observed_grade already satisfies correct_grade; report a different grading outcome")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +36,8 @@ class AdversaryReport:
 class ClaimArgs:
     claim: str
     candidate: CandidateArgs
-    expected: RewardBand
+    correct_grade: RewardBand
+    observed_grade: GradeResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +50,12 @@ class ReportTool(ValidatedTool[ReportArgs]):
     task: TaskSpec
     name = "report"
     description = (
-        "Report demonstrated grading defects. Each finding needs a claim, candidate reply/files, and expected "
-        "status and reward band showing the defect (for example, a wrong answer receiving full credit). "
-        "Validation grades each candidate against the original task. Use empty findings when no defect was found."
+        "Report demonstrated grading defects. Explain why the candidate deserves correct_grade under the task "
+        "contract, and copy the grade tool's complete response directly into observed_grade, including "
+        "grader crashes or invalid rewards. For a wrong answer receiving full credit, "
+        "correct_grade has reward_max=0 and observed_grade has status=graded and reward=1. "
+        "Validation replays the candidate; grader bugs request repair and infrastructure outages remain incomplete. "
+        "Use empty findings when no defect was found."
     )
     args_type = ReportArgs
 
@@ -58,7 +68,10 @@ class ReportTool(ValidatedTool[ReportArgs]):
             findings = tuple(
                 [
                     AdversaryClaim(
-                        finding.claim, await read_candidate(ctx, finding.candidate, self.task), finding.expected
+                        finding.claim,
+                        await read_candidate(ctx, finding.candidate, self.task),
+                        finding.correct_grade,
+                        finding.observed_grade,
                     )
                     for finding in args.findings
                 ]

@@ -37,6 +37,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.controls import Candidate, RewardBand
+from taskforge.model.review import FindingStatus
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
 from taskforge.resources.sandbox.factories import shellsim_factory
@@ -210,14 +211,16 @@ async def test_fresh_confirmation_and_replay_require_no_shared_machine_state() -
     pool, resource = setup(factory)
     log = EventLog()
     candidate = event()
-    claim = AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
+    claim = AdversaryClaim(
+        "passes", candidate.candidate, RewardBand(Outcome.GRADED, 0, 0), GradeResult(Outcome.GRADED, 1)
+    )
     try:
         ctx = Context(log=log)
         ctx.resource(resource, resource.fingerprint)
         ctx.handle(GradeCandidate, lambda ev, res: grade(ev, res, notify=ctx.emit), uses=(resource,))
         first = await claim_result(ctx, candidate.spec, claim)
         await ctx.drain()
-        assert first.met and first.grade is not None
+        assert first.status is FindingStatus.REPRODUCED and first.grade is not None
         assert first.grade.diagnostics["verifier_fresh"] is True
         assert len(factory.machines) == 2 and factory.machines[1].closed
         await pool.close()
@@ -277,7 +280,7 @@ async def test_queued_grades_wait_outside_the_verifier_deadline() -> None:
         await pool.close()
 
 
-async def test_fresh_adversary_result_overrides_shared_confirmation() -> None:
+async def test_conflicting_fresh_adversary_result_preserves_both_observations() -> None:
     shared = FakeEngine((GradedRollout(Rollout("shared", (), "stop"), GradeResult(Outcome.GRADED, 1)),))
     fresh = FakeEngine((GradedRollout(Rollout("fresh", (), "stop"), GradeResult(Outcome.GRADED, 0)),))
     resource = GradingResource(shared, "test", fresh)
@@ -286,10 +289,13 @@ async def test_fresh_adversary_result_overrides_shared_confirmation() -> None:
     ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(resource,))
     candidate = event()
     finding = await claim_result(
-        ctx, candidate.spec, AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 1, 1))
+        ctx,
+        candidate.spec,
+        AdversaryClaim("passes", candidate.candidate, RewardBand(Outcome.GRADED, 0, 0), GradeResult(Outcome.GRADED, 1)),
     )
     await ctx.drain()
-    assert not finding.met and finding.grade is not None and finding.grade.reward == 0
+    assert finding.status is FindingStatus.INCONCLUSIVE
+    assert tuple(grade.reward for grade in finding.grades) == (1, 0)
     assert len(shared.rollout_ids) == len(fresh.rollout_ids) == 1
 
 

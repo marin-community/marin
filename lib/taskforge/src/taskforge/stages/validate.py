@@ -5,6 +5,7 @@
 
 
 import asyncio
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 from rolloutengine.models import TaskRolloutSpec, TraceMode
@@ -33,6 +34,7 @@ from taskforge.model.review import (
     AdversaryStatus,
     Cause,
     ControlResult,
+    FindingStatus,
     SearchLimit,
     TrialResult,
     ValidationResult,
@@ -123,31 +125,61 @@ def failure_reasons(error: BaseException) -> tuple[str, ...]:
     return reasons + (failure_reasons(error.__cause__) if error.__cause__ is not None else ())
 
 
-async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
-    grade = await graded(ctx, GradeCandidate(spec, claim.candidate))
-    if grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
-        grade = await graded(ctx, GradeCandidate(spec, claim.candidate, fresh_verifier=True))
-    cause = grade_cause(grade, spec.task)
+def matches_observation(observed: GradeResult, replayed: GradeResult) -> bool:
+    """Match status, reward, and failure exactly; ignore error wording, score bounds, and other metadata."""
+    return (observed.status, observed.reward, observed.failure) == (replayed.status, replayed.reward, replayed.failure)
+
+
+def ungraded_finding(claim: AdversaryClaim) -> AdversaryFinding:
     return AdversaryFinding(
-        claim.claim, claim.candidate, claim.expected, grade, cause is None and claim.expected.met_by(grade), cause
+        claim.claim, claim.candidate, claim.correct_grade, claim.observed_grade, (), FindingStatus.INCONCLUSIVE
     )
+
+
+async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
+    finding = ungraded_finding(claim)
+    try:
+        async with ctx.scope("reproduction"):
+            grade = await graded(ctx, GradeCandidate(spec, claim.candidate))
+            finding = replace(finding, grades=(grade,), cause=grade_cause(grade, spec.task))
+            if finding.cause is None and claim.correct_grade.met_by(grade):
+                finding = replace(finding, status=FindingStatus.CLEARED)
+            elif finding.cause is None and matches_observation(claim.observed_grade, grade):
+                grade = await graded(ctx, GradeCandidate(spec, claim.candidate, fresh_verifier=True))
+                finding = replace(finding, grades=(*finding.grades, grade), cause=grade_cause(grade, spec.task))
+                if finding.cause is None and matches_observation(claim.observed_grade, grade):
+                    finding = replace(finding, status=FindingStatus.REPRODUCED)
+    except* (OutputBudgetExhausted, Hold) as error:
+        finding = replace(finding, status=FindingStatus.INCONCLUSIVE, reasons=failure_reasons(error))
+    if finding.status is FindingStatus.INCONCLUSIVE and finding.cause is None and not finding.reasons:
+        if len(finding.grades) == 2:
+            reason = (
+                "Shared verifier reproduced observed_grade, but fresh verification disagreed; "
+                "investigate verifier state or nondeterministic grading."
+            )
+        else:
+            reason = (
+                "Replay matched neither correct_grade nor observed_grade; check the reported observation and grader."
+            )
+        finding = replace(finding, reasons=(reason,))
+    return finding
 
 
 async def reproduced(
     ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim, index: int
 ) -> tuple[AdversaryFinding, tuple[str, ...]]:
-    """Reproduce one claim; an inconclusive reproduction keeps the claim and candidate ungraded, with why.
-
-    Its own scope collects observer holds on its grades, so a sibling claim's grade survives them.
-    """
-    finding, reasons = AdversaryFinding(claim.claim, claim.candidate, claim.expected, None, False), ()
+    """Reproduce one claim, retaining completed grades and reasons for incomplete evidence."""
+    finding = ungraded_finding(claim)
     try:
         async with ctx.scope(f"claim:{index}"):
-            graded = await claim_result(ctx, spec, claim)
-        finding = graded
+            finding = await claim_result(ctx, spec, claim)
     except* (OutputBudgetExhausted, Hold) as error:
-        reasons = failure_reasons(error)
-    return finding, reasons
+        finding = replace(
+            finding,
+            status=FindingStatus.INCONCLUSIVE,
+            reasons=(*finding.reasons, *failure_reasons(error)),
+        )
+    return finding, finding.reasons
 
 
 async def run_adversary(

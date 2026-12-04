@@ -4,19 +4,23 @@
 
 """Review complete evidence before accepting or requesting author repair."""
 
+import json
 import math
 from collections import Counter
+from dataclasses import asdict
 
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.model.review import (
     Accept,
+    AdversaryFinding,
     AdversaryStatus,
     BandOutcome,
     BandRules,
     Budget,
     Cause,
     Decision,
+    FindingStatus,
     Incomplete,
     Modify,
     Reject,
@@ -38,6 +42,19 @@ def passed(grade: GradeResult) -> bool:
         return grade.passed
     reward, score_max = grade.reward or 0.0, grade.score_max
     return reward >= score_max or math.isclose(reward, score_max, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def adversary_finding_text(finding: AdversaryFinding) -> str:
+    grades = [{"status": grade.status, "reward": grade.reward, "failure": grade.failure} for grade in finding.grades]
+    observed = finding.observed_grade
+    return (
+        f"{finding.claim}\n"
+        f"Claimed correct_grade: {json.dumps(asdict(finding.correct_grade))}; "
+        f"observed_grade: status={observed.status}, reward={observed.reward}, failure={observed.failure}; "
+        f"replayed grades: {json.dumps(grades)}. "
+        "Replay reproduces grader behavior, not the claim's correctness. "
+        "Verify the claimed correct_grade against the task contract before changing the task or grader."
+    )
 
 
 def exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
@@ -99,6 +116,13 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if trial.status is AdversaryStatus.FAILED
         for reason in trial.reasons or ("Adversary search is incomplete (reason unavailable)",)
     )
+    unavailable += tuple(
+        f"{trial.name}: reproduction of {finding.claim!r} is inconclusive"
+        for trial in result.adversary
+        if trial.status is not AdversaryStatus.FAILED
+        for finding in trial.findings
+        if finding.status is FindingStatus.INCONCLUSIVE and finding.cause is None
+    )
     if unavailable:
         return Incomplete(unavailable)
     if causes[Cause.BUDGET_EXHAUSTED]:
@@ -117,10 +141,10 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if CAUSE_DECISIONS.get(trial.cause) is Modify and trial.grade is not None
     )
     findings += tuple(
-        f"{trial.name}: {finding.claim}"
+        f"{trial.name}: {adversary_finding_text(finding)}"
         for trial in result.adversary
         for finding in trial.findings
-        if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
+        if finding.status is FindingStatus.REPRODUCED or CAUSE_DECISIONS.get(finding.cause) is Modify
     )
     solved = sum(
         passed(trial.grade)

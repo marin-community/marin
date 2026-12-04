@@ -21,11 +21,13 @@ class ControlKind(StrEnum):
 
 
 EXPECTED_STATUSES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
+MIN_REWARD = 0.0
+MAX_REWARD = 1.0
 
 
 @dataclass(frozen=True, slots=True)
 class RewardBand:
-    """The grade a control must receive.
+    """Accepted grading outcomes and optional reward bounds.
 
     A graded expectation with only an upper bound, or with a lower bound of 0.0 that
     every reward meets, is a no-credit expectation: a submission failure, which
@@ -43,12 +45,12 @@ class RewardBand:
         if self.reward_max is not None:
             object.__setattr__(self, "reward_max", float(self.reward_max))
         if self.status not in EXPECTED_STATUSES:
-            raise ValueError(f"A control expects a graded result or a submission failure, not {self.status}")
+            raise ValueError(f"A reward band expects a graded result or a submission failure, not {self.status}")
         bounds = (self.reward_min, self.reward_max)
         if self.status == Outcome.SUBMISSION_FAILURE and bounds != (None, None):
             raise ValueError("A submission failure should not have reward bounds")
         for bound in bounds:
-            if bound is not None and not (math.isfinite(bound) and 0 <= bound <= 1):
+            if bound is not None and not (math.isfinite(bound) and MIN_REWARD <= bound <= MAX_REWARD):
                 raise ValueError(f"Reward bound {bound} is outside [0, 1]")
         if self.reward_min is not None and self.reward_max is not None and self.reward_min > self.reward_max:
             raise ValueError("Reward bounds are reversed")
@@ -56,7 +58,7 @@ class RewardBand:
     @property
     def no_credit(self) -> bool:
         """Whether the expectation asks only that the submission earn at most ``reward_max``."""
-        return self.status == Outcome.GRADED and self.reward_min in (None, 0.0) and self.reward_max is not None
+        return self.status == Outcome.GRADED and self.reward_min in (None, MIN_REWARD) and self.reward_max is not None
 
     def met_by(self, grade: GradeResult) -> bool:
         """Whether ``grade`` meets this expectation."""
@@ -66,7 +68,12 @@ class RewardBand:
             return False
         if self.status != Outcome.GRADED:
             return True
-        assert grade.reward is not None
+        if (
+            grade.reward is None
+            or not math.isfinite(grade.reward)
+            or not grade.score_min <= grade.reward <= grade.score_max
+        ):
+            return False
         if self.reward_min is not None and grade.reward < self.reward_min:
             return False
         return self.reward_max is None or grade.reward <= self.reward_max

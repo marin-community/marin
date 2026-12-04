@@ -190,7 +190,8 @@ async def test_grade_uses_current_draft_and_report_snapshots_candidate_files() -
                 {
                     "claim": "false reject",
                     "candidate": {"reply": "12", "files": ["/workspace/answer"]},
-                    "expected": {"status": "graded", "reward_max": 0},
+                    "correct_grade": {"status": "graded", "reward_min": 1},
+                    "observed_grade": {"status": "graded", "reward": 0},
                 }
             ]
         },
@@ -452,14 +453,17 @@ async def test_adversary_report_requires_claim_evidence_and_uses_bound_task() ->
     claim = {
         "claim": "wrong answer accepted",
         "candidate": {"reply": "9"},
-        "expected": {"status": "graded", "reward_min": 1},
+        "correct_grade": {"status": "graded", "reward_max": 0},
+        "observed_grade": {"status": "graded", "reward": 1},
     }
+    overlapping = await tool(ctx, {"findings": [{**claim, "observed_grade": {"status": "graded", "reward": 0}}]})
+    assert isinstance(overlapping, ToolResult)
     report = await tool(ctx, {"findings": [claim]})
     assert isinstance(report, ReturnRequest) and isinstance(report.payload, AdversaryReport)
     finding = report.payload.findings[0]
     assert finding.claim == "wrong answer accepted" and finding.candidate.reply == "9"
-    assert finding.expected.met_by(GradeResult(Outcome.GRADED, 1))
-    assert not finding.expected.met_by(GradeResult(Outcome.GRADED, 0))
+    assert finding.correct_grade.met_by(GradeResult(Outcome.GRADED, 0))
+    assert finding.observed_grade == GradeResult(Outcome.GRADED, 1)
     # The adversary can edit its scratch task file, but cannot change the bound task's machine requirement.
     edited = arithmetic_task(environment_requirements=requirements(image=None))
     await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), edited.model_dump_json().encode()))
@@ -470,6 +474,36 @@ async def test_adversary_report_requires_claim_evidence_and_uses_bound_task() ->
     assert isinstance(rejected, ToolResult) and "Candidate files require a task machine" in rejected.content
     assert isinstance(empty, ReturnRequest) and isinstance(empty.payload, AdversaryReport)
     assert empty.payload.findings == ()
+
+
+@pytest.mark.parametrize(
+    "correct_grade,observed_grade,accepted",
+    [
+        ({"status": "graded", "reward_max": 0}, {"status": "submission_failure", "reward": 0}, False),
+        ({"status": "submission_failure"}, {"status": "submission_failure", "reward": None}, False),
+        ({"status": "graded", "reward_min": 1}, {"status": "submission_failure", "reward": 0}, True),
+    ],
+    ids=["cross-status-no-credit", "same-submission-failure", "correct-answer-rejected"],
+)
+async def test_report_distinguishes_zero_credit_from_wrongful_submission_failure(
+    correct_grade: dict[str, object], observed_grade: dict[str, object], accepted: bool
+) -> None:
+    ctx = Context(log=EventLog())
+    result = await ReportTool(arithmetic_task())(
+        ctx,
+        {
+            "findings": [
+                {
+                    "claim": "candidate was rejected",
+                    "candidate": {"reply": "12"},
+                    "correct_grade": correct_grade,
+                    "observed_grade": observed_grade,
+                }
+            ]
+        },
+    )
+    await ctx.drain()
+    assert isinstance(result, ReturnRequest if accepted else ToolResult)
 
 
 async def test_malformed_grader_checks_return_feedback_and_corrected_checks_are_reported() -> None:
