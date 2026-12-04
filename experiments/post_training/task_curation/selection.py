@@ -1126,7 +1126,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
     """Publish a retained task pool and a stratified active membership with reference evidence."""
     recipe = config.recipe
     rates = _eval_lite_measurements(recipe.pass_rates)
-    raw_tasks, rows = {}, {}
+    raw_tasks, rows, upgraded_digests = {}, {}, {}
     reference_revisions = set()
     if recipe.parent is not None:
         parent = read_selection_manifest(recipe.parent.root)
@@ -1140,8 +1140,12 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
             raw = value[TASK_SPEC_COLUMN]
             task = TaskSpec.model_validate_json(raw)
             raw_tasks[task.id] = raw
+            upgraded_digests[task.id] = canonical_sha256(task.model_dump(mode="json"))
             rows[task.id] = parent.tasks[task.id].model_copy(
-                update={"task_digest": canonical_sha256(json.loads(raw)), "agentic": "agentic" in task.tags}
+                update={
+                    "task_digest": canonical_sha256(json.loads(raw)),
+                    "agentic": "agentic" in task.tags,
+                }
             )
     selection = (
         select_eval_lite(
@@ -1161,10 +1165,11 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
             state=MembershipState.CANDIDATE,
         ).model_copy(update={"license": part.license})
         if task.id in rows:
-            if rows[task.id].task_digest != row.task_digest:
+            if upgraded_digests[task.id] != row.task_digest:
                 raise ValueError(f"EvalLite task content changed across versions: {task.id}")
             continue
         raw_tasks[task.id], rows[task.id] = task.model_dump_json(), row
+        upgraded_digests[task.id] = row.task_digest
     if recipe.pass_rates is not None:
         reference_revisions.add(recipe.pass_rates.model_revision)
     for task_id, row in rows.items():

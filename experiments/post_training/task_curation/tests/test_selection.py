@@ -14,7 +14,14 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
-from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
+from finestore.rl.strata import (
+    SELECTION_MANIFEST_FILENAME,
+    DifficultyBands,
+    MembershipState,
+    SelectionParent,
+    TaskStrata,
+    read_selection_manifest,
+)
 from fray.local_backend import LocalClient
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
@@ -1095,7 +1102,39 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
     parent_table = pq.read_table(final / FULL_VALIDATION_FILENAME)
     parent_rows = parent_table.to_pylist()
     parent_rows[0]["task_spec"] = json.dumps(json.loads(parent_rows[0]["task_spec"]), indent=2, sort_keys=True)
+    parent_v31 = json.loads(parent_rows[1]["task_spec"])
+    parent_v31["schema_version"] = "0.31"
+    parent_v31["context"] = {
+        "events": [{"type": "message", "role": msg["role"], "content": msg["content"]} for msg in parent_v31["context"]]
+    }
+    parent_v31_json = json.dumps(parent_v31)
+    parent_v31_digest = canonical_sha256(parent_v31)
+    parent_rows[1]["task_spec"] = parent_v31_json
     pq.write_table(pa.Table.from_pylist(parent_rows, schema=parent_table.schema), final / FULL_VALIDATION_FILENAME)
+    active_table = pq.read_table(final / VALIDATION_FILENAME)
+    active_rows = [
+        {**row, "task_spec": parent_v31_json} if json.loads(row["task_spec"])["id"] == parent_v31["id"] else row
+        for row in active_table.to_pylist()
+    ]
+    pq.write_table(pa.Table.from_pylist(active_rows, schema=active_table.schema), final / VALIDATION_FILENAME)
+    manifest_table = pq.read_table(final / SELECTION_MANIFEST_FILENAME)
+    manifest_rows = [
+        (
+            {
+                **row,
+                "task_digest": parent_v31_digest,
+                "references": [{**ref, "task_digest": parent_v31_digest} for ref in row["references"]],
+            }
+            if row["task_id"] == parent_v31["id"]
+            else row
+        )
+        for row in manifest_table.to_pylist()
+    ]
+    pq.write_table(
+        pa.Table.from_pylist(manifest_rows, schema=manifest_table.schema), final / SELECTION_MANIFEST_FILENAME
+    )
+    final_panel = read_selection_manifest(str(final))
+    assert final_panel is not None
     template = next(task for task in full if task.id in originals)
     additions, source_parts, inputs = [], [], {}
     for group, mean in (("a", 0.0), ("b", 1.0), ("c", 0.5)):
@@ -1169,6 +1208,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
     parent_tasks, successor_tasks = retained_tasks(final), retained_tasks(successor_output)
     assert successor_tasks.keys() == parent_tasks.keys() | {task.id for task, _ in additions}
     assert all(successor_tasks[task_id] == value for task_id, value in parent_tasks.items())
+    assert successor_panel.tasks[parent_v31["id"]].task_digest == parent_v31_digest
     assert successor_panel.tasks[saturated.id].state == MembershipState.RETIRED
     assert all(successor_panel.tasks[task_id].references == row.references for task_id, row in final_panel.tasks.items())
     assert all(successor_panel.tasks[task.id].state != MembershipState.RETIRED for task, _ in additions)
