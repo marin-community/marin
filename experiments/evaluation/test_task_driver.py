@@ -6,6 +6,7 @@
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from inspect import signature
 from types import SimpleNamespace
 
@@ -105,7 +106,14 @@ def recovery_corpora(tmp_path):
                     summary=SummaryKind.MEAN,
                 )
                 output = tmp_path / (name + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -196,7 +204,9 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     with pytest.raises(EvaluationInfrastructureError):
         execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == [0, 1, 2]
+    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == list(
+        range(task_worker.DEFAULT_MAX_ATTEMPTS)
+    )
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
 
 
@@ -291,6 +301,7 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iri
     assert job.job_id.to_wire() == request.name
     assert request.timeout.milliseconds == 73_000
     assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.tags == job_pb2.JobTags(category="evaluation")
     assert not request.resources.HasField("device")
     for name, value in connections.items():
         assert request.environment.secrets[name] == value

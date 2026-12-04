@@ -475,18 +475,10 @@ The node-agent emits `uv_cache_recovery_observed` and `uv_cache_cleared`
 telemetry events for these transitions. Repair-loop errors increment
 `iris_uv_cache_recovery_failures`.
 
-`/cache` is unclaimed node-local scratch: a task that needs a real directory on
-the node instead of a bucket picks its own subdirectory there. The node-agent
-reclaims those subdirectories under the same policy, so treat anything written
-there as recoverable. `iris.jax.compile_cache` uses `/cache/xla` for XLA's
-per-fusion autotune results on GPU tasks, because XLA opens that directory from
-C++ and cannot read an object-store URL. Iris warms one local leader per node
-from a FineStore file-set snapshot and has global rank 0 publish newly created
-files in bounded transactions. The remote root is keyed by the launch tree hash
-under 30-day temporary storage; a storage failure starts cold and does not block
-JAX initialization. JAX's own compilation cache stays on object storage under
-the Marin prefix: JAX writes it only from process 0, so a node-local copy would
-leave every other node permanently cold.
+`/cache` is recoverable node-local scratch. The node-agent removes inactive
+subdirectories after seven days. Iris stores XLA autotune files in a daily
+`/cache/xla-per-fusion-autotune-YYYY-MM-DD` subdirectory; its remote copy uses
+the existing 14-day bucket lifecycle.
 
 ### Controller state
 

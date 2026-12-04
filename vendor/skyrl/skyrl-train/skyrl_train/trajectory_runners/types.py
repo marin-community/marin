@@ -14,7 +14,14 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 TrainingPhase = Literal["train", "eval"]
-REWARD_SHAPING_COMPONENT_NAMES = ("passthrough", "non_termination", "overlong", "successful_length", "reasoning_span")
+REWARD_SHAPING_COMPONENT_NAMES = (
+    "passthrough",
+    "non_termination",
+    "overlong",
+    "successful_length",
+    "reasoning_span",
+    "loop",
+)
 ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
@@ -41,6 +48,8 @@ class TrajectoryID:
 class BatchMetadata:
     global_step: int | None
     training_phase: TrainingPhase
+    evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +91,7 @@ class RewardShapingComponents(TypedDict):
     overlong: float
     successful_length: float
     reasoning_span: float
+    loop: float
 
 
 class RewardShapingLoopSpan(TypedDict):
@@ -120,6 +130,8 @@ class TrajectoryBatch(TypedDict):
     unshaped_reward_available: Optional[List[bool]]
     reward_shaping_components: Optional[List[RewardShapingComponents]]
     reward_shaping_loop_spans: Optional[List[List[RewardShapingLoopSpan]]]
+    # Per row, whether the widened loop-detector family fired on that final row (diagnostic; charged only on failed rows).
+    reward_shaping_loop_family_hits: Optional[List[bool]]
     loop_advantages: Optional[List[List[float]]]
     # Malformed reasoning turns per row, and the response positions of those located on a marker token.
     reasoning_span_violations: NotRequired[List[int]]
@@ -156,6 +168,7 @@ class TrajectoryBatch(TypedDict):
     pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
+    rollout_ids: NotRequired[list[str | None]]
 
 
 @dataclass(frozen=True)

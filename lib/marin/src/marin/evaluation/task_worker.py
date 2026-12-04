@@ -7,6 +7,7 @@ import asyncio
 import functools
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from types import MappingProxyType
 from typing import Any
@@ -16,7 +17,6 @@ from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import get_secret, require_secret
-from rigging.timing import retry_with_backoff
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
@@ -43,7 +43,12 @@ from marin.rollouts.evaluation import (
     run_evaluation,
 )
 
-DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_MAX_ATTEMPTS = 5
+# The wait before a pass over the attempts that the previous pass left failed, such as one episode's failed setup.
+RETRY_WAIT = 60.0
+# The wait after a pass in which most attempts failed transiently, so that a provider's outage can end. Providers
+# retry short outages themselves: Daytona machine creation, the model client and verifyit's judge requests.
+OUTAGE_WAIT = 15 * 60.0
 # The Iris image's native build exposes the Linux namespace and pidfd APIs Shellbox requires.
 WORKER_PYTHON = "/usr/local/bin/python3.12"
 WORKER_TIMEOUT = 36 * 60 * 60
@@ -63,10 +68,11 @@ Harbor's agents retry such a request up to nine times, and the inference proxy a
 backs off between retries, and the session's model-turn timeout bounds them all.
 """
 # Records carry these as agent provenance, keyed by agent kind. Bump a harness's revision when its prompts,
-# parsing, tools or options change, so its runs get new identities instead of resuming older episodes.
+# parsing, tools or options change, and every revision when episode scoring changes, so runs get new identities
+# instead of resuming older episodes; chat runs do not carry them.
 # tests/evaluation/test_harness_revisions.py pins each revision to a digest of its harness's sources.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.11.23.1", "terminus-2": "2026.11.23.1", PI_HARNESS: "2026.11.24.1", "mini-swe-agent": "2026.11.23.1"}
+    {"shell": "2026.12.04.1", "terminus-2": "2026.12.04.1", PI_HARNESS: "2026.12.04.1", "mini-swe-agent": "2026.12.04.1"}
 )
 
 logger = logging.getLogger(__name__)
@@ -270,6 +276,11 @@ async def execute(
         )
 
 
+def pass_wait(failure: EvaluationInfrastructureError) -> float:
+    """The outage wait if most of the pass's attempts failed transiently, and the retry wait otherwise."""
+    return OUTAGE_WAIT if 2 * failure.transient_failures > failure.attempts else RETRY_WAIT
+
+
 def execute_with_retries(
     datasets: tuple[str, ...],
     output: str,
@@ -282,19 +293,23 @@ def execute_with_retries(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> None:
-    """Resume infrastructure failures with the same run identity and Marin's standard backoff."""
+    """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
         raise ValueError("max_attempts must be positive")
-    retry_with_backoff(
-        lambda: asyncio.run(
-            execute(
-                datasets, output, config, endpoint, api_key, judge_connection, daytona, responses_from=responses_from
+    for passes_left in reversed(range(max_attempts)):
+        try:
+            asyncio.run(
+                execute(
+                    datasets, output, config, endpoint, api_key, judge_connection, daytona, responses_from=responses_from
+                )
             )
-        ),
-        retryable=lambda error: isinstance(error, EvaluationInfrastructureError),
-        max_attempts=max_attempts,
-        operation="TaskSpec evaluation",
-    )
+            return
+        except EvaluationInfrastructureError as failure:
+            if not passes_left:
+                raise
+            wait = pass_wait(failure)
+            logger.warning("%s; resuming in %.0f seconds, %d passes left", failure, wait, passes_left)
+            time.sleep(wait)
 
 
 def run_worker(
