@@ -1,0 +1,53 @@
+checkpoint: s3://marin-us-east-08a/marin/grug/pivot-mix25-d1536-control-seed0/2026.12.04/checkpoints/step-121687
+metadata_digest: 3801cf1c0e764289bb2563a910e8964600b47ec96fa9832d3f3be618f110e9e0
+model:
+  attention_context_layout: zigzag
+  attention_implementation: gpu_fa4_cute
+  capacity_factor: 1.625
+  ce_grad_in_forward_token_block_size: null
+  expert_chunks: 1
+  global_every: 4
+  global_kv_heads: 1
+  head_dim: 128
+  hidden_dim: 1536
+  initializer_std: 0.012757759076995721
+  intermediate_dim: 768
+  latent_dim: 768
+  layer_norm_eps: 1.0e-05
+  local_kv_heads: 3
+  log_scaling_alpha: null
+  log_scaling_n_floor: null
+  log_scaling_power: null
+  max_seq_len: 65536
+  moe_implementation: fixed_pooled_wave_all_to_all
+  num_expert_waves: 3
+  num_experts: 384
+  num_experts_per_token: 8
+  num_heads: 12
+  num_kv_heads: 3
+  num_layers: 16
+  num_shared_experts: 2
+  pooled_transport_capacity_factor: 1.625
+  qb_estimator: hist
+  qb_hist_bins: 10000
+  qk_mult: 1.66
+  qk_mult_long_scale: 1.0
+  remat_mode: recompute_all
+  report_capacity_overflow: true
+  rope:
+    scaling_factor: null
+    theta: 10000.0
+  rope_fused: true
+  sconv: true
+  sconv_kernel: 4
+  sconv_sites:
+  - k
+  - attn
+  - mlp
+  shared_expert_intermediate_dim: 768
+  sliding_window: 2048
+  vocab_size: 128256
+destination: s3://marin-us-east-08a/marin/experiments/pivot-ablation/hf/mix25-d1536-control-seed0
+source_revision: 1e3a47c82c15b265e57987550f4034eba84ec087
+read_host_budget_bytes: 34359738368
+request_concurrency: 16
