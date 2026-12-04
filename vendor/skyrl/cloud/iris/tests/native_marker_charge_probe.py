@@ -27,13 +27,25 @@ verify_checkout(Path(sys.argv[1]), launch_config)
 shaping = json.loads(Path(sys.argv[2]).read_text())
 
 count = 2
+evidence = [
+    [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "turn one"},
+        {"role": "user", "content": "out"},
+        {"role": "assistant", "content": "turn two"},
+        {"role": "user", "content": "out"},
+        {"role": "assistant", "content": "turn three"},
+        {"role": "user", "content": "out"},
+        {"role": "assistant", "content": "turn four"},
+    ]
+] * count
 batch = {
     "prompt_token_ids": [[1] for _ in range(count)],
     "response_ids": [[10, 11, 12] for _ in range(count)],
     "rewards": [-1.0, 1.0],
     "loss_masks": [[1, 1, 1] for _ in range(count)],
     "verification_results": [None] * count,
-    "evidence_messages": [None] * count,
+    "evidence_messages": evidence,
     "stop_reasons": ["stop"] * count,
     "error_treatments": [None] * count,
     "exception_types": [None] * count,
@@ -44,7 +56,6 @@ batch = {
     "loop_advantages": None,
     "reward_shaping_versions": None,
     "unshaped_rewards": None,
-    "action_identities": [["turn one", "turn two", "turn three", "turn four"]] * count,
     # One violated row whose single malformed span is located at response token 1.
     "reasoning_span_violations": [1, 0],
     "reasoning_span_violation_tokens": [[1], []],
