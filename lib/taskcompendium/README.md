@@ -127,11 +127,14 @@ for publication, execution, and retry/resume contracts.
 A task has one final result. TaskSpec does not define ordered task stages or stage-reward aggregation.
 
 Shellbox transfers the regular files selected by `output_paths`, recursively
-expanding directories. Missing paths are omitted; explicitly selected symlinks
-are rejected and symlinks inside directories are skipped. The runtime limits the
-submission to 1,024 files and 16 MiB total, with a per-file limit from its output
-budget. Overflow fails the whole transfer. Selections cannot overlap `/tests`,
-`/logs/verifier` or `/solution`. The grader receives only declared submission paths.
+expanding directories. Missing paths are omitted. A declared path that is a
+symlink is captured from its target under the declared path; symlinks inside
+directories are skipped. A declared link that leads to neither a file nor a
+directory, a non-regular file, or a file over the per-file limit from the
+runtime's output budget fails the submission with reward 0. A submission over
+1,024 files or 16 MiB total fails the whole transfer and interrupts grading.
+Selections cannot overlap `/tests`, `/logs/verifier` or `/solution`. The grader
+receives only declared submission paths.
 
 `ConversationInput.events` is the model-visible conversation prefix. A text event retains its role and content. Historical assistant calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
