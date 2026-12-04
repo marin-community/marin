@@ -91,7 +91,10 @@ that match a `LIKE` filter (default `/karan/snowball-%`) and reported vLLM
 telemetry in the range. One `telemetry_v1.vllm` scan returns per-job buckets of
 reset-aware counter increments and gauge statistics. One small read of the Iris
 controller mirror gives each job's chips and the chip-hours its task attempts
-held in the range, keyed by incarnation because Iris reuses job IDs. Generated
+held in the range, keyed by submission because Iris reuses job IDs. Held time
+follows the Fleet utilization rules: from `started_at` to `finished_at`, and an
+unfinished attempt counts only if it wrote an `iris.task` sample in the last ten
+minutes of the range. Generated
 tokens per chip-hour divide by held chip-hours. Observed hours (vLLM scrape
 coverage) sit beside held hours, so their gap shows time the chips were held
 while vLLM was loading, down, or silent. Busy % is the share of engine scrapes

@@ -6,12 +6,14 @@
 One scan of ``telemetry_v1.vllm`` reduces each job's samples to per-bucket
 counter increments and gauge statistics. A second, small source reads the Iris
 controller mirror for each job's accelerators and the time its task attempts
-held them, so the summary can divide served tokens by held chip-hours.
+held them (by the rules in ``iris_attempts``), so the summary can divide served
+tokens by held chip-hours.
 """
 
 from types import MappingProxyType
 
 from dashboard_dataset import DashboardDataset, SourceQuery, bounded_bucket_ms, validate_values
+from iris_attempts import JOB_KEY, held_attempts_sql, lookback_sql, newest_rows_sql
 from vllm_observability import VLLM_SCRAPE_INTERVAL_MS, sql_string, sql_values
 
 SERVING_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
@@ -127,61 +129,42 @@ LIMIT {SERVING_MAX_BUCKET_ROWS + 1}
 """.strip()
 
 
-def _epoch_ms(column: str) -> str:
-    return f"CAST(EXTRACT(EPOCH FROM {column}) * 1000 AS BIGINT)"
-
-
-def _accelerators_sql(job_values: str, start_ms: int, end_ms: int) -> str:
+def _accelerators_sql(jobs: tuple[str, ...], start_ms: int, end_ms: int) -> str:
     """Each job's accelerators and the chip-hours its task attempts held in the window.
 
-    Iris reuses a job id after a job ends, so every row is keyed by the
-    incarnation's ``submitted_at_ms``; the mirror can repeat a config row, so
-    only the latest copy per incarnation counts. The accelerator columns describe the newest
-    incarnation submitted before the window ends. Held chip-hours add up every
-    incarnation's attempts, each at its own accelerators per task, from assignment
-    until the attempt finishes (or the window ends), clipped to the window.
+    Iris reuses a job id after a job ends, so every row is keyed by the submission's
+    ``submitted_at_ms``. The accelerator columns describe the newest submission. Held
+    chip-hours add up every submission's attempts, each at its own accelerators per task,
+    by the same rules as the Fleet utilization route (``iris_attempts``): an unfinished
+    attempt counts only while it still writes usage samples.
     """
-    held_from = f"GREATEST({_epoch_ms('created_at')}, {start_ms})"
-    held_to = f"LEAST(COALESCE({_epoch_ms('finished_at')}, {end_ms}), {end_ms})"
+    job_filter = f"job_id IN ({sql_values(jobs)})"
+    task_filter = " OR ".join(f"starts_with(task_id, {sql_string(job + '/')})" for job in jobs)
+    rows = f"{lookback_sql(start_ms, end_ms)} AND {job_filter}"
+    held = held_attempts_sql(job_filter, f"({task_filter})", start_ms, end_ms)
+    config = newest_rows_sql("iris.controller_db__job_config", JOB_KEY, "accelerator_type, accelerators_per_task", rows)
+    submissions = newest_rows_sql("iris.controller_db__jobs", JOB_KEY, "num_tasks", rows)
     return f"""
-WITH config_rows AS (
-    SELECT job_id, submitted_at_ms, accelerator_type, accelerators_per_task,
-           ROW_NUMBER() OVER (PARTITION BY job_id, submitted_at_ms ORDER BY ts DESC) AS rn
-    FROM "iris.controller_db__job_config"
-    WHERE job_id IN ({job_values}) AND submitted_at_ms < {end_ms}
-), config AS (
-    SELECT job_id, submitted_at_ms, accelerator_type, accelerators_per_task FROM config_rows WHERE rn = 1
-), incarnations AS (
-    SELECT job_id, submitted_at_ms, MAX(num_tasks) AS num_tasks
-    FROM "iris.controller_db__jobs"
-    WHERE job_id IN ({job_values}) AND submitted_at_ms < {end_ms}
-    GROUP BY 1, 2
-), latest_attempts AS (
-    SELECT job_id, submitted_at_ms, created_at, finished_at,
-           ROW_NUMBER() OVER (PARTITION BY job_id, submitted_at_ms, task_id, attempt_id ORDER BY ts DESC) AS rn
-    FROM "iris.controller_db__task_attempts"
-    WHERE job_id IN ({job_values}) AND submitted_at_ms < {end_ms}
-), held AS (
-    SELECT job_id, submitted_at_ms, SUM(GREATEST({held_to} - {held_from}, 0)) AS held_task_ms
-    FROM latest_attempts
-    WHERE rn = 1
-    GROUP BY 1, 2
-), per_incarnation AS (
-    SELECT config.job_id, config.submitted_at_ms, config.accelerator_type,
-           config.accelerators_per_task * incarnations.num_tasks AS accelerators,
-           config.accelerators_per_task * COALESCE(held.held_task_ms, 0) / {float(MS_PER_HOUR)} AS held_chip_hours,
-           ROW_NUMBER() OVER (PARTITION BY config.job_id ORDER BY config.submitted_at_ms DESC) AS newest
-    FROM config
-    JOIN incarnations
-      ON config.job_id = incarnations.job_id AND config.submitted_at_ms = incarnations.submitted_at_ms
-    LEFT JOIN held
-      ON config.job_id = held.job_id AND config.submitted_at_ms = held.submitted_at_ms
+WITH config AS ({config}),
+submissions AS ({submissions}),
+held AS (
+    SELECT {JOB_KEY}, SUM(CAST(EXTRACT(EPOCH FROM ended - started) * 1000 AS BIGINT)) AS held_task_ms
+    FROM ({held}) GROUP BY {JOB_KEY}
+), per_submission AS (
+    SELECT c.job_id, c.accelerator_type, c.accelerators_per_task * s.num_tasks AS accelerators,
+           c.accelerators_per_task * COALESCE(h.held_task_ms, 0) / {float(MS_PER_HOUR)} AS held_chip_hours,
+           ROW_NUMBER() OVER (PARTITION BY c.job_id ORDER BY c.submitted_at_ms DESC) AS newest
+    FROM config c
+    JOIN submissions s
+      ON c."cluster" = s."cluster" AND c.job_id = s.job_id AND c.submitted_at_ms = s.submitted_at_ms
+    LEFT JOIN held h
+      ON c."cluster" = h."cluster" AND c.job_id = h.job_id AND c.submitted_at_ms = h.submitted_at_ms
 )
 SELECT job_id AS job,
        MAX(CASE WHEN newest = 1 THEN accelerator_type END) AS accelerator_type,
        MAX(CASE WHEN newest = 1 THEN accelerators END) AS accelerators,
        SUM(held_chip_hours) AS held_chip_hours
-FROM per_incarnation
+FROM per_submission
 GROUP BY 1
 ORDER BY 1
 LIMIT {SERVING_MAX_JOBS + 1}
@@ -264,7 +247,7 @@ def serving_overview_dataset(
         cache_key=(jobs, start_ms, end_ms, bucket_ms),
         sources=(
             SourceQuery("buckets", _buckets_sql(job_values, start_ms, end_ms, bucket_ms), SERVING_MAX_BUCKET_ROWS),
-            SourceQuery("accelerators", _accelerators_sql(job_values, start_ms, end_ms), SERVING_MAX_JOBS),
+            SourceQuery("accelerators", _accelerators_sql(jobs, start_ms, end_ms), SERVING_MAX_JOBS),
         ),
         setup_sql=(),
         views=views,

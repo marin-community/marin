@@ -10,7 +10,7 @@ import duckdb
 import pytest
 from accelerator_observability import accelerator_overview_dataset
 from config import ClusterTarget
-from conftest import bridge_config
+from conftest import bridge_config, install_finelog_dialect_macros
 from dashboard_dataset import DashboardDataset
 from dashboard_stitch import stitch_all
 from jobs_observability import jobs_overview_dataset
@@ -507,11 +507,11 @@ def test_training_attempt_history_shares_queries_across_panel_ranges(training_da
 def test_training_source_cache_reuses_data_across_combined_and_panel_requests(training_database):
     training_database.execute("CREATE MACRO to_timestamp_millis(x) AS to_timestamp(x / 1000.0)")
     training_database.execute(
-        """CREATE TABLE "iris.task_state" (cluster VARCHAR, root_job_id VARCHAR, ts TIMESTAMPTZ,
+        """CREATE TABLE "iris.task_state" (cluster VARCHAR, root_job_id VARCHAR, ts TIMESTAMP,
             pending BIGINT, assigned BIGINT, building BIGINT, running BIGINT)"""
     )
     training_database.execute(
-        """CREATE TABLE "iris.task_event" (cluster VARCHAR, task_id VARCHAR, reason VARCHAR, ts TIMESTAMPTZ)"""
+        """CREATE TABLE "iris.task_event" (cluster VARCHAR, task_id VARCHAR, reason VARCHAR, ts TIMESTAMP)"""
     )
     source, queries, _ = _source_and_queries(training_database)
     params = {"run": "hero", "from": 30000, "to": 60000, "bucket_ms": 15000}
@@ -619,6 +619,22 @@ def test_jobs_home_views_query_only_state_and_events() -> None:
     assert results["warning_reasons"][0]["value"] == 2
 
 
+def _create_iris_mirror(database: duckdb.DuckDBPyConnection) -> None:
+    """The finelog SQL macros, and the controller mirror tables and usage samples the serving route reads."""
+    install_finelog_dialect_macros(database)
+    key = "cluster VARCHAR, job_id VARCHAR, submitted_at_ms BIGINT"
+    database.execute(
+        f"""CREATE TABLE "iris.controller_db__job_config"({key}, accelerator_type VARCHAR,
+               accelerators_per_task BIGINT, ts TIMESTAMP, seq BIGINT)"""
+    )
+    database.execute(f'CREATE TABLE "iris.controller_db__jobs"({key}, num_tasks BIGINT, ts TIMESTAMP, seq BIGINT)')
+    database.execute(
+        f"""CREATE TABLE "iris.controller_db__task_attempts"({key}, task_id VARCHAR, attempt_id BIGINT,
+               state VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP, seq BIGINT)"""
+    )
+    database.execute('CREATE TABLE "iris.task"(cluster VARCHAR, task_id VARCHAR, attempt_id BIGINT, ts TIMESTAMP)')
+
+
 def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     database = duckdb.connect()
     database.execute(
@@ -626,18 +642,7 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
                service VARCHAR, job_id VARCHAR, execution_uid VARCHAR, name VARCHAR,
                attributes_json VARCHAR, timestamp_ms BIGINT, value DOUBLE)"""
     )
-    database.execute(
-        """CREATE TABLE "iris.controller_db__job_config"(
-               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT,
-               ts TIMESTAMP)"""
-    )
-    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, submitted_at_ms BIGINT, num_tasks BIGINT)')
-    database.execute(
-        """CREATE TABLE "iris.controller_db__task_attempts"(
-               job_id VARCHAR, submitted_at_ms BIGINT, task_id VARCHAR, attempt_id BIGINT,
-               created_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP)"""
-    )
-    database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
+    _create_iris_mirror(database)
     minute = 60_000
     rows = []
 
@@ -655,30 +660,48 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
         sample("/u/busy", "request_success_total", index, float(stopped), finished_reason="stop")
         sample("/u/busy", "request_success_total", index, float(aborted), finished_reason="abort")
     database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
-    # /u/busy reuses its job id: an earlier v4-64 incarnation (8 tasks x 4 chips) ran until
-    # minute 2, then the current v4-32 one (4 tasks x 4 chips) was assigned at minute 3.
-    # The mirror wrote the current incarnation's config row twice; it must count once.
-    database.execute(
-        """INSERT INTO "iris.controller_db__job_config" VALUES
-           ('/u/busy', 0, 'v4-64', 4, TIMESTAMP '1970-01-01'),
-           ('/u/busy', 150000, 'v4-32', 4, TIMESTAMP '1970-01-01'),
-           ('/u/busy', 150000, 'v4-32', 4, TIMESTAMP '1970-01-02'),
-           ('/u/idle', 0, 'v4-32', 4, TIMESTAMP '1970-01-01')"""
-    )
-    database.execute(
-        """INSERT INTO "iris.controller_db__jobs" VALUES
-           ('/u/busy', 0, 8), ('/u/busy', 150000, 4), ('/u/busy', 150000, 4), ('/u/idle', 0, 4)"""
-    )
 
     def at(minute_index):
-        return f"TIMESTAMP '1970-01-01 00:00:00' + INTERVAL {minute_index * 60} SECOND"
+        return f"TIMESTAMP '1970-01-01 00:00:00' + INTERVAL ({minute_index * 60}) SECOND"
 
-    attempts = [f"('/u/busy', 0, '/u/busy/{task}', 0, {at(0)}, {at(2)}, {at(2)})" for task in range(8)]
-    attempts += [f"('/u/busy', 150000, '/u/busy/{task}', 0, {at(3)}, NULL, {at(3)})" for task in range(4)]
-    # A superseded state row for the same attempt must not count twice.
-    attempts += [f"('/u/busy', 150000, '/u/busy/0', 0, {at(3)}, {at(4)}, {at(1)})"]
-    attempts += [f"('/u/idle', 0, '/u/idle/{task}', 0, {at(0)}, NULL, {at(0)})" for task in range(4)]
+    # /u/busy reuses its job id: an earlier v4-64 submission (8 tasks x 4 chips) ran until
+    # minute 2, then the current v4-32 one (4 tasks x 4 chips) started at minute 3.
+    # The mirror wrote the current submission's config row twice; it must count once.
+    # /u/idle has an earlier submission whose attempt a dead worker left running: it never
+    # finished and writes no usage samples, so it holds nothing.
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__job_config" VALUES
+           ('marin', '/u/busy', 0, 'v4-64', 4, {at(0)}, 1),
+           ('marin', '/u/busy', 150000, 'v4-32', 4, {at(0)}, 1),
+           ('marin', '/u/busy', 150000, 'v4-32', 4, {at(1)}, 2),
+           ('marin', '/u/idle', -60000, 'v4-32', 4, {at(-1)}, 1),
+           ('marin', '/u/idle', 0, 'v4-32', 4, {at(0)}, 1)"""
+    )
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__jobs" VALUES
+           ('marin', '/u/busy', 0, 8, {at(0)}, 1), ('marin', '/u/busy', 150000, 4, {at(0)}, 1),
+           ('marin', '/u/busy', 150000, 4, {at(1)}, 2), ('marin', '/u/idle', -60000, 1, {at(-1)}, 1),
+           ('marin', '/u/idle', 0, 4, {at(0)}, 1)"""
+    )
+
+    def attempt(job, submitted, task, state, started, finished, ts, seq=1):
+        finished_sql = "NULL" if finished is None else at(finished)
+        return (
+            f"('marin', '{job}', {submitted}, '{job}/{task}', 0, '{state}', {at(started)}, {finished_sql}, "
+            f"{at(ts)}, {seq})"
+        )
+
+    attempts = [attempt("/u/busy", 0, task, "TASK_STATE_SUCCEEDED", 0, 2, 2) for task in range(8)]
+    attempts += [attempt("/u/busy", 150000, task, "TASK_STATE_RUNNING", 3, None, 3, 2) for task in range(4)]
+    # A superseded state row for the same attempt must not count.
+    attempts += [attempt("/u/busy", 150000, 0, "TASK_STATE_SUCCEEDED", 3, 4, 1)]
+    attempts += [attempt("/u/idle", 0, task, "TASK_STATE_RUNNING", 0, None, 0) for task in range(4)]
+    attempts += [attempt("/u/idle", -60000, 9, "TASK_STATE_RUNNING", -1, None, -1)]
     database.execute(f'INSERT INTO "iris.controller_db__task_attempts" VALUES {", ".join(attempts)}')
+    # The running attempts still sample; the hub's own cluster writes an empty cluster.
+    samples = [f"('', '/u/busy/{task}', 0, {at(5)})" for task in range(4)]
+    samples += [f"('', '/u/idle/{task}', 0, {at(5)})" for task in range(4)]
+    database.execute(f'INSERT INTO "iris.task" VALUES {", ".join(samples)}')
     source, queries, _ = _source_and_queries(database)
     # The first minute is lookback: it diffs the second sample but is not counted itself.
     params = {"jobs": "/u/busy,/u/idle", "from": minute, "to": 6 * minute, "bucket_ms": minute}
@@ -706,6 +729,7 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     assert busy["busy_percent"] == pytest.approx(60.0)
     assert busy["kv_cache_peak_percent"] == pytest.approx(50.0)
     assert idle["generation_tokens"] == 0 and idle["busy_percent"] == 0
+    # The orphaned attempt adds nothing: 4 tasks x 4 chips for minutes 1-6 over 16 chips.
     assert idle["held_hours"] == pytest.approx(5 / 60)
     generated = [row for row in results["generation_tokens_per_second"] if row["series"] == "/u/busy"]
     assert [row["value"] for row in generated] == pytest.approx([100 / 60, 100 / 60, 100 / 60, 50 / 60, 100 / 60])
@@ -718,18 +742,7 @@ def test_serving_coverage_counts_sequential_attempts_and_concurrent_engines_once
                service VARCHAR, job_id VARCHAR, execution_uid VARCHAR, name VARCHAR,
                attributes_json VARCHAR, timestamp_ms BIGINT, value DOUBLE)"""
     )
-    database.execute(
-        """CREATE TABLE "iris.controller_db__job_config"(
-               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT,
-               ts TIMESTAMP)"""
-    )
-    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, submitted_at_ms BIGINT, num_tasks BIGINT)')
-    database.execute(
-        """CREATE TABLE "iris.controller_db__task_attempts"(
-               job_id VARCHAR, submitted_at_ms BIGINT, task_id VARCHAR, attempt_id BIGINT,
-               created_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP)"""
-    )
-    database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
+    _create_iris_mirror(database)
     minute = 60_000
     rows = []
     # One ten-minute bucket: attempt a scrapes minutes 0-4 with two concurrent
