@@ -582,13 +582,20 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             v = int(v)
         out[str(k)] = str(v)
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in (
-            "remote_judge.api_key_env",
-            "daytona.api_key_env",
-            "daytona.eval_api_key_env",
-            "local.registry_pull_token_env",
-        ):
-            key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
+        credential_fields = (
+            *(f"skyrl.environment.task_sessions.{name}" for name in (
+                "remote_judge.api_key_env",
+                "daytona.api_key_env",
+                "daytona.eval_api_key_env",
+                "local.registry_pull_token_env",
+            )),
+            # The loop judge's endpoint names its credential outside the task sessions;
+            # without this entry the judge key only reaches the cluster job by coincidence
+            # (a hardcoded provider list that happens to include the same env var name).
+            "skyrl.generator.loop_judge.judge_endpoint.api_key_env",
+        )
+        for field in credential_fields:
+            key_env = OmegaConf.select(config, field)
             if key_env is not None:
                 value = os.environ.get(key_env)
                 if not value:

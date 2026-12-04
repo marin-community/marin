@@ -89,3 +89,24 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.delenv("EVAL_ORG_KEY")
     with pytest.raises(ValueError, match="EVAL_ORG_KEY"):
         launcher.config_task_environment(config)
+
+
+def test_loop_judge_endpoint_credential_is_forwarded_for_training(monkeypatch):
+    """The judge endpoint names its credential by env var, outside the task sessions."""
+    config = OmegaConf.create(
+        {
+            "runtime": {"entrypoint": "train", "task_env": {}},
+            "skyrl": {
+                "generator": {
+                    "loop_judge": {"enabled": True, "judge_endpoint": {"api_key_env": "JUDGE_LOOP_KEY"}}
+                },
+            },
+        },
+    )
+    serialized = OmegaConf.to_yaml(config)
+    monkeypatch.setenv("JUDGE_LOOP_KEY", "judge-credential")
+    assert launcher.config_task_environment(config) == {"JUDGE_LOOP_KEY": "judge-credential"}
+    assert OmegaConf.to_yaml(config) == serialized
+    monkeypatch.delenv("JUDGE_LOOP_KEY")
+    with pytest.raises(ValueError, match="JUDGE_LOOP_KEY"):
+        launcher.config_task_environment(config)

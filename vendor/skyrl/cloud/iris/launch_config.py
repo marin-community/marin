@@ -466,17 +466,19 @@ def _validate_launch_task_machines(config: DictConfig) -> None:
                     placement = placement or {}
                     environment = placement.get("environment") or {}
                     # The routing key carries every input the machine selection reads: the
-                    # required backend, the dataset binding, the grader's placement, and the
-                    # task's machine-relevant requirements.
+                    # required backend, the dataset binding, the grader's discriminator and
+                    # placement, and the task's machine-relevant requirements. The kind keeps
+                    # judge and non-judge rows of one dataset from collapsing into one route.
                     key = (
                         (task.get("environment_requirements") or {}).get("required_backend"),
                         (task.get("source") or {}).get("dataset") or "",
+                        grader.get("kind") if isinstance(grader, dict) else None,
                         json.dumps(task.get("environment_requirements") or {}, sort_keys=True),
                         json.dumps(placement, sort_keys=True),
                     )
                     document, count = routes.get(key, (document, 0))
                     routes[key] = (document, count + 1)
-    for (_required, _dataset, _requirements, _placement), (document, count) in routes.items():
+    for (_required, _dataset, _kind, _requirements, _placement), (document, count) in routes.items():
         task = TaskSpec.model_validate_json(document)
         task_machine, verifier = canonical_machine_selections(task, task_spec)
         for machine in (task_machine, verifier):
