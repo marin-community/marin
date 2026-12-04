@@ -3,7 +3,6 @@
 
 """The release minter projects a normalize output onto a parent release's envelope."""
 
-import hashlib
 import json
 from argparse import Namespace
 
@@ -63,28 +62,6 @@ def write_normalize(tmp_path, records: list[dict]) -> str:
         )
     )
     return str(normalize)
-
-
-def write_parent(tmp_path, locators: list[str]) -> str:
-    """A parent release whose rows carry path and runtime per locator."""
-    rows = []
-    for locator in locators:
-        task = task_of(locator)
-        task["id"] = f"parent-{locator}"
-        encoded = json.dumps(task, sort_keys=True)
-        rows.append(
-            {
-                "id": task["id"],
-                "path": f"parent-path-{locator}",
-                "task_spec": encoded,
-                "task_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
-                "runtime": {"seed": 7},
-            }
-        )
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    pq.write_table(pa.Table.from_pylist(rows), parent / "tasks.parquet")
-    return str(parent / "tasks.parquet")
 
 
 def write_drops(tmp_path, locators: list[str]) -> str:

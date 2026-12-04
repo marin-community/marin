@@ -19,7 +19,9 @@ retained pipeline's task ids are rebuilt from each upstream locator with
 join stays on identity rather than text. Dropped locators are excluded from the
 release and recorded under ``retained_drops`` with their reasons, beside the
 conversion's own rejections. A drop named for a row the conversion already rejected
-appears in both lists; its overlap is reported separately so the counts reconcile.
+is kept out of ``retained_drops.dropped`` and listed only under
+``already_rejected_by_conversion``; its overlap is reported separately so the
+counts reconcile.
 
 No converter runs here and no row is edited; a fix belongs to the conversion recipe.
 
