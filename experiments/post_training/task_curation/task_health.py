@@ -31,7 +31,7 @@ from marin.rl.skyrl_records import read_skyrl_launch_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
-from rigging.task_errors import setup_exit_is_task_failure
+from rltypes.task_errors import setup_exit_is_task_failure
 from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec

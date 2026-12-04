@@ -24,7 +24,7 @@ from marin.rl.skyrl import (
     SkyRLRolePlan,
 )
 from pydantic import BaseModel, Field, PositiveInt
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from skyrlrecipe import RecipePatch, sections
 from skyrlrecipe.declared import (
     BestCheckpointCallback,

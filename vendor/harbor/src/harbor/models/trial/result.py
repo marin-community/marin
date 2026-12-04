@@ -9,7 +9,7 @@ from harbor.models.trial.config import TrialConfig
 from harbor.models.verifier.result import VerifierResult
 from harbor_config.errors import ERROR_CATEGORIES, RETRYABLE_ERROR_TYPES
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from rigging.task_errors import (
+from rltypes.task_errors import (
     ErrorCategory,
     ErrorIdentity,
     RetryDisposition,

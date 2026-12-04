@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 import pytest
 from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import assistant_prefix_prompt

@@ -40,7 +40,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
+from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rltypes.wire import conversation_from_evidence
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat

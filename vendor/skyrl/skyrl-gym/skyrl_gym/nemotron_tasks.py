@@ -56,7 +56,7 @@ from skyrl_gym.lean_execution import compile_lean
 from skyrl_gym.task_records import fold_grades, grade_result, skipped_grade
 from skyrl_gym.task_sessions import BlockingOperations
 from skyrl_gym.verification import VerificationResult
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR
+from rltypes.task_errors import VERIFIER_RUNTIME_ERROR
 
 NS_TOOLS_AGENT = "ns_tools_simple_agent"
 IPI_AGENT = "indirect_prompt_injection_simple_agent"

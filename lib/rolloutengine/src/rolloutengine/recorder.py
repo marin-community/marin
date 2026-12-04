@@ -11,7 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
-from rigging.task_errors import ErrorIdentity, exception_identity
+from rltypes.task_errors import ErrorIdentity, exception_identity
 from shellbox.machine import Machine
 from shellbox.task_errors import ERROR_CATEGORIES
 from taskcompendium.models import TaskSpec

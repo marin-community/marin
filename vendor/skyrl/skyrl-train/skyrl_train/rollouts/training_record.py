@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-from rigging.task_errors import ErrorIdentity
+from rltypes.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
 from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity

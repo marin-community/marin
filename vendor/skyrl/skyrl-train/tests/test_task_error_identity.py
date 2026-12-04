@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
-from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
+from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection

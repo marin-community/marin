@@ -2,7 +2,7 @@
 
 from types import MappingProxyType
 
-from rigging.task_errors import (
+from rltypes.task_errors import (
     API_CONNECTION_ERROR,
     API_TIMEOUT_ERROR,
     SHARED_RETRYABLE_ERROR_TYPES,

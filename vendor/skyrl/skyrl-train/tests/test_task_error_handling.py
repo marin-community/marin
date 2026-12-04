@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from rigging.task_errors import ErrorIdentity, error_category
+from rltypes.task_errors import ErrorIdentity, error_category
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
 from skyrl_train.task_errors import ERROR_CATEGORIES
@@ -70,7 +70,7 @@ def available_spec(name, package=None):
 
 sys.meta_path.insert(0, NoHarbor())
 importlib.util.find_spec = available_spec
-from rigging.task_errors import ErrorIdentity, RetrySettings, retry_delay
+from rltypes.task_errors import ErrorIdentity, RetrySettings, retry_delay
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
 

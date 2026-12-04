@@ -5,7 +5,7 @@ import json
 
 import pytest
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, Phase
-from rigging.task_errors import ErrorIdentity, ErrorCategory
+from rltypes.task_errors import ErrorIdentity, ErrorCategory
 from rolloutengine.models import RolloutOperation
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason

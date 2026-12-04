@@ -3,7 +3,7 @@
 import asyncio
 
 import numpy as np
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 import pytest
 from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses

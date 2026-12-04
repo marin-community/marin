@@ -31,6 +31,7 @@ dependencies = [
     "loguru",
     "marin-finelog",
     "marin-finestore",
+    "marin-rltypes",
     "marin-iris",
     "marin-iris-native",
     "marin-rigging[secrets]",

@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR
+from rltypes.task_errors import VERIFIER_RUNTIME_ERROR
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import (

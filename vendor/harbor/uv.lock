@@ -1318,6 +1318,7 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "jinja2" },
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "marin-shellbox" },
     { name = "openai" },
     { name = "orjson" },
@@ -1420,6 +1421,7 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "marin-finestore", marker = "extra == 'archive'", editable = "../../lib/finestore" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
+    { name = "marin-rltypes", editable = "../../lib/rltypes" },
     { name = "marin-shellbox", editable = "../../lib/shellbox" },
     { name = "marin-shellbox", extras = ["daytona"], marker = "extra == 'daytona'", editable = "../../lib/shellbox" },
     { name = "marin-shellbox", extras = ["qemu"], marker = "extra == 'qemu'", editable = "../../lib/shellbox" },
@@ -2064,6 +2066,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.0" }]
 
 [package.metadata.requires-dev]
 test = [
+    { name = "httpx", specifier = ">=0.27" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
@@ -2077,6 +2080,7 @@ dependencies = [
     { name = "bubblewrap-bin", marker = "sys_platform == 'linux'" },
     { name = "httpx" },
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "pydantic" },
 ]
 
@@ -2098,6 +2102,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "marin-iris", marker = "extra == 'iris'", editable = "../../lib/iris" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
+    { name = "marin-rltypes", editable = "../../lib/rltypes" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "quicksand-qemu", marker = "extra == 'qemu'", specifier = ">=0.5.12,<0.6" },
     { name = "shellsim", extras = ["pypi"], marker = "extra == 'shellsim'", specifier = ">=0.1.38" },
@@ -2117,6 +2122,7 @@ version = "0.1.0"
 source = { editable = "../../lib/taskcompendium" }
 dependencies = [
     { name = "marin-rigging" },
+    { name = "marin-rltypes" },
     { name = "marin-shellbox" },
     { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema"] },
     { name = "pydantic" },
@@ -2131,6 +2137,7 @@ requires-dist = [
     { name = "ijson", marker = "extra == 'pipeline'", specifier = ">=3.3" },
     { name = "marin-finestore", marker = "extra == 'pipeline'", editable = "../../lib/finestore" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
+    { name = "marin-rltypes", editable = "../../lib/rltypes" },
     { name = "marin-shellbox", editable = "../../lib/shellbox" },
     { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema"], editable = "../../lib/verifyit" },
     { name = "marin-zephyr", marker = "extra == 'pipeline'", editable = "../../lib/zephyr" },

@@ -8,7 +8,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from rigging.task_errors import (
+from rltypes.task_errors import (
     REWARD_FILE_EMPTY_ERROR,
     REWARD_FILE_NOT_FOUND_ERROR,
     VERIFIER_OUTPUT_PARSE_ERROR,

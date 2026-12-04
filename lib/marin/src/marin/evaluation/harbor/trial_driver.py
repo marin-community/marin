@@ -62,7 +62,7 @@ from harbor_config.models.job.config import ArchiveConfig, DatasetConfig  # pyre
 from harbor_config.models.trial.config import AgentConfig  # pyrefly: ignore[missing-import]
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import s3_credential_options
-from rigging.task_errors import ErrorCategory, errors_by_category, known_error_types
+from rltypes.task_errors import ErrorCategory, errors_by_category, known_error_types
 
 from marin.evaluation.harbor.agent_context import (
     CANDIDATE_API_KEY_ENV,

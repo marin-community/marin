@@ -22,7 +22,7 @@ from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
 from skyrl_train.rollouts.machines import OwnedMachineFactory
-from rigging.task_errors import RetrySettings, RetryDisposition
+from rltypes.task_errors import RetrySettings, RetryDisposition
 from skyrl_train.trajectory_runners.model_clients import ModelServerError
 from daytona import DaytonaError
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryBatch

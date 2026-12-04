@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Any, Dict, List, Literal, NotRequired, Optional, TypedDict, Union
 
 import numpy as np
-from rigging.task_errors import ErrorIdentity
+from rltypes.task_errors import ErrorIdentity
 
 from skyrl_gym.verification import VerificationResult
 from taskcompendium.grading_result import Outcome

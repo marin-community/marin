@@ -2,7 +2,7 @@
 
 from types import MappingProxyType
 
-from rigging.task_errors import ErrorCategory, compose_error_categories
+from rltypes.task_errors import ErrorCategory, compose_error_categories
 from shellbox.task_errors import ERROR_CATEGORIES as SHELLBOX_CATEGORIES
 
 TASK_MACHINE_ERROR = "TaskMachineError"

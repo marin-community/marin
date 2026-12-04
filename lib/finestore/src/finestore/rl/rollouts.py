@@ -11,12 +11,12 @@ from operator import itemgetter
 from typing import Literal
 
 from pydantic import BaseModel, Field, FiniteFloat
-from rigging.task_errors import ErrorCategory, RetryDisposition
 from rltypes.conversations import (
     GradeStatus,
     RolloutConversation,
     RolloutGrade,
 )
+from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView

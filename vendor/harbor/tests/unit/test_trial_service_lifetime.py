@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import httpx
-from rigging.task_errors import ErrorCategory, error_category
+from rltypes.task_errors import ErrorCategory, error_category
 from harbor_config.errors import ERROR_CATEGORIES
 
 from harbor.agents.base import BaseAgent

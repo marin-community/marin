@@ -5,7 +5,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from rigging.task_errors import (
+from rltypes.task_errors import (
     ErrorCategory,
     ErrorIdentity,
     RetryDisposition,

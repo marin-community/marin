@@ -16,7 +16,7 @@ from finestore.rl.rollouts import (
     RolloutRecord,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
-from rigging.task_errors import ErrorIdentity
+from rltypes.task_errors import ErrorIdentity
 from rltypes.conversations import (
     CapturedStream,
     GradeFailure,

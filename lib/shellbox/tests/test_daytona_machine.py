@@ -48,7 +48,7 @@ from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
 from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
 from multidict import CIMultiDict, CIMultiDictProxy
-from rigging.task_errors import RetryDisposition
+from rltypes.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity

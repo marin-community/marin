@@ -6,7 +6,7 @@
 from typing import NotRequired, TypedDict
 
 from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError
-from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
+from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
 from shellbox.task_errors import ERROR_CATEGORIES
 

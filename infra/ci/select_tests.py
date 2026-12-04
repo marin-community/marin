@@ -260,12 +260,14 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "iris-e2e-smoke": ("lib/iris/", ".github/workflows/unified-unit.yaml", *DEPENDENCY_MANIFESTS),
     "shellbox-unit": (
         "lib/shellbox/",
+        "lib/rltypes/",
         "infra/ci/select_tests.py",
         ".github/workflows/unified-unit.yaml",
         *DEPENDENCY_MANIFESTS,
     ),
     "taskcompendium-unit": (
         "lib/taskcompendium/",
+        "lib/rltypes/",
         "lib/shellbox/",
         "lib/rigging/",
         "lib/verifyit/",

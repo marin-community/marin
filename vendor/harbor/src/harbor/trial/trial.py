@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rigging.task_errors import ErrorCategory, error_category
+from rltypes.task_errors import ErrorCategory, error_category
 from harbor_config.errors import ERROR_CATEGORIES
 from harbor_config.models.trial.config import TaskConfig
 from shellbox.machine import CommandOutputLost

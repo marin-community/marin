@@ -19,7 +19,7 @@ from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
-from rigging.task_errors import (
+from rltypes.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
     CONTEXT_LENGTH_EXCEEDED_ERROR,

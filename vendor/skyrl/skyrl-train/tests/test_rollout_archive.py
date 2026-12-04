@@ -17,7 +17,7 @@ from finestore.rl.rollouts import (
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from rltypes.conversations import GradeFailure, GraderSource, GradeStatus, GradeVerdict
 from rolloutengine.models import (
     ConversationRecord,

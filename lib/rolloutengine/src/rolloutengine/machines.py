@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
+from rltypes.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Backend,
