@@ -91,8 +91,12 @@ Confirm requester approval in-thread unless they already gave explicit "launch w
 
 ```bash
 uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \
+  --tracking-category ci-testing \
+  --tracking-gh-issue marin-community/marin#<run-issue> \
   -- python -m experiments.ferries.daily
 ```
+
+See [job tags](../use-iris/references/job-tags.md) for the tracking flags.
 
 After launch, capture and post to the issue:
 - Iris job id (printed by `iris job run`, form `/<user>/iris-run-job-YYYYMMDD-HHMMSS`)
@@ -103,6 +107,8 @@ After launch, capture and post to the issue:
 Optional deterministic daily rerun name:
 ```bash
 uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \
+  --tracking-category ci-testing \
+  --tracking-gh-issue marin-community/marin#<run-issue> \
   -e FERRY_DATE "$(date +%Y%m%d-%H%M%S)-daily-ferry" \
   -- python -m experiments.ferries.daily
 ```
@@ -145,10 +151,13 @@ Recommendation / victory decision: <next action>
 ### Canary lane (steady-state run)
 Default mode: launch the existing canary script as-is and monitor. Do not run the daily proposal/PR loop unless intentionally changing canary. Even for unchanged runs, ask the requester before launch unless they explicitly waived that requirement.
 
+A canary has no run issue by default; add `--tracking-gh-issue <owner>/<repo>#<n>` when the run is for one.
+
 Launch (TPU):
 ```bash
 uv run iris --config=lib/iris/config/marin.yaml \
   job run --memory=16G --disk=16G --cpu=1 --extra=tpu \
+  --tracking-category ci-testing \
   -- python -m experiments.ferries.canary_ferry
 ```
 
@@ -156,6 +165,7 @@ Launch (GPU / CoreWeave):
 ```bash
 uv run iris --cluster=cw-us-east-02a \
   job run --memory=16G --disk=16G --cpu=1 --extra=cpu \
+  --tracking-category ci-testing \
   -e MARIN_PREFIX s3://marin-us-east-02a/marin \
   -e CANARY_ACCELERATOR gpu \
   -- python -m experiments.ferries.canary_ferry
