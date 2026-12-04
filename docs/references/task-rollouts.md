@@ -893,6 +893,58 @@ Every `MESSAGES` record, including an empty or interrupted one, carries `metrics
 Messages, steps, stop reasons, and grades are unchanged.
 Do not train on `MESSAGES` rollouts; reject records that carry the `trace` metric.
 
+## Check tasks through the production worker
+
+`cloud.iris.check_tasks` runs a bounded TaskSpec cohort through the actual SkyRL
+`SourceTaskDataset`, `TaskRolloutWorkerSpec.build`, and `TaskRolloutWorker.generate`.
+It preserves the worker's harness binding, machine factories, retries, grading,
+FineStore archive and shutdown. A hosted OpenAI-compatible policy replaces the
+inference-engine client; no vLLM server, policy weights or trainer is started.
+The worker rejects training requests and training-batch projection in this mode.
+
+Run inside an Iris CPU job that can reach the endpoint, with its credentials and
+the configured Daytona credentials supplied as named secrets:
+
+```bash
+uv run --frozen --project vendor/skyrl --extra cpu python -m cloud.iris.check_tasks \
+  --tasks ./cohort.parquet --limit 1 \
+  --output s3://REGIONAL_BUCKET/checks/FRESH_CHECK_ID \
+  --endpoint-job /OWNER/RELAY_JOB --model SERVED_MODEL \
+  --api-key-env MODEL_API_KEY \
+  --tokenizer-revision PINNED_POLICY_TOKENIZER_REVISION
+```
+
+Alternatively, pass `--base-url https://provider.example/v1`. Use bounded input
+files: `--limit` selects rows after the production loader prepares and filters
+its input, not before acquisition. The loading tokenizer comes from the policy
+configuration; its counts are not evidence of the hosted model's served tokens.
+
+Pass `--launch-config resolved-launch.yaml` to preserve a particular deployment's
+agent and machine settings. Without a launch document, the checker uses SkyRL's
+configuration defaults, binds Linux task machines to its standard image-machine
+allocation profile, and selects the dedicated RL Daytona account. This default
+check is not a reproduction of every production preset. `resolved_config.json`
+and `inputs.json` record the settings, selected harness, task image and grader.
+The checker does not add shell capability, select Pi by inference, repair an
+image or remove unsupported TaskSpec fields. Requirements that the production
+loader or selected agent cannot satisfy remain failures. A configured agent that
+needs `/tokenize` must have that service at its model endpoint; tokenization
+failure does not trigger a harness fallback.
+
+Check identity and output paths are fresh, the trace is `messages`, and behavior
+logprobs are disabled. `--max-output-tokens` explicitly changes the hosted reply
+budget; otherwise the recipe's budget applies. A separate `--http-timeout` is
+optional: task deadlines apply when it is omitted. Nonstandard sampling options
+are forwarded to the endpoint; rejected options remain failures rather than
+triggering a different model or harness.
+
+Outputs include native FineStore rollout records, raw results, timing CSV,
+resolved settings and exact owned Daytona IDs. The timing CSV records completed
+HTTP model-call wall-time, not server GPU time; unknown serving metadata stays
+null. A graded zero is not proof that the verifier ran correctly or that the task
+is usable. Inspect the conversation, execution failures and grader evidence, and
+independently check cleanup of the recorded sandbox IDs before scaling.
+
 ## Run an agent
 
 A managed agent is one `run_task` call. A registered harness is the agent program, the model is its endpoint, and
