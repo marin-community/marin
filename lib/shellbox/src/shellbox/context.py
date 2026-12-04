@@ -144,6 +144,7 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
 
     async def _start(self) -> Resource:
         last_refusal: Exception | None = None
+        last_provider_failure: MachineStartupRefused | None = None
         for backend, create in self._candidates():
             self._creation = asyncio.create_task(create)
             try:
@@ -153,6 +154,8 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                     raise
                 logger.info("Shellbox backend %s declined startup: %s", backend, error)
                 last_refusal = error
+                if isinstance(error, MachineStartupRefused) and error.failure is not None:
+                    last_provider_failure = error
             except asyncio.CancelledError:
                 self._begin_close()
                 raise
@@ -162,6 +165,8 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                 if self._closing is not None:
                     raise asyncio.CancelledError
                 return resource
+        if last_provider_failure is not None:
+            raise last_provider_failure
         if last_refusal is not None:
             raise MachineStartupRefused("No matching Shellbox backend could start the request") from last_refusal
         raise UnsupportedMachineSpec("No Shellbox backend matches the request")

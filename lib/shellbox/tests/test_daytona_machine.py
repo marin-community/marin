@@ -73,7 +73,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_resources,
 )
 from shellbox.backends.daytona.transient import retry_transient
-from shellbox.backends.docker.machine import DockerMachineFactory, docker
+from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory, docker
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
@@ -588,6 +588,63 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
         assert client.deleted
         assert client.closed
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "create_status,delete_status,has_fallback,expected_status",
+    [
+        pytest.param(502, None, True, None, id="transient-fallback"),
+        pytest.param(502, None, False, 502, id="transient-only"),
+        pytest.param(400, None, True, 400, id="permanent"),
+        pytest.param(502, 403, True, 403, id="cleanup-failure"),
+    ],
+)
+def test_daytona_transient_create_failure_falls_through_after_cleanup(
+    no_retry_wait, create_status, delete_status, has_fallback, expected_status
+):
+    class FailedCreation(LocalDaytona):
+        async def create(self, params, *, timeout):
+            await super().create(params, timeout=timeout)
+            raise DaytonaError(
+                "Fixture create failure", status_code=create_status, headers={"content-type": "application/json"}
+            )
+
+        async def delete(self, sandbox):
+            if delete_status is not None:
+                raise DaytonaError("Fixture delete failure", status_code=delete_status)
+            await super().delete(sandbox)
+
+    class FallbackMachine(DockerMachine):
+        async def close(self):
+            pass
+
+    class FallbackFactory(DockerMachineFactory):
+        async def create(self, spec):
+            assert client.deleted and client.closed
+            return FallbackMachine("fallback", spec)
+
+    async def scenario():
+        daytona = DaytonaMachineFactory(lambda: client)
+        factories = (daytona, FallbackFactory()) if has_fallback else (daytona,)
+        async with ShellboxContext(factories) as context:
+            spec = MachineSpec(RegistryImage("fixture:latest"))
+            if expected_status is None:
+                async with context.allocate_machine(spec) as machine:
+                    assert isinstance(machine, FallbackMachine)
+            else:
+                with pytest.raises(MachineOperationFailed) as failed:
+                    await context.create_machine(spec)
+                failure = failed.value.failure
+                assert failure is not None
+                assert failure.provider_status_code == expected_status
+                assert failure.retry_disposition is (
+                    RetryDisposition.TRANSIENT if expected_status == 502 else RetryDisposition.PERMANENT
+                )
+            assert client.closed
+            assert client.deleted == (delete_status is None)
+
+    client = FailedCreation()
     asyncio.run(scenario())
 
 

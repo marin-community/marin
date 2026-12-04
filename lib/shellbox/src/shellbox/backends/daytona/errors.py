@@ -22,9 +22,15 @@ async def machine_errors(operation: str) -> AsyncIterator[None]:
     try:
         yield
     except DaytonaError as error:
-        identity = daytona_error_identity(error, operation=operation)
-        identity = identity.model_copy(update={"diagnostics": dict(daytona_error_diagnostics(error))})
-        raise MachineOperationFailed("Machine provider operation failed", failure=identity) from error
+        raise MachineOperationFailed(
+            "Machine provider operation failed", failure=daytona_operation_failure(error, operation=operation)
+        ) from error
+
+
+def daytona_operation_failure(error: DaytonaError, *, operation: str) -> ErrorIdentity:
+    """Include safe provider diagnostics in a failure leaving the backend."""
+    identity = daytona_error_identity(error, operation=operation)
+    return identity.model_copy(update={"diagnostics": dict(daytona_error_diagnostics(error))})
 
 
 def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity:

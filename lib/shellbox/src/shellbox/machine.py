@@ -253,10 +253,6 @@ class UnsupportedMachineSpec(ValueError):
     """The selected backend cannot create the requested machine."""
 
 
-class MachineStartupRefused(RuntimeError):
-    """The backend cannot start a machine on this deployment."""
-
-
 def matches_execution_requirements(
     spec: MachineSpec,
     *,
@@ -280,6 +276,10 @@ class MachineOperationFailed(RuntimeError):
     def __init__(self, message: str, *, failure: ErrorIdentity | None = None):
         super().__init__(message)
         self.failure = failure
+
+
+class MachineStartupRefused(MachineOperationFailed):
+    """Startup failed and Shellbox can try the next matching backend."""
 
 
 class MachineTerminated(RuntimeError):

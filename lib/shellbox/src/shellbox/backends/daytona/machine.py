@@ -42,7 +42,12 @@ from daytona import (
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
-from shellbox.backends.daytona.errors import DAYTONA_DELETE_OPERATION, daytona_error_identity, machine_errors
+from shellbox.backends.daytona.errors import (
+    DAYTONA_DELETE_OPERATION,
+    daytona_error_identity,
+    daytona_operation_failure,
+    machine_errors,
+)
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
     daytona_image,
@@ -63,6 +68,7 @@ from shellbox.machine import (
     MachineCapability,
     MachineDiskFull,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
@@ -957,7 +963,17 @@ class DaytonaMachineFactory(MachineFactory):
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
                     )
                 lifetime.push_async_callback(_delete_named_sandbox, client, name)
-                sandbox = await _create_sandbox(client, params, timeout=timeout)
+                try:
+                    sandbox = await _create_sandbox(client, params, timeout=timeout)
+                except (ConnectionError, DaytonaError) as error:
+                    # A create that lost its answer may still own a sandbox. The lifetime stack
+                    # must finish deleting it by name before Shellbox sees a startup refusal.
+                    provider_error = error if isinstance(error, DaytonaError) else error.__cause__
+                    if isinstance(provider_error, DaytonaError):
+                        failure = daytona_operation_failure(provider_error, operation="create")
+                        if failure.retry_disposition is RetryDisposition.TRANSIENT:
+                            raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
+                    raise
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
