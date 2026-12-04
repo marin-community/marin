@@ -130,6 +130,23 @@ def test_repeated_source_lines_are_filtered():
     assert row_to_chat_doc(row, family="instruction_following_chat_v2", partition_name="reasoning_off") == []
 
 
+def _math_row(reply: str) -> dict:
+    return {"messages": [{"role": "user", "content": "Resolva x+1=2."}, {"role": "assistant", "content": reply}]}
+
+
+def test_multilingual_math_drops_translation_damage():
+    flattened = _math_row("Logo \\n\\n\\[\\nx=1\\n\\]\\n\\n\\boxed{1}")
+    broken = _math_row("Logo\n\\[\n\\begin{aligned\nx&=1\n\\end{aligned}\n\\]")
+
+    assert row_to_chat_doc(flattened, family="multilingual_v2", partition_name="math_pt") == []
+    assert row_to_chat_doc(broken, family="multilingual_v2", partition_name="math_pt") == []
+    assert (
+        len(row_to_chat_doc(_math_row("Logo\n\\[\\boxed{1}\\]"), family="multilingual_v2", partition_name="math_pt"))
+        == 1
+    )
+    assert len(row_to_chat_doc(broken, family="multilingual_v2", partition_name="stem_pt")) == 1
+
+
 def test_json_backspace_in_math_markup_is_restored():
     row = {
         "messages": [

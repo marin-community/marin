@@ -27,9 +27,11 @@ from marin.datakit.chat_normalize import (
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
+from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
+MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -44,7 +46,7 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 )
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
-_MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
+_MULTILINGUAL_V2_FAMILY = "multilingual_v2"
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -173,7 +175,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                         f"ultra-v3_{domain}_{language}_translated{('_postedit' if domain == 'stem' else '')}_final.jsonl"
                     )
                     for domain in ("code", "math", "stem")
-                    for language in _MULTILINGUAL_V2_LANGUAGES
+                    for language in MULTILINGUAL_V2_LANGUAGES
                 },
             ),
             "safety_v2": (
@@ -309,6 +311,10 @@ def _template_kwargs(row: dict) -> dict:
     return kwargs
 
 
+def _is_multilingual_math(family: str, partition_name: str) -> bool:
+    return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
+
+
 def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict]:
     """Convert a self-contained source row to validated Harmony chat."""
     hf_dataset_id, _, _ = NEMOTRON_SFT_V3_REPOSITORIES[family]
@@ -342,6 +348,12 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         if _has_pathological_line_repetition(source_text):
             counters.pipeline.update_counter(f"{counter}/pathological_repetition_filtered", 1)
             return []
+        if _is_multilingual_math(family, partition_name):
+            reply = next((m.get("content") for m in reversed(messages) if m.get("role") == "assistant"), None)
+            defect = multilingual_math_defect(reply or "", partition_name.removeprefix("math_"))
+            if defect is not None:
+                counters.pipeline.update_counter(f"{counter}/{defect}_filtered", 1)
+                return []
         kwargs = _template_kwargs(row)
         document = openai_chat_document(
             messages,
@@ -422,13 +434,16 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
+    hash_attrs = {"family": family, "partition": partition_name, "version": TRANSFORM_VERSION}
+    if _is_multilingual_math(family, partition_name):
+        hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
         fn=lambda output_path: _transform_chat(
             download.output_path, output_path, family=family, partition_name=partition_name
         ),
-        hash_attrs={"family": family, "partition": partition_name, "version": TRANSFORM_VERSION},
+        hash_attrs=hash_attrs,
     )
 
 
