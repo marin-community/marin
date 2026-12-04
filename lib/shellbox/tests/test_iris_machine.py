@@ -649,13 +649,13 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
     asyncio.run(machine.close())
 
 
-@pytest.mark.requires_linux_procfs
 def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
-    # Rewrite Python literals before run() shell-quotes the script.
+    # Rewrite Python literals before reset shell-quotes the script.
     reset = iris_backend.RESET.replace("Path('/proc')", f"Path({str(tmp_path / 'proc')!r})")
     reset = reset.replace("os.listdir('/')", f"os.listdir({str(tmp_path)!r})")
     reset = reset.replace("roots.update('/' + name", f"roots.update({str(tmp_path)!r} + '/' + name")
     monkeypatch.setattr(iris_backend, "RESET", reset)
+    stat_fields = "S 0 " + "0 " * 17 + "1"
 
     class SandboxRpc(LocalRpc):
         def exec_in_container(self, request, timeout_ms):
@@ -669,7 +669,21 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
                 ).replace(marker, root)
                 for part in request.command
             ]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            # Expose only the exec's own timer to the controlled process table.
+            process_dir = shlex.quote(str(tmp_path / "proc")) + '/"$_sb_tpid"'
+            metadata = (
+                f"mkdir -p {process_dir}; "
+                f"printf '%s (timer) %s\\n' \"$_sb_tpid\" {shlex.quote(stat_fields)} > {process_dir}/stat; "
+            )
+            command[-1] = command[-1].replace('_sb_run_in_session "$@"', metadata + '_sb_run_in_session "$@"')
+            previous_records = set((tmp_path / "proc").iterdir())
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            finally:
+                # A completed exec's timer PID must never be targeted by a later reset.
+                for record in set((tmp_path / "proc").iterdir()) - previous_records:
+                    (record / "stat").unlink(missing_ok=True)
+                    record.rmdir()
             return SimpleNamespace(exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr, error="")
 
     for name in ("tmp", "workspace", "tests", "app", "proc"):
@@ -690,7 +704,7 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
             proc_stat = tmp_path / "proc" / str(child.pid) / "stat"
             try:
                 proc_stat.parent.mkdir()
-                proc_stat.write_text(Path(f"/proc/{child.pid}/stat").read_text())
+                proc_stat.write_text(f"{child.pid} (sleep) {stat_fields}\n")
                 await machine.reset()
                 assert child.wait(timeout=5) == -signal.SIGKILL
             finally:
@@ -701,7 +715,7 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
                 proc_stat.parent.rmdir()
             for _ in range(2):
                 await machine.reset()
-                assert (await machine.run(Command(("printf", "after reset")))).stdout == b"after reset"
+                assert (await machine.run(Command(("printf", "after reset"), timeout=1))).stdout == b"after reset"
                 assert all((tmp_path / name).stat().st_ino == inode for name, inode in inodes.items())
                 assert all(not (tmp_path / name / "residue").exists() for name in inodes)
                 assert not (tmp_path / "new-file").exists()
@@ -709,6 +723,31 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
                 assert not job.cancelled
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [("deadline", MachineTerminated), ("lost-reply", CommandOutcomeUnknown), ("worker-error", CommandOutcomeUnknown)],
+)
+def test_reset_failure_closes_machine_and_preserves_classification(tmp_path, failure, expected):
+    def exec_in_container(request, timeout_ms):
+        assert (request.timeout_seconds, timeout_ms) == (30, 90_000)
+        if failure == "deadline":
+            raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded") from TimeoutError()
+        if failure == "lost-reply":
+            raise ConnectError(Code.UNAVAILABLE, "connection reset after dispatch")
+        return SimpleNamespace(exit_code=0, stdout="", stderr="", error="Unexpected worker exec failure")
+
+    machine, job = local_machine(tmp_path, SimpleNamespace(exec_in_container=exec_in_container))
+
+    async def scenario():
+        with pytest.raises(expected):
+            await machine.reset()
+        assert job.cancelled
+        with pytest.raises(MachineTerminated):
+            await machine.run(Command(("true",)))
 
     asyncio.run(scenario())
 

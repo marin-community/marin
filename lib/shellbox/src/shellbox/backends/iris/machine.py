@@ -863,12 +863,25 @@ class IrisMachine:
         if self.spec.workdir == "/":
             raise MachineTerminated("Cannot reset the filesystem root as a task workdir")
         try:
-            result = await self.run(
-                Command(("python3", "-c", RESET, self._reset_baseline, self.spec.workdir), cwd="/", timeout=30)
-            )
-            if result.exit_code != 0 or result.reason != ExitReason.EXITED:
-                raise MachineTerminated(f"Iris reset failed: {result.stderr.decode(errors='replace')}")
-            self._reset_baseline = result.stdout.decode().strip()
+            # Reset kills new sibling processes, including a command supervisor's timer.
+            # Run this trusted helper with the RPC deadline instead of a guest timer.
+            script = "cd / && " + shlex.join(("python3", "-c", RESET, self._reset_baseline, self.spec.workdir))
+            try:
+                result = await asyncio.to_thread(self._send, ["sh", "-c", script], 30)
+            except MachineTerminated:
+                raise
+            except Exception as error:
+                if _exec_was_refused(error) or never_connected(error):
+                    raise MachineUnavailable(f"Iris reset was never sent: {error}") from error
+                if _exec_timed_out(error):
+                    raise MachineTerminated("Iris reset timed out") from error
+                raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
+            if (failure := _command_failure(result)) is not None:
+                gone = any(marker in result.error for marker in DEAD_CONTAINER_MARKERS)
+                raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
+            if result.exit_code != 0:
+                raise MachineTerminated(f"Iris reset failed: {result.stderr}")
+            self._reset_baseline = result.stdout.strip()
         except BaseException:
             await self.close()
             raise
