@@ -183,10 +183,11 @@ def test_local_image_rejects_changed_or_invalid_identity_before_unpack(tmp_path,
         index = json.loads((image.layout / "index.json").read_text())
         index["manifests"][0]["digest"] = invalid_digest
         (image.layout / "index.json").write_text(json.dumps(index))
-    destination = tmp_path / "unpacked"
+    cache = tmp_path / "unpacked"
     with pytest.raises(ValueError):
-        unpack_cached_rootfs(image, destination, tmp_path / "must-not-run")
-    assert not destination.exists()
+        unpack_cached_rootfs(image, cache, tmp_path / "must-not-run")
+    tree = cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
+    assert not tree.exists()
 
 
 def test_pinned_registry_image_reuses_verified_local_layout_offline(tmp_path, layered_oci_image, monkeypatch):
