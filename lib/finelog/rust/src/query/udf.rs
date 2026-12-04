@@ -47,10 +47,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, BooleanBuilder, Float64Builder, Int64Builder, MapArray,
-    StringArray, StringBuilder,
+    new_null_array, Array, ArrayRef, AsArray, BooleanArray, BooleanBuilder, Float64Builder,
+    Int64Builder, MapArray, StringArray, StringBuilder,
 };
 use arrow::datatypes::DataType;
+use datafusion::common::ScalarValue;
 use datafusion::error::{DataFusionError, Result as DFResult};
 use datafusion::logical_expr::expr_fn::SimpleScalarUDF;
 use datafusion::logical_expr::{
@@ -209,27 +210,20 @@ fn json_length_value(text: &str) -> Option<i64> {
     }
 }
 
-/// Per-row outcome of a `json_*` document + key lookup. Distinguishes a NULL
-/// input cell (NULL output for every function) from an input that is present but
-/// has no value at the key (NULL for the getters, `false` for `json_contains`).
+/// Distinct JSON lookups cached per batch before falling back to direct
+/// evaluation, bounding scratch memory when a column holds unique per-row JSON.
+const MAX_JSON_MEMO_ENTRIES: usize = 1024;
+
+/// Per-row outcome of a `Map<Utf8,Utf8>` lookup. Distinguishes a NULL input
+/// cell (NULL output for every function) from a present map without the key
+/// (NULL for getters, `false` for `json_contains`).
 enum Resolved {
     /// The document or the key cell is SQL NULL.
     InputNull,
-    /// Inputs are present, but the document is not a JSON object / the key is
-    /// absent from the object or map.
+    /// Inputs are present, but the key is absent from the map.
     Absent,
-    /// The value at the key. For a `Map<Utf8,Utf8>` it is a `String` (or `Null`
-    /// for a null map value); for a JSON document it is the raw JSON value.
+    /// The value at the key (`String`, or `Null` for a null map value).
     Value(JsonValue),
-}
-
-impl Resolved {
-    fn from_object_value(v: Option<JsonValue>) -> Self {
-        match v {
-            Some(jv) => Resolved::Value(jv),
-            None => Resolved::Absent,
-        }
-    }
 }
 
 /// Look up `key` in row `row` of a `Map<Utf8,Utf8>` column.
@@ -341,9 +335,81 @@ impl ScalarUDFImpl for JsonUdf {
             return json_length_column(&args[0], n);
         }
         let doc = args[0].clone().into_array(n)?;
-        let key = args[1].clone().into_array(n)?;
-        let key = string_values(&key, self.kind.udf_name())?;
+        let key_array;
+        let key = match &args[1] {
+            ColumnarValue::Scalar(
+                ScalarValue::Utf8(value)
+                | ScalarValue::LargeUtf8(value)
+                | ScalarValue::Utf8View(value),
+            ) => match value.as_deref() {
+                Some(literal) => KeyArg::Scalar(literal),
+                None => KeyArg::Null,
+            },
+            other => {
+                key_array = other.clone().into_array(n)?;
+                KeyArg::Column(string_values(&key_array, self.kind.udf_name())?)
+            }
+        };
         json_get_column(self.kind, &doc, &key, n)
+    }
+}
+
+/// Borrowed second argument to a 2-arg `json_*` accessor, avoiding materializing
+/// an `n`-row string array for the common SQL string-literal key case.
+enum KeyArg<'a> {
+    Null,
+    Scalar(&'a str),
+    Column(StringValues<'a>),
+}
+
+impl KeyArg<'_> {
+    fn value(&self, row: usize) -> Option<&str> {
+        match self {
+            KeyArg::Null => None,
+            KeyArg::Scalar(key) => Some(key),
+            KeyArg::Column(keys) => (!keys.is_null(row)).then(|| keys.value(row)),
+        }
+    }
+}
+
+/// Evaluate `compute` once per distinct `(document, key)` in the batch (up to
+/// [`MAX_JSON_MEMO_ENTRIES`]) and emit `None` for SQL NULL inputs or
+/// `Some(&V)` for present inputs.
+///
+/// Metric `attributes_json` columns have low cardinality (a small set of label
+/// combinations repeated across millions of scrape rows), but segments sort by
+/// `(service, run_id, name, timestamp_ms)`, interleaving distinct series at each
+/// timestamp so adjacent rows rarely match.
+fn memoize_rows<'a, K, V>(
+    text: &'a StringValues<'a>,
+    n: usize,
+    lookup: impl Fn(usize, &'a str) -> Option<(K, &'a str)>,
+    compute: impl Fn(&str, &str) -> V,
+    mut emit: impl FnMut(Option<&V>),
+) where
+    K: Eq + std::hash::Hash,
+{
+    let mut memo: HashMap<K, V> = HashMap::new();
+    for i in 0..n {
+        if text.is_null(i) {
+            emit(None);
+            continue;
+        }
+        let row_text = text.value(i);
+        let Some((cache_key, row_key)) = lookup(i, row_text) else {
+            emit(None);
+            continue;
+        };
+        if let Some(cached) = memo.get(&cache_key) {
+            emit(Some(cached));
+        } else if memo.len() < MAX_JSON_MEMO_ENTRIES {
+            let entry = memo
+                .entry(cache_key)
+                .or_insert_with(|| compute(row_text, row_key));
+            emit(Some(entry));
+        } else {
+            emit(Some(&compute(row_text, row_key)));
+        }
     }
 }
 
@@ -353,7 +419,7 @@ impl ScalarUDFImpl for JsonUdf {
 fn json_get_column(
     kind: JsonKind,
     doc: &ArrayRef,
-    key: &StringValues<'_>,
+    key: &KeyArg<'_>,
     n: usize,
 ) -> DFResult<ColumnarValue> {
     let out = match doc.data_type() {
@@ -362,44 +428,105 @@ fn json_get_column(
                 .as_any()
                 .downcast_ref::<MapArray>()
                 .expect("Map DataType downcasts to MapArray");
+            if matches!(key, KeyArg::Null) {
+                return Ok(ColumnarValue::Array(new_null_array(&kind.return_type(), n)));
+            }
             let keys = map.keys().as_string::<i32>();
             let values = map.values().as_string::<i32>();
             let offsets = map.value_offsets();
             build_json_output(kind, n, |i| {
-                if map.is_null(i) || key.is_null(i) {
-                    Resolved::InputNull
-                } else {
-                    map_lookup(keys, values, offsets, i, key.value(i))
+                match (!map.is_null(i)).then(|| key.value(i)).flatten() {
+                    None => Resolved::InputNull,
+                    Some(row_key) => map_lookup(keys, values, offsets, i, row_key),
                 }
             })
         }
         _ => {
             let text = string_values(doc, kind.udf_name())?;
-            let mut previous_text: Option<&str> = None;
-            let mut previous_key: Option<&str> = None;
-            let mut previous_value: Option<Option<JsonValue>> = None;
-            build_json_output(kind, n, |i| {
-                if text.is_null(i) || key.is_null(i) {
-                    Resolved::InputNull
-                } else {
-                    let row_text = text.value(i);
-                    let row_key = key.value(i);
-                    let value = if previous_text == Some(row_text) && previous_key == Some(row_key)
-                    {
-                        previous_value.clone().expect("matching lookup is cached")
-                    } else {
-                        let value = crate::json::object_value(row_text, row_key);
-                        previous_text = Some(row_text);
-                        previous_key = Some(row_key);
-                        previous_value = Some(value.clone());
-                        value
-                    };
-                    Resolved::from_object_value(value)
+            match key {
+                KeyArg::Null => new_null_array(&kind.return_type(), n),
+                KeyArg::Scalar(literal) => {
+                    build_memoized_json_text(kind, &text, n, |_, row_text| {
+                        Some((row_text, *literal))
+                    })
                 }
-            })
+                KeyArg::Column(keys) => build_memoized_json_text(kind, &text, n, |i, row_text| {
+                    (!keys.is_null(i)).then(|| {
+                        let row_key = keys.value(i);
+                        ((row_text, row_key), row_key)
+                    })
+                }),
+            }
         }
     };
     Ok(ColumnarValue::Array(out))
+}
+
+/// Evaluate a 2-arg `json_*` kind over a UTF-8 JSON column, memoizing distinct
+/// lookups within the batch so interleaved series labels parse once per batch.
+fn build_memoized_json_text<'a, K>(
+    kind: JsonKind,
+    text: &'a StringValues<'a>,
+    n: usize,
+    lookup: impl Fn(usize, &'a str) -> Option<(K, &'a str)>,
+) -> ArrayRef
+where
+    K: Eq + std::hash::Hash,
+{
+    match kind {
+        JsonKind::Get => {
+            let mut b = StringBuilder::new();
+            memoize_rows(text, n, lookup, crate::json::get_text, |val| {
+                b.append_option(val.and_then(Option::as_deref))
+            });
+            Arc::new(b.finish())
+        }
+        JsonKind::GetInt => {
+            let mut b = Int64Builder::with_capacity(n);
+            memoize_rows(
+                text,
+                n,
+                lookup,
+                |doc, key| crate::json::object_value(doc, key).and_then(|jv| jv.as_i64()),
+                |val| b.append_option(val.copied().flatten()),
+            );
+            Arc::new(b.finish())
+        }
+        JsonKind::GetFloat => {
+            let mut b = Float64Builder::with_capacity(n);
+            memoize_rows(
+                text,
+                n,
+                lookup,
+                |doc, key| crate::json::object_value(doc, key).and_then(|jv| jv.as_f64()),
+                |val| b.append_option(val.copied().flatten()),
+            );
+            Arc::new(b.finish())
+        }
+        JsonKind::GetBool => {
+            let mut b = BooleanBuilder::with_capacity(n);
+            memoize_rows(
+                text,
+                n,
+                lookup,
+                |doc, key| crate::json::object_value(doc, key).and_then(|jv| jv.as_bool()),
+                |val| b.append_option(val.copied().flatten()),
+            );
+            Arc::new(b.finish())
+        }
+        JsonKind::Contains => {
+            let mut b = BooleanBuilder::with_capacity(n);
+            memoize_rows(
+                text,
+                n,
+                lookup,
+                |doc, key| crate::json::object_value(doc, key).is_some(),
+                |val| b.append_option(val.copied()),
+            );
+            Arc::new(b.finish())
+        }
+        JsonKind::Length => unreachable!("json_length is unary; handled by json_length_column"),
+    }
 }
 
 /// Build the output array for a 2-arg `json_*` kind from a per-row [`Resolved`].
@@ -485,13 +612,13 @@ fn json_length_column(arg: &ColumnarValue, n: usize) -> DFResult<ColumnarValue> 
         }
         _ => {
             let text = string_values(&arr, "json_length")?;
-            for i in 0..n {
-                if text.is_null(i) {
-                    b.append_null();
-                } else {
-                    b.append_option(json_length_value(text.value(i)));
-                }
-            }
+            memoize_rows(
+                &text,
+                n,
+                |_, row_text| Some((row_text, "")),
+                |doc, _| json_length_value(doc),
+                |val| b.append_option(val.copied().flatten()),
+            );
         }
     }
     Ok(ColumnarValue::Array(Arc::new(b.finish())))
@@ -500,7 +627,7 @@ fn json_length_column(arg: &ColumnarValue, n: usize) -> DFResult<ColumnarValue> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{Array, Float64Array, Int64Array};
+    use arrow::array::{Array, Float64Array, Int64Array, StringViewArray};
     use arrow::datatypes::{Field, Schema as ArrowSchema};
     use arrow::record_batch::RecordBatch;
     use datafusion::prelude::SessionContext;
@@ -1096,5 +1223,128 @@ mod tests {
         );
         assert_eq!(from_string, from_map);
         assert_eq!(from_string, vec![some("us-east"), some("us-west")]);
+    }
+
+    #[tokio::test]
+    async fn json_udfs_evaluate_interleaved_utf8_view_and_overflow_past_memo_cap() {
+        // Exceed `MAX_JSON_MEMO_ENTRIES` while interleaving repeated scrape-like
+        // documents, nulls, explicit JSON nulls, and malformed rows on `Utf8View`
+        // (the layout produced by Parquet scans).
+        let total = MAX_JSON_MEMO_ENTRIES + 256;
+        let mut docs: Vec<Option<String>> = Vec::with_capacity(total);
+        let mut keys: Vec<Option<&str>> = Vec::with_capacity(total);
+        for i in 0..total {
+            let doc = match i % 8 {
+                0 => Some(r#"{"engine":"0","finished_reason":"stop","n":10}"#.to_string()),
+                1 => Some(r#"{"engine":"1","finished_reason":"length","n":20}"#.to_string()),
+                2 => Some(r#"{"engine":"0","finished_reason":null,"n":30}"#.to_string()),
+                3 => None,
+                4 => Some("not json".to_string()),
+                _ => Some(format!(
+                    r#"{{"engine":"{}","finished_reason":"unique-{i}","n":{i}}}"#,
+                    i % 4
+                )),
+            };
+            docs.push(doc);
+            keys.push(if i % 11 == 0 {
+                None
+            } else if i % 2 == 0 {
+                Some("finished_reason")
+            } else {
+                Some("engine")
+            });
+        }
+
+        let schema = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("doc", DataType::Utf8View, true),
+            Field::new("k", DataType::Utf8View, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from_iter_values(0..total as i64)) as ArrayRef,
+                Arc::new(StringViewArray::from(docs.clone())) as ArrayRef,
+                Arc::new(StringViewArray::from(keys.clone())) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let ctx = SessionContext::new();
+        register_scalar_udfs(&ctx);
+        ctx.register_batch("t", batch).unwrap();
+
+        let batches = ctx
+            .sql(
+                "SELECT json_get(doc, 'finished_reason') AS reason_lit, \
+                        json_get(doc, CAST(NULL AS VARCHAR)) AS null_lit, \
+                        json_get(doc, k) AS dyn_val, \
+                        json_get_int(doc, 'n') AS n_val, \
+                        json_contains(doc, 'finished_reason') AS has_reason, \
+                        json_length(doc) AS obj_len \
+                 FROM t ORDER BY id",
+            )
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+
+        let mut row = 0;
+        for out in &batches {
+            let reason_lit = StringValues::new(out.column(0)).unwrap();
+            let null_lit = out.column(1);
+            let dyn_val = StringValues::new(out.column(2)).unwrap();
+            let n_val = out.column(3).as_any().downcast_ref::<Int64Array>().unwrap();
+            let has_reason = out
+                .column(4)
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap();
+            let obj_len = out.column(5).as_any().downcast_ref::<Int64Array>().unwrap();
+
+            for j in 0..out.num_rows() {
+                let engine_str = (row % 4).to_string();
+                let unique_reason = format!("unique-{row}");
+                let (expected_engine, expected_reason, expected_n, expected_has, expected_len) =
+                    match row % 8 {
+                        0 => (Some("0"), Some("stop"), Some(10), Some(true), Some(3)),
+                        1 => (Some("1"), Some("length"), Some(20), Some(true), Some(3)),
+                        2 => (Some("0"), None, Some(30), Some(true), Some(3)),
+                        3 => (None, None, None, None, None),
+                        4 => (None, None, None, Some(false), None),
+                        _ => (
+                            Some(engine_str.as_str()),
+                            Some(unique_reason.as_str()),
+                            Some(row as i64),
+                            Some(true),
+                            Some(3),
+                        ),
+                    };
+
+                let actual_reason = (!reason_lit.is_null(j)).then(|| reason_lit.value(j));
+                assert_eq!(actual_reason, expected_reason, "row {row}");
+
+                assert!(null_lit.is_null(j), "row {row} null literal key");
+
+                let expected_dyn = match keys[row] {
+                    None => None,
+                    Some("finished_reason") => expected_reason,
+                    Some("engine") => expected_engine,
+                    _ => unreachable!(),
+                };
+                let actual_dyn = (!dyn_val.is_null(j)).then(|| dyn_val.value(j));
+                assert_eq!(actual_dyn, expected_dyn, "row {row} dyn");
+
+                assert_eq!(n_val.is_valid(j).then(|| n_val.value(j)), expected_n);
+                assert_eq!(
+                    has_reason.is_valid(j).then(|| has_reason.value(j)),
+                    expected_has
+                );
+                assert_eq!(obj_len.is_valid(j).then(|| obj_len.value(j)), expected_len);
+
+                row += 1;
+            }
+        }
+        assert_eq!(row, total);
     }
 }
