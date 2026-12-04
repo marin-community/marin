@@ -93,19 +93,25 @@ BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
 _SKYRL_SOURCES = ("vendor/skyrl/", "lib/skyrlrecipe/")
-MARIN_NATIVE_CONFIG_TESTS = {
-    "tests/rl/test_skyrl.py": (
-        *_NATIVE_CONFIG,
-        "vendor/skyrl/marinskyrl/checkpoint_paths.py",
-        "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
-    ),
-    "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
+# Tests that the import graph misses, by scope: a change under one of a test's prefixes selects it.
+# Marin's launch tests read SkyRL's native configuration files, and the grader-interpreter sweep
+# imports every verifyit module at run time rather than through static imports.
+DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "marin": {
+        "tests/rl/test_skyrl.py": (
+            *_NATIVE_CONFIG,
+            "vendor/skyrl/marinskyrl/checkpoint_paths.py",
+            "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
+        ),
+        "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
+    },
+    "verifyit": {"lib/verifyit/tests/test_grader_interpreters.py": ("lib/verifyit/src/verifyit/",)},
 }
 
 # uv package names and pytest paths for each workspace scope.
@@ -812,9 +818,10 @@ def classify(
 
         forced.update(scope for scope, inputs in EXTERNAL_TEST_INPUTS.items() if filepath in inputs)
 
-        for owner, prefixes in MARIN_NATIVE_CONFIG_TESTS.items():
-            if filepath.startswith(prefixes) and (repo_root / owner).exists():
-                direct_tests["marin"].append(owner)
+        for scope, owners in DIRECT_TEST_TRIGGERS.items():
+            for owner, prefixes in owners.items():
+                if filepath.startswith(prefixes) and (repo_root / owner).exists():
+                    direct_tests[scope].append(owner)
 
         # A native crate's rust/ tree is not on any import root, so this branch
         # runs before source-root handling. The change is invisible to the Python
