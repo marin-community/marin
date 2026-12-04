@@ -107,6 +107,7 @@ TIMEOUT_POLL_INTERVAL = 0.05
 SIGKILL_DRAIN_SECONDS = 5.0
 TIMED_OUT_EXIT_CODE = 124
 EXIT_STATUS_TERMINATOR = "END"
+SESSION_PROBE_EXIT_CODE = 7
 # How long ``close`` waits for admitted execs to end after it cancels the sandbox job.
 CLOSE_DRAIN_SECONDS = 60
 EXEC_SHED_BACKOFF = ExponentialBackoff(initial=0.5, maximum=10.0, factor=2.0)
@@ -205,7 +206,7 @@ def _command_failure(response: controller_pb2.Controller.ExecInContainerResponse
     return response.error or None
 
 
-# Starts a child command in a new session when ``setsid`` is absent, preserving the shell supervisor protocol.
+# Starts a child command in a new session when ``setsid`` cannot preserve its exit status.
 PYTHON_SESSION_LAUNCHER = (
     "import subprocess, sys; "
     "rc = subprocess.run(sys.argv[1:], start_new_session=True).returncode; "
@@ -268,16 +269,16 @@ _sb_start_timer() {
 }
 
 _sb_run_in_session() {
+    set -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
     case "$_sb_session_mode" in
         wait)
-            setsid -w -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            setsid -w -- "$@"
             ;;
         plain)
-            setsid -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            setsid -- "$@"
             ;;
         python3)
-            python3 -I -c "$_sb_python_launcher" \
-                sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+            python3 -I -c "$_sb_python_launcher" "$@"
             ;;
     esac
 }
@@ -314,12 +315,12 @@ fi
 cd "$_sb_cwd" 2>> "$_sb_err" || { printf '%s 1 %s\n' "$_sb_exited_marker" "$_sb_exit_status_end"; exit 1; }
 _sb_session_mode=
 if command -v setsid >/dev/null 2>&1; then
-    setsid -w -- sh -c 'exit 7' >/dev/null 2>&1
-    if [ "$?" -eq 7 ]; then
+    setsid -w -- sh -c 'exit "$1"' shellbox-probe "$_sb_probe_status" >/dev/null 2>&1
+    if [ "$?" -eq "$_sb_probe_status" ]; then
         _sb_session_mode=wait
     else
-        setsid -- sh -c 'exit 7' >/dev/null 2>&1
-        [ "$?" -ne 7 ] || _sb_session_mode=plain
+        setsid -- sh -c 'exit "$1"' shellbox-probe "$_sb_probe_status" >/dev/null 2>&1
+        [ "$?" -ne "$_sb_probe_status" ] || _sb_session_mode=plain
     fi
 fi
 if [ -z "$_sb_session_mode" ] && command -v python3 >/dev/null 2>&1 && python3 -I -c '' >/dev/null 2>&1; then
@@ -377,7 +378,7 @@ def _timed_script(
       independent of any controller-substituted status if the exec deadline fires while closing.
     - ``<timed_out_marker>``: command exceeded ``timeout`` and no live process-group members remain;
       partial output is in ``stdout_path`` / ``stderr_path``.
-    - ``<launch_failed_marker>``: session launcher failed before starting the command; caller raises
+    - ``<launch_failed_marker>``: capture setup or session launch failed before starting the command; caller raises
       ``GuestHelperFailed``.
     - ``<no_launcher_marker>``: no session launcher is available; no command has started.
     - No complete marker: completion or teardown could not be confirmed; caller closes the sandbox.
@@ -395,6 +396,7 @@ def _timed_script(
         "_sb_drain_ticks": str(max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))),
         "_sb_exited_marker": exited_marker,
         "_sb_exit_status_end": EXIT_STATUS_TERMINATOR,
+        "_sb_probe_status": str(SESSION_PROBE_EXIT_CODE),
         "_sb_timed_out_marker": timed_out_marker,
         "_sb_launch_failed_marker": launch_failed_marker,
         "_sb_no_launcher_marker": no_launcher_marker,

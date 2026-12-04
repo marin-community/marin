@@ -42,8 +42,9 @@ addresses; `DENY` denies external traffic. Neither grants cluster access.
 
 Iris commands and file transfer use the existing `ExecInContainer` RPC and require
 `/bin/sh`, `base64`, `tar`, `head`, `tail` and `wc` in the task image.
-Reusable command timeouts also require `sleep` and either `setsid` that waits for
-its child or `python3` for session creation. Without a session launcher, a timed
+Reusable command timeouts also require `sleep` and either `setsid` that preserves
+the command's exit status (with or without `-w`) or `python3` for session creation.
+Without a session launcher, a timed
 command uses its client RPC deadline and closes the sandbox on expiry.
 Daytona uses its filesystem API and requires `/bin/sh`, `tar`, `head` and `wc`
 for commands and directory transfer; `open_process` also needs Python 3.8 or newer.
@@ -276,7 +277,7 @@ A failed stop without confirmed completion raises an infrastructure error and cl
 Docker and Daytona also stop the process group on caller cancellation. Daytona preserves the machine only after confirming the stop and removing private command files; otherwise it closes the machine.
 
 Iris runs timed commands in the foreground inside a new session and process group
-(via `setsid`, or `python3` when `setsid` cannot wait for its child). Supervisor
+(via `setsid`, or `python3` when `setsid` cannot preserve the child's exit status). Supervisor
 helpers use the image's environment; caller environment overrides apply inside
 the command session. Each exec attempt gets a controller backstop deadline
 (`timeout + 30s`) and a client RPC deadline 60s later; admission refusals and their
