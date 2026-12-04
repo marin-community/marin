@@ -406,6 +406,8 @@ class SourceTaskDataset(TaskDataset):
         if prepared is None:
             return super()._read_files_and_tokenize()
         lengths = prepared.data.column(PROMPT_LENGTH_COLUMN)
+        length_values = lengths.to_pylist()
+        self.longest_prompt_tokens = max(length_values) if length_values else 0
         prepared = prepared.remove_columns(PROMPT_LENGTH_COLUMN).with_transform(_restore_task_prompts)
         logger.info("Total dataset size: {}", len(prepared))
         eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))

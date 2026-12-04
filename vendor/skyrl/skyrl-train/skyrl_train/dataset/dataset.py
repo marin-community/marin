@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping
 from typing import List
 from transformers import PreTrainedTokenizerBase
 
+from skyrl_train.dataset.prepared_tasks import PROMPT_LENGTH_COLUMN
+
 
 PARALLEL_DATASET_MIN_ROWS = 10_000
 
@@ -69,6 +71,7 @@ class PromptDataset:
         self.num_workers = num_workers
         self.chat_template_kwargs = dict(chat_template_kwargs or {})
         self.prompts_dropped_too_long = 0
+        self.longest_prompt_tokens = 0
 
         self.datasets = datasets
         if isinstance(self.datasets, str):
@@ -81,19 +84,23 @@ class PromptDataset:
 
         logger.info(f"Total dataset size: {len(self.dataframe)}")
 
-        # filter out too long prompts
+        # Count prompt tokens once: the lengths drive the filter and the longest-prompt record.
         tokenizer = self.tokenizer
         prompt_key = self.prompt_key
         max_prompt_length = self.max_prompt_length
         token_count = type(self).prompt_token_count
         template_kwargs = self.chat_template_kwargs
         input_rows = len(self.dataframe)
-        self.dataframe = self.dataframe.filter(
-            lambda doc: token_count(tokenizer, doc, prompt_key, chat_template_kwargs=template_kwargs)
-            <= max_prompt_length,
+        lengths_dataset = self.dataframe.map(
+            lambda doc: {PROMPT_LENGTH_COLUMN: token_count(tokenizer, doc, prompt_key, chat_template_kwargs=template_kwargs)},
+            remove_columns=self.dataframe.column_names,
             num_proc=dataset_num_proc(len(self.dataframe), self.num_workers),
             desc=f"Filtering prompts longer than {self.max_prompt_length} tokens",
         )
+        lengths = lengths_dataset.data.column(PROMPT_LENGTH_COLUMN).to_pylist()
+        self.longest_prompt_tokens = max(lengths) if lengths else 0
+        eligible = [index for index, length in enumerate(lengths) if length <= max_prompt_length]
+        self.dataframe = self.dataframe.select(eligible)
 
         self.prompts_dropped_too_long = input_rows - len(self.dataframe)
         logger.info(f"Filtered dataset size: {len(self.dataframe)}")

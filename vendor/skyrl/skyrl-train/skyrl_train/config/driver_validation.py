@@ -558,6 +558,29 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
     )
 
 
+def validate_prompt_and_response_fit(
+    cfg: DictConfig, train_dataset, eval_dataset
+) -> None:
+    """Reject a plan whose longest prompt plus the response cap cannot fit the serving window.
+
+    The response cap is the whole point of a near-window single-turn budget: the runtime clamps
+    each request to the tokens left after its prompt, so the only hard failure left is a prompt so
+    long that even the reserve cannot hold it. Checking here, after dataset build and before the
+    inference engines start, turns that failure into a plan-time error naming the measured numbers.
+    """
+    limit = generation_context_limit(cfg.generator)
+    cap = int(cfg.generator.sampling_params.max_generate_length)
+    datasets = [("train", train_dataset), ("eval", eval_dataset)]
+    for name, dataset in datasets:
+        longest = getattr(dataset, "longest_prompt_tokens", 0)
+        if longest > 0 and longest + cap > limit:
+            raise ValueError(
+                f"{name} prompts reach {longest} tokens and the response cap is {cap}, "
+                f"but the generation context limit is {limit}; "
+                "raise generator.max_input_length or lower the response cap"
+            )
+
+
 def validate_driver_config(
     cfg: DictConfig, operation: EntrypointOperation, *, check_runtime_resources: bool = True
 ) -> None:

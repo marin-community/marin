@@ -153,6 +153,13 @@ _TASK_SESSIONS = RecipePatch(
                     "model_turn_timeout": 1800,
                     "total_turn_timeout": 3600,
                     "attempt_timeout": 6600,
+                    # Each task's grader carries its own execution limit
+                    # (calibforge v3 sets ScriptGrader.timeout from task.toml,
+                    # up to 900s; SWE-rebench declares 2400s; verifyit graders
+                    # default to 600s). A session-level verifier timeout would
+                    # take the min() with those and cut off the slower graders,
+                    # so the attempt deadline alone bounds verification.
+                    "verifier_timeout": None,
                     "cleanup_timeout": 120,
                 },
                 "task_machine_by_dataset": {
@@ -248,6 +255,7 @@ _SHARED_PROTOCOL = RecipePatch(
         request_window_tokens=131_072,
         max_new_tokens_per_turn=24_576,
         max_turns=128,
+        response_reserve_tokens=4_096,
         generated_budget_fraction=0.75,
         overlong_cache_fraction=1 / 6,
     ),

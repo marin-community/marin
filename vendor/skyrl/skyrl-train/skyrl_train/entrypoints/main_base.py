@@ -26,7 +26,7 @@ import asyncio
 import multiprocessing as mp
 
 from skyrl_train.config.placement_geometry import num_rollout_gpus
-from skyrl_train.config.driver_validation import validate_driver_config
+from skyrl_train.config.driver_validation import validate_driver_config, validate_prompt_and_response_fit
 from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
@@ -328,6 +328,7 @@ class BasePPOExp:
         )
         self.train_dataset = self.get_train_dataset()
         self.eval_dataset = self.get_eval_dataset()
+        validate_prompt_and_response_fit(self.cfg, self.train_dataset, self.eval_dataset)
         self.colocate_pg = self.get_colocate_pg()
         # Reserve the policy/training placement group BEFORE the inference
         # engines (which are created later, in `_setup_trainer`), so that in the

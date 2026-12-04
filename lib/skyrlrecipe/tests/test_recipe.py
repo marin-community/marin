@@ -163,3 +163,24 @@ def test_recipe_validation_reports_owned_removed_and_nonnullable_paths(base_reci
         assert f"{path}: {message}" in str(setting_error.value)
     with pytest.raises(ValueError, match="micro_forward_batch_size_per_gpu"):
         base.with_settings(["trainer.micro_forward_batch_size_per_gpu=null"])
+
+
+def test_context_budget_response_reserve_derives_the_single_turn_cap():
+    legacy = ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2)
+    assert legacy.single_turn_response_tokens is None
+    assert legacy.derived_values()["generator.sampling_params.max_generate_length"] == 64
+
+    budget = ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2, response_reserve_tokens=8)
+    assert budget.single_turn_response_tokens == 248
+    assert budget.derived_values()["generator.sampling_params.max_generate_length"] == 248
+    # The multi-turn prompt gate and trajectory budget keep their per-turn derivation.
+    assert budget.max_input_tokens == 192
+    assert budget.generated_tokens_per_trajectory == 128
+
+    single_turn = ContextBudget(
+        request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=1, response_reserve_tokens=8
+    )
+    assert single_turn.generated_tokens_per_trajectory == 248
+
+    with pytest.raises(ValueError, match="response_reserve_tokens must leave room"):
+        ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2, response_reserve_tokens=256)

@@ -347,3 +347,52 @@ def fork_records(tmp_path):
         yield records
     finally:
         enabled = False
+
+
+def test_dataset_records_longest_prompt_for_the_plan_time_response_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 4)
+    rows = [
+        {
+            "prompt": [{"role": "user", "content": prompt}],
+            "env_class": "gsm8k",
+            "reward_spec": {"ground_truth": "0"},
+            "data_source": "fixture",
+            "teacher_route": "math",
+        }
+        for prompt in ("short question", "word " * 30, "word " * 90)
+    ]
+    path = tmp_path / "tasks.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    from skyrl_train.dataset.dataset import PromptDataset
+
+    # The stub tokenizer's length is the rendered string's character count.
+    dataset = PromptDataset([str(path)], _StubTokenizer(), 1000, num_workers=2)
+    assert dataset.prompts_dropped_too_long == 0
+    assert dataset.longest_prompt_tokens == len("word " * 90)
+    strict = PromptDataset([str(path)], _StubTokenizer(), 200, num_workers=2)
+    assert strict.prompts_dropped_too_long == 1
+    assert strict.longest_prompt_tokens == len("word " * 90)
+
+
+def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prompt():
+    from skyrl_train.config.driver_validation import validate_prompt_and_response_fit
+
+    def config(max_generate_length, max_input_length, max_model_len=None):
+        generator = OmegaConf.create(
+            {
+                "max_input_length": max_input_length,
+                "engine_init_kwargs": {} if max_model_len is None else {"max_model_len": max_model_len},
+                "sampling_params": {"max_generate_length": max_generate_length},
+            }
+        )
+        return SimpleNamespace(generator=generator)
+
+    dataset = SimpleNamespace(longest_prompt_tokens=8)
+
+    # A plan whose cap plus the longest prompt fits is accepted.
+    validate_prompt_and_response_fit(config(24, 10), dataset, None)
+    # A serving window smaller than input plus cap rejects the plan with the measured numbers.
+    with pytest.raises(ValueError, match="8 tokens"):
+        validate_prompt_and_response_fit(config(24, 10, max_model_len=30), dataset, None)
+    # The fitted plan from the first case still fits an exactly sufficient model limit.
+    validate_prompt_and_response_fit(config(24, 10, max_model_len=32), dataset, None)
