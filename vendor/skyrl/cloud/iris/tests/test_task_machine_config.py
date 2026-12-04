@@ -50,8 +50,26 @@ def test_local_settings_without_a_pull_token_stay_anonymous(monkeypatch):
     task_machine_factories(config.environment.task_sessions)
     assert built["authfile"] is None
     # The production wiring: a temp-filesystem cache (same device as clone
-    # bundles) and fail-closed reflink clones for prepared images (#12489).
+    # bundles). Bare local runs carry no registry images, so they never clone
+    # a rootfs and stay constructible on any host.
     assert built["image_cache"] == Path(tempfile.gettempdir()) / ".cache/shellbox/images"
+    assert built["reflink_required"] is False
+
+
+def test_local_settings_with_registry_images_require_reflink_clones(monkeypatch):
+    config = composed_config({"local": {"registry_images": ["ghcr.io/marin-community/rl-data-nemo-skills-sandbox:latest"]}})
+
+    built = {}
+
+    def factory(**kwargs):
+        built.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
+    task_machine_factories(config.environment.task_sessions)
+    # Prepared-image runs fail closed at construction when clones can neither
+    # overlay nor reflink (#12489): a full multi-GiB copy per start is the
+    # failure the repro caught.
     assert built["reflink_required"] is True
 
 

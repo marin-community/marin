@@ -94,11 +94,16 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
             if not token:
                 raise ValueError(f"Missing credential environment variable: {token_env}")
             authfile = registry_authfile(token)
+        # Fail closed on a full-copy layout only when prepared images are in
+        # play: bare local runs (package verifier only, no registry images)
+        # never clone a rootfs and must keep constructing on any host.
+        raw_images = task_sessions.local.get("registry_images")
+        registry_images = [str(image) for image in raw_images] if raw_images is not None else []
         factories[Backend.LOCAL] = LocalMachineFactory(
             authfile=authfile,
             max_concurrent_machines=local_admission_limit(task_sessions.local),
             image_cache=local_image_cache_root(),
-            reflink_required=True,
+            reflink_required=bool(registry_images),
         )
     daytona = task_sessions.get("daytona")
     if daytona is not None:
