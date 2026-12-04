@@ -15,12 +15,14 @@ EvalDash.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
+from evalrecords.policy_release import PolicyRelease, ReleaseAdmission
 from evalrecords.records import EvalRunRecord
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from sqlalchemy import (
@@ -167,6 +169,14 @@ catalog_state = Table(
     CheckConstraint("singleton", name="eval_catalog_state_singleton"),
 )
 
+policy_releases = Table(
+    "policy_releases",
+    metadata,
+    Column("version", Text, primary_key=True),
+    Column("manifest", json_type, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 
 @dataclass(frozen=True)
 class SourceState:
@@ -223,6 +233,7 @@ class CatalogSnapshot:
     records: list[EvalRunRecord]
     generation: int
     updated_at: datetime
+    admission: ReleaseAdmission
 
 
 @dataclass(frozen=True)
@@ -402,10 +413,13 @@ def fetch_snapshot(engine: Engine) -> CatalogSnapshot:
         state_stmt = sqlalchemy.select(catalog_state.c.generation, catalog_state.c.updated_at)
         generation, updated_at = conn.execute(state_stmt).one()
         rows = conn.execute(sqlalchemy.select(catalog_runs.c.record).order_by(catalog_runs.c.created_at)).scalars().all()
+        release_rows = conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all()
+    releases = {version: PolicyRelease.model_validate(manifest) for version, manifest in release_rows}
     return CatalogSnapshot(
         records=[EvalRunRecord.model_validate(row) for row in rows],
         generation=generation,
         updated_at=updated_at,
+        admission=ReleaseAdmission(releases=releases),
     )
 
 
@@ -434,6 +448,33 @@ def source_states(engine: Engine, prefix: str) -> dict[str, SourceState]:
         )
         for row in rows
     }
+
+
+def store_releases(engine: Engine, releases: Mapping[str, PolicyRelease]) -> bool:
+    """Sync released policy manifests, returning True if stored releases changed and generation incremented."""
+    desired = {version: release.model_dump(mode="json") for version, release in releases.items()}
+    with engine.begin() as conn:
+        _lock_catalog(conn)
+        existing = dict(conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all())
+        if existing == desired:
+            return False
+        removed = sorted(set(existing) - set(desired))
+        if removed:
+            conn.execute(policy_releases.delete().where(policy_releases.c.version.in_(removed)))
+        now = datetime.now(UTC)
+        changed = [
+            {"version": version, "manifest": payload, "updated_at": now}
+            for version, payload in sorted(desired.items())
+            if existing.get(version) != payload
+        ]
+        if changed:
+            _upsert(conn, policy_releases, changed, "version")
+        conn.execute(
+            catalog_state.update()
+            .where(catalog_state.c.singleton.is_(True))
+            .values(generation=catalog_state.c.generation + 1, updated_at=sqlalchemy.func.now())
+        )
+    return True
 
 
 def catalog_generation(engine: Engine) -> int:
