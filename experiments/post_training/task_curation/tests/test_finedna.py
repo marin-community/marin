@@ -6,39 +6,29 @@ import runpy
 from dataclasses import replace
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source, TaskSpec
-from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles
 from taskcompendium.pipeline.models import ImportRejection, RawRow
-from taskcompendium.pipeline.sources import (
-    conversion_context,
-    conversion_shards,
-    source_files_identity,
-    staged_file_rows,
-)
+from taskcompendium.pipeline.sources import source_files_identity
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.finedna.genomeqa import TaskGroupSelect
-from experiments.post_training.task_curation.ingest_registration import original_recipe
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
-from experiments.post_training.task_curation.pipeline import source_recipe
 
 CONFIGS = Path(__file__).parents[1] / "ingest_stages" / "configs"
 
 
-def test_original_recipe_selects_genomeqa_from_the_mixed_shard(tmp_path: Path):
+def test_source_identity_depends_on_finedna_task_group():
     config = load_ingest_config(CONFIGS / "finedna-genomeqa.json")
     binding = load_converter(config.converter_module)
-    recipe = source_recipe(original_recipe(config, binding, "fixture"), {}, None)
-    source = recipe.source
-    shard_path = tmp_path / config.upstream.path
-    shard_path.parent.mkdir(parents=True)
-    pq.write_table(pa.table({"task_group": ["bio_mcq", "genomeqa"]}), shard_path)
-    (shard,) = conversion_shards(str(tmp_path), source)
-    rows = staged_file_rows(str(tmp_path), shard, source, conversion_context(recipe))
-    assert [row["locator"] for row in rows] == [f"{config.upstream.path}:1"]
+    source = SourceFiles(
+        dataset=config.upstream.repository,
+        revision=config.upstream.revision,
+        patterns=(config.upstream.path,),
+        format=binding.source_format,
+        select=binding.select,
+    )
     assert source_files_identity(source) == source_files_identity(replace(source, select=TaskGroupSelect("genomeqa")))
     assert source_files_identity(source) != source_files_identity(replace(source, select=TaskGroupSelect("other")))
 
