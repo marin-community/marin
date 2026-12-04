@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+from evalrecords.policy_runs import PolicyRunId
 from evalrecords.records import (
     EvalRunRecord,
     EvaluationOverrides,
@@ -35,7 +36,7 @@ from rigging.filesystem.storage_path import prefix_join
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection, SelectionStatus
 
 from experiments.evaluation.curated import selection_dataset
-from experiments.evaluation.policy.identity import CheckoutState, PlannedEvaluation, PolicyRunId
+from experiments.evaluation.policy.identity import CheckoutState, PlannedEvaluation
 from experiments.evaluation.policy.plan import plan_evaluations, select_evaluations
 from experiments.evaluation.policy.schema import Policy
 from experiments.evaluation.policy.versions import POLICIES

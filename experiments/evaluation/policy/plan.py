@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import draccus
-from evalrecords.policy_runs import Verdict, effective_context_window
+from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, run_base
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
     DEFAULT_RECORDS_PREFIX,
@@ -48,10 +48,8 @@ from experiments.evaluation.policy.identity import (
     CheckoutState,
     FoundRun,
     PlannedEvaluation,
-    PolicyRunId,
     TargetModel,
     compute_inputs_digest,
-    run_base,
 )
 from experiments.evaluation.policy.schema import Policy
 from experiments.evaluation.policy.verify import RunCheck, check_record, newest_compliant

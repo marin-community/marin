@@ -6,7 +6,7 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | --- | --- |
 | [`versions/`](versions/) | one directory per policy version, registered in `versions/__init__.py` |
 | [`schema.py`](schema.py) | `Policy`, `ComplianceThresholds`, and catalog validation |
-| [`identity.py`](identity.py) | `PolicyRunId`, checkout state, and version-independent input digests |
+| [`identity.py`](identity.py) | checkout state and version-independent input digests |
 | [`plan.py`](plan.py) | compatibility checks, single-listing run discovery, launch decisions, and batch building |
 | [`verify.py`](verify.py) | compliance checks against scored run records |
 | [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`) |

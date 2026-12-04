@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run IDs, checkout state, and version-independent input digests for eval policies."""
+"""Checkout state and version-independent input digests for eval policies."""
 
 import hashlib
 import json
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from evalrecords.policy_runs import PolicyRunId, run_base
+from evalrecords.policy_runs import PolicyRunId
 from evalrecords.records import (
     EvalRef,
     EvalRunRecord,
@@ -112,7 +112,3 @@ class FoundRun:
     @property
     def run_id(self) -> str:
         return self.parsed.format()
-
-
-# Re-exported for policy callers so run-ID helpers stay accessible from policy.identity.
-_POLICY_RUN_EXPORTS = (PolicyRunId, run_base)
