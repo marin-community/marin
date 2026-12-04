@@ -18,7 +18,6 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl import image_preflight as preflight_module
 from marinskyrl.image_preflight import (
-    DEFAULT_CACHE,
     PreflightSettings,
     bytes_on_disk,
     cache_lock_path,
@@ -269,10 +268,6 @@ async def test_preflight_fails_closed_when_the_unpack_fails(tmp_path, monkeypatc
             await preflight_images([PINNED], tmp_path, None, _settings())
     finally:
         preflight_module.image_cache = original
-
-
-def test_default_cache_points_at_the_shellbox_cache():
-    assert DEFAULT_CACHE == Path.home() / ".cache/shellbox/images"
 
 
 @pytest.mark.asyncio

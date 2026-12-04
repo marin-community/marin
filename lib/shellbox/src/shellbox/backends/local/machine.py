@@ -33,7 +33,13 @@ from typing import cast
 
 from shellbox.backends.local import launch, nix
 from shellbox.backends.local.cgroup import LocalCgroupPool, MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
-from shellbox.backends.local.images import PreparedLocalImage, clone_rootfs, unpack_cached_rootfs
+from shellbox.backends.local.images import (
+    IMAGE_CACHE_HOME_SUBDIR,
+    UNPACK_CACHE_SUBDIR,
+    PreparedLocalImage,
+    clone_rootfs,
+    unpack_cached_rootfs,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, process_image_cache
@@ -1467,7 +1473,7 @@ class LocalMachineFactory:
         self._cgroup_pool = (
             LocalCgroupPool(self.cgroup_parent, max_idle_cgroups) if self.cgroup_parent is not None else None
         )
-        self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
+        self.image_cache = process_image_cache(image_cache or Path.home() / IMAGE_CACHE_HOME_SUBDIR, authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]
@@ -1487,11 +1493,7 @@ class LocalMachineFactory:
         self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
         self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
-        # The node's unpack cache: one read-only rootfs per distinct manifest digest,
-        # unpacked once by a per-digest lock owner. Rollout-time starts never unpack;
-        # they layer a private writable root over the cached tree, so admission bounds
-        # machines, not unpacks, and no unpack gate exists to shield or leak.
-        self.unpack_cache = self.image_cache.directory / "rootfs-cache"
+        self.unpack_cache = self.image_cache.directory / UNPACK_CACHE_SUBDIR
         self._overlay_supported = _probe_overlay_support(self.bwrap)
 
     @property
@@ -1689,9 +1691,6 @@ class LocalMachineFactory:
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
-        # The node's unpack cache: one rootfs per distinct manifest digest, written
-        # once by the lock owner and read-only shared by every machine. Rollout-time
-        # starts never unpack; they build a private writable layer over the cache.
         prepared = (
             source if isinstance(source, PreparedImage) else await asyncio.to_thread(self.image_cache.prepare, source)
         )
@@ -1711,8 +1710,6 @@ class LocalMachineFactory:
                 root.mkdir()
                 (parent / "work").mkdir()
             else:
-                # No overlay support: a reflink clone of the cached rootfs gives the
-                # same private writable root at a per-start disk cost.
                 cloning = asyncio.create_task(asyncio.to_thread(clone_rootfs, cached.root, parent / "root"))
                 root = await cloning
             effective = replace(spec, workdir=spec.workdir or cached.workdir)

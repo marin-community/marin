@@ -41,12 +41,12 @@ from pathlib import Path
 
 from loguru import logger
 from omegaconf import OmegaConf
-from shellbox.backends.local.images import unpack_cached_rootfs
+from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
 from shellbox.image import ImageCache, RegistryImage, image_source_key
 
 PREFLIGHT_SETTINGS_KEY = "image_preflight"
 PROGRESS_POLL_SECONDS = 5.0
-DEFAULT_CACHE = Path.home() / ".cache/shellbox/images"
+DEFAULT_CACHE = Path.home() / IMAGE_CACHE_HOME_SUBDIR
 DEFAULT_UMOCI = "umoci"
 _PINNED_REFERENCE = re.compile(r".+@(sha256:[0-9a-f]{64})")
 
@@ -270,12 +270,7 @@ async def preflight_images(
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             handle.close()
-        # The unpack cache is shared per digest, not per pull: one owner per node
-        # unpacks the verified layout into a read-only cached rootfs, so rollout-time
-        # starts never unpack and no start budget pays for another's unpack.
-        unpacked = await asyncio.to_thread(
-            unpack_cached_rootfs, prepared, cache_directory / "rootfs-cache", umoci
-        )
+        unpacked = await asyncio.to_thread(unpack_cached_rootfs, prepared, cache_directory / UNPACK_CACHE_SUBDIR, umoci)
         logger.info(
             "image preflight: unpacked {} on node {} at {}",
             present_image(source),

@@ -28,7 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from shellbox.backends.local.images import unpack_cached_rootfs
+from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
 from shellbox.image import ImageCache, RegistryImage
 from shellbox.machine import Command, MachineSpec, NetworkPolicy
@@ -119,7 +119,7 @@ async def main() -> int:
             )
         report["authfile"] = str(authfile)
 
-    cache_directory = Path.home() / ".cache/shellbox/images"
+    cache_directory = Path.home() / IMAGE_CACHE_HOME_SUBDIR
     cache = ImageCache(cache_directory, authfile=authfile)
 
     # Preflight, untimed: pull/verify, then the node's once-per-digest unpack.
@@ -132,7 +132,7 @@ async def main() -> int:
         raise RuntimeError("umoci is required on the repro node")
 
     unpack_started = time.monotonic()
-    cached = await asyncio.to_thread(unpack_cached_rootfs, prepared, cache_directory / "rootfs-cache", Path(umoci))
+    cached = await asyncio.to_thread(unpack_cached_rootfs, prepared, cache_directory / UNPACK_CACHE_SUBDIR, Path(umoci))
     unpack_seconds = time.monotonic() - unpack_started
     report["preflight"] = {
         "pull_or_verify_s": round(pull_seconds, 3),
