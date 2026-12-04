@@ -1,0 +1,23 @@
+# Slurm settings for learning_medium_drdoom_dspark.yaml (SlurmConfig). ray_num_cpus: 64 caps Ray's workers on the 144-core GB200 nodes.
+# The runtime archive must carry a vLLM with Grug DSpark draft support; see the header of learning_medium_drdoom_dspark.yaml.
+run_dir: /shared/runs/learning-medium/slurm
+time_limit: 02:00:00
+runtime_env: /shared/envs/skyrl-runtime
+activation_file: /shared/envs/skyrl-runtime.runtime.env
+runtime_archive: /shared/envs/skyrl-runtime-site-packages.tar
+node_local_dir: /tmp
+partition: gpu
+poll_interval: 15
+env:
+  NCCL_DEBUG: INFO
+  NCCL_DEBUG_SUBSYS: INIT
+  OMP_NUM_THREADS: '8'
+  MKL_NUM_THREADS: '8'
+  OPENBLAS_NUM_THREADS: '8'
+  NUMEXPR_NUM_THREADS: '8'
+  TOKENIZERS_PARALLELISM: 'false'
+  XDG_CACHE_HOME: /shared/cache
+  TRITON_CACHE_DIR: /tmp/skyrl-cache/triton
+  TORCHINDUCTOR_CACHE_DIR: /tmp/skyrl-cache/inductor
+  FLASHINFER_WORKSPACE_BASE: /shared/cache/flashinfer
+ray_num_cpus: 64

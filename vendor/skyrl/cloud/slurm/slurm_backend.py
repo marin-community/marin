@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from iris.resources.state import JobState
 from loguru import logger
@@ -104,6 +105,27 @@ def task_environment(config: DictConfig, settings: SlurmConfig) -> dict[str, str
         environment[RAY_NUM_CPUS_ENV] = str(settings.ray_num_cpus)
     environment["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = str(config.ray.rendezvous_dir)
     return environment
+
+
+LOCAL_URI_SCHEMES = frozenset({"", "file"})
+
+
+def create_local_directories(config: DictConfig) -> None:
+    """Create the rendezvous and artifact directories that live on the shared filesystem.
+
+    Iris runs on object stores, where a write creates its parents implicitly. A local write does not, and with more than
+    one node rank 0 publishes the Ray head address to ``ray.rendezvous_dir``, which must exist by then.
+    """
+    uris = [
+        config.ray.rendezvous_dir,
+        config.artifacts.checkpoint_root,
+        config.artifacts.export_root,
+        config.artifacts.attempts_root,
+    ]
+    for uri in map(str, uris):
+        parsed = urlparse(uri)
+        if parsed.scheme in LOCAL_URI_SCHEMES:
+            Path(parsed.path).mkdir(parents=True, exist_ok=True)
 
 
 def node_body(config: DictConfig, settings: SlurmConfig, config_copy: Path) -> str:
@@ -292,6 +314,7 @@ class SlurmBackend:
         run_dir = Path(settings.run_dir) / str(config.run.attempt_id)
         node_script, sbatch_script = render_job(prepared, run_dir, self._forward_env)
         (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+        create_local_directories(config)
         (run_dir / "launch.yaml").write_bytes(config_path.read_bytes())
         (run_dir / "node.sh").write_text(node_script)
         (run_dir / "job.sbatch").write_text(sbatch_script)

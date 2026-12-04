@@ -203,6 +203,20 @@ def test_launch_runs_the_node_program_with_slurm_ranks_and_forwarded_secret(
     assert yaml.safe_load(launched_config.read_text())["run"]["id"] == "smoke"
 
 
+def test_launch_creates_the_rendezvous_and_artifact_directories(
+    tmp_path: Path, fake_slurm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rank 0 publishes the Ray head address to ray.rendezvous_dir; nothing else creates it on a local filesystem."""
+    monkeypatch.setenv("FAKE_SECRET", "x")
+    config_path = _config_path(tmp_path)
+    assert not (tmp_path / "rendezvous").exists()
+
+    _Backend().launch(config_path)
+
+    for name in ("rendezvous", "checkpoints", "exports", "attempts"):
+        assert (tmp_path / name).is_dir(), name
+
+
 def test_launch_never_writes_the_secret_to_disk(
     tmp_path: Path, fake_slurm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -482,3 +496,62 @@ def test_ray_cpu_cap_is_added_to_the_ray_start_flags(monkeypatch: pytest.MonkeyP
     assert task_runtime._ray_mem_flags() == ["--object-store-memory=1", "--num-cpus=16"]
     with pytest.raises(ValueError, match="positive"):
         runtime.cap_ray_cpus(0)
+
+
+def test_learning_medium_example_validates_and_renders_a_ten_node_job(tmp_path: Path) -> None:
+    examples = EXAMPLE.parent
+    root = tmp_path / "shared"
+    config_path = tmp_path / "launch.yaml"
+    slurm_path = tmp_path / "slurm.yaml"
+    config_path.write_text((examples / "learning_medium_drdoom_dspark.yaml").read_text().replace("/shared", str(root)))
+    slurm_path.write_text(
+        (examples / "learning_medium_drdoom_dspark.slurm.yaml").read_text().replace("/shared", str(root))
+    )
+    (root / "envs" / "skyrl-runtime" / "bin").mkdir(parents=True)
+    _executable(root / "envs" / "skyrl-runtime" / "bin" / "python", "#!/bin/sh\n")
+    (root / "envs" / "skyrl-runtime.runtime.env").write_text("")
+    (root / "envs" / "skyrl-runtime-site-packages.tar").write_bytes(b"")
+
+    backend = SlurmBackend(load_slurm_config(slurm_path))
+    backend.validate(config_path)
+
+    prepared = backend._prepare(config_path)
+    node_script, sbatch_script = render_job(prepared, root / "runs" / "learning-medium" / "slurm" / "attempt-001")
+    assert "#SBATCH --nodes=10" in sbatch_script and "#SBATCH --gpus-per-node=4" in sbatch_script
+    assert "export SKYRL_SLURM_RAY_NUM_CPUS=64" in node_script
+
+
+def _load_patch_script():
+    import importlib.util
+
+    path = EXAMPLE.parent / "patch_standin_grader.py"
+    spec = importlib.util.spec_from_file_location("patch_standin_grader", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_patch_script_limits_blas_threads_and_raises_the_timeout_for_script_graders_only() -> None:
+    import json
+
+    patch = _load_patch_script()
+    script = {"id": "rg-1", "grader": {"kind": "script", "env": {"PYTHONHASHSEED": "0"}, "timeout": 60.0}}
+    other = {"id": "os-1", "grader": {"kind": "verifyit", "timeout": 60.0}}
+    rows = [{"task_spec": json.dumps(script)}, {"task_spec": json.dumps(other)}]
+
+    assert patch.patch_rows(rows, 300.0) == 1
+
+    patched_script, patched_other = (json.loads(row["task_spec"]) for row in rows)
+    assert patched_script["id"] == "rg-1"
+    assert patched_script["grader"]["timeout"] == 300.0
+    assert patched_script["grader"]["env"] == {"PYTHONHASHSEED": "0", **{name: "1" for name in patch.THREAD_VARIABLES}}
+    assert patched_other == other
+
+
+def test_learning_medium_example_caps_grader_concurrency_and_sets_the_grade_deadline() -> None:
+    import yaml
+
+    config = yaml.safe_load((EXAMPLE.parent / "learning_medium_drdoom_dspark.yaml").read_text())
+
+    assert config["skyrl"]["trajectory_runner"]["max_concurrent_tasks"] == 256
+    assert config["skyrl"]["environment"]["task_sessions"]["task_spec"]["session"]["verifier_timeout"] == 900
