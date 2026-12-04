@@ -101,13 +101,17 @@ pinned row provenance, and installs the published reference program only as a pr
 oracle resource. Neither `case_json` nor its answers enter the policy workspace.
 
 These synthetic tasks target missing answer-file submissions and related tool-use
-and stopping problems observed in Mochi's BixBench traces. They contain no BixBench
-benchmark examples. Improvement on BixBench after RL has not been measured.
+and stopping problems observed in the Mochi step-400407 coding model's
+[BixBench traces](https://applets.marina.oa.dev/a/0f466733-5be0-4230-ac6d-4c3830896049/v/8/)
+(Marina login required). They contain no BixBench benchmark examples. Improvement
+on BixBench after RL has not been measured.
 The repository and Atlas source IDs retain their `taskforge-artifact-completion`
 identity. This revision replaces the original training descriptions; the original
 release remains available at `8c031fe9f495fd251b2f25c83a8c04c0f6163542`.
 
 DeepSeek V4.1 Flash authored six generators through Taskforge's staged SDK. The
+families cover existing-result delivery, filtered aggregation, script recovery,
+stale outputs, quoted paths and optional diagnostics. The
 5,000-task expansion reused their seeded generation programs. DeepSeek then wrote
 new descriptions for all 5,000 training tasks, and GLM 5.3 independently reviewed
 each rewrite. Normalizing paths and numbers now leaves 5,000 distinct descriptions,
@@ -118,8 +122,9 @@ contains the prompts, model provenance, validation and reproduction commands.
 
 The original 5,066 tasks passed their reference programs in Docker and rejected
 six invalid-answer checker inputs each (30,396 calls). That evidence is reused
-for the unchanged executable components; all 5,000 rewrites also passed independent
-answer checks and executable-contract identity checks. Scripted full-rollout
+for the unchanged executable components. For all 5,000 rewrites, separate Python
+calculations from fixture files matched the expected answers, and executable-contract
+identity checks passed. Scripted full-rollout
 controls cover 12 original training and 6 calibration tasks, separately from model
 accuracy. DeepSeek saved the correct artifact and stopped cleanly on a fixed,
 balanced sample of 60/60 rewritten training tasks. It used fresh solver contexts,
