@@ -19,7 +19,7 @@ from iris.cluster.client.job_info import get_job_info
 from rigging.timing import ExponentialBackoff, RateLimiter
 
 from zephyr import counters as stage_counters
-from zephyr.coordinator import CoordinatorUnreachable, PullStatus, PullTask
+from zephyr.coordinator import DEFAULT_HEARTBEAT_TIMEOUT, CoordinatorUnreachable, PullStatus, PullTask
 from zephyr.stage_io import ShardTask, StageRunner, TaskResult, ZephyrTaskResources
 from zephyr.stats import (
     WORKER_STATS_INTERVAL,
@@ -116,6 +116,8 @@ class ZephyrWorker:
         stage_runner_factory: Callable[[], StageRunner],
         total_resources: ZephyrTaskResources,
         stats_config: StatsConfig | None = None,
+        *,
+        heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
     ):
         self._coordinator = coordinator_handle
         self._stage_runner_factory = stage_runner_factory
@@ -152,6 +154,7 @@ class ZephyrWorker:
         self._heartbeat_thread = threading.Thread(
             target=self._heartbeat_loop,
             args=(coordinator_handle, WORKER_STATS_INTERVAL),
+            kwargs={"heartbeat_timeout": heartbeat_timeout},
             daemon=True,
             name=f"zephyr-hb-{self._worker_id}",
         )
@@ -482,7 +485,12 @@ class ZephyrWorker:
         return snapshots or None
 
     def _heartbeat_loop(
-        self, coordinator: ActorHandle, interval: float = 5.0, max_consecutive_failures: int = 5
+        self,
+        coordinator: ActorHandle,
+        interval: float = 5.0,
+        max_consecutive_failures: int = 5,
+        *,
+        heartbeat_timeout: float,
     ) -> None:
         logger.debug("[%s] Heartbeat loop starting", self._worker_id)
         heartbeat_count = 0
