@@ -17,6 +17,8 @@ from evaldash.catalog import CatalogFilters
 from evaldash.db_migrations import apply_migrations
 from evaldash.metrics import record_headline
 from evaldash.playground_reports import fetch_report_summaries
+from evaldash.policy_releases import ingest_policy_releases
+from evalrecords.policy_release import PolicyRelease
 from evalrecords.records import EvalRunRecord, TaskCoverage, list_records, write_record
 from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS, get_status_path
 from sqlalchemy.pool import StaticPool
@@ -543,6 +545,7 @@ def test_scheduled_ingest_publishes_multiple_batches_without_loading_a_serving_s
     )
     monkeypatch.setenv("RECORDS_PREFIXES", str(prefix))
     monkeypatch.setenv("PLAYGROUND_REPORT_PREFIXES", str(tmp_path / "model-feedback"))
+    monkeypatch.setenv("POLICY_RELEASES_PREFIX", str(tmp_path / "policy-releases"))
     monkeypatch.setenv("MARINA_DATABASE_URL", str(engine.url))
     monkeypatch.setenv("EVALDASH_STORE", "postgres")
     monkeypatch.setattr(ingest, "job_engine", lambda: engine)
@@ -569,3 +572,58 @@ def test_scheduled_ingest_publishes_multiple_batches_without_loading_a_serving_s
     assert max(materialized_sizes) < len(expected)
     assert results_db.prefix_statuses(engine)[0].error is None
     assert [row["report_id"] for row in fetch_report_summaries(engine)["reports"]] == ["2026-11-18-090000-bbbb"]
+
+
+def test_ingest_policy_releases_syncs_rows_and_bumps_generation_only_on_change(tmp_path):
+    engine = _engine()
+    migrate_schema(engine)
+    releases = tmp_path / "policy-releases"
+    releases.mkdir()
+    v1 = PolicyRelease(version="marin-2026-12-01", commit="a" * 40, baselines=("qwen",))
+    (releases / "marin-2026-12-01.json").write_text(v1.model_dump_json())
+
+    store = _store(engine)
+    gen0 = store.store_info().catalog_generation
+    assert gen0 is not None
+
+    assert ingest_policy_releases(engine, str(releases))
+    store.reload_if_changed()
+    assert store.admission().releases == {"marin-2026-12-01": v1}
+    assert store.store_info().catalog_generation == gen0 + 1
+
+    # Unchanged manifest set does not bump generation.
+    assert ingest_policy_releases(engine, str(releases))
+    assert results_db.catalog_generation(engine) == gen0 + 1
+
+    # Adding a second release syncs both rows and bumps generation.
+    v2 = PolicyRelease(version="marin-2026-12-08", commit="b" * 40, base="marin-2026-12-01", baselines=("qwen",))
+    (releases / "marin-2026-12-08.json").write_text(v2.model_dump_json())
+    assert ingest_policy_releases(engine, str(releases))
+    store.reload_if_changed()
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+    assert store.store_info().catalog_generation == gen0 + 2
+
+    # Removing a manifest deletes its row and bumps generation.
+    (releases / "marin-2026-12-08.json").unlink()
+    assert ingest_policy_releases(engine, str(releases))
+    store.reload_if_changed()
+    assert set(store.admission().releases) == {"marin-2026-12-01"}
+    assert store.store_info().catalog_generation == gen0 + 3
+
+    # A stray file whose filename does not match its release version fails ingestion cleanly.
+    (releases / "backup.json").write_text(v1.model_dump_json())
+    assert not ingest_policy_releases(engine, str(releases))
+    assert set(store.admission().releases) == {"marin-2026-12-01"}
+
+
+def test_local_ingestor_surfaces_policy_release_read_failures(tmp_path):
+    prefix, releases = tmp_path / "records", tmp_path / "policy-releases"
+    prefix.mkdir()
+    releases.mkdir()
+    (releases / "broken.json").write_text("{not valid json")
+    store = evaldash_app.MemoryRecordStore()
+    ingestor = evaldash_app.Ingestor(store, (str(prefix),), 600, str(releases))
+
+    failed = asyncio.run(ingestor.run_once())
+    assert "policy releases" in failed
+    assert ingestor.status()["releases_error"] is not None

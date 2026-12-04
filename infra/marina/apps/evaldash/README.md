@@ -284,6 +284,13 @@ benchmark config, evaluator revision, and thinking mode. Results share a row by 
 the selected cohort, including benchmark-specific serving overrides. Each run retains its source
 configuration and digest.
 
+A released eval policy version ([`experiments/evaluation/policy`](../../../../experiments/evaluation/policy/README.md))
+is a verified cohort. Ingest reads self-contained release manifests from `POLICY_RELEASES_PREFIX` into the
+`policy_releases` table (`policy release` pushes the git tag before writing the manifest, so every manifest
+represents a released version). Each released cohort overlays its pinned baseline runs at their manifest scores
+(including runs a patch carries from its base release) and directly verifies post-release runs at the release
+commit against the manifest's frozen evaluation specs. Non-compliant runs are reported under `policy_rejections`.
+
 Within the selected cohort, each benchmark uses the newest run that clears the request's admission rules
 (`min_coverage`, default 0.9, and a succeeded status). `min_benchmark_coverage`, also 0.9, is the share
 of the benchmark the run set out to grade; a capped run whose benchmark size is unrecorded is never
@@ -360,6 +367,7 @@ Resolved once when the kernel mounts the app, from the environment:
 | --- | --- | --- |
 | `RECORDS_PREFIXES` | the four roots above | Comma-separated record roots, highest precedence first. |
 | `PLAYGROUND_REPORT_PREFIXES` | the two report prefixes above | Comma-separated playground report roots. |
+| `POLICY_RELEASES_PREFIX` | `s3://marin-us-east-02a/marin/evals/policy-releases` | Released eval policy manifests. |
 | `EVALDASH_STORE` | `postgres` | `local` serves from the record snapshot with no database. |
 | `EVALDASH_INGEST_INTERVAL` | `600` | Local-store polling cadence. Production uses the manifest's ten-minute schedule. |
 | `EVALDASH_INGEST_JOB` | unset | Full Cloud Run job resource queued by `POST /refresh`; Marina derives it from the manifest in production. |
@@ -380,6 +388,7 @@ db_migrations.py        the migration runner and its schema ledger
 migrations/             frozen numbered database migrations
 record_reconciliation.py  version checks and record validation
 playground_reports.py   playground report ingest, list, and detail
+policy_releases.py      released eval policy manifest ingest
 metrics.py              panel and comparison views over the shared statistics engine
 discovery.py            resolve a VM internal IP from a GCE list filter
 cluster.py              Iris and finelog generated Connect clients over Direct VPC egress
