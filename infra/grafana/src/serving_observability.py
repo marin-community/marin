@@ -22,7 +22,6 @@ SERVING_MIN_BUCKET_MS = VLLM_SCRAPE_INTERVAL_MS
 SERVING_MAX_JOBS = 32
 SERVING_MAX_IDENTITY_LENGTH = 512
 SERVING_MAX_BUCKET_ROWS = SERVING_MAX_JOBS * SERVING_MAX_POINTS
-SERVING_MAX_RESULT_ROWS = 50_000
 # Three scrape intervals before the window give each series' first in-window
 # sample a predecessor to diff against, even after a missed scrape.
 SERVING_COUNTER_LOOKBACK_MS = 3 * VLLM_SCRAPE_INTERVAL_MS
@@ -60,6 +59,8 @@ TREND_VIEWS = MappingProxyType(
         "kv_cache_percent": "100.0 * SUM(kv_sum) / NULLIF(SUM(kv_samples), 0)",
     }
 )
+# The summary has a row per job and each trend view a row per job and bucket; all views count toward the limit.
+SERVING_MAX_RESULT_ROWS = SERVING_MAX_JOBS + len(TREND_VIEWS) * SERVING_MAX_BUCKET_ROWS
 
 
 def _metric_sum(metric: str, expression: str = "increment") -> str:
