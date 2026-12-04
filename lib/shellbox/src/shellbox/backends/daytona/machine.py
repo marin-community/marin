@@ -34,6 +34,7 @@ from daytona import (
     DaytonaNotFoundError,
     DaytonaRateLimitError,
     DaytonaTimeoutError,
+    DaytonaValidationError,
     ExecuteResponse,
     SandboxState,
 )
@@ -48,7 +49,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_request_for_spec,
     validate_source,
 )
-from shellbox.backends.daytona.transient import retry_transient
+from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
@@ -84,6 +85,10 @@ CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
 PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
+MISSING_CONTAINER_IP_MESSAGE = "no IP address found"
+# Daytona's runner answers 400 with these when its Docker daemon cannot inspect a started sandbox's container.
+CONTAINER_INSPECT_FAILURE_MESSAGE = "failed to inspect sandbox container"
+DOCKER_DAEMON_ERROR_MESSAGE = "Error response from daemon"
 # The exit trap records the command's status, so a request that lost its connection can still read it.
 RUN_COMMAND = (
     'pidfile=$1; completed=$2; shift 2; echo $$ > "$pidfile"; '
@@ -112,13 +117,29 @@ def _control_command(script: str) -> str:
 async def _create_sandbox(
     client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams, timeout: float
 ) -> AsyncSandbox:
-    """Retry throttling using a caller-owned name to recover an accepted creation.
+    """Create a sandbox under a caller-owned name, so that repeating a create Daytona already accepted finds it.
+
+    Throttling is retried until the caller's deadline, and a request that failed in transit up to
+    ``TRANSIENT_RETRIES`` times.
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
+        ConnectionError: A request still failed in transit after its retries, or Daytona answered other than by
+            refusing it in its JSON error format, such as with a gateway's error page.
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
+    transient_retries = 0
+
+    async def retry_or_raise(error: DaytonaError, lost: str) -> None:
+        nonlocal transient_retries
+        if transient_retries == TRANSIENT_RETRIES:
+            raise ConnectionError(f"{lost} sandbox {params.name}: {error}") from error
+        transient_retries += 1
+        delay = backoff.next_interval()
+        logger.warning("Retrying Daytona creation after %s: delay=%.3f", type(error).__name__, delay)
+        await sleep(delay)
+
     while True:
         try:
             try:
@@ -141,6 +162,19 @@ async def _create_sandbox(
             delay = max(retry_after, backoff.next_interval())
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
             await sleep(delay)
+        except (DaytonaConnectionError, DaytonaTimeoutError) as error:
+            # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
+            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+                raise
+            await retry_or_raise(error, "Lost the connection to Daytona creating")
+        except DaytonaError as error:
+            # An error without a response, such as a sandbox that entered its error state, or the API's own refusal,
+            # such as of an invalid sandbox spec, is the provider's verdict.
+            if error.status_code is None or (
+                error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error)
+            ):
+                raise
+            await retry_or_raise(error, "Daytona failed to create")
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
@@ -258,6 +292,35 @@ class DaytonaNetworkPolicy:
         if self.value is not None:
             raise ValueError(f"{self.mode} does not accept an allow list")
         return {"network_block_all": mode == DaytonaNetworkMode.BLOCK_ALL}
+
+
+def _json_error_response(error: DaytonaError) -> bool:
+    """Whether the response that raised ``error`` is in Daytona's JSON error format."""
+    content_type = next(
+        (str(value) for name, value in (error.headers or {}).items() if name.lower() == "content-type"), ""
+    )
+    return content_type.partition(";")[0].strip().lower() == "application/json"
+
+
+def _toolbox_rejection(error: DaytonaError) -> bool:
+    """Whether a started sandbox's toolbox refused the request itself, for example for a path that does not exist,
+    in its JSON error format."""
+    # The SDK reports a failed file transfer's HTTP response without its status code.
+    if not isinstance(error, DaytonaValidationError | DaytonaNotFoundError) or error.status_code is None:
+        return False
+    if _runner_fault(error):
+        return False
+    return _json_error_response(error)
+
+
+def _runner_fault(error: DaytonaError) -> bool:
+    """Whether Daytona reported its own runner failing to reach a started sandbox's container, such as an
+    unresolved container IP or a Docker daemon error, as a refused request."""
+    message = str(error)
+    return any(
+        marker in message
+        for marker in (MISSING_CONTAINER_IP_MESSAGE, CONTAINER_INSPECT_FAILURE_MESSAGE, DOCKER_DAEMON_ERROR_MESSAGE)
+    )
 
 
 class DaytonaOutputUnavailable(ConnectionError):
@@ -476,8 +539,9 @@ class DaytonaMachine:
 
     @asynccontextmanager
     async def _provider_failures(self) -> AsyncIterator[None]:
-        """Raise a lost provider connection, or a started sandbox its proxy cannot reach, as ``ConnectionError``,
-        and any failure of a sandbox that is no longer started as ``MachineTerminated``."""
+        """Raise a request the started sandbox's toolbox rejected as is, a lost provider connection or any other
+        failure of a started sandbox as ``ConnectionError``, and any failure of a sandbox that is no longer started
+        as ``MachineTerminated``."""
         try:
             yield
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
@@ -493,10 +557,11 @@ class DaytonaMachine:
                 ) from error
             if self.sandbox.state != SandboxState.STARTED:
                 raise MachineTerminated(f"Daytona sandbox {self.sandbox.id} is {self.sandbox.state}: {error}") from error
-            # The SDK reports a failed file transfer's HTTP response without its status code.
-            if error.status_code is None or error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                raise ConnectionError(f"Daytona cannot reach sandbox {self.sandbox.id}: {error}") from error
-            raise
+            if _toolbox_rejection(error):
+                raise
+            # Any other answer, such as a failed authentication or a page from a server that a task's network
+            # changes put in the toolbox's place, means the toolbox cannot serve the sandbox.
+            raise ConnectionError(f"Daytona cannot reach sandbox {self.sandbox.id}: {error}") from error
 
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Daytona does not provide confirmed scoped descendant teardown")
@@ -740,6 +805,31 @@ class DaytonaMachine:
                 raise result
 
 
+async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
+    """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
+    deadline: a sandbox's first commands can take longer than one request to answer."""
+    return await retry_transient(
+        lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT), retries=math.inf
+    )
+
+
+async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
+    """Check that a started sandbox can run commands, create its workdir, and return ``spec`` with it resolved."""
+    prepared = await _startup_command(sandbox, "command -v setsid")
+    if prepared.exit_code:
+        raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
+    if not spec.workdir:
+        default_cwd = await _startup_command(sandbox, "pwd -L", cwd=None)
+        image_workdir = default_cwd.result.removesuffix("\n")
+        if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
+            raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
+        return replace(spec, workdir=image_workdir)
+    workdir_result = await _startup_command(sandbox, shlex.join(("mkdir", "-p", "--", spec.workdir)))
+    if workdir_result.exit_code:
+        raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+    return spec
+
+
 class DaytonaMachineFactory:
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
@@ -826,7 +916,7 @@ class DaytonaMachineFactory:
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as startup:
                 self._check_spec(spec)
                 request = snapshot_request_for_spec(spec)
                 name = f"shellbox-{uuid.uuid4().hex}"
@@ -853,26 +943,13 @@ class DaytonaMachineFactory:
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
-            prepared = await sandbox.process.exec(
-                _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
-            )
-            if prepared.exit_code:
-                raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
-            effective_spec = spec
-            if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
-                image_workdir = default_cwd.result.removesuffix("\n")
-                if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
-                    raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
-                effective_spec = replace(spec, workdir=image_workdir)
-            else:
-                workdir_result = await sandbox.process.exec(
-                    _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
-                    cwd=CONTROL_CWD,
-                    timeout=INTERRUPT_TIMEOUT,
-                )
-                if workdir_result.exit_code:
-                    raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+            try:
+                async with asyncio.timeout_at(startup.when()):
+                    effective_spec = await _prepared_spec(sandbox, spec)
+            except TimeoutError as error:
+                raise ConnectionError(
+                    f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
+                ) from error
             machine = DaytonaMachine(
                 sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
             )

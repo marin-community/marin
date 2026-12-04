@@ -300,10 +300,21 @@ class MetricKind(StrEnum):
     CONTINUOUS = "continuous"
 
 
+class TrialAggregation(StrEnum):
+    """How one item's trials combine into its score."""
+
+    MEAN = "mean"
+    MAX = "max"
+    """The item scores its best trial; over a binary metric and k trials this is pass@k."""
+
+
 class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
+    trial_aggregation: TrialAggregation = Field(
+        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
+    )
 
 
 class Metrics:
@@ -377,6 +388,9 @@ class EvaluationProtocol(EvaluationModel):
                 raise ValueError("Each likelihood metric must declare its normalization")
         elif self.likelihood_metrics:
             raise ValueError("Generation protocols cannot declare likelihood metrics")
+        for metric in self.metrics:
+            if metric.trial_aggregation is TrialAggregation.MAX and metric.kind is not MetricKind.BINARY:
+                raise ValueError(f"{metric.name} takes the best of an item's trials and must be binary")
         return self
 
     @property

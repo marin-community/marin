@@ -270,6 +270,10 @@ class BridgeConfig:
         )
 
 
+# The finelog federation hub's cluster: it sees the whole fleet and serves the fleet-wide routes.
+FINELOG_HUB_CLUSTER = "marin"
+
+
 def _github_app_credentials() -> GithubAppCredentials | None:
     """Resolve GitHub App credentials from the environment; fail fast on a partial set."""
     client_id = os.environ.get("GITHUB_APP_CLIENT_ID") or None

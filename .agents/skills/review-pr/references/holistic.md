@@ -157,6 +157,28 @@ Choose the layout by how much explanation the change needs. The examples
 below show a short form and a full form; combine or omit sections as needed.
 The review questions apply to both.
 
+### Risk rating
+
+Immediately after the opening line, add exactly one of `🔴 RISK: HIGH`,
+`🟡 RISK: MED`, or `🟢 RISK: LOW` on its own line. Follow it with a one-sentence
+rationale. Include a rating even when the review has no findings. Reassess it
+against the full change on each re-review.
+
+Rate the operational risk of merging the change, including its intended
+compatibility effects and plausible failures. Identify affected production
+systems, callers, and users. Check compatibility with existing clients,
+configs, and data. Consider the blast radius and how safely an operator can
+roll back.
+
+- **HIGH.** A plausible failure could disrupt a shared production system,
+  break compatibility across many callers, expose or lose data, or require a
+  difficult recovery.
+- **MED.** A plausible failure could disrupt an active workflow or break
+  compatibility for a bounded group of callers, with a practical recovery
+  path.
+- **LOW.** The change has a narrow, isolated effect and is easy to reverse.
+  Existing callers and operational behavior are unlikely to be affected.
+
 ### Short form
 
 For a self-contained change, a short opening and one or two explanatory
@@ -170,6 +192,10 @@ facts from the change being reviewed:
 
 ```markdown
 🤖 Holistic review of <sha>.
+
+🔴 RISK: HIGH
+
+A validation regression could block all submissions to the shared job scheduler.
 
 This change validates job settings before reserving a worker, so invalid
 jobs fail without holding resources. One retry path still needs the same
