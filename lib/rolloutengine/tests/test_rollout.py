@@ -50,7 +50,6 @@ from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
     CommandSemantics,
-    ConversationInput,
     DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
@@ -67,7 +66,6 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
 )
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
@@ -1287,9 +1285,7 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
             },
         )
         task = file_task(
-            context=ConversationInput(
-                events=(TextMessage(role="user", content="Use Bash to write 12 to /workspace/answer."),)
-            ),
+            context=(ChatMessage(role="user", content="Use Bash to write 12 to /workspace/answer."),),
             interaction_tools=(definition,),
             tool_bindings={name: ShellToolBinding(command_parameter=parameter)},
         )

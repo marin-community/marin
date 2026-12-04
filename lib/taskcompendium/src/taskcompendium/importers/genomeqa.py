@@ -9,13 +9,14 @@ from functools import lru_cache
 from string import ascii_uppercase
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item, file_sha256, parquet_rows
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -64,7 +65,7 @@ def convert_genomeqa(row: RawRow, context: ConversionContext) -> TaskSpec:
     prompt = load_system_prompt(str(context.inputs["prompt"] / PROMPT_FILENAME))
     task = conversation_task(
         row,
-        events=(TextMessage(role="system", content=prompt), TextMessage(role="user", content=render_question(data))),
+        events=(ChatMessage(role="system", content=prompt), ChatMessage(role="user", content=render_question(data))),
         package=source_package(
             "genomeqa",
             {

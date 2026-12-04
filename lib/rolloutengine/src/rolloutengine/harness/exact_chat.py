@@ -9,7 +9,6 @@ from typing import Any
 from rltypes.execution import ExecutionLimits
 from taskcompendium.direct_chat import unsupported_direct_chat_features
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
-from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt
@@ -37,5 +36,5 @@ class ExactChatHarness:
             raise UnsupportedTask("Exact chat does not execute tools")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await session.start(Prompt(conversation_messages(context.task.context.events), dict(self.options)))
+        await session.start(Prompt(context.task.context, dict(self.options)))
         session.record()

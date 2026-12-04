@@ -117,7 +117,6 @@ from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -126,7 +125,6 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     Source,
-    TextMessage,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -467,12 +465,10 @@ def convert_mixed_row(row: RawRow, _context: ConversionContext):
     if row.data.get("history"):
         task = task.model_copy(
             update={
-                "context": ConversationInput(
-                    events=(
-                        TextMessage(role="user", content="A historical question"),
-                        TextMessage(role="assistant", content="blue"),
-                        *task.context.events,
-                    )
+                "context": (
+                    ChatMessage(role="user", content="A historical question"),
+                    ChatMessage(role="assistant", content="blue"),
+                    *task.context,
                 )
             }
         )
@@ -624,7 +620,7 @@ def policy_item(task):
             response_selection="final_only",
             variants=(
                 ChatPromptVariant(
-                    context=ConversationInput(events=(TextMessage(role="user", content=source["zero_shot"]),)),
+                    context=(ChatMessage(role="user", content=source["zero_shot"]),),
                     fewshot=0,
                 ),
                 ChatPromptVariant(context=task.context, fewshot=1),

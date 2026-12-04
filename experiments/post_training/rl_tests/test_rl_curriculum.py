@@ -11,17 +11,16 @@ from click.testing import CliRunner
 from finestore.rl.strata import TaskStrata
 from marin.execution.lazy import ArtifactStep, materialized_config, run
 from marin.experiment.cli import graph_handles
+from rltypes.rollouts import ChatMessage
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     PlainText,
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
 )
 
 from experiments.post_training import rl as snowball
@@ -91,7 +90,7 @@ def _task_row(index: int, tags: dict) -> dict:
         id=identifier,
         source=Source(dataset="fixture", revision="1", row=identifier, importer_revision="1"),
         # Each prompt belongs to two tasks, so holding one out must also drop its twin from training.
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {index % 310}."),)),
+        context=(ChatMessage(role="user", content=f"Solve {index % 310}."),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -129,7 +128,7 @@ def test_curriculum_holdout_is_seeded_disjoint_and_records_its_population(tmp_pa
         return {json.loads(row[TASK_SPEC_COLUMN])["id"] for row in values}
 
     def prompts(values):
-        return {json.loads(row[TASK_SPEC_COLUMN])["context"]["events"][-1]["content"] for row in values}
+        return {json.loads(row[TASK_SPEC_COLUMN])["context"][-1]["content"] for row in values}
 
     held_out = []
     for seed in (17, 18):

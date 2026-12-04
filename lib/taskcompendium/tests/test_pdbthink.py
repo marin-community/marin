@@ -18,7 +18,6 @@ from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Sou
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
-from taskcompendium.submission import conversation_messages
 
 
 @pytest.fixture
@@ -45,7 +44,7 @@ def test_conversion_preserves_messages_and_keeps_grading_private(source_row):
         {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/tmp/fixture.lock")
     )
     task = pdbthink.convert_pdbthink(row, context)
-    assert chat_messages_to_wire(conversation_messages(task.context.events)) == source_row["messages"]
+    assert chat_messages_to_wire(task.context) == source_row["messages"]
     config = json.loads(
         resource_bytes(next(resource for resource in task.resources.verifier if resource.path == "config.json"))
     )

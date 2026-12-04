@@ -5,34 +5,29 @@
 
 import base64
 import json
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
+from rltypes.rollouts import ChatMessage, ToolCall
+from verifyit.spec import ExactSpec, JudgeSpec
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import grade_answer, grade_remote_judge_answer
+from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
     CommandSemantics,
-    ConversationInput,
-    ConversationTrace,
     DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
-    NoGrader,
     PlainText,
     ResourceGroups,
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
-    VerifyitGrader,
-    upgrade_task_payload,
+    validate_submission_trace,
+    validate_task_prefix,
 )
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.submission import chat_request
@@ -54,7 +49,7 @@ EXACT_DONE_IN_ENVIRONMENT = verifyit_package(
 def specification():
     return TaskSpec(
         id="schema-example",
-        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        context=(ChatMessage(role="user", content="Repair the project."),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -268,7 +263,7 @@ def test_in_process_grading_accepts_answers_acquired_in_a_worker_workspace(speci
         "worker": [{"path": "project.txt", "source": {"kind": "inline_file", "content_base64": "d29ya2VyIGlucHV0"}}]
     }
     task = TaskSpec.model_validate(wire)
-    conversation = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=candidate)))
+    conversation = (*task.context, ChatMessage(role="assistant", content=candidate))
     result = grade_answer(task, GradingAttempt(conversation))
     assert (result.status, result.reward) == ("graded", reward)
 
@@ -377,7 +372,7 @@ VERIFYIT_ENVIRONMENT = {"kind": "verifyit", "placement": GRADER_MACHINE}
         ),
         pytest.param(
             {"grader": {**SCRIPT, "environment": GRADER_MACHINE["environment"]}},
-            id="schema-0.30-grader-environment-in-current-schema",
+            id="legacy-grader-environment-in-current-schema",
         ),
     ],
 )
@@ -387,10 +382,12 @@ def test_task_validation_rejects_invalid_grading_contracts(specification, update
         TaskSpec.model_validate({**wire, **update})
 
 
-def test_task_json_rejects_prior_schema_version(specification):
+@pytest.mark.parametrize("version", ["0.26", "0.31"])
+def test_task_json_rejects_prior_schema_version(specification, version):
+    assert specification.schema_version == SCHEMA_VERSION == "0.32"
     payload = json.loads(specification.model_dump_json())
-    payload["schema_version"] = "0.26"
-    with pytest.raises(ValidationError):
+    payload["schema_version"] = version
+    with pytest.raises(ValidationError, match=rf"Unsupported TaskSpec schema: {version}"):
         TaskSpec.model_validate_json(json.dumps(payload))
 
 
@@ -401,75 +398,38 @@ def test_invalid_script_judge_is_schema_feedback(judge):
         ScriptGrader(argv=("true",), placement=GraderMachine(environment=GRADING_ENVIRONMENT), judge=judge)
 
 
-TASK_SPEC_0_30 = Path(__file__).parent / "fixtures" / "task_spec_0_30.json"
-"""Tasks serialized by schema 0.30 models, one per grader shape."""
-
-
-def test_schema_0_30_payloads_upgrade_to_grader_placements():
-    payloads = {payload["id"]: json.dumps(payload) for payload in json.loads(TASK_SPEC_0_30.read_text())}
-    tasks = {task_id: TaskSpec.model_validate_json(payload) for task_id, payload in payloads.items()}
-
-    assert {task.schema_version for task in tasks.values()} == {SCHEMA_VERSION}
-    in_process, verifyit_machine = tasks["in-process"].grader, tasks["verifyit-machine"].grader
-    assert isinstance(in_process, VerifyitGrader) and in_process.placement is None
-    assert isinstance(verifyit_machine, VerifyitGrader) and isinstance(verifyit_machine.placement, GraderMachine)
-    script = tasks["script-collect"].grader
-    original = json.loads(payloads["script-collect"])["grader"]
-    assert isinstance(script, ScriptGrader) and script.placement.model_dump(mode="json") == {
-        "kind": "grader_machine",
-        "environment": original["environment"],
-        # A 0.30 collect command has no deadline of its own; the grader's limit bounds it.
-        "collect": [{**command, "timeout": None} for command in original["collect"]],
-        "artifacts": original["artifacts"],
-    }
-    assert isinstance(tasks["no-grader"].grader, NoGrader)
-    for task_id, payload in payloads.items():
-        # The upgrade is deterministic and its result is a current-schema payload.
-        assert TaskSpec.model_validate_json(payload) == tasks[task_id]
-        assert TaskSpec.model_validate_json(tasks[task_id].model_dump_json()) == tasks[task_id]
-        upgraded = upgrade_task_payload(json.loads(payload))
-        assert upgrade_task_payload(upgraded) == upgraded
-
-
-def test_schema_0_30_judge_candidate_flag_upgrades_to_steps_that_grade_the_same():
-    payloads = {payload["id"]: payload for payload in json.loads(TASK_SPEC_0_30.read_text())}
-    upgraded = TaskSpec.model_validate(payloads["judge-in-process"])
-    current_judge = JudgeSpec(
-        references=("Mars",),
-        question="Which planet is red?",
-        candidate_steps=(StripReasoningBlocks(),),
-        transport_attempts=1,
+def test_task_context_roundtrips_tool_history_and_rejects_invalid_chat_messages(specification):
+    history = (
+        ChatMessage(role="user", content="Check status."),
+        ChatMessage(role="assistant", tool_calls=(ToolCall(id="call-1", name="status", arguments='{"id":1}'),)),
+        ChatMessage(role="tool", tool_call_id="call-1", content="ok"),
     )
-    current = upgraded.model_copy(update={"grader": verifyit_package(current_judge).grader})
-    script = TaskSpec.model_validate(payloads["script-judge"]).grader
+    task = specification.model_copy(update={"context": history})
+    assert TaskSpec.model_validate_json(task.model_dump_json()) == task
 
-    assert isinstance(script, ScriptGrader) and script.judge == current_judge
-    # Only the stripped answer passes the exact gate; the endpoint is never reached.
-    connection = JudgeConnection("http://unused.invalid/v1", "secret")
-    reply = TextMessage(role="assistant", content="<think>Venus?</think>Mars")
-    attempt = GradingAttempt(ConversationTrace(events=(*upgraded.context.events, reply)))
-    results = [grade_remote_judge_answer(task, attempt, connection) for task in (upgraded, current)]
-    assert results[0] == results[1]
-    assert (results[0].status, results[0].reward) == ("graded", 1.0)
-
-
-def test_only_schema_0_30_upgrades():
-    payload = json.loads(TASK_SPEC_0_30.read_text())[0]
-    payload["schema_version"] = "0.29"
-    with pytest.raises(ValidationError, match=r"Unsupported TaskSpec schema: 0\.29"):
-        TaskSpec.model_validate(payload)
+    with pytest.raises(ValueError, match="provider reasoning state"):
+        validate_task_prefix(
+            (
+                ChatMessage(role="user", content="Hi"),
+                ChatMessage(role="assistant", content="Ok", reasoning_content="secret"),
+            )
+        )
+    with pytest.raises(ValueError, match="JSON string"):
+        validate_task_prefix(
+            (ChatMessage(role="assistant", tool_calls=(ToolCall(id="c1", name="f", arguments={"a": 1}),)),)
+        )
 
 
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():
     """A model can reply with nothing mid-episode; the trace records it, while task context must not hold one."""
-    events = (
-        TextMessage(role="user", content="Reply in JSON."),
-        TextMessage(role="assistant", content=""),
-        TextMessage(role="user", content="Please send a JSON response again."),
+    messages = (
+        ChatMessage(role="user", content="Reply in JSON."),
+        ChatMessage(role="assistant", content=""),
+        ChatMessage(role="user", content="Please send a JSON response again."),
     )
 
-    trace = ConversationTrace(events=(*events, TextMessage(role="assistant", content='{"done": true}')))
+    trace = validate_submission_trace((*messages, ChatMessage(role="assistant", content='{"done": true}')))
 
-    assert trace.events[1].content == ""
-    with pytest.raises(ValidationError, match="nonempty content"):
-        ConversationInput(events=events)
+    assert trace[1].content == ""
+    with pytest.raises(ValueError, match="nonempty content"):
+        validate_task_prefix(messages)

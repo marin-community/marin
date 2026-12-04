@@ -4,11 +4,11 @@
 """SWE-Bench and SWE-Gym tasks with patch grading in a fresh machine."""
 
 from pydantic import BaseModel, ConfigDict, Field
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     GraderMachine,
@@ -17,7 +17,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
 )
@@ -71,7 +70,7 @@ def swe_task(instance: SWEInstance, *, source: Source, environment: EnvironmentR
     )
     return TaskSpec(
         id=f"{source.dataset}:{instance.instance_id}",
-        context=ConversationInput(events=(TextMessage(role="user", content=instance.problem_statement),)),
+        context=(ChatMessage(role="user", content=instance.problem_statement),),
         environment_requirements=task_environment,
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),

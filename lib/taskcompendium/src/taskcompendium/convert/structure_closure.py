@@ -5,15 +5,24 @@
 
 import json
 
+from pydantic import TypeAdapter
+from rltypes.rollouts import ChatMessage
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.json_objects import unique_object
 from verifyit.spec import StructureClosureSpec
 
+from taskcompendium.chat import chat_input
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import ConversationInput, Source, TaskResource, TaskSpec, TextMessage
+from taskcompendium.models import Source, TaskResource, TaskSpec
 from taskcompendium.pipeline.models import ImportRejection, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
+
+
+def _native_context(raw: object) -> tuple[ChatMessage, ...]:
+    if isinstance(raw, dict) and isinstance(raw.get("events"), list):
+        return chat_input([{"role": event["role"], "content": event["content"]} for event in raw["events"]])
+    return TypeAdapter(tuple[ChatMessage, ...]).validate_python(raw)
 
 
 def structure_closure_task(row: RawRow) -> NormalizedTask | ImportRejection:
@@ -50,11 +59,9 @@ def structure_closure_task(row: RawRow) -> NormalizedTask | ImportRejection:
             **{key: value for key, value in native.items() if key != "schema_version"},
             "id": row.id,
             "source": row.source,
-            "context": ConversationInput(
-                events=(
-                    *ConversationInput.model_validate(native["context"]).events,
-                    TextMessage(role="assistant", content=extras["prefix"]),
-                ),
+            "context": (
+                *_native_context(native["context"]),
+                ChatMessage(role="assistant", content=extras["prefix"]),
             ),
             "grader": grader,
         }

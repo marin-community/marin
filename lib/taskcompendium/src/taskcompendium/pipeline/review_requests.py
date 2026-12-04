@@ -14,7 +14,7 @@ from rltypes.rollouts import ChatMessage
 from zephyr import counters
 
 from taskcompendium.chat import assistant_message
-from taskcompendium.models import AssistantToolCalls
+from taskcompendium.models import tool_call_object_arguments
 from taskcompendium.pipeline.models import ReviewStatus
 
 DEFAULT_MAX_BATCH_REQUESTS = 64
@@ -134,13 +134,9 @@ def batch_tool_arguments(output: str, task_ids: Sequence[str], *, tool_name: str
             if len(choices) != 1 or choices[0]["finish_reason"] not in {"tool_calls", "stop"}:
                 raise ValueError("Incomplete or truncated structured response")
             message = assistant_message(ChatMessage.from_wire(choices[0]["message"]))
-            if (
-                not isinstance(message, AssistantToolCalls)
-                or len(message.calls) != 1
-                or message.calls[0].name != tool_name
-            ):
+            if not message.tool_calls or len(message.tool_calls) != 1 or message.tool_calls[0].name != tool_name:
                 raise ValueError(f"Expected exactly one {tool_name} call")
-            arguments = message.calls[0].object_arguments()
+            arguments = tool_call_object_arguments(message.tool_calls[0])
         except (KeyError, TypeError, ValueError) as error:
             records.append(BatchToolArguments(task_id, ReviewStatus.INVALID, None, str(error)))
             continue

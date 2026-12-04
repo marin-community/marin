@@ -59,14 +59,14 @@ def test_publication_compiles_middle_truncated_variants_smallest_first(tmp_path)
     long_case, short_case = cases["0"], cases["1"]
 
     tokenizer = official_tokenizer()
-    [full] = long_case.task.context.events
+    [full] = long_case.task.context
     full_tokens = len(tokenizer.encode(full.content))
     budgets = [budget for budget in LONGBENCH_V2_TOKEN_BUDGETS if budget < full_tokens]
     variants = long_case.item.operation.variants
     assert [variant.fewshot for variant in variants] == list(range(len(budgets) + 1))
     assert variants[-1].context == long_case.task.context
     for budget, variant in zip(budgets, variants, strict=False):
-        [event] = variant.context.events
+        [event] = variant.context
         assert abs(len(tokenizer.encode(event.content)) - budget) <= 2
         assert event.content.startswith("Please read the following text")
         assert "BEGIN" in event.content and "END" in event.content
@@ -76,4 +76,4 @@ def test_publication_compiles_middle_truncated_variants_smallest_first(tmp_path)
 
     [only] = short_case.item.operation.variants
     assert only.fewshot == 0 and only.context == short_case.task.context
-    assert "<text>\nA short context.\n</text>" in short_case.task.context.events[0].content
+    assert "<text>\nA short context.\n</text>" in short_case.task.context[0].content

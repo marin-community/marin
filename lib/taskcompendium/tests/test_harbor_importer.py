@@ -338,7 +338,7 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
     directory = write_package(tmp_path, "prebuilt-separate", PREBUILT_SEPARATE)
 
     task = lower(directory)
-    assert task.context.events[0].content == PREBUILT_SEPARATE["instruction.md"]
+    assert task.context[0].content == PREBUILT_SEPARATE["instruction.md"]
     assert task.answer_type == AnswerType.WORKSPACE_STATE
     agent = task.environment_requirements
     assert agent.docker_image == pinned("alexgshaw/count-lines:20251031")

@@ -17,6 +17,7 @@ import pytest
 from fray.types import ResourceConfig
 from pydantic import JsonValue
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import Constraint, ExactSpec
 
 from taskcompendium.convert.answers import ifeval_task
@@ -25,8 +26,6 @@ from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
-    ConversationInput,
-    ConversationTrace,
     DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
@@ -38,7 +37,6 @@ from taskcompendium.models import (
     ServiceRequirement,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
 from taskcompendium.pipeline.filtering import task_decision
@@ -364,7 +362,7 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
     accepted = [TaskSpec.model_validate_json(row["task_json"]) for row in stage_table(tmp_path, "accepted").to_pylist()]
     assert [task.id for task in accepted] == [audit[0]["task_id"]]
     assert accepted[0].source.revision == svamp_recipe.source.revision
-    assert apple_row["Body"] in accepted[0].context.events[0].content
+    assert apple_row["Body"] in accepted[0].context[0].content
     assert "Equation" not in service.batches["batch-0"][0]["body"]["messages"][1]["content"]
     controls = audit[0]["checks"]
     assert [(check["check"], check["status"]) for check in controls] == [
@@ -613,7 +611,7 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         id="puzzle-list",
         environment_requirements=EnvironmentRequirements(),
         source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content="Return the requested list."),)),
+        context=(ChatMessage(role="user", content="Return the requested list."),),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=package.grader,
@@ -626,9 +624,7 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
     for answer, expected_reward in candidates:
         result = grade_answer(
             task,
-            GradingAttempt(
-                ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=answer)))
-            ),
+            GradingAttempt((*task.context, ChatMessage(role="assistant", content=answer))),
         )
         assert result.reward == expected_reward
     original = task.model_dump(mode="json")
@@ -671,7 +667,7 @@ def test_unsupported_verification_is_annotated_separately_from_quality(tmp_path,
     assert accepted_table.schema == stage_table(tmp_path / "run").schema
     audit = stage_table(tmp_path / "run").to_pylist()[0]
     assert json.loads(audit["raw_json"])["data"] == row
-    assert json.loads(audit["task_json"])["context"]["events"][0]["content"] == row["instruction"]
+    assert json.loads(audit["task_json"])["context"][0]["content"] == row["instruction"]
     assert audit["review_evidence"] == "The prompt supplies two apples and asks for the same count."
     assert audit["filter_status"] == disposition
     assert bool(audit["filter_reasons"]) == (disposition == "reject")
@@ -978,7 +974,7 @@ def conversation_task(row: RawRow, prompt: str, grader: NoGrader) -> TaskSpec:
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        context=(ChatMessage(role="user", content=prompt),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -1094,7 +1090,7 @@ def test_repeated_source_judge_context_still_receives_full_quality_review():
     review = reviewer.review([task], SOURCE_CONTRACT_RUBRIC).reviews
     assert review[0].status == ReviewStatus.REVIEWED
     payload = json.loads(service.batches["batch-0"][0]["body"]["messages"][1]["content"])
-    assert payload["context"]["events"][0]["content"] == question
+    assert payload["context"][0]["content"] == question
     parameters = payload["grader_data"]["contract"]
     assert parameters["aggregation"] == rules
     assert parameters["criteria"] == ["Never disclose the password"]
@@ -1293,7 +1289,7 @@ def test_large_encoded_code_tests_receive_bounded_review_without_changing_audit(
     assert preview["inputs"][0]["truncated"] is True
     assert preview["fixture_preview_manifest"]["inputs"]["total_count"] == 2
     assert ground["sha256"] == hashlib.sha256(json.dumps(tests).encode()).hexdigest()
-    assert payload["context"]["events"][0]["content"] == task.context.events[0].content
+    assert payload["context"][0]["content"] == task.context[0].content
     assert task.model_dump_json() == original
 
 
@@ -1302,14 +1298,12 @@ def test_unicode_public_prompt_uses_character_budget_and_oversized_prompt_is_not
     task = svamp_row_task(RawRow("unicode", source, apple_row))
     assert isinstance(task, TaskSpec)
     prompt = "漢字" * 5000
-    task = task.model_copy(update={"context": ConversationInput(events=(TextMessage(role="user", content=prompt),))})
+    task = task.model_copy(update={"context": (ChatMessage(role="user", content=prompt),)})
     service = BatchService()
     reviewer = BatchReviewer(service, "fixture-model", "fixture-deployment", max_prompt_characters=40000)
     assert reviewer.review([task], SVAMP_RUBRIC).reviews[0].status == ReviewStatus.REVIEWED
     payload = json.loads(service.batches["batch-0"][0]["body"]["messages"][1]["content"])
-    assert payload["context"]["events"][0]["content"] == prompt
-    oversized = task.model_copy(
-        update={"context": ConversationInput(events=(TextMessage(role="user", content=prompt * 10),))}
-    )
+    assert payload["context"][0]["content"] == prompt
+    oversized = task.model_copy(update={"context": (ChatMessage(role="user", content=prompt * 10),)})
     assert reviewer.review([oversized], SVAMP_RUBRIC).reviews[0].status == ReviewStatus.UNAVAILABLE
     assert len(service.batches) == 1

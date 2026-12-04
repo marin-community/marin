@@ -70,7 +70,7 @@ def test_publication_renders_lm_eval_cot_prompt_with_subject_groups(tmp_path):
     cases = sorted(evaluation_cases(str(output)), key=lambda case: case.item.source_ordinal)
     assert [case.item.groups for case in cases] == [{"subject": "Medicine"}, {"subject": "Anatomy"}]
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert (event.role, event.content) == ("user", SCURVY_PROMPT)
     reference = McqExtraction.MEDMCQA_COT_REFERENCE
     assert [verifyit_spec(case.task.grader) for case in cases] == [

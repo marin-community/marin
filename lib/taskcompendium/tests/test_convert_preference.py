@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.preference import binary_preference_task, pairwise_preference_task
-from taskcompendium.models import NoGrader, Source, TaskSpec, TextMessage
+from taskcompendium.models import NoGrader, Source, TaskSpec
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 
 ROW = RawRow("preference-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), {})
@@ -16,8 +17,8 @@ HISTORY = [
 ]
 
 
-def messages(*turns: tuple[str, str]) -> tuple[TextMessage, ...]:
-    return tuple(TextMessage(role=role, content=content) for role, content in turns)
+def messages(*turns: tuple[str, str]) -> tuple[ChatMessage, ...]:
+    return tuple(ChatMessage(role=role, content=content) for role, content in turns)
 
 
 def test_pairwise_preference_shows_shared_history_and_keeps_candidates_with_the_grader():
@@ -26,7 +27,7 @@ def test_pairwise_preference_shows_shared_history_and_keeps_candidates_with_the_
         ROW, chosen=messages(*history, ("assistant", "Chosen")), rejected=messages(*history, ("assistant", "Rejected"))
     )
     assert isinstance(task, TaskSpec)
-    assert task.context.events == messages(*history)
+    assert task.context == messages(*history)
     assert isinstance(task.grader, NoGrader)
     contract = task.grader.contract
     assert [message["content"] for message in contract["chosen"] + contract["rejected"]] == ["Chosen", "Rejected"]
@@ -64,7 +65,7 @@ def test_binary_preference_keeps_the_whole_prompt_and_the_labeled_completion():
         ROW, prompt=HISTORY, completion=completion, label=False, evidence={"component": "fixture"}
     )
     assert isinstance(task, TaskSpec)
-    assert [event.content for event in task.context.events] == [message["content"] for message in HISTORY]
+    assert [event.content for event in task.context] == [message["content"] for message in HISTORY]
     assert isinstance(task.grader, NoGrader)
     assert task.grader.contract["preferred"] is False
     assert [event["content"] for event in task.grader.contract["response"]] == ["Labeled answer"]

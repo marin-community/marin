@@ -64,7 +64,7 @@ def test_publication_renders_lexam_prompts_for_one_language(tmp_path, benchmark,
     finally:
         client.shutdown()
     cases = sorted(evaluation_cases(str(output)), key=lambda case: case.item.source_ordinal)
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert event.role == "user"
     assert event.content.startswith("You are an expert in Strafrecht and address legal issues")
     assert event.content.endswith(f"Question:\n {first_question}\nA. eins\nB. zwei\nC. drei\nD. vier\n\nAnswer:")

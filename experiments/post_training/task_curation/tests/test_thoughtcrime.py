@@ -5,7 +5,8 @@
 
 import json
 
-from taskcompendium.models import AnswerType, AssistantToolCalls, ToolResult
+from rltypes.rollouts import ChatMessage
+from taskcompendium.models import AnswerType, is_tool_call_message
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, IntendedUse
 
@@ -54,8 +55,8 @@ def test_thoughtcrime_rows_become_tool_calling_tasks_whose_golden_reply_scores_o
 
     assert task.answer_type == AnswerType.NATIVE_ACTION
     assert [tool.name for tool in task.final_tools] == ["bash"]
-    assert isinstance(task.context.events[2], AssistantToolCalls)
-    assert task.context.events[3] == ToolResult(call_id="call-1", content="a.txt\n")
+    assert is_tool_call_message(task.context[2])
+    assert task.context[3] == ChatMessage(role="tool", tool_call_id="call-1", content="a.txt\n")
     assert task.tags == (
         "bixbench-cli-marin-corrections",
         "Grug-67B-A2B-Datakit-SFT-262K-2026.09.21",

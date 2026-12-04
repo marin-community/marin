@@ -27,7 +27,7 @@ from typing import Any
 from uuid import uuid4
 
 from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
-from rltypes.rollouts import chat_messages_to_wire
+from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -40,7 +40,6 @@ from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    ConversationTrace,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -53,7 +52,6 @@ from taskcompendium.models import (
     Submission,
     SubmissionFailure,
     TaskSpec,
-    TextMessage,
     TextSubmission,
     VerifierArtifact,
     VerifyitGrader,
@@ -66,7 +64,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user, validate_machine_spec
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
-from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
+from taskcompendium.submission import native_action_text, require_submission_compatibility
 
 GRADING_TIMEOUT = 600.0
 SPEC_PATH = "/tests/verifier.toml"
@@ -111,7 +109,7 @@ def _verifyit_answer_bytes(submission: Submission) -> bytes:
 def _script_answer_bytes(submission: Submission) -> bytes:
     """The answer file a script grader reads: a verifyit answer file, or a native action's final message as JSON."""
     if isinstance(submission, ActionSubmission):
-        return submission.message.model_dump_json().encode()
+        return json.dumps(submission.message.to_wire(), allow_nan=False).encode()
     return _verifyit_answer_bytes(submission)
 
 
@@ -487,7 +485,7 @@ def _grading_files(
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
     if isinstance(grading.grader, ScriptGrader):
-        messages = chat_messages_to_wire(conversation_messages(attempt.conversation.events))
+        messages = chat_messages_to_wire(attempt.conversation)
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
         if grading.grader.judge is not None:
             files.append(StagedFile(JUDGE_SPEC_PATH, render_spec(grading.grader.judge).encode()))
@@ -669,7 +667,7 @@ async def grade_empty_in_sandbox(
     else:
         assert grading.spec is not None
         answer_file = verifyit_answer_file(grading.spec)
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
+    attempt = GradingAttempt((*task.context, ChatMessage(role="assistant", content="")))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
         task, attempt, grading, submissions, factory, machine_spec, None, dict(os.environ), judge_connection

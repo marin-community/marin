@@ -4,8 +4,10 @@
 """Apply positive and negative controls to task graders."""
 
 import json
+from dataclasses import replace
 
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
 from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
@@ -14,15 +16,11 @@ from taskcompendium.models import (
     ANSWER_CALL_NAME,
     ANSWER_FIELD,
     AnswerCall,
-    AssistantToolCalls,
-    ConversationToolCall,
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     JsonAnswer,
     NoGrader,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
@@ -124,19 +122,22 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     return answer_checks(task, (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0)))
 
 
-def answer_event(task: TaskSpec, answer: str) -> TextMessage | AssistantToolCalls:
+def answer_event(task: TaskSpec, answer: str) -> ChatMessage:
     """Present a control answer in the task's answer format."""
     if isinstance(task.answer_format, AnswerCall):
-        call = ConversationToolCall(call_id="control", name=ANSWER_CALL_NAME, arguments={ANSWER_FIELD: answer})
-        return AssistantToolCalls(calls=(call,))
+        call = ToolCall(
+            id="control",
+            name=ANSWER_CALL_NAME,
+            arguments=json.dumps({ANSWER_FIELD: answer}, separators=(",", ":"), ensure_ascii=False),
+        )
+        return ChatMessage(role="assistant", tool_calls=(call,))
     if isinstance(task.answer_format, JsonAnswer):
-        return TextMessage(role="assistant", content=json.dumps({ANSWER_FIELD: answer}))
-    return TextMessage(role="assistant", content=answer)
+        return ChatMessage(role="assistant", content=json.dumps({ANSWER_FIELD: answer}))
+    return ChatMessage(role="assistant", content=answer)
 
 
 def _grade_control(task: TaskSpec, answer: str) -> GradeResult:
-    events = (*task.context.events, answer_event(task, answer))
-    return grade_task(task, GradingAttempt(ConversationTrace(events=events)))
+    return grade_task(task, GradingAttempt((*task.context, answer_event(task, answer))))
 
 
 def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) -> list[CheckResult]:
@@ -158,18 +159,22 @@ def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) 
 
 def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckResult]:
     calls = tuple(
-        ConversationToolCall(call_id=f"control-{index}", name=call.name, arguments=call.arguments)
+        ToolCall(
+            id=f"control-{index}",
+            name=call.name,
+            arguments=json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+        )
         for index, call in enumerate(verifier.expected_calls)
     )
-    reference = AssistantToolCalls(calls=calls)
-    wrong = AssistantToolCalls(calls=(calls[0].model_copy(update={"name": "__wrong_tool__"}), *calls[1:]))
+    reference = ChatMessage(role="assistant", tool_calls=calls)
+    wrong = ChatMessage(role="assistant", tool_calls=(replace(calls[0], name="__wrong_tool__"), *calls[1:]))
     results = []
     for name, response, expected in (
-        ("empty", TextMessage(role="assistant", content=""), 0.0),
+        ("empty", ChatMessage(role="assistant", content=""), 0.0),
         ("reference", reference, 1.0),
         ("perturbed", wrong, 0.0),
     ):
-        grade = grade_task(task, GradingAttempt(ConversationTrace(events=(*task.context.events, response))))
+        grade = grade_task(task, GradingAttempt((*task.context, response)))
         passed = grade.status == Outcome.GRADED and grade.reward == expected
         passed = passed or (expected == 0.0 and grade.status == Outcome.SUBMISSION_FAILURE)
         results.append(

@@ -12,13 +12,14 @@ from functools import cache
 from pathlib import Path
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -51,7 +52,7 @@ def convert_pdbthink(row: RawRow, context: ConversionContext) -> TaskSpec:
     ).hexdigest()
     task = conversation_task(
         row,
-        events=tuple(TextMessage(**message) for message in data["messages"]),
+        events=tuple(ChatMessage(**message) for message in data["messages"]),
         package=source_package(
             "pdbthink",
             {

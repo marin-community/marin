@@ -22,7 +22,6 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
     verifyit_spec,
@@ -194,7 +193,7 @@ def test_quick_blend_root_uses_current_raw_rows_with_missing_or_stale_preparatio
     output = tmp_path / "output"
     run_recipes({source.name: source}, primary, output, inputs={}, max_workers=1, cache_dir=tmp_path / "downloads")
     task = converted_task(output, source.name)
-    assert task.context.events[0].content == "Current question"
+    assert task.context[0].content == "Current question"
     assert verifyit_spec(cast(VerifyitGrader, task.grader)) == ExactSpec(("current",), ignore_case=False)
 
 
@@ -294,7 +293,7 @@ def test_local_campaign_stages_pinned_inputs_and_reuses_downloads_offline(tmp_pa
     run_recipes({source.name: source}, None, next_output, inputs={}, max_workers=1, cache_dir=cache)
     next_task = converted_task(next_output, source.name)
     assert next_task.source.revision == next_revision
-    assert cast(TextMessage, next_task.context.events[0]).content == "The next pinned question"
+    assert next_task.context[0].content == "The next pinned question"
 
 
 def test_explicit_local_file_preserves_logical_identity_and_records_actual_bytes(local_source, tmp_path):

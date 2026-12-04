@@ -15,11 +15,12 @@ import re
 from dataclasses import dataclass, field
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -177,7 +178,7 @@ def convert_judged(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
         (inline_resource("source/judge.toml", judge_toml), inline_resource("source/verifier_data.json", verifier_data)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    prompt = TextMessage(role="user", content=response_instruction(instruction))
+    prompt = ChatMessage(role="user", content=response_instruction(instruction))
     task = conversation_task(row, events=(prompt,), package=package)
     domain = (
         ("safety",)

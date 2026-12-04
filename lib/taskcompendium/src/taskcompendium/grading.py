@@ -34,7 +34,6 @@ from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ActionSubmission,
     AnswerType,
-    AssistantToolCalls,
     GradingAttempt,
     JsonSubmission,
     PlainText,
@@ -43,9 +42,10 @@ from taskcompendium.models import (
     Submission,
     SubmissionFailure,
     TaskSpec,
-    TextMessage,
     TextSubmission,
     VerifyitGrader,
+    is_text_message,
+    tool_call_object_arguments,
     verifyit_spec,
 )
 from taskcompendium.runtime.resources import resource_bytes
@@ -99,7 +99,7 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
     """
     if task.answer_type in CONVERSATION_ANSWERS:
         submission = extract_submission(
-            task.answer_format, attempt, answer_type=task.answer_type, context_length=len(task.context.events)
+            task.answer_format, attempt, answer_type=task.answer_type, context_length=len(task.context)
         )
         if is_ejection(submission) and not any(tool.name == EJECT_CALL_NAME for tool in task.final_tools):
             raise SubmissionFailure("Ejection was not advertised for this task")
@@ -141,11 +141,11 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
         case StructuredExactSpec(), JsonSubmission(value=value) | StateSubmission(value=value):
             return value
         case PredictedActionSpec(), ActionSubmission(message=final):
-            if not isinstance(final, AssistantToolCalls):
+            if not final.tool_calls:
                 return ()
-            return tuple(CandidateCall(call.name, call.object_arguments()) for call in final.calls)
+            return tuple(CandidateCall(call.name, tool_call_object_arguments(call)) for call in final.tool_calls)
         case ReasoningMarkupSpec(), ActionSubmission(message=final):
-            return final.content if isinstance(final, TextMessage) else final.content or ""
+            return final.content if isinstance(final.content, str) else ""
         case ExactSpec(), JsonSubmission(value=value) | StateSubmission(value=value):
             if not isinstance(value, str):
                 raise SubmissionFailure("Text verifier requires a string JSON value")
@@ -161,7 +161,7 @@ def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
     if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
         return False
-    if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
+    if any(has_ejection(message) for message in attempt.conversation[len(task.context) :]):
         return False
     if isinstance(task.grader, ScriptGrader):
         policy = task.grader.empty_output
@@ -170,8 +170,8 @@ def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec
         policy = empty_output_policy(verifier)
     if policy is not EmptyOutputPolicy.GRADE:
         return False
-    final = attempt.conversation.events[-1]
-    return isinstance(final, TextMessage) and final.role == "assistant" and not final.content.strip()
+    final = attempt.conversation[-1]
+    return is_text_message(final) and final.role == "assistant" and not str(final.content).strip()
 
 
 def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
@@ -225,7 +225,7 @@ def grade_remote_judge_answer(
         if isinstance(submission, TextSubmission):
             candidate = submission.value
         elif isinstance(submission, ActionSubmission):
-            if isinstance(submission.message, TextMessage) and not submission.message.content.strip():
+            if is_text_message(submission.message) and not str(submission.message.content).strip():
                 return GradeResult(Outcome.GRADED, 0.0, detail={"reason": "empty_candidate"})
             candidate = native_action_text(submission.message)
         else:

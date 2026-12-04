@@ -11,13 +11,14 @@ from random import Random
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.nupa_preparation import NupaAnswerFormat
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -131,7 +132,7 @@ def read_nupa_panel(path: StoragePath, context: ConversionContext) -> Iterator[d
 def convert_nupa(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=source_package(
             "nupa",
             {"expected": row.data["answer"], "answer_format": NupaAnswerFormat(row.data["answer_format"])},

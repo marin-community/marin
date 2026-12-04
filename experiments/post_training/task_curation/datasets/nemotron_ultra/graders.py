@@ -19,6 +19,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
+from rltypes.rollouts import chat_messages_to_wire
 from taskcompendium.convert.answers import math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
@@ -370,7 +371,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     resource = inline_resource(
         INSTRUCTION_CONTEXT,
         json.dumps(
-            [event.model_dump(mode="json") for event in request.context.events],
+            chat_messages_to_wire(request.context),
             ensure_ascii=False,
             sort_keys=True,
         ).encode(),
@@ -476,7 +477,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
             f"The correct verdict for {question!r} is {expected}: the candidate response {polarity} satisfy this "
             "criterion. Score this requirement from the response itself, not from the expected-verdict text."
         )
-    public_conversation = [event.model_dump(mode="json") for event in request.context.events]
+    public_conversation = chat_messages_to_wire(request.context)
     resource = inline_resource(
         MULTICHALLENGE_CONTEXT,
         json.dumps(
@@ -571,7 +572,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
     if not isinstance(principle, str) or not principle.strip():
         return source_defect("invalid_genrm_principle", "GenRM rows require a nonempty evaluation principle")
     conversation = json.dumps(
-        [event.model_dump(mode="json") for event in request.context.events],
+        chat_messages_to_wire(request.context),
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -752,7 +753,7 @@ def _semantic_tool_action(
     """Judge one next action against the public conversation and advertised schemas."""
     reference = json.dumps(
         {
-            "conversation": [event.model_dump(mode="json") for event in request.context.events],
+            "conversation": chat_messages_to_wire(request.context),
             "functions": [tool.model_dump(mode="json", exclude_none=True) for tool in request.tools],
         },
         ensure_ascii=False,

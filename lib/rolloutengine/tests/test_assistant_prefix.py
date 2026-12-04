@@ -6,9 +6,7 @@ from rltypes.rollouts import ChatMessage, ModelTurn, ToolCall
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     FunctionDefinition,
-    TextMessage,
 )
 from taskcompendium.submission import chat_request
 from verifyit.closure_scoring import ClosureFormat
@@ -24,11 +22,9 @@ from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spe
 def closure_task():
     return arithmetic_task(
         answer_type=AnswerType.TEXT,
-        context=ConversationInput(
-            events=(
-                TextMessage(role="user", content="Complete the JSON prefix."),
-                TextMessage(role="assistant", content='{"x":'),
-            )
+        context=(
+            ChatMessage(role="user", content="Complete the JSON prefix."),
+            ChatMessage(role="assistant", content='{"x":'),
         ),
         grader=verifyit_package(StructureClosureSpec('{"x":', '{"x":1}', ClosureFormat.JSON)).grader,
     )
@@ -103,11 +99,9 @@ async def test_assistant_prefix_advertises_final_tool_schemas_without_executing_
 
 async def test_finished_assistant_history_keeps_ordinary_chat_and_tool_harness_semantics():
     task = arithmetic_task(
-        context=ConversationInput(
-            events=(
-                TextMessage(role="user", content="Tell me a fact about six."),
-                TextMessage(role="assistant", content="Six is the smallest perfect number."),
-            )
+        context=(
+            ChatMessage(role="user", content="Tell me a fact about six."),
+            ChatMessage(role="assistant", content="Six is the smallest perfect number."),
         )
     )
     assert chat_request(task)["messages"][-1]["role"] == "user"

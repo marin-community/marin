@@ -18,6 +18,7 @@ from typing import cast
 
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from verifyit.adapters import completion
 
 from taskcompendium.convert.answers import source_evidence
@@ -35,7 +36,6 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -137,7 +137,7 @@ def convert_python(row: RawRow, context: ConversionContext, *, suite: str) -> Ta
         (*CODE_ASSETS, inline_resource("config.json", json.dumps(config, allow_nan=False, sort_keys=True).encode())),
     )
     task = conversation_task(
-        row, events=(TextMessage(role="user", content=cast(str, prompt)),), package=package, evidence=problem
+        row, events=(ChatMessage(role="user", content=cast(str, prompt)),), package=package, evidence=problem
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{suite}", "code")})
 

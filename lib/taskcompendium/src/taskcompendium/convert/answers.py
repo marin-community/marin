@@ -12,6 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from rltypes.rollouts import ChatMessage
 from verifyit.grade import InvalidTask
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
@@ -32,13 +33,11 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     PlainText,
     ResourceGroups,
     TaskResource,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
@@ -83,7 +82,7 @@ def answer_task(
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        context=(ChatMessage(role="user", content=prompt),),
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,

@@ -371,7 +371,7 @@ async def test_author_reference_describes_valid_wire_values_and_supported_enviro
     task = json.loads(workpiece.submission.task.model_dump_json())
     task_schema = Draft202012Validator(schemas["TaskSpec"])
     task_schema.validate(task)
-    task["context"]["events"][0]["type"] = "invalid_event_type"
+    del task["context"][0]["role"]
     with pytest.raises(ValidationError):
         task_schema.validate(task)
     control = json.loads(CONTROL.dump_json(workpiece.submission.controls[0]))

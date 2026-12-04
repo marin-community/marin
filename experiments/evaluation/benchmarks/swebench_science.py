@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import MachineResources, NetworkPolicy
 from taskcompendium.evaluation.spec import AgentEpisode, PiAgent
 from taskcompendium.importers.harbor.package import (
@@ -32,7 +33,6 @@ from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
@@ -44,7 +44,6 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskResource,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
 )
@@ -111,7 +110,7 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=(directory / INSTRUCTION).read_text()),)),
+        context=(ChatMessage(role="user", content=(directory / INSTRUCTION).read_text()),),
         environment_requirements=EnvironmentRequirements(
             capabilities=AGENT_CAPABILITIES,
             command_semantics=CommandSemantics.LINUX_PROCESS,

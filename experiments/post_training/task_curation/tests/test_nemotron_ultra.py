@@ -11,17 +11,17 @@ import pytest
 from fray.local_backend import LocalClient
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
-    ConversationTrace,
     FinalAction,
     GradingAttempt,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grades_in_process,
+    is_text_message,
+    is_tool_call_message,
     verifyit_spec,
 )
 from taskcompendium.pipeline.controls import run_controls
@@ -150,7 +150,7 @@ def test_math_placeholder_restores_question_and_answer(tmp_path, ground_truth, e
     }
     result = convert_row(RECIPES["nemotron_ultra_rlvr1_ultra_sft_step3200_math_cot"], row, inputs=inputs)
     assert isinstance(result, NormalizedTask)
-    assert result.task.context.events == (TextMessage(role="user", content=DAPO_QUESTION),)
+    assert result.task.context == (ChatMessage(role="user", content=DAPO_QUESTION),)
     contract = grader_config(result.task)["contract"]
     assert contract["expected_answer"] == expected
     assert contract["placeholder_provenance"]["dataset"] == DAPO
@@ -322,7 +322,7 @@ def task_for(path: str, staged, **changes) -> TaskSpec:
 
 
 def reply_text(reply: object) -> str:
-    assert isinstance(reply, Reply) and isinstance(reply.event, TextMessage)
+    assert isinstance(reply, Reply) and is_text_message(reply.event)
     return reply.event.content
 
 
@@ -382,7 +382,7 @@ def test_tool_action_conversion_removes_identical_duplicate_public_tools(staged)
     assert task.answer_type == AnswerType.NATIVE_ACTION
     assert task.answer_format == FinalAction(max_calls=1)
     assert [tool.name for tool in task.final_tools] == [tool["name"] for tool in tools]
-    assert any(isinstance(event, AssistantToolCalls) for event in task.context.events)
+    assert any(is_tool_call_message(message) for message in task.context)
     assert isinstance(task.grader, VerifyitGrader)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
@@ -445,7 +445,7 @@ def test_reasoning_gym_golden_is_the_rows_answer(staged):
 
 
 def text_grade(task: TaskSpec, reply: str) -> tuple[Outcome, float | None]:
-    trace = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))
+    trace = (*task.context, ChatMessage(role="assistant", content=reply))
     result = grade_task(task, GradingAttempt(trace))
     return result.status, result.reward
 
@@ -518,7 +518,7 @@ def test_language_mixing_removes_empty_interior_user_turns(staged):
         inputs=staged,
     )
     assert isinstance(result, NormalizedTask)
-    assert all(event.content for event in result.task.context.events if isinstance(event, TextMessage))
+    assert all(message.content for message in result.task.context if is_text_message(message))
     assert [(change.field, change.replacement) for change in result.changes] == [("input[2]", "Removed")]
 
 

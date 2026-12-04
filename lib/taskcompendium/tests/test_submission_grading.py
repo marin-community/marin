@@ -7,6 +7,7 @@ import json
 
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
@@ -26,11 +27,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
     CommandSemantics,
-    ConversationInput,
-    ConversationToolCall,
-    ConversationTrace,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -44,7 +41,6 @@ from taskcompendium.models import (
     Source,
     StateSubmission,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
@@ -59,7 +55,7 @@ GRADING_ENVIRONMENT = EnvironmentRequirements(
 def _task(grader: Grader, answer_type=AnswerType.TEXT, answer_format=PlainText(), output_paths=()) -> TaskSpec:
     return TaskSpec(
         id="submission-grading",
-        context=ConversationInput(events=(TextMessage(role="user", content="Complete the task."),)),
+        context=(ChatMessage(role="user", content="Complete the task."),),
         environment_requirements=EnvironmentRequirements(),
         output_paths=output_paths,
         answer_type=answer_type,
@@ -73,8 +69,8 @@ def _grader(spec: Spec) -> Grader:
     return verifyit_package(spec).grader
 
 
-def _conversation(task: TaskSpec, content: str) -> ConversationTrace:
-    return ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=content)))
+def _conversation(task: TaskSpec, content: str) -> tuple[ChatMessage, ...]:
+    return (*task.context, ChatMessage(role="assistant", content=content))
 
 
 def _attempt(task, content, state=None):
@@ -224,8 +220,9 @@ def test_remote_judge_grades_the_captured_answer_file(judge_server):
 
 
 def test_runtime_grades_a_typed_native_action_through_the_supplied_judge_endpoint(judge_server):
-    response = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="transport-id", name="lookup", arguments={"query": "weather"}),)
+    response = ChatMessage(
+        role="assistant",
+        tool_calls=(ToolCall(id="transport-id", name="lookup", arguments='{"query":"weather"}'),),
     )
     package = verifyit_package(
         JudgeSpec(
@@ -240,7 +237,7 @@ def test_runtime_grades_a_typed_native_action_through_the_supplied_judge_endpoin
     )
     task = TaskSpec(
         id="judged-native-action",
-        context=ConversationInput(events=(TextMessage(role="user", content="Look up the weather."),)),
+        context=(ChatMessage(role="user", content="Look up the weather."),),
         environment_requirements=EnvironmentRequirements(),
         final_tools=(
             FunctionDefinition(
@@ -257,7 +254,7 @@ def test_runtime_grades_a_typed_native_action_through_the_supplied_judge_endpoin
         grader=package.grader,
         source=Source(dataset="test", revision="1", row="0", importer_revision="1"),
     )
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, response)))
+    attempt = GradingAttempt((*task.context, response))
 
     result = grade_task(
         task,
@@ -299,7 +296,7 @@ def test_remote_judge_rejects_an_empty_candidate_without_calling_the_endpoint():
     )
     task = TaskSpec(
         id="empty-judged-native-action",
-        context=ConversationInput(events=(TextMessage(role="user", content="Look up the weather."),)),
+        context=(ChatMessage(role="user", content="Look up the weather."),),
         environment_requirements=EnvironmentRequirements(),
         final_tools=(
             FunctionDefinition(

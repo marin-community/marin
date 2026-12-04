@@ -30,9 +30,9 @@ from taskcompendium.models import (
     NoGrader,
     Source,
     TaskSpec,
-    TextMessage,
     grader_environment,
     grades_with_judge,
+    is_text_message,
     task_subset,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -261,9 +261,9 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     """Bind runtime settings when a canonical TaskSpec enters the trainer."""
     task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
     config = environment_configs["task_spec"]
-    final_event = task.context.events[-1]
+    final_message = task.context[-1]
     # Only the assistant-prefix harness keeps an unfinished assistant message last.
-    continues_assistant = isinstance(final_event, TextMessage) and final_event.role == "assistant"
+    continues_assistant = is_text_message(final_message) and final_message.role == "assistant"
     harness = (
         ASSISTANT_PREFIX_HARNESS
         if continues_assistant

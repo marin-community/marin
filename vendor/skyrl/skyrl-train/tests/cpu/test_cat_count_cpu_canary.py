@@ -1,5 +1,6 @@
 import asyncio
 from collections import Counter
+from dataclasses import replace
 import json
 import math
 import os
@@ -564,9 +565,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     expected["rollout-error"] = PROMPT.format(N=2)
     path = root / "data" / "permuted.parquet"
     overlong = task(2, "overlong", {})
-    context = overlong.task.context.model_copy(
-        update={"events": (overlong.task.context.events[0].model_copy(update={"content": "cat " * 200}),)}
-    )
+    context = (replace(overlong.task.context[0], content="cat " * 200),)
     spec = overlong.task.model_copy(update={"context": context})
     write_tasks(path, [*reversed(tasks), tasks[0], overlong.model_copy(update={"task": spec})])
     write_selection_panel(

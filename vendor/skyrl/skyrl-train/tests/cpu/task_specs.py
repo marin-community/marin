@@ -8,19 +8,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.strata import MembershipState, SelectionDefinition, SelectionTaskRow
 from finestore.schema import arrow_schema
+from rltypes.rollouts import ChatMessage
 from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.identity import canonical_sha256
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata
@@ -37,7 +36,7 @@ NATIVE_ENVIRONMENT = EnvironmentRequirements(
 def text_task(task_id: str = "task", *, prompt="Question", source="fixture") -> TaskSpec:
     return TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        context=(ChatMessage(role="user", content=prompt),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),

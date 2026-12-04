@@ -13,11 +13,13 @@ import string
 from collections.abc import Sequence
 from typing import Any
 
+from rltypes.rollouts import ChatMessage
+
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -58,7 +60,7 @@ def convert_lexam_mcq(row: RawRow, context: ConversionContext) -> TaskSpec:
     choices = ast.literal_eval(row.data["choices"])
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=lexam_mcq_prompt(row.data["course"], row.data["question"], choices)),),
+        events=(ChatMessage(role="user", content=lexam_mcq_prompt(row.data["course"], row.data["question"], choices)),),
         package=source_package(
             "lexam_mcq",
             {"expected": string.ascii_uppercase[row.data["gold"]]},

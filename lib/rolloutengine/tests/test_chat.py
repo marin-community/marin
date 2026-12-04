@@ -12,12 +12,10 @@ import pytest
 from rltypes.grading import Outcome
 from rltypes.rollouts import ChatMessage, Continuation, ModelRequest, TokenUsage, ToolCall
 from taskcompendium.models import (
-    ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,
     NoGrader,
     ProviderRequirement,
-    TextMessage,
 )
 
 from rolloutengine.chat import ChatModel
@@ -192,11 +190,9 @@ async def test_a_response_without_usage_is_a_model_failure():
 async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pinned_tokens():
     server = ChatServer([completion({"content": "2"})])
     task = arithmetic_task(
-        context=ConversationInput(
-            events=(
-                TextMessage(role="user", content="What is six plus six?"),
-                TextMessage(role="assistant", content="1"),
-            )
+        context=(
+            ChatMessage(role="user", content="What is six plus six?"),
+            ChatMessage(role="assistant", content="1"),
         ),
         grader=NoGrader(reason="Inspect continuation transport"),
     )
@@ -218,11 +214,9 @@ async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pi
 async def test_assistant_prefix_rejects_reasoning_parsed_by_a_chat_endpoint(channel):
     server = ChatServer([completion({"content": "", channel: "2"})])
     task = arithmetic_task(
-        context=ConversationInput(
-            events=(
-                TextMessage(role="user", content="Complete the answer."),
-                TextMessage(role="assistant", content="1"),
-            )
+        context=(
+            ChatMessage(role="user", content="Complete the answer."),
+            ChatMessage(role="assistant", content="1"),
         ),
         grader=NoGrader(reason="Inspect continuation transport"),
     )
@@ -292,11 +286,9 @@ async def test_a_context_length_rejection_is_a_context_rejection_and_other_bad_r
 async def test_exact_chat_preserves_source_conversation_without_appending_submission_instructions():
     server = ChatServer([completion({"content": "12"})])
     task = arithmetic_task(
-        context=ConversationInput(
-            events=(
-                TextMessage(role="system", content="Preserve this system instruction."),
-                TextMessage(role="user", content="  What is six plus six?\nAnswer:"),
-            )
+        context=(
+            ChatMessage(role="system", content="Preserve this system instruction."),
+            ChatMessage(role="user", content="  What is six plus six?\nAnswer:"),
         )
     )
     model = server.model()

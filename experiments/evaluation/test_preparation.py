@@ -108,7 +108,7 @@ def test_evaluation_artifact_cache_distinguishes_source_preparation(local_graph)
         prepared = replace(dataset.recipe.source, decode=partial(decode_prefix, prefix=prefix))
         configured = replace(source, config=replace(dataset, recipe=replace(dataset.recipe, source=prepared)))
         artifact = run(prepare_evaluation(configured, options), max_concurrent=1)[0]
-        outputs.append(next(evaluation_cases(artifact.path)).task.context.events[0].content)
+        outputs.append(next(evaluation_cases(artifact.path)).task.context[0].content)
     assert outputs == ["First: Name a color", "Second: Name a color"]
 
 

@@ -28,10 +28,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
+from rltypes.rollouts import ChatMessage
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
@@ -44,7 +44,6 @@ from taskcompendium.models import (
     Source,
     TaskResource,
     TaskSpec,
-    TextMessage,
 )
 from tomlkit.items import Table
 
@@ -485,7 +484,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     )
     spec = TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=files["instruction.md"].decode()),)),
+        context=(ChatMessage(role="user", content=files["instruction.md"].decode()),),
         environment_requirements=requirements,
         output_paths=(workdir,),
         answer_type=AnswerType.TEXT,

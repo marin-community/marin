@@ -19,7 +19,7 @@ from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, T
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Command, ExitReason, Result
 from shellbox.process_session import SubprocessSession
-from taskcompendium.models import ConversationInput, ProviderRequirement, TextMessage
+from taskcompendium.models import ProviderRequirement
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
@@ -69,7 +69,7 @@ CONTEXT_REJECTION = (
 
 
 def task(instruction: str = "Say done.", **update):
-    return arithmetic_task(context=ConversationInput(events=(TextMessage(role="user", content=instruction),)), **update)
+    return arithmetic_task(context=(ChatMessage(role="user", content=instruction),), **update)
 
 
 def mcp_provider(transport: str, url: str) -> ProviderRequirement:

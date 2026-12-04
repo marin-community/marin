@@ -13,7 +13,7 @@ from evalrecords.records import EvaluationSelection, PromptFormat
 from fray.local_backend import LocalClient
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec, TextMessage
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec, is_text_message
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import ImportRejection
 from zephyr.context import ZephyrContext
@@ -99,8 +99,8 @@ def test_minif2f_imports_mathlib_alone_and_puts_sorry_back_for_a_shipped_proof()
     shipped = contract(tasks["mathd_numbertheory_66"])
     assert shipped["prefix"].startswith("import Mathlib") and "MiniF2F" not in shipped["prefix"]
     assert shipped["statement"] == "theorem mathd_numbertheory_66 : 194 % 11 = 7 :="
-    prompt = tasks["mathd_numbertheory_66"].context.events[0]
-    assert isinstance(prompt, TextMessage) and "remainder when $194$" in prompt.content
+    prompt = tasks["mathd_numbertheory_66"].context[0]
+    assert is_text_message(prompt) and "remainder when $194$" in prompt.content
     assert "benchmark:miniF2F" in tasks["mathd_numbertheory_66"].tags
     assert source_evidence(tasks["amc12a_2002_p6"])["competition"] == "amc12a"
 
@@ -142,8 +142,8 @@ def test_a_proof_only_problem_keeps_its_statement_and_informal_text():
     task = putnam_task("putnam_2001_b1", putnam_file("putnam_2001_b1"))
     assert source_evidence(task)["setting"] == "proof only"
     assert contract(task)["statement"] == "theorem putnam_2001_b1 : (2 : Nat) + 2 = 4 :="
-    prompt = task.context.events[0]
-    assert isinstance(prompt, TextMessage) and "What is two plus two?" in prompt.content
+    prompt = task.context[0]
+    assert is_text_message(prompt) and "What is two plus two?" in prompt.content
 
 
 @pytest.mark.parametrize(
@@ -175,7 +175,7 @@ def test_putnambench_publishes_every_problem_without_rejections(tmp_path):
     ]
     cases = published("putnambench", "greedy", archive(files), tmp_path)
     assert [case.item.groups for case in cases] == [{"setting": "answer given"}, {"setting": "proof only"}]
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert "putnam_2000_a1_solution : Nat := 4" in event.content
 
 
@@ -218,7 +218,7 @@ def test_proofnet_leaves_out_its_repeated_and_answered_rows_and_never_shows_the_
     staged = "".join(json.dumps(row) + "\n" for row in rows).encode()
     [case] = published("proofnet-verified", "avg8", staged, tmp_path)
     assert case.item.groups == {"textbook": "Artin"}
-    [event] = case.task.context.events
+    [event] = case.task.context
     assert sentinel not in event.content and "Let $H$ be the subgroup" in event.content
     assert "benchmark:ProofNet-Verified" in case.task.tags
 
@@ -227,8 +227,8 @@ def test_an_imo_bench_task_shows_the_problem_and_never_its_written_solution():
     task = convert_row(lean.imo_lean_proof_bench("greedy").config.recipe, imo_bench_row())
     assert isinstance(task, TaskSpec)
     assert contract(task)["statement"] == "theorem PBBasic999 : (2 : Nat) + 2 = 4 :="
-    prompt = task.context.events[0]
-    assert isinstance(prompt, TextMessage) and "Show that two plus two is four." in prompt.content
+    prompt = task.context[0]
+    assert is_text_message(prompt) and "Show that two plus two is four." in prompt.content
     assert "SENTINEL" not in task.model_dump_json()
     assert lean.grouped_item("level")(task).groups == {"level": "pre-IMO"}
     assert "benchmark:IMO-LeanProofBench" in task.tags

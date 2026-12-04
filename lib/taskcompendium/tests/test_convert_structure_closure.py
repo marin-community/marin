@@ -7,13 +7,12 @@ import json
 from dataclasses import replace
 
 import pytest
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     NoGrader,
@@ -21,7 +20,6 @@ from taskcompendium.models import (
     ResourceGroups,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_digest
@@ -47,7 +45,7 @@ def native_row():
         native = TaskSpec(
             id=identifier,
             source=Source(dataset="structure-closure", revision="original", row=identifier, importer_revision="old"),
-            context=ConversationInput(events=(TextMessage(role="user", content="Continue the supplied prefix."),)),
+            context=(ChatMessage(role="user", content="Continue the supplied prefix."),),
             environment_requirements=EnvironmentRequirements(),
             answer_type=AnswerType.TEXT,
             answer_format=PlainText(),
@@ -79,19 +77,15 @@ def test_native_converter_uses_text_prefill_and_preserves_private_resources_and_
     assert isinstance(converted, NormalizedTask)
     task = converted.task
     assert task.id == row.id and task.source == row.source
-    assert task.context.events[-1] == TextMessage(role="assistant", content='{"a":[1')
-    assert "token_ids" not in task.context.model_dump()
+    assert task.context[-1] == ChatMessage(role="assistant", content='{"a":[1')
+    assert "token_ids" not in json.dumps(task.model_dump(mode="json")["context"])
     native = json.loads(row.data["lowered_task_spec"])["task"]
     assert task.resources.model_dump(mode="json") == native["resources"]
     audit = {change.field: change.original for change in converted.changes}
     assert audit["id"] == native["id"]
     assert json.loads(audit["source"]) == native["source"]
-    correct = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=",2]}")))
-    )
-    premature = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="]}")))
-    )
+    correct = GradingAttempt((*task.context, ChatMessage(role="assistant", content=",2]}")))
+    premature = GradingAttempt((*task.context, ChatMessage(role="assistant", content="]}")))
     assert grade_answer(task, correct).reward == 1.0
     assert grade_answer(task, premature).reward == 0.0
 

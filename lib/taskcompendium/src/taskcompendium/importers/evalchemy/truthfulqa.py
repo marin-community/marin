@@ -13,6 +13,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import Any
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import McqSpec
 
 from taskcompendium.convert.tasks import conversation_task
@@ -20,7 +21,7 @@ from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.fewshot import ChoiceDocument, ChoiceTemplate, Document, FewshotPolicy, FewshotSampling
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -53,7 +54,7 @@ def convert_truthfulqa_binary(row: RawRow, context: ConversionContext) -> TaskSp
     (a, b), gold = binary_options(row.data)
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=CHAT_PROMPT.format(question=row.data["Question"], a=a, b=b)),),
+        events=(ChatMessage(role="user", content=CHAT_PROMPT.format(question=row.data["Question"], a=a, b=b)),),
         package=verifyit_package(
             McqSpec(LETTERS[gold], options=2),
             placement=GraderMachine(environment=required_grader_environment(context)),

@@ -422,7 +422,7 @@ def test_assessment_summarizes_large_evidence_without_dropping_task(context, tmp
         for row in rows:
             if oversized_section == "task" and view == "normalize":
                 task = json.loads(row["task_json"])
-                task["context"]["events"][-1]["content"] = (
+                task["context"][-1]["content"] = (
                     "Ada has two apples. " + "Background information. " * 10_000 + "How many apples?"
                 )
                 row["task_json"] = json.dumps(task)
@@ -447,7 +447,7 @@ def test_assessment_summarizes_large_evidence_without_dropping_task(context, tmp
     assert evidence["verify"]["admission"] == "admitted"
     assert len(packet["packet_json"]) <= sampling.max_packet_characters
     if oversized_section == "task":
-        content = evidence["task"]["context"]["events"][-1]["content"]
+        content = evidence["task"]["context"][-1]["content"]
         assert content["text"].startswith("Ada has two apples.")
         assert content["suffix"].endswith("How many apples?")
     else:

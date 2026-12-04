@@ -12,6 +12,7 @@ from functools import lru_cache, partial
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from zephyr.readers import load_parquet
 
 from taskcompendium.convert.answers import source_evidence
@@ -31,7 +32,7 @@ from taskcompendium.importers.fewshot import (
     GenerationTemplate,
     pinned_prompts,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -170,7 +171,7 @@ def convert_gpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
     options, expected = gpqa_choices(row.data)
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=GPQA_PROMPT.format(problem=row.data["Question"], options=options)),),
+        events=(ChatMessage(role="user", content=GPQA_PROMPT.format(problem=row.data["Question"], options=options)),),
         package=source_package("gpqa", {"expected": expected}, environment=required_grader_environment(context)),
         evidence=dict(row.data),
     )
@@ -212,7 +213,7 @@ def convert_mmlu(row: RawRow, context: ConversionContext) -> TaskSpec:
     variants = tuple(mmlu_prompt(support, row.data, num_fewshot=shots) for shots in range(MMLU_FEWSHOT_COUNT + 1))
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=variants[-1]),),
+        events=(ChatMessage(role="user", content=variants[-1]),),
         package=source_package(
             "mmlu_pro", {"expected": row.data["answer"]}, environment=required_grader_environment(context)
         ),
@@ -234,7 +235,7 @@ def reasoning_item(task: TaskSpec, *, benchmark: str) -> EvaluationItem:
             response_selection="final_or_complete_reasoning",
             variants=tuple(
                 ChatPromptVariant(
-                    context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+                    context=(ChatMessage(role="user", content=prompt),),
                     fewshot=shots,
                 )
                 for shots, prompt in enumerate(evidence["prompt_variants"])

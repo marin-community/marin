@@ -26,7 +26,6 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
@@ -411,7 +410,7 @@ def test_reviewed_local_inputs_keep_controls_and_invalidate_changed_bytes(
                     (expected_answer,), ignore_case=False
                 )
                 if artifact is second:
-                    assert cast(TextMessage, task.context.events[0]).content.startswith("Updated ")
+                    assert cast(str, task.context[0].content).startswith("Updated ")
             review = json.loads((StoragePath(result.evidence["review"]) / "report.json").read_text())
             verification = json.loads((StoragePath(result.evidence["verify"]) / "report.json").read_text())
             assert review["status"] == "unreviewed"

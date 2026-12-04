@@ -13,6 +13,7 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.importers.econevals import (
@@ -22,7 +23,7 @@ from taskcompendium.importers.econevals import (
     CATEGORIES_INPUT,
     JUDGE_SYSTEM_PROMPT,
 )
-from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage
+from taskcompendium.models import GradingAttempt
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
@@ -136,7 +137,7 @@ def judge_http(monkeypatch):
 
 
 def test_published_cases_keep_question_order_and_category_groups(econevals_cases):
-    assert [case.task.context.events[0].content for case in econevals_cases] == list(QUESTIONS.values())
+    assert [case.task.context[0].content for case in econevals_cases] == list(QUESTIONS.values())
     assert [case.item.groups for case in econevals_cases] == [
         {"category": "Assign duties"},
         {"category": "Analyze data"},
@@ -146,9 +147,7 @@ def test_published_cases_keep_question_order_and_category_groups(econevals_cases
 def test_pairwise_grade_judges_both_orders_with_the_source_prompt(econevals_cases, judge_http):
     requests, connection = judge_http
     task = econevals_cases[1].task
-    attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="<think>x</think>mine")))
-    )
+    attempt = GradingAttempt((*task.context, ChatMessage(role="assistant", content="<think>x</think>mine")))
     result = grade_remote_judge_answer(task, attempt, connection)
     # Position A wins both games, so the candidate wins one of two.
     assert (result.status, result.reward) == (Outcome.GRADED, 0.5)

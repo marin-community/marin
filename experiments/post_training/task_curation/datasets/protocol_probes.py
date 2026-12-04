@@ -11,12 +11,12 @@ the protocol result.
 import hashlib
 from enum import StrEnum
 
+from rltypes.rollouts import ChatMessage
 from taskcompendium.fetch import FETCH_TOOL, HttpPage, fetch_requirement
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,
     GraderMachine,
@@ -25,7 +25,6 @@ from taskcompendium.models import (
     ShellToolBinding,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import DEFAULT_WORKSPACE, ExactSpec
@@ -83,7 +82,7 @@ def _task(
     )
     return TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=instruction.format(nonce=expected)),)),
+        context=(ChatMessage(role="user", content=instruction.format(nonce=expected)),),
         environment_requirements=environment,
         answer_type=answer_type,
         answer_format=PlainText(),

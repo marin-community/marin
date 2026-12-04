@@ -59,7 +59,7 @@ def test_publication_renders_zeroeval_prompt_with_subject_groups(tmp_path):
         client.shutdown()
     cases = sorted(evaluation_cases(str(output)), key=lambda case: case.item.source_ordinal)
     assert [case.item.groups for case in cases] == [{"subject": "anatomy"}, {"subject": "virology"}]
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert event.role == "user"
     assert event.content.startswith("\n## Question: \n\nWhich number is prime?\n\n## Choices:\n\n- (A) 4\n")
     configs = [

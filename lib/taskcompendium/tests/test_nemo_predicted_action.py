@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from rltypes.rollouts import ChatMessage
+from rltypes.rollouts import ChatMessage, ToolCall, chat_messages_from_wire, chat_messages_to_wire
 
 from taskcompendium.chat import assistant_message, chat_conversation
 from taskcompendium.grading import grade_answer
@@ -17,12 +17,10 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
-    ConversationToolCall,
-    ConversationTrace,
     FinalAction,
     GradingAttempt,
     TaskSpec,
+    tool_call_arguments,
 )
 from taskcompendium.submission import chat_request, render_instruction
 
@@ -46,11 +44,12 @@ def test_pinned_nemo_row_keeps_expected_action_private():
     request = specification.context
     assert specification.source.dataset == provenance["dataset"]
     assert specification.source.revision == provenance["dataset_revision"]
-    assert [message.role for message in request.events] == ["system", "user", "assistant", "user"]
-    assert request.events[0].content == row["responses_create_params"]["input"][0]["content"]
-    assert request.events[-1].content == row["responses_create_params"]["input"][-1]["content"]
+    assert [message.role for message in request] == ["system", "user", "assistant", "user"]
+    assert request[0].content == row["responses_create_params"]["input"][0]["content"]
+    assert request[-1].content == row["responses_create_params"]["input"][-1]["content"]
     saved_specification = json.loads(specification.model_dump_json())
-    assert set(saved_specification["context"]) == {"events"}
+    assert isinstance(saved_specification["context"], list)
+    assert len(saved_specification["context"]) == 4
     assert saved_specification["answer_type"] == "native_action"
     assert saved_specification["answer_format"] == {
         "kind": "final_action",
@@ -74,20 +73,21 @@ def test_serialized_nemo_verifier_grades_in_fresh_process(tmp_path):
     (tmp_path / "specification.json").write_text(specification.model_dump_json())
     script = (
         "import json, sys; from pathlib import Path; "
+        "from rltypes.rollouts import chat_messages_from_wire; "
         "from taskcompendium.grading import grade_answer; "
-        "from taskcompendium.models import GradingAttempt, TaskSpec, ConversationTrace; "
+        "from taskcompendium.models import GradingAttempt, TaskSpec; "
         "root = Path(sys.argv[1]); "
         "specification = TaskSpec.model_validate_json((root/'specification.json').read_text()); "
-        "conversation = ConversationTrace.model_validate_json(sys.argv[2]); "
+        "conversation = chat_messages_from_wire(json.loads(sys.argv[2])); "
         "result = grade_answer(specification, GradingAttempt(conversation)); "
         "print(json.dumps({'status':result.status, 'reward':result.reward}))"
     )
     response = assistant_message(
         ChatMessage.from_wire(_action(row["expected_action"]["name"], row["expected_action"]["arguments"]))
     )
-    conversation = ConversationTrace(events=(*specification.context.events, response))
+    conversation = (*specification.context, response)
     completed = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path), conversation.model_dump_json()],
+        [sys.executable, "-c", script, str(tmp_path), json.dumps(chat_messages_to_wire(conversation))],
         capture_output=True,
         text=True,
         check=True,
@@ -198,7 +198,7 @@ def test_predicted_action_chat_evidence_distinguishes_wrong_and_invalid_submissi
     row = json.loads((FIXTURES / "predicted-action.json").read_text())
     specification = import_row(row, canonical_sha256(row))
     trace = chat_conversation([*chat_request(specification)["messages"], response])
-    restored = ConversationTrace.model_validate_json(trace.model_dump_json())
+    restored = chat_messages_from_wire(json.loads(json.dumps(chat_messages_to_wire(trace))))
     result = grade_answer(specification, GradingAttempt(restored))
     assert (result.status, result.reward) == (status, reward)
 
@@ -252,9 +252,10 @@ def test_predicted_action_chat_request_preserves_source_history_and_tools():
     trace = chat_conversation(
         [*request["messages"], _action(row["expected_action"]["name"], row["expected_action"]["arguments"])]
     )
-    trace = ConversationTrace.model_validate_json(trace.model_dump_json())
-    assert trace.events[3].calls[0].arguments == {"user_id": "GROOM2024"}
-    assert trace.events[4].content == '{"verified":false}'
+    trace = chat_messages_from_wire(json.loads(json.dumps(chat_messages_to_wire(trace))))
+    assert trace[3].tool_calls is not None
+    assert tool_call_arguments(trace[3].tool_calls[0]) == {"user_id": "GROOM2024"}
+    assert trace[4].content == '{"verified":false}'
     result = grade_answer(specification, GradingAttempt(trace))
     assert (result.status, result.reward) == ("graded", 1.0)
 
@@ -262,16 +263,17 @@ def test_predicted_action_chat_request_preserves_source_history_and_tools():
 def test_predicted_action_grades_typed_evidence_from_any_harness():
     row = json.loads((FIXTURES / "predicted-action.json").read_text())
     specification = import_row(row, canonical_sha256(row))
-    final = AssistantToolCalls(
-        calls=(
-            ConversationToolCall(
-                call_id="another-harness-call",
+    final = ChatMessage(
+        role="assistant",
+        tool_calls=(
+            ToolCall(
+                id="another-harness-call",
                 name=row["expected_action"]["name"],
-                arguments=json.loads(row["expected_action"]["arguments"]),
+                arguments=row["expected_action"]["arguments"],
             ),
-        )
+        ),
     )
-    conversation = ConversationTrace(events=(*specification.context.events, final))
+    conversation = (*specification.context, final)
 
     result = grade_answer(specification, GradingAttempt(conversation))
 
@@ -284,7 +286,7 @@ def test_imported_final_call_constraints_distinguish_invalid_submission(require_
     row["responses_create_params"]["tool_choice"] = "required" if require_call else "auto"
     specification = import_row(row, canonical_sha256(row))
     final = assistant_message(ChatMessage(role="assistant", content="No action"))
-    attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
+    attempt = GradingAttempt((*specification.context, final))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("submission_failure" if require_call else "graded", 0.0)
     request = chat_request(specification)
@@ -297,10 +299,11 @@ def test_nonobject_final_arguments_are_scored_submission_failures(arguments):
     row = json.loads((FIXTURES / "predicted-action.json").read_text())
     specification = import_row(row, canonical_sha256(row))
     final = assistant_message(ChatMessage.from_wire(_action(row["expected_action"]["name"], arguments)))
-    attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
+    attempt = GradingAttempt((*specification.context, final))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("submission_failure", 0.0)
-    assert final.calls[0].arguments == json.loads(arguments)
+    assert final.tool_calls is not None
+    assert tool_call_arguments(final.tool_calls[0]) == json.loads(arguments)
 
 
 def test_imported_parallel_actions_accept_multiple_final_calls():
@@ -313,7 +316,7 @@ def test_imported_parallel_actions_accept_multiple_final_calls():
     final = assistant_message(
         ChatMessage.from_wire({"role": "assistant", "tool_calls": [single, {**single, "id": "second"}]})
     )
-    attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
+    attempt = GradingAttempt((*specification.context, final))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("graded", 1.0)
     assert "parallel_tool_calls" not in chat_request(specification)
@@ -328,14 +331,13 @@ def test_final_action_max_two_preserves_the_submission_limit_before_scoring(call
     specification = import_row(row, canonical_sha256(row)).model_copy(
         update={"answer_format": FinalAction(require_call=True, max_calls=2)}
     )
-    final = AssistantToolCalls(
-        calls=tuple(
-            ConversationToolCall(
-                call_id=f"final-{index}", name=expected["name"], arguments=json.loads(expected["arguments"])
-            )
+    final = ChatMessage(
+        role="assistant",
+        tool_calls=tuple(
+            ToolCall(id=f"final-{index}", name=expected["name"], arguments=expected["arguments"])
             for index in range(call_count)
-        )
+        ),
     )
-    attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
+    attempt = GradingAttempt((*specification.context, final))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == (status, reward)

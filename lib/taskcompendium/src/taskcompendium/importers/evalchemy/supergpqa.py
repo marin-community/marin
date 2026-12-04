@@ -12,6 +12,7 @@ grader reads only the final answer, as the runner does for API reasoning models.
 
 from collections.abc import Sequence
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import McqExtraction, McqSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -19,7 +20,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -39,7 +40,7 @@ def convert_supergpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
     options = list(row.data["options"])
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=supergpqa_prompt(row.data["question"], options)),),
+        events=(ChatMessage(role="user", content=supergpqa_prompt(row.data["question"], options)),),
         package=verifyit_package(
             McqSpec(
                 row.data["answer_letter"],

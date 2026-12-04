@@ -16,7 +16,6 @@ from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, Machin
 from shellbox.transfer import DownloadRejected
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.output_capture import captured_output_files
-from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
@@ -255,7 +254,7 @@ class RolloutEngine:
         if conversation is None:
             # The attempt ended before the first response, so the grader sees an empty reply to the task.
             messages = (
-                *conversation_messages(spec.task.context.events),
+                *spec.task.context,
                 ChatMessage(role="assistant", content=""),
             )
             model_message_indices = ()

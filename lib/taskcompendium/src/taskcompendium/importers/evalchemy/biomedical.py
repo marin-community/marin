@@ -8,6 +8,7 @@ PubMedQA follows lm-eval v0.4.12's `pubmedqa` task. MedMCQA follows the `medmcqa
 EleutherAI/lm-evaluation-harness@d6de81643928d653435c431bae19945d41d32520.
 """
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import McqExtraction, McqSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -22,7 +23,7 @@ from taskcompendium.importers.fewshot import (
     FewshotPolicy,
     FewshotSampling,
 )
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -70,7 +71,7 @@ def medmcqa_template() -> ChoiceTemplate:
 def convert_medmcqa_cot(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=medmcqa_question(row.data) + MEDMCQA_COT_INSTRUCTION),),
+        events=(ChatMessage(role="user", content=medmcqa_question(row.data) + MEDMCQA_COT_INSTRUCTION),),
         package=verifyit_package(
             McqSpec(MEDMCQA_LETTERS[row.data["cop"]], options=4, extraction=McqExtraction.MEDMCQA_COT_REFERENCE),
             placement=GraderMachine(environment=required_grader_environment(context)),

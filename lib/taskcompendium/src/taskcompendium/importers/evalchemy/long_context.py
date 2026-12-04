@@ -8,6 +8,7 @@ from functools import cache
 
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -15,7 +16,7 @@ from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.long_context import FINAL_ANSWER_PREFIX, mrcr_bin
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -54,7 +55,7 @@ def convert_mrcr(row: RawRow, context: ConversionContext) -> TaskSpec:
     messages = json.loads(data["prompt"])
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=messages[-1]["content"]),),
+        events=(ChatMessage(role="user", content=messages[-1]["content"]),),
         package=source_package(
             "mrcr",
             {"expected": data["answer"], "nonce": data["random_string_to_prepend"]},
@@ -64,9 +65,7 @@ def convert_mrcr(row: RawRow, context: ConversionContext) -> TaskSpec:
     )
     return task.model_copy(
         update={
-            "context": ConversationInput(
-                events=tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
-            ),
+            "context": tuple(ChatMessage(role=message["role"], content=message["content"]) for message in messages),
             "tags": ("eval", "source:evalchemy", "benchmark:MRCR", "long-context"),
             "labels": {
                 "mrcr.needles": str(data["n_needles"]),
@@ -89,7 +88,7 @@ def mrcr_item(task: TaskSpec) -> EvaluationItem:
 def convert_graphwalks(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=source_package(
             "graphwalks",
             {"expected": row.data["answer_nodes"]},

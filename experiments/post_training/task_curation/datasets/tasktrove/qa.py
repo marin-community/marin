@@ -13,11 +13,12 @@ import re
 from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -129,7 +130,7 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
         ),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
+    prompt = ChatMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
     task = conversation_task(row, events=(prompt,), package=package)
     subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
     task = task.model_copy(update={"tags": ("qa", "openqa", "judge", "reference", "nemotron", subject)})

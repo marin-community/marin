@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl.agent_harnesses import PI_HARNESS
 from omegaconf import OmegaConf
+from rltypes.rollouts import ChatMessage
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
@@ -23,12 +24,10 @@ from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
     GraderMachine,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     ResourceGroups,
     ScriptGrader,
     Source,
-    TextMessage,
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -108,9 +107,7 @@ def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_
     prefix = agent.model_copy(
         update={
             "id": "prefix-task",
-            "context": ConversationInput(
-                events=(TextMessage(role="user", content="Complete"), TextMessage(role="assistant", content='{"a":['))
-            ),
+            "context": (ChatMessage(role="user", content="Complete"), ChatMessage(role="assistant", content='{"a":[')),
         }
     )
 
@@ -137,9 +134,7 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     )
     prefix = text_task("prefix-task", source="structure-closure").model_copy(
         update={
-            "context": ConversationInput(
-                events=(TextMessage(role="user", content="Complete"), TextMessage(role="assistant", content='{"a":['))
-            ),
+            "context": (ChatMessage(role="user", content="Complete"), ChatMessage(role="assistant", content='{"a":[')),
             "grader": ScriptGrader(
                 argv=("python", "/tests/grade.py"),
                 placement=GraderMachine(environment=EnvironmentRequirements(

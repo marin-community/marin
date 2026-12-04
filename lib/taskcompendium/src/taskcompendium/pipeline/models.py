@@ -9,8 +9,9 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+from rltypes.rollouts import ChatMessage
 
-from taskcompendium.models import AssistantToolCalls, EnvironmentRequirements, Source, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles
 from taskcompendium.runtime.models import RolloutRecord
 
@@ -87,7 +88,7 @@ type Converter = Callable[[RawRow, ConversionContext], TaskSpec | NormalizedTask
 class Reply:
     """A final assistant event, graded after the task's context."""
 
-    event: TextMessage | AssistantToolCalls
+    event: ChatMessage
 
 
 @dataclass(frozen=True)

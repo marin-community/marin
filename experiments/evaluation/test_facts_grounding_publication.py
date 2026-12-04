@@ -48,7 +48,7 @@ def test_publication_sends_full_prompt_and_binds_request_and_document(tmp_path, 
     assert [case.item.groups for case in cases] == [{"domain": "Retail/Product"}, {"domain": "Legal"}]
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
     for case, row in zip(cases, ROWS, strict=True):
-        [event] = case.task.context.events
+        [event] = case.task.context
         assert (event.role, event.content) == ("user", row["full_prompt"])
         judge = case.task.grader.judge
         assert (judge.question, judge.references) == (row["user_request"], (row["context_document"],))

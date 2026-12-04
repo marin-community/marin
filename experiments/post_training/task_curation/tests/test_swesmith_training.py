@@ -8,12 +8,12 @@ import pyarrow.parquet as pq
 import pytest
 from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata, read_selection_manifest
 from marin.execution.lazy import ArtifactStep, StepContext
+from rltypes.rollouts import ChatMessage
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
@@ -21,7 +21,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
@@ -80,7 +79,7 @@ timeout_sec = 600
     return TaskSpec(
         id="swesmith:fixture",
         source=Source(dataset=SWESMITH_DATASET, revision="release", row="fixture", importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=INSTRUCTION),)),
+        context=(ChatMessage(role="user", content=INSTRUCTION),),
         environment_requirements=EnvironmentRequirements(setup_commands=(BOOTSTRAP,)),
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),

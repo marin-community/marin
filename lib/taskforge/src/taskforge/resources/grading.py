@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from rltypes.grading import GradeResult, GradingFailure
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, ToolCall
 from rolloutengine.models import RolloutInterrupted, TaskRolloutSpec, TraceMode
-from taskcompendium.models import AssistantToolCalls, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, event_digest
 from taskforge.model.controls import Candidate
@@ -46,12 +46,7 @@ def candidate_root(task: TaskSpec) -> PurePosixPath:
 
 def candidate_turns(candidate: Candidate, spec: TaskRolloutSpec) -> tuple[ChatMessage, ...]:
     turns: list[ChatMessage] = []
-    used = {
-        call.call_id
-        for event in spec.task.context.events
-        if isinstance(event, AssistantToolCalls)
-        for call in event.calls
-    }
+    used = {call.id for message in spec.task.context if message.tool_calls for call in message.tool_calls}
     for index, file in enumerate(sorted(candidate.files, key=lambda file: file.path)):
         call_id = f"file-{index}"
         while call_id in used:
@@ -94,10 +89,7 @@ class GradingResource:
         )
         spec = spec.model_copy(update={"task": task})
         turns = candidate_turns(event.candidate, spec)
-        count = sum(
-            isinstance(message, AssistantToolCalls) or (isinstance(message, TextMessage) and message.role == "assistant")
-            for message in spec.task.context.events
-        )
+        count = sum(message.role == "assistant" for message in spec.task.context)
         model = ScriptedModel(turns, count)
         spec = spec.model_copy(
             update={"trace": TraceMode.MESSAGES, "limits": spec.limits.model_copy(update={"max_turns": len(turns)})}

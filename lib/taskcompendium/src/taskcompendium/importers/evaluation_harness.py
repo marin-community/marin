@@ -17,6 +17,7 @@ from random import Random
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import ExactSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
@@ -41,7 +42,7 @@ from taskcompendium.importers.fewshot import (
     sample_indices,
 )
 from taskcompendium.importers.fewshot import compile_choice_documents as compile_choices
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -331,7 +332,7 @@ def read_generation_file(
 def convert_generation_document(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=source_package(
             "harness_generation",
             {

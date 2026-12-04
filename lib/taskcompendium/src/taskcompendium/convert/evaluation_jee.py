@@ -3,12 +3,14 @@
 
 """Preserve JEEBench's source type-specific prompts and private scoring references."""
 
+from rltypes.rollouts import ChatMessage
+
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.jee import JeeQuestionType
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -40,7 +42,7 @@ def convert_jee(row: RawRow, context: ConversionContext) -> TaskSpec:
     question = row.data["question"].replace("\n\n", "\n").strip()
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=PROMPTS[question_type] + "\n\nProblem: " + question),),
+        events=(ChatMessage(role="user", content=PROMPTS[question_type] + "\n\nProblem: " + question),),
         package=source_package(
             "jee",
             {"expected": str(row.data["gold"]), "question_type": question_type},

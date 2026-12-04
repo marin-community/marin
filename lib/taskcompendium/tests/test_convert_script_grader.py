@@ -7,18 +7,17 @@ from pathlib import Path
 
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import DockerImage, MachineSpec
 
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.models import (
     CommandSemantics,
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.task_grading import grade_task
@@ -62,12 +61,12 @@ def task(tmp_path) -> TaskSpec:
         timeout=30,
         answer_path="/app/answer.txt",
     )
-    return conversation_task(ROW, events=(TextMessage(role="user", content="Name the flag's colors."),), package=package)
+    return conversation_task(ROW, events=(ChatMessage(role="user", content="Name the flag's colors."),), package=package)
 
 
 @pytest.mark.parametrize("answer,expected", [("red blue", 1.0), ("red green", 0.5), ("green", 0.0)])
 def test_shipped_scorer_reward_is_the_grade(tmp_path: Path, task: TaskSpec, answer: str, expected: float):
-    trace = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=answer)))
+    trace = (*task.context, ChatMessage(role="assistant", content=answer))
     result = grade_task(
         task,
         GradingAttempt(trace),

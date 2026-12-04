@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from rltypes.rollouts import ChatMessage, ToolCall, chat_messages_to_wire
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import (
     ExactSpec,
     JudgeSpec,
@@ -30,10 +30,8 @@ from taskcompendium.models import (
     ActionSubmission,
     AnswerCall,
     AnswerType,
-    AssistantToolCalls,
     BaseAnswerFormat,
     Boxed,
-    ConversationEvent,
     FinalAction,
     FunctionDefinition,
     GradingAttempt,
@@ -45,10 +43,11 @@ from taskcompendium.models import (
     Submission,
     SubmissionFailure,
     TaskSpec,
-    TextMessage,
     TextSubmission,
     VerifyitGrader,
     format_conversation,
+    tool_call_arguments,
+    tool_call_object_arguments,
     verifyit_spec,
 )
 
@@ -77,15 +76,20 @@ def is_ejection(submission: Submission) -> bool:
     """Whether a submitted action is the sole terminal ejection call."""
     return (
         isinstance(submission, ActionSubmission)
-        and isinstance(submission.message, AssistantToolCalls)
-        and len(submission.message.calls) == 1
-        and submission.message.calls[0].name == EJECT_CALL_NAME
+        and submission.message.role == "assistant"
+        and submission.message.tool_calls is not None
+        and len(submission.message.tool_calls) == 1
+        and submission.message.tool_calls[0].name == EJECT_CALL_NAME
     )
 
 
-def has_ejection(event: ConversationEvent) -> bool:
+def has_ejection(message: ChatMessage) -> bool:
     """Whether an assistant turn contains the reserved terminal action, including a mixed batch."""
-    return isinstance(event, AssistantToolCalls) and any(call.name == EJECT_CALL_NAME for call in event.calls)
+    return (
+        message.role == "assistant"
+        and message.tool_calls is not None
+        and any(call.name == EJECT_CALL_NAME for call in message.tool_calls)
+    )
 
 
 def extract_submission(
@@ -93,16 +97,16 @@ def extract_submission(
 ) -> Submission:
     """Dispatch terminal ejection before normal extraction, without private grading data."""
     # Completed calls in source history are input, not the current submission.
-    for event in attempt.conversation.events[context_length:-1]:
-        if has_ejection(event):
+    for message in attempt.conversation[context_length:-1]:
+        if has_ejection(message):
             raise SubmissionFailure("The interaction continued after eject_button")
-    final = attempt.conversation.events[-1]
+    final = attempt.conversation[-1]
     if not has_ejection(final):
         return answer_format.extract(attempt, answer_type)
-    assert isinstance(final, AssistantToolCalls)
-    if len(final.calls) != 1:
+    assert final.tool_calls is not None
+    if len(final.tool_calls) != 1:
         raise SubmissionFailure("Ejection requires a single terminal call")
-    arguments = final.calls[0].object_arguments()
+    arguments = tool_call_object_arguments(final.tool_calls[0])
     if (
         set(arguments) != {EJECT_REASON_FIELD}
         or not isinstance(arguments[EJECT_REASON_FIELD], str)
@@ -149,17 +153,17 @@ def accepted_submission_types(verifier: Spec) -> tuple[type[Submission], ...]:
     return (TextSubmission,)
 
 
-def native_action_text(message: TextMessage | AssistantToolCalls) -> str:
+def native_action_text(message: ChatMessage) -> str:
     """Serialize a typed final action for a private semantic judge, omitting transport call IDs."""
-    if isinstance(message, TextMessage):
-        value: dict[str, Any] = {"type": "message", "content": message.content}
-    elif len(message.calls) == 1:
-        call = message.calls[0]
-        value = {"type": "function_call", "name": call.name, "arguments": call.arguments}
+    if not message.tool_calls:
+        value: dict[str, Any] = {"type": "message", "content": message.content or ""}
+    elif len(message.tool_calls) == 1:
+        call = message.tool_calls[0]
+        value = {"type": "function_call", "name": call.name, "arguments": tool_call_arguments(call)}
     else:
         value = {
             "type": "function_call_batch",
-            "calls": [{"name": call.name, "arguments": call.arguments} for call in message.calls],
+            "calls": [{"name": call.name, "arguments": tool_call_arguments(call)} for call in message.tool_calls],
         }
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
@@ -231,36 +235,15 @@ def render_instruction(task: TaskSpec) -> str:
     """Return readable instruction text for the task's answer format."""
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
-        return format_conversation(task.context.events)
-    return f"{format_conversation(task.context.events)}\n\n{submission_instruction(task.answer_format)}\n"
+        return format_conversation(task.context)
+    return f"{format_conversation(task.context)}\n\n{submission_instruction(task.answer_format)}\n"
 
 
-def conversation_messages(events: tuple[ConversationEvent, ...]) -> tuple[ChatMessage, ...]:
-    """Convert conversation events to typed ChatMessages."""
-    messages: list[ChatMessage] = []
-    for event in events:
-        if isinstance(event, TextMessage):
-            messages.append(ChatMessage(role=event.role, content=event.content))
-        elif isinstance(event, AssistantToolCalls):
-            extra = {"content": None} if event.content is None else {}
-            messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=event.content,
-                    tool_calls=tuple(
-                        ToolCall(
-                            id=call.call_id,
-                            name=call.name,
-                            arguments=json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                        )
-                        for call in event.calls
-                    ),
-                    extra=extra,
-                )
-            )
-        else:
-            messages.append(ChatMessage(role="tool", tool_call_id=event.call_id, content=event.content))
-    return tuple(messages)
+def _wire_message(message: ChatMessage) -> dict[str, Any]:
+    wire = message.to_wire()
+    if message.role == "assistant" and message.tool_calls and "content" not in wire:
+        wire["content"] = None
+    return wire
 
 
 def chat_request(task: TaskSpec) -> dict[str, Any]:
@@ -270,7 +253,7 @@ def chat_request(task: TaskSpec) -> dict[str, Any]:
         raise NotImplementedError(f"Direct chat cannot satisfy requirements: {', '.join(unsupported)}")
     require_submission_compatibility(task)
     answer_format = visible_format(task.answer_format)
-    messages = chat_messages_to_wire(conversation_messages(task.context.events))
+    messages = [_wire_message(message) for message in task.context]
     instruction = submission_instruction(answer_format)
     if instruction:
         messages.append({"role": "user", "content": instruction})

@@ -62,7 +62,7 @@ def test_publication_compiles_mmlu_pro_variants_from_staged_fewshots(tmp_path, a
     assert operation.response_selection == "final_or_complete_reasoning"
     assert [variant.fewshot for variant in operation.variants] == list(range(6))
     for shots, variant in enumerate(operation.variants):
-        [event] = variant.context.events
+        [event] = variant.context
         prompt = event.content
         assert prompt.count("STAGED_FEWSHOT_") == shots
         for index in range(shots):

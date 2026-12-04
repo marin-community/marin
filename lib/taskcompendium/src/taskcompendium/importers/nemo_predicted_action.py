@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from pydantic import ConfigDict, JsonValue, TypeAdapter
+from rltypes.rollouts import ChatMessage, ToolCall
 from verifyit.json_objects import unique_object
 from verifyit.spec import FunctionCall as CandidateCall
 from verifyit.spec import PredictedActionSpec
@@ -15,17 +16,12 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
-    ConversationInput,
-    ConversationToolCall,
     EnvironmentRequirements,
     FinalAction,
     FunctionCall,
     FunctionDefinition,
     Source,
     TaskSpec,
-    TextMessage,
-    ToolResult,
 )
 
 DATASET = "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Pivot-v1"
@@ -85,12 +81,12 @@ def _functions(request: dict[str, Any]) -> tuple[FunctionDefinition, ...]:
     return tuple(functions)
 
 
-def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls | ToolResult, ...]:
+def _events(request: dict[str, Any]) -> tuple[ChatMessage, ...]:
     items = request.get("input")
     if not isinstance(items, list):
         raise ValueError("source input must be a list")
-    events: list[TextMessage | AssistantToolCalls | ToolResult] = []
-    pending_calls: list[ConversationToolCall] = []
+    events: list[ChatMessage] = []
+    pending_calls: list[ToolCall] = []
     reasoning_without_visible_result = False
     for item in items:
         if not isinstance(item, dict):
@@ -103,8 +99,13 @@ def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls |
         if item.get("type") == FUNCTION_CALL_TYPE:
             if not all(isinstance(item.get(key), str) and item[key] for key in ("call_id", "name", "arguments")):
                 raise ValueError("source function calls require call_id, name, and arguments")
+            parsed = _arguments(item["arguments"])
             pending_calls.append(
-                ConversationToolCall(call_id=item["call_id"], name=item["name"], arguments=_arguments(item["arguments"]))
+                ToolCall(
+                    id=item["call_id"],
+                    name=item["name"],
+                    arguments=json.dumps(parsed, separators=(",", ":"), ensure_ascii=False, allow_nan=False),
+                )
             )
             reasoning_without_visible_result = False
             continue
@@ -113,12 +114,12 @@ def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls |
         ):
             raise ValueError("source reasoning has no visible assistant result")
         if pending_calls:
-            events.append(AssistantToolCalls(calls=tuple(pending_calls)))
+            events.append(ChatMessage(role="assistant", tool_calls=tuple(pending_calls)))
             pending_calls = []
         if item.get("type") == "function_call_output":
             if not isinstance(item.get("call_id"), str) or not isinstance(item.get("output"), str):
                 raise ValueError("source function results require call_id and string output")
-            events.append(ToolResult(call_id=item["call_id"], content=item["output"]))
+            events.append(ChatMessage(role="tool", tool_call_id=item["call_id"], content=item["output"]))
             continue
         if item.get("type") not in {None, "message"} or "role" not in item:
             raise ValueError("unsupported source input item")
@@ -134,12 +135,12 @@ def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls |
             content = "".join(item["text"] for item in content)
         if not isinstance(content, str) or not content.strip():
             raise ValueError("source messages require text")
-        events.append(TextMessage(role=item["role"], content=content))
+        events.append(ChatMessage(role=item["role"], content=content))
         reasoning_without_visible_result = False
     if reasoning_without_visible_result:
         raise ValueError("source reasoning has no visible assistant result")
     if pending_calls:
-        events.append(AssistantToolCalls(calls=tuple(pending_calls)))
+        events.append(ChatMessage(role="assistant", tool_calls=tuple(pending_calls)))
     if not events:
         raise ValueError("source input has no conversation events")
     return tuple(events)
@@ -178,7 +179,7 @@ def import_row(row: dict[str, Any], expected_sha256: str) -> TaskSpec:
     source = Source(dataset=DATASET, revision=REVISION, row=expected_sha256, importer_revision=IMPORTER_REVISION)
     return TaskSpec(
         id=f"nemo-predicted-action-{expected_sha256}",
-        context=ConversationInput(events=events),
+        context=events,
         environment_requirements=EnvironmentRequirements(),
         final_tools=functions,
         answer_type=AnswerType.NATIVE_ACTION,

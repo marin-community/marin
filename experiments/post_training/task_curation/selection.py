@@ -36,6 +36,7 @@ from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
@@ -44,23 +45,23 @@ from taskcompendium.grader import grader_config
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
-    UPGRADABLE_SCHEMA_VERSION,
-    ConversationInput,
+    SCHEMA_VERSION,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     grader_environment,
     grades_in_process,
     grades_with_judge,
+    is_text_message,
 )
 from taskcompendium.pipeline.fingerprints import deduplication_key
 from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
+from verifyit.spec import upgrade_judge_table
 from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
@@ -307,6 +308,69 @@ def _grader_contract(task: TaskSpec) -> dict[str, Any]:
     return grader_config(task)["contract"]
 
 
+def _historical_context(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert a historical schema 0.27 ``{"events": [...]}`` context into ``ChatMessage`` dicts."""
+    messages: list[dict[str, Any]] = []
+    for event in context["events"]:
+        kind = event["type"]
+        if kind == "message":
+            messages.append({"role": event["role"], "content": event["content"]})
+        elif kind == "assistant_tool_calls":
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": event.get("content"),
+                    "tool_calls": [
+                        {
+                            "id": call["call_id"],
+                            "name": call["name"],
+                            "arguments": json.dumps(
+                                call["arguments"], separators=(",", ":"), ensure_ascii=False, allow_nan=False
+                            ),
+                        }
+                        for call in event["calls"]
+                    ],
+                }
+            )
+        elif kind == "tool_result":
+            messages.append({"role": "tool", "tool_call_id": event["call_id"], "content": event["content"]})
+        else:
+            raise ValueError(f"Unsupported historical context event: {kind!r}")
+    return messages
+
+
+def _historical_grader(grader: dict[str, Any]) -> dict[str, Any]:
+    """Convert a historical schema 0.27/0.30 grader table to the current placement and judge shape."""
+    grader = dict(grader)
+    if grader.get("kind") == "script":
+        if isinstance(grader.get("judge"), dict):
+            grader["judge"] = upgrade_judge_table(grader["judge"])
+        if "environment" in grader:
+            grader["placement"] = {
+                "kind": "grader_machine",
+                "environment": grader.pop("environment"),
+                "collect": grader.pop("collect", []),
+                "artifacts": grader.pop("artifacts", []),
+            }
+    elif grader.get("kind") == "verifyit":
+        if grader.get("mode") == "judge" and isinstance(grader.get("parameters"), dict):
+            grader["parameters"] = upgrade_judge_table(grader["parameters"])
+        environment = grader.pop("environment", None)
+        grader["placement"] = None if environment is None else {"kind": "grader_machine", "environment": environment}
+    return grader
+
+
+def _historical_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Convert a pinned schema 0.27 heldout payload into a current ``TaskSpec`` payload."""
+    grader = payload.get("grader")
+    return {
+        **payload,
+        "context": _historical_context(payload["context"]),
+        "grader": _historical_grader(grader) if isinstance(grader, dict) else grader,
+        "schema_version": SCHEMA_VERSION,
+    }
+
+
 def validation_task(row: dict[str, Any], grader_environments: Mapping[str, EnvironmentRequirements]) -> TaskSpec:
     """Import a historical task; an image-based script grader takes its admitted component's environment."""
     raw = row[LOWERED_TASK_SPEC_COLUMN]
@@ -315,14 +379,18 @@ def validation_task(row: dict[str, Any], grader_environments: Mapping[str, Envir
     if original["schema_version"] != HELDOUT_SCHEMA_VERSION:
         raise ValueError("The pinned heldout TaskSpec version changed")
     if original["source"]["dataset"] == STRUCTURE_CLOSURE_DATASET:
+        upgraded_document = {**document, "task": {**original, "context": _historical_context(original["context"])}}
         converted = structure_closure_task(
-            RawRow(original["id"], Source.model_validate(original["source"]), {LOWERED_TASK_SPEC_COLUMN: raw})
+            RawRow(
+                original["id"],
+                Source.model_validate(original["source"]),
+                {LOWERED_TASK_SPEC_COLUMN: json.dumps(upgraded_document)},
+            )
         )
         if not isinstance(converted, NormalizedTask):
             raise ValueError(f"Native structure-closure import failed for {original['id']}: {converted}")
         return converted.task
-    # The pinned heldout graders keep the 0.30 shape, so they enter through the 0.30 upgrade.
-    task = TaskSpec.model_validate({**original, "schema_version": UPGRADABLE_SCHEMA_VERSION})
+    task = TaskSpec.model_validate(_historical_task_payload(original))
     if document["runtime"]["task_machine"] is not None:
         raise ValueError("Heldout source machine contract changed")
     if document["session"]["task_session"] != "shellbox" or document["session"]["max_turns"] != 1:
@@ -423,7 +491,7 @@ def _chat_panel_task(case: EvaluationCase) -> TaskSpec:
         prompt = "Write the Python function described below. Return the code in a Python code block.\n\n" + mbpp_example(
             problem["prompt"], problem["test_list"]
         )
-        task = task.model_copy(update={"context": ConversationInput(events=(TextMessage(role="user", content=prompt),))})
+        task = task.model_copy(update={"context": (ChatMessage(role="user", content=prompt),)})
     return task
 
 
@@ -998,9 +1066,13 @@ def _eval_lite_measurements(measurement: EvalLiteMeasurement | None) -> dict[str
 
 def _panel_keys(task: TaskSpec) -> PanelKeys:
     """Exact ID and conversation keys; exclusion adds the normalized final user statement when there is one."""
-    users = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"]
+    users = [
+        message.content
+        for message in task.context
+        if is_text_message(message) and message.role == "user" and isinstance(message.content, str)
+    ]
     statement = (("statement", hashlib.sha256(" ".join(users[-1].split()).encode()).hexdigest()),) if users else ()
-    exact = (("id", task.id), ("context", canonical_sha256(task.context.model_dump(mode="json"))))
+    exact = (("id", task.id), ("context", canonical_sha256(chat_messages_to_wire(task.context))))
     return PanelKeys(exact, (*exact, *statement))
 
 

@@ -4,6 +4,7 @@
 """Blend rows keep the model's conversation and tools public and every other field as grading data."""
 
 import pytest
+from rltypes.rollouts import ChatMessage, ToolCall
 
 from taskcompendium.convert.nemotron_ultra import (
     BlendRequest,
@@ -12,13 +13,7 @@ from taskcompendium.convert.nemotron_ultra import (
     blend_request,
     text_request,
 )
-from taskcompendium.models import (
-    AssistantToolCalls,
-    ConversationToolCall,
-    FunctionDefinition,
-    TextMessage,
-    ToolResult,
-)
+from taskcompendium.models import FunctionDefinition
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 
 TOOL = {
@@ -59,10 +54,10 @@ def test_blend_request_keeps_conversation_tools_and_grading_data_apart():
     request = blend_request(row())
     assert isinstance(request, BlendRequest)
     assert request.agent == "fixture_agent"
-    assert request.context.events == (
-        TextMessage(role="user", content="Find x."),
-        AssistantToolCalls(calls=(ConversationToolCall(call_id="call-1", name="lookup", arguments={"key": "x"}),)),
-        ToolResult(call_id="call-1", content='{"value": 3}'),
+    assert request.context == (
+        ChatMessage(role="user", content="Find x."),
+        ChatMessage(role="assistant", tool_calls=(ToolCall(id="call-1", name="lookup", arguments='{"key":"x"}'),)),
+        ChatMessage(role="tool", tool_call_id="call-1", content='{"value": 3}'),
     )
     assert request.tools == (
         FunctionDefinition(name="lookup", parameters=TOOL["parameters"], description="Look up a value."),

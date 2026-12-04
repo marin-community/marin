@@ -37,7 +37,7 @@ def test_publication_sends_question_and_binds_gold_answer(tmp_path, monkeypatch)
     assert [case.item.groups for case in cases] == [{"topic": "birthday"}, {"topic": "other"}]
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
     for case, row in zip(cases, ROWS, strict=True):
-        [event] = case.task.context.events
+        [event] = case.task.context
         assert (event.role, event.content) == ("user", row["query"])
         parameters = case.task.grader.parameters
         assert (parameters["question"], parameters["references"]) == (row["query"], [row["answer"]])

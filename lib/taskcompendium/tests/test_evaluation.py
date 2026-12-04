@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import MachineResources, NetworkPolicy
 from zephyr.context import ZephyrContext
 from zephyr.stage_io import ZephyrWorkerError
@@ -48,7 +49,6 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, NormalizationChange, NormalizedTask, RawRow, SourceRecipe
@@ -245,13 +245,7 @@ def raw_item(task):
 
 def convert_multimessage(row, context):
     task = convert_evaluation(row, context)
-    return task.model_copy(
-        update={
-            "context": task.context.model_copy(
-                update={"events": (*task.context.events, TextMessage(role="user", content="More"))}
-            )
-        }
-    )
+    return task.model_copy(update={"context": (*task.context, ChatMessage(role="user", content="More"))})
 
 
 def test_raw_publication_withholds_release_for_multimessage_task(corpus, tmp_path):
@@ -274,7 +268,7 @@ def test_raw_reader_rejects_committed_multimessage_task(corpus, tmp_path):
     table = pq.read_table(file)
     rows = table.to_pylist()
     task = json.loads(rows[0]["task_json"])
-    task["context"]["events"].append(TextMessage(role="user", content="More").model_dump(mode="json"))
+    task["context"].append(ChatMessage(role="user", content="More").to_wire())
     rows[0]["task_json"] = json.dumps(task)
     pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), file)
     marker = output / MANIFEST_FILENAME
@@ -416,7 +410,7 @@ def test_grouped_selection_refills_in_declared_round_robin_order_and_records_eve
         ("selected", None),
         ("excluded", "source_limit"),
     ]
-    assert [decision.case.task.context.events[0].content for decision in decisions if decision.case is not None] == [
+    assert [decision.case.task.context[0].content for decision in decisions if decision.case is not None] == [
         "first red",
         "first blue",
     ]
@@ -526,9 +520,7 @@ def variant_item(task):
                 response_selection="final_only",
                 variants=(
                     ChatPromptVariant(
-                        context=task.context.model_copy(
-                            update={"events": (TextMessage(role="user", content="z" * 20),)}
-                        ),
+                        context=(ChatMessage(role="user", content="z" * 20),),
                         fewshot=0,
                     ),
                     ChatPromptVariant(context=task.context, fewshot=1),
@@ -553,7 +545,7 @@ def test_selected_payload_reread_retains_prompt_variant_chosen_before_output_cla
         tokenizer=CharacterTokenizer(),
     )
     assert decision.case is not None
-    assert decision.case.task.context.events[0].content == "z" * 20
+    assert decision.case.task.context[0].content == "z" * 20
     assert decision.record.max_tokens == 16
 
 

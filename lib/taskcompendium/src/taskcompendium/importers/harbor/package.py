@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import MachineResources, NetworkPolicy
 
 from taskcompendium.importers.harbor.compose import (
@@ -55,7 +56,6 @@ from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
     CommandSemantics,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     Grader,
@@ -71,7 +71,6 @@ from taskcompendium.models import (
     Source,
     TaskResource,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
     VerifyitGrader,
@@ -399,7 +398,7 @@ def lower_package(
     environment = config.environment
     return TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=(directory / INSTRUCTION).read_text()),)),
+        context=(ChatMessage(role="user", content=(directory / INSTRUCTION).read_text()),),
         environment_requirements=agent,
         output_paths=(rule.path,) if isinstance(rule, AnswerFile) else (),
         answer_type=AnswerType.FILE if isinstance(rule, AnswerFile) else AnswerType.WORKSPACE_STATE,

@@ -8,7 +8,7 @@ import os
 import time
 
 import pytest
-from taskcompendium.models import TextMessage
+from taskcompendium.models import is_text_message
 from taskcompendium.pipeline.models import ImportRejection
 
 from experiments.post_training.task_curation.datasets.lean import proofs
@@ -55,8 +55,8 @@ def test_a_proofnet_row_freezes_its_statement_and_shows_it_with_a_sorry_proof():
     assert frozen["target"] == "Artin_exercise_2_2_9"
     assert frozen["statement"].startswith("theorem Artin_exercise_2_2_9")
     assert frozen["statement"].endswith(":=")
-    prompt = task.context.events[0]
-    assert isinstance(prompt, TextMessage)
+    prompt = task.context[0]
+    assert is_text_message(prompt)
     assert f"{frozen['statement']} by\n  sorry" in prompt.content
     assert "Let $H$ be the subgroup" in prompt.content
 
@@ -270,12 +270,12 @@ def test_a_numina_row_freezes_its_theorem_and_keeps_the_human_proof_for_the_gold
         "statement": "theorem algebra_1 (n : Nat) : n + 0 = n :=",
         "target": "algebra_1",
     }
-    prompt = task.context.events[0]
-    assert isinstance(prompt, TextMessage)
+    prompt = task.context[0]
+    assert is_text_message(prompt)
     assert "Show that adding zero" in prompt.content
     assert "Nat.add_zero" not in prompt.content
     golden = human_proof(task).event
-    assert isinstance(golden, TextMessage)
+    assert is_text_message(golden)
     assert proof_block(golden.content) == row["formal_ground_truth"]
 
 
@@ -285,7 +285,7 @@ def test_the_golden_control_drops_the_human_proofs_comments_which_can_hold_code_
     row = with_passing_proof(monkeypatch, numina_row(formal_ground_truth=proof))
     task = converted_task(NUMINA, row, inputs=prime_inputs(tmp_path))
     golden = human_proof(task).event
-    assert isinstance(golden, TextMessage)
+    assert is_text_message(golden)
     block = proof_block(golden.content)
     assert block.startswith("import Mathlib") and block.endswith("exact Nat.add_zero n")
     assert declares_target(block, "algebra_1")
