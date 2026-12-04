@@ -107,14 +107,13 @@ the other time columns are timestamps. An attempt is `attempt_uid`, and it
 carries the job key plus `(task_id, attempt_id)`. `node_name` (Kubernetes) or
 `worker_id` (worker VMs) places an attempt on a machine.
 
-Joining `iris.task` or `iris.task_event`: `(task_id, attempt_id)` alone is
-ambiguous, because a job name that is reused after the job ends restarts its
-task and attempt ids. Both carry `attempt_uid`; match on it as well. An
-`iris.task` row has it NULL when its writer did not know the uid, as in every
-row written before workers and node agents carried it and for a pod without the
-uid label; for those, bound the join by the attempt's lifetime instead. Match `cluster` too, since the same job name can run on two
-clusters at once. On the hub, where this query is meant to run, `marin`'s own
-`iris.task` rows have an empty `cluster`:
+Join `iris.task_event` to attempts on `(cluster, task_id, attempt_id, attempt_uid)`.
+For `iris.task`, keep `(cluster, task_id, attempt_id)` as equality keys so
+DataFusion can hash on all three. Match `attempt_uid` when the sample carries
+one. For samples with a NULL UID, bound `ts` by the attempt's lifetime because
+reused job names can have the same task and attempt IDs. Older writers and
+pods without the UID label can produce samples with NULL UIDs. On the hub,
+`marin`'s own `iris.task` rows have an empty `cluster`.
 
 ```sql
 SELECT a.attempt_uid, max(t.memory_peak_mb) AS peak_memory_mb

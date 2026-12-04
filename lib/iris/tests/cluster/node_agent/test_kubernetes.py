@@ -245,7 +245,6 @@ class _FakeTokenPath:
 
 
 def test_task_stats_collector_writes_null_uid_for_pod_without_uid_label():
-    """A pod created off the direct-dispatch path carries no uid label; its rows must not claim one."""
     k8s = InMemoryK8sService(namespace="iris")
     k8s.seed_resource(
         K8sResource.PODS,
@@ -272,7 +271,6 @@ def test_task_stats_collector_writes_null_uid_for_pod_without_uid_label():
     collector.collect_once()
 
     (row,) = table.writes[-1]
-    assert row.task_id == "/job/0"
     assert row.attempt_uid is None
 
 

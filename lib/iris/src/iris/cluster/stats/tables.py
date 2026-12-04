@@ -183,9 +183,7 @@ class IrisTaskStat:
     memory_peak_mb: int
     accelerator_util_pct: float | None = None
     accelerator_mem_bytes: int | None = None
-    # The controller's attempt key (``iris.controller_db__task_attempts.attempt_uid``); NULL when the
-    # writer did not know it and in rows written before the column existed. Kept last: Finelog adopts an
-    # appended column as nullable.
+    # Controller attempt key. Finelog adopts appended columns as nullable, so keep this last.
     attempt_uid: str | None = None
 
 
@@ -400,13 +398,14 @@ class IrisTask:
 class IrisTaskAttempt:
     """A snapshot of one controller ``task_attempts`` row, written when the attempt changes.
 
-    An attempt is identified by ``attempt_uid``. ``(task_id, attempt_id)`` repeats
-    when a job name is reused, so a join to ``iris.task_event`` or ``iris.task`` also
-    matches their ``attempt_uid``. An ``iris.task`` row's uid is NULL when its writer did
-    not know it (rows from before the column existed, a pod without the uid label); for
-    such rows the join needs ``ts`` between ``started_at`` and ``finished_at`` instead. ``(cluster, root_job_id,
-    root_submitted_at_ms, job_id, submitted_at_ms)`` joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes)
-    or ``worker_id`` (worker VMs) places the attempt on a machine.
+    Join ``iris.task_event`` on ``(cluster, task_id, attempt_id, attempt_uid)``.
+    For ``iris.task``, join on ``(cluster, task_id, attempt_id)`` and require a
+    matching ``attempt_uid`` or a NULL sample UID with ``ts`` inside the
+    attempt's lifetime.
+
+    ``(cluster, root_job_id, root_submitted_at_ms, job_id, submitted_at_ms)``
+    joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes) or
+    ``worker_id`` (worker VMs) places the attempt on a machine.
     """
 
     key_column: ClassVar[str] = "task_id"
@@ -609,8 +608,8 @@ def build_task_stat(
 ) -> IrisTaskStat:
     """Build a per-attempt resource row from a ResourceUsage proto.
 
-    ``ts`` defaults to :func:`stats_timestamp` (current UTC, tz-naive). An empty
-    ``attempt_uid`` is stored as NULL, so an unknown uid never matches in a join.
+    ``ts`` defaults to :func:`stats_timestamp` (current UTC, tz-naive).
+    Store an empty ``attempt_uid`` as NULL.
     """
     return IrisTaskStat(
         task_id=task_id,

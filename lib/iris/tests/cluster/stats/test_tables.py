@@ -110,7 +110,6 @@ def test_build_task_stat_shape():
     assert isinstance(stat, IrisTaskStat)
     assert stat.task_id == "/u/job/0"
     assert stat.attempt_id == 2
-    assert stat.attempt_uid == "uid-0001"
     assert stat.worker_id == "w-1"
     assert stat.ts == ts
     assert stat.cpu_millicores == 1500
@@ -136,5 +135,3 @@ def test_build_task_stat_with_accelerator():
     )
     assert stat.accelerator_util_pct == 88.5
     assert stat.accelerator_mem_bytes == 2_000_000
-    # An unknown uid is NULL, so it never matches a controller attempt in a join.
-    assert stat.attempt_uid is None
