@@ -230,6 +230,21 @@ def test_conversion_preserves_uncalled_tool_declarations():
     assert json.dumps(editor) in result.text and json.dumps(other) in result.text
 
 
+def test_conversion_rewrites_only_the_declaration_block_not_the_template_sentence():
+    original = trace(
+        [{"name": "stateful_python_code_exec", "arguments": {"code": "1 + 1"}}],
+        ["2"],
+    )
+    sentence = "You are provided with function signatures within <tools> </tools> tags:\n"
+    original = original.replace("<|end_header_id|>\n<tools>", "<|end_header_id|>\n" + sentence + "<tools>", 1)
+    result = convert_trace("math", original, "template-sentence")
+    assert result.disposition == Disposition.VERIFIED
+    system = result.messages[0]["content"]
+    assert sentence in system
+    assert system.count("<tools>") == 2
+    assert system.count(json.dumps(result.tools[-1], ensure_ascii=False)) == 1
+
+
 def test_archive_receipt_binds_payload_and_refuses_overwrite(tmp_path):
 
     files = {"batch/dispositions.json": b"[]", "provenance.json": b"{}"}
