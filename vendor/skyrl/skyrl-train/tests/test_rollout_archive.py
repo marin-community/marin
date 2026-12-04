@@ -364,7 +364,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
             done=False, observations=(observation,), data=StepReward(grade=episode_grade, task_grade=episode_grade)
         ),
         0,
-        (prompt, reply),
+        1,
         options,
     )
     second = RolloutStep(
@@ -374,7 +374,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         ),
         Transition(done=False, observations=(followup,)),
         4,
-        (prompt, reply, observation, answer),
+        3,
         {**options, "temperature": 0},
     )
     conversation = ConversationRecord(
