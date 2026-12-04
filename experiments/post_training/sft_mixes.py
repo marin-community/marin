@@ -70,6 +70,9 @@ _V10_1_RELEASE = ArtifactStep.adopt(
     kind=Artifact,
     read_only=True,
 )
+# The SFT exposure of long-loop round 4 (Exp4 in #11337): 360 updates of 256 sequences, 24.16B
+# positions at 262,144 per sequence. Each V10.1 preset derives its update count from it.
+V10_1_SEQUENCES = 360 * 256
 # Cap 256 and lookahead 128 are the packing the Exp3 runtime used for these caches.
 # The recomputed assistant-only mask equals the release's stored loss weights on every chat source
 # but sft/source/calibforge-relay/terminus2 (1.1% of the mixture weight), whose stored weights

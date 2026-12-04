@@ -3,6 +3,7 @@
 
 """Run the production Mochi SFT recipe at eleven, three, or one rack, and on published SFT mixes."""
 
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,10 +15,11 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
+from experiments.grug.moe_hero_ep.hero_recipe import hero_rack_batch_size
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
-from experiments.post_training.sft_mixes import V10_1
+from experiments.post_training.sft_mixes import V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import SFTPreset
 
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
@@ -78,16 +80,23 @@ def _short_preset(racks: int) -> SFTPreset[MochiSFT]:
 MIXTURE_262K_176NODE = _preset(MOCHI_SFT)
 MIXTURE_262K_16NODE = _short_preset(1)
 MIXTURE_262K_48NODE = _short_preset(3)
-# 524 updates of 176 sequences match Snowball's 360 x 256: ceil(360 x 256 / 176). Like the
-# production run, it keeps periodic checkpoints under a shared name; the export records the
-# submission's commit.
+
+
+def _updates_for(recipe: MochiSFT, sequences: int) -> int:
+    """Updates that read at least ``sequences`` at the recipe's rack count."""
+    seq_len = launch_hero_sft.sft_model_config(recipe.capacity_factor, recipe.shadow_experts).max_seq_len
+    return math.ceil(sequences / (hero_rack_batch_size(seq_len) * recipe.dp_racks))
+
+
+# The same sequences as Snowball's V10.1 preset: 524 updates at eleven racks. Like the production
+# run, it keeps periodic checkpoints under a shared name; the export records the submission's commit.
 V10_1_262K_176NODE = replace(
     _preset(
         replace(
             MOCHI_SFT,
             run_id="mochi-sft-v10-1",
             prepared_data=V10_1,
-            updates=524,
+            updates=_updates_for(MOCHI_SFT, V10_1_SEQUENCES),
             replay_fraction=0.0,
             source_revision=None,
             version="2026.12.01",

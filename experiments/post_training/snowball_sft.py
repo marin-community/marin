@@ -17,7 +17,7 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
-from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1
+from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
@@ -142,8 +142,8 @@ MIXTURE_SPEC = replace(
     xla_flags=("--xla_gpu_shard_autotuning=false",),
 )
 MIXTURE_262K_32NODE = SFTPreset(_MIXTURE_NAME, MIXTURE_SPEC, MIXTURE_RESOURCES)
-# 360 updates match the SFT exposure of long-loop round 4 (Exp4 in #11337): 360 x 256 x 262,144
-# = 24.16B positions, about 17 h at that run's 172 s/update. The deadline leaves room for startup and the HF export.
+# 360 updates of 256 sequences, about 17 h at Exp4's 172 s/update. The deadline leaves room for
+# startup and the HF export.
 V10_1_262K_32NODE = SFTPreset(
     "v10-1-262k-32node",
     replace(
@@ -152,7 +152,7 @@ V10_1_262K_32NODE = SFTPreset(
         version="2026.12.01",
         model=replace(MIXTURE_SPEC.model, task_timeout_seconds=86_400),
         prepared_data=V10_1,
-        num_train_steps=360,
+        num_train_steps=V10_1_SEQUENCES // MIXTURE_BATCH_SIZE,
     ),
     MIXTURE_RESOURCES,
 )
