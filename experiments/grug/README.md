@@ -70,6 +70,9 @@ that root. Otherwise, Hero EP skips the SIGTERM save. Other variants save to
 their permanent checkpoint root. Hero EP saves its final checkpoint permanently
 on normal completion.
 
+After any recovery save finishes, the trainer exits with SIGTERM status so
+Iris retries the task. Use the same run ID and checkpoint roots on retry.
+
 Grug dispatch requests 60 seconds of termination grace by default. The Hero
 CoreWeave launchers request 600 seconds on Kubernetes. Iris RPC workers accept
 up to 110 seconds.
