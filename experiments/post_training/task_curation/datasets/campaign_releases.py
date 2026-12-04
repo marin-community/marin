@@ -235,7 +235,67 @@ def sources() -> list[RlDataSource]:
                     "step the lowering cannot express; one excluded because its own setup segfaults. "
                     "Withdrawn reward-only claim: 1,357 of 1,357 reproduce the native copies at their "
                     "destinations, and 76 of 76 sampled verifiers return a negative verdict on the "
-                    "untouched workspace. The repository is private pending release."
+                    "untouched workspace. Superseded by calibforge-v2-rebuilt, whose grader argv reads the "
+                    "staged verifier path and whose verifiers write executed-test receipts. The repository "
+                    "is private pending release."
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="calibforge-v2-rebuilt",
+                version="2026.12.03.1",
+                repo="open-athena/calibforge-v2-rebuilt-taskcompendium-20261203",
+                revision="c342859c19d83844dfe1be8b52700f287e76898f",
+                expected_rows=1357,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-rebuilt-v2",
+                upstream_name="Snowball Smartie CalibForge V2 rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="terminal-agent",
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=7,
+                daytona_count_basis=(
+                    "production snapshot_identity over the lowered task specs at the pinned revision: "
+                    "1,357 specs, seven distinct digest-pinned base identities, zero failures"
+                ),
+                daytona_execution_failures=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="calibforge_rebuild.py @ importer_revision 4 (dq-repair-contract #12730)",
+                    verification=(
+                        "Verifier execution receipts: the revision-3 release's 76-task sample graded with "
+                        "verifier exit 0 and reward 0.0 across all seven bases (the audit's exit-127 "
+                        "delivery failure is gone); revision 4's 47-task partial re-run showed the same "
+                        "shape (44 negative verdicts, executed-test counts 1-37, verifier exit 0, reward 0.0) "
+                        "before being stopped by directive. The receipt wrapper no longer turns a missing or "
+                        "unparseable reward file into a graded 0.0 (a crashed verifier stays a "
+                        "missing_reward grading failure), and the CTRF executed-test count is read without "
+                        "an interpreter so the python-free pinned bases report counts"
+                    ),
+                    reviewed=1357,
+                    admitted=1357,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "File-delivery repair of calibforge-v1-rebuilt (#12730): the archive's own tests/test.sh "
+                    "stages unmodified as test.source.sh, the generated wrapper preserves its exit status, "
+                    'writes reward.json {"reward": <number>, "total": <CTRF summary.tests>} beside the '
+                    "numeric reward.txt only when that file parses as a JSON number (a crashed verifier "
+                    "stays a missing_reward grading failure rather than a graded 0.0, and the CTRF count "
+                    "is read without an interpreter so the python-free bases report their counts), and "
+                    "the reward contract is JSON_METRICS-first with the NUMBER fallback. "
+                    "1,357 tasks over V1's published admission set (the decontamination exclusion list is "
+                    "unrecoverable; the complement of the published cohort is the admission set), seven "
+                    "digest-pinned bases, importer_revision 4. Upstream: "
+                    "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f. "
+                    "The repository is private pending release."
                 ),
             ),
         ),

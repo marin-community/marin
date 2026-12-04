@@ -5,17 +5,23 @@
 
 import gzip
 import io
+import json
+import os
+import shutil
 import subprocess
 import tarfile
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("harbor_config", reason="Requires the isolated vendor/harbor runtime")
 
 from taskcompendium.models import CommandSemantics
+from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
+    SOURCE_TEST_SH,
     DeferredRebuild,
     lowered_task_spec,
     parse_instructions,
@@ -117,4 +123,130 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
     assert requirements.command_semantics == CommandSemantics.LINUX_PROCESS
     staged = {resource.path for resource in spec.task.resources.all}
     assert staged == {"setup_files/calibforge-fixtures.tar.gz", "setup_files/calibforge-initialize.sh"}
-    assert {resource.path for resource in spec.task.resources.verifier} == {"tests/test.sh", "tests/test_outputs.py"}
+    assert {resource.path for resource in spec.task.resources.verifier} == {
+        "test.sh",
+        SOURCE_TEST_SH,
+        "test_outputs.py",
+    }
+
+
+def test_verifier_resources_stage_where_the_grader_reads_them():
+    """The graded script path must exist after staging; missing it is the exit-127 failure."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path for file in resource_files(spec.task.resources.verifier, "/tests")}
+    assert spec.task.grader.argv[1] in staged
+
+
+def test_staging_preserves_the_archive_verifier_bytes():
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    contents = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    assert contents[f"/tests/{SOURCE_TEST_SH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+
+
+def run_wrapper(
+    staged: dict[str, bytes], verifier: str, tmp_path: Path, shadowed_bin: Path | None = None
+) -> tuple[int, Path]:
+    """Run the staged wrapper against a stub verifier, with /logs redirected to a test directory."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    # Redirect the container's verifier logs to the test directory.
+    wrapper = staged["/tests/test.sh"].decode().replace("/logs/verifier", str(logs))
+    (tmp_path / "test.sh").write_text(wrapper)
+    (tmp_path / SOURCE_TEST_SH).write_text(verifier)
+    env = None
+    if shadowed_bin is not None:
+        # A bin directory holding only the tools the wrapper may legitimately need,
+        # with python3 replaced by a script that records its own invocation.
+        shadowed_bin.mkdir()
+        marker = tmp_path / "python3-ran"
+        for tool in ("bash", "dirname", "head", "grep", "sed", "mkdir"):
+            os.symlink(shutil.which(tool), shadowed_bin / tool)
+        (shadowed_bin / "python3").write_text(f"#!/bin/bash\nprintf x > {marker}\n")
+        (shadowed_bin / "python3").chmod(0o755)
+        env = {"PATH": str(shadowed_bin)}
+    run = subprocess.run(["bash", str(tmp_path / "test.sh")], capture_output=True, text=True, timeout=120, env=env)
+    return run.returncode, logs
+
+
+def test_the_wrapper_runs_its_verifier_and_writes_the_receipt(tmp_path):
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    stub = (
+        "#!/bin/bash\n"
+        f"echo 0.5 > {tmp_path}/logs/reward.txt\n"
+        f'printf \'{{"results": {{"summary": {{"tests": 8}}}}}}\' > {tmp_path}/logs/ctrf.json\n'
+        "exit 7\n"
+    )
+    status, logs = run_wrapper(staged, stub, tmp_path)
+    assert status == 7
+    receipt = json.loads((logs / "reward.json").read_text())
+    assert receipt == {"reward": 0.5, "total": 8}
+
+
+def test_the_wrapper_writes_no_receipt_when_the_verifier_crashes(tmp_path):
+    """A crashed verifier must stay a MISSING_REWARD grading failure, not a graded 0.0."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    status, logs = run_wrapper(staged, "#!/bin/bash\nexit 127\n", tmp_path)
+    assert status == 127
+    assert not (logs / "reward.json").exists()
+    assert not (logs / "reward.txt").exists()
+
+
+def test_the_wrapper_passes_a_fractional_reward_through_the_receipt(tmp_path):
+    """A verifier that writes 1.0 must grade 1.0, not have it replaced by zero."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    stub = f"#!/bin/bash\necho 1.0 > {tmp_path}/logs/reward.txt\n"
+    status, logs = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    receipt = json.loads((logs / "reward.json").read_text())
+    assert receipt["reward"] == 1.0
+
+
+def test_the_wrapper_writes_no_receipt_for_an_unparseable_reward(tmp_path):
+    """A reward the fallback would reject as INVALID_REWARD must not be replaced by zero."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    stub = f"#!/bin/bash\nprintf 'nan\\\\n' > {tmp_path}/logs/reward.txt\n"
+    status, logs = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    assert not (logs / "reward.json").exists()
+
+
+def test_the_wrapper_reads_the_ctrf_count_without_an_interpreter(tmp_path):
+    """The executed-test count must not depend on python3: three pinned bases ship none."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    # A minified CTRF document with other "tests" keys: the summary count is what reads.
+    ctrf = '{"results":{"tool":{"name":"pytest"},"summary":{"tests":41,"failed":2},"tests":[1,2,3]}}'
+    stub = (
+        "#!/bin/bash\n"
+        f"echo 0 > {tmp_path}/logs/reward.txt\n"
+        f"printf '%s' '{ctrf}' > {tmp_path}/logs/ctrf.json\n"
+        "exit 0\n"
+    )
+    status, logs = run_wrapper(staged, stub, tmp_path, shadowed_bin=tmp_path / "bin")
+    assert status == 0
+    assert not (tmp_path / "python3-ran").exists()
+    receipt = json.loads((logs / "reward.json").read_text())
+    assert receipt["total"] == 41
+
+
+def test_the_wrapper_reports_zero_tests_when_no_ctrf_report_exists(tmp_path):
+    """A verifier that writes no CTRF receipt reports total 0, an unverified execution."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    stub = f"#!/bin/bash\necho 0 > {tmp_path}/logs/reward.txt\n"
+    status, logs = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    receipt = json.loads((logs / "reward.json").read_text())
+    assert receipt == {"reward": 0, "total": 0}

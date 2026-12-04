@@ -454,6 +454,51 @@ def _rewrite_task_toml(original: bytes | None, base_ref: str, workdir: str) -> b
 LOWERED_RUNTIME = MachineShape(cpus=NORMALIZED_CPUS, memory_mb=NORMALIZED_MEMORY_MB, storage_mb=NORMALIZED_STORAGE_MB)
 """The machine shape every lowered task declares."""
 
+VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
+"""The structured execution receipt beside the archive's numeric reward file."""
+
+VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
+REPAIR_IMPORTER_REVISION = "4"
+"""The repaired lowering's version: V1 published importer_revision 1 rows, so consumers can
+tell the receipt-bearing rebuild apart from the release it replaces. Revision 4 fixes the
+receipt wrapper's grading semantics: it no longer turns a missing or unparseable reward
+file into a graded 0.0."""
+
+SOURCE_TEST_SH = "test.source.sh"
+"""The archive's own verifier, staged beside the wrapper that reports its execution."""
+
+RECEIPT_WRAPPER = f"""#!/usr/bin/env bash
+# Run the archive's own verifier unchanged, then report its execution as a structured
+# receipt: reward from the archive's reward file, executed-test count from its CTRF
+# report. The wrapper preserves the original script's exit status.
+set -u
+mkdir -p /logs/verifier
+bash "$(dirname "$0")/{SOURCE_TEST_SH}"
+status=$?
+# Write the receipt only when the archive's reward file exists and parses as a JSON
+# number, so a crashed verifier (no reward file) stays a MISSING_REWARD grading failure
+# instead of becoming a graded 0.0, and a malformed reward reaches the NUMBER fallback's
+# INVALID_REWARD rather than being replaced by zero. Anything else the fallback reads
+# itself.
+reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)
+receipt=1
+case "$reward" in
+  ''|*[[:space:]]*) receipt=0 ;;
+  *) printf '%s\\n' "$reward" | grep -Eq '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$' || receipt=0 ;;
+esac
+if [ "$receipt" -eq 0 ]; then
+  exit "$status"
+fi
+# Read the CTRF executed-test count without an interpreter: three of the pinned bases
+# ship no python3, and sed/grep are present wherever bash is.
+total=$(sed -n 's/.*"tests": *\\([0-9][0-9]*\\).*/\\1/p' /logs/verifier/ctrf.json 2>/dev/null | head -n 1)
+case "$total" in
+  ''|*[!0-9]*) total=0 ;;
+esac
+printf '{{"reward": %s, "total": %s}}\\n' "$reward" "$total" > {VERIFIER_RECEIPT_PATH}
+exit "$status"
+"""
+
 
 def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier."""
@@ -477,7 +522,24 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         working_directory=workdir,
         setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
     )
-    verifier = tuple(resource(path, files[path]) for path in sorted(files) if path.startswith("tests/"))
+    # Verifier resources stage under the /tests grader root (runtime grading stages
+    # resources.verifier at f"/tests/{path}"), so a native archive's tests/ prefix must
+    # not repeat: "tests/test.sh" would land at /tests/tests/test.sh and the grader's
+    # "bash /tests/test.sh" would exit 127 with the file missing. The archive's own
+    # verifier runs unchanged as test.source.sh behind a wrapper that also reports a
+    # structured execution receipt when the archive's reward file parses as a JSON
+    # number; otherwise the wrapper writes no receipt and the numeric reward file's
+    # fallback keeps the grading failure the archive's own semantics produced.
+    verifier = []
+    for path in sorted(files):
+        if not path.startswith("tests/"):
+            continue
+        staged = path.removeprefix("tests/")
+        if staged == "test.sh":
+            verifier.append(resource(SOURCE_TEST_SH, files[path], "0755" if files[path].startswith(b"#!") else None))
+        else:
+            verifier.append(resource(staged, files[path]))
+    verifier.append(resource("test.sh", RECEIPT_WRAPPER.encode()))
     setup = tuple(
         resource(path, files[path], "0755" if files[path].startswith(b"#!") else None)
         for path in sorted(files)
@@ -494,9 +556,16 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             argv=("bash", "/tests/test.sh"),
             cwd=workdir,
             placement=GraderMachine(environment=requirements),
-            reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+            reward=FileReward(
+                files=(
+                    RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
+                    RewardFile(path=VERIFIER_REWARD_PATH, format=RewardFileFormat.NUMBER),
+                )
+            ),
         ),
-        source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="1"),
+        source=Source(
+            dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision=REPAIR_IMPORTER_REVISION
+        ),
         resources=ResourceGroups(verifier=verifier, all=setup),
     )
     return LoweredSpec(spec, LOWERED_RUNTIME, LOWERED_RUNTIME)

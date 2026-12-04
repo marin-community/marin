@@ -49,6 +49,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     MCQA_CONTROLS,
     RDKIT_CONTROLS,
     REASONING_GYM_CONTROLS,
+    SWE_PIVOT_NEXT_ACTION_INSTRUCTION,
 )
 from experiments.post_training.task_curation.pipeline import source_files
 from experiments.post_training.task_curation.tests.conversion import (
@@ -414,6 +415,41 @@ def test_tool_message_action_uses_semantic_grading(staged):
         RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_toolcall_schema")], no_tools, inputs=staged
     )
     assert text_task.answer_type == AnswerType.TEXT
+
+
+def test_swe_pivot_rows_state_the_single_action_contract(staged):
+    result = convert_row(
+        RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2")],
+        COMPONENT_ROWS["ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2"],
+        inputs=staged,
+    )
+    assert isinstance(result, NormalizedTask)
+    task = result.task
+    last = task.context.events[-1]
+    assert isinstance(last, TextMessage) and last.role == "user"
+    assert last.content == SWE_PIVOT_NEXT_ACTION_INSTRUCTION
+    # The historical prefix stays intact ahead of the appended contract.
+    assert [event.content for event in task.context.events[:-1] if isinstance(event, TextMessage)] == [
+        "Inspect the repository before editing."
+    ]
+    # The judge reference carries the same contract the model saw.
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert SWE_PIVOT_NEXT_ACTION_INSTRUCTION in spec.references[0]
+    # The conversion records the reframe as a normalization change.
+    assert any(
+        change.field == "context.events[-1]" and change.replacement == SWE_PIVOT_NEXT_ACTION_INSTRUCTION
+        for change in result.changes
+    )
+
+
+def test_tau_pivot_rows_do_not_carry_the_swe_contract(staged):
+    task = task_for("ultra_sft_step3200_tau_pivot", staged)
+    assert all(
+        event.content != SWE_PIVOT_NEXT_ACTION_INSTRUCTION
+        for event in task.context.events
+        if isinstance(event, TextMessage)
+    )
 
 
 def test_toolcall_schema_ignores_broken_legacy_target(staged):
