@@ -12,7 +12,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_chat
+from finestore.rl.rollouts import RolloutConversation, conversation_from_evidence, rollout_message_to_chat
 from rltypes.rollouts import ToolCall
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
@@ -40,8 +40,8 @@ def _tool_calls(calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
     ]
 
 
-def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the trajectory of an attempt's conversations from its evidence blob.
+def conversations_trajectory(conversations: Sequence[RolloutConversation]) -> dict[str, Any]:
+    """Build an ATIF trajectory from canonical FineStore RolloutConversation rows.
 
     Each assistant message becomes an agent step, carrying its turn's reasoning, token usage and stop
     reason when the model produced it. A tool message joins the agent step that called it; every
@@ -49,8 +49,7 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     """
     steps: list[dict[str, Any]] = []
     prompt_tokens = completion_tokens = 0
-    for raw_conversation in evidence.get("conversations") or ():
-        conversation = conversation_from_evidence(raw_conversation)
+    for conversation in conversations:
         for entry in conversation.messages:
             message = rollout_message_to_chat(entry)
             role = message.role or "user"
@@ -86,3 +85,8 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
         "steps": steps,
         "final_metrics": {"total_prompt_tokens": prompt_tokens, "total_completion_tokens": completion_tokens},
     }
+
+
+def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the trajectory of an attempt's conversations from a legacy evidence blob."""
+    return conversations_trajectory([conversation_from_evidence(raw) for raw in evidence.get("conversations") or ()])

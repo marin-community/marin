@@ -23,6 +23,7 @@ from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, read_rollout_attempts
 from finestore.rl.strata import TaskStrata
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, DataTable
@@ -479,9 +480,20 @@ def iter_evaluation_traces(
 def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     """Hash the metrics and evaluations consumed for this attempt, including bounded ancestors."""
     metrics = read_attempt_metrics(export_root, attempt_id)
-    evaluations = sorted(
-        read_evaluations(export_root, attempt_id=attempt_id),
-        key=lambda row: (row.evaluation, row.step, row.task_id),
-    )
-    evidence = (metrics, [row.model_dump(mode="json") for row in evaluations])
+    view = ReadView(run_records_root(export_root))
+    eval_records: list[dict[str, Any]] = []
+    if ROLLOUT_ATTEMPTS_TABLE in view.table_names():
+        rollouts = sorted(
+            read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
+            key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
+        )
+        if rollouts:
+            eval_records = [row.model_dump(mode="json") for row in rollouts]
+    if not eval_records:
+        evaluations = sorted(
+            read_evaluations(export_root, attempt_id=attempt_id),
+            key=lambda row: (row.evaluation, row.step, row.task_id),
+        )
+        eval_records = [row.model_dump(mode="json") for row in evaluations]
+    evidence = (metrics, eval_records)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

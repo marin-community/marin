@@ -14,13 +14,19 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from multiprocessing import get_context
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
+from harbor_config.models.job.config import ArchiveConfig
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
+from rltypes.task_errors import ErrorCategory
 from upath import UPath
 
 from harbor.models.job.paths import (
@@ -31,23 +37,27 @@ from harbor.models.job.paths import (
 from harbor.models.trajectories import ContentPart, Trajectory
 from harbor.models.trial.result import TrialResult
 from harbor.trial.hooks import TrialEvent, TrialHookEvent
-from rltypes.task_errors import ErrorCategory
-from harbor_config.models.job.config import ArchiveConfig
 
 try:
     from finestore.admin import drop_table
-    from finestore.eval import (
-        ARCHIVE_ROLLOUTS_TABLE,
-        ARCHIVE_SAMPLES_TABLE,
-        ARCHIVE_STEPS_TABLE,
-        EvalSample,
-        EvaluationStore,
-        Grading,
-        SampleKind,
-        SourceArtifact,
-        StepRecord,
-    )
     from finestore.reader import ReadView
+    from finestore.rl.rollouts import (
+        ROLLOUT_ATTEMPTS_TABLE,
+        ROLLOUT_CONVERSATIONS_TABLE,
+        ModelGeneration,
+        RolloutArtifact,
+        RolloutAttempt,
+        RolloutConversation,
+        RolloutFailure,
+        RolloutGrade,
+        RolloutMessage,
+        RolloutMetric,
+        RolloutOutcome,
+        RolloutTokenUsage,
+        register_rollout_tables,
+        rollout_json,
+        rollout_message,
+    )
     from finestore.store import DataStore
 
     _FINESTORE_IMPORT_ERROR: ImportError | None = None
@@ -57,8 +67,16 @@ except ImportError as error:
 logger = logging.getLogger(__name__)
 
 SOLVED_REWARD = 0.99
+_EVAL_ONLY_STEP = -1
 _JSON_CONTENT_TYPE = "application/json"
+_TEXT_CONTENT_TYPE = "text/plain"
 _JOB_SOURCE_NAMES = (JOB_CONFIG_FILENAME, JOB_LOCK_FILENAME, JOB_RESULT_FILENAME)
+_TRIAL_ARTIFACTS = (
+    ("verifier/test-stdout.txt", _TEXT_CONTENT_TYPE),
+    ("verifier/test-stderr.txt", _TEXT_CONTENT_TYPE),
+    ("agent/sotopia-summary.json", _JSON_CONTENT_TYPE),
+)
+_LEGACY_DERIVED_TABLES = ("samples", "steps", "rollouts_v1")
 
 
 def _attempt_is_complete(reader: ReadView, prefix: str) -> bool:
@@ -99,12 +117,24 @@ def _validate_native_result(native: TrialResult, selected: TrialResult) -> None:
         )
 
 
+def _blob_metadata(
+    raw: bytes, *, content_type: str, extra: dict[str, object] | None = None
+) -> dict[str, object]:
+    return {
+        **(extra or {}),
+        "content_type": content_type,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
 def _numeric_rewards(result: TrialResult) -> dict[str, float]:
     rewards = result.verifier_result.rewards if result.verifier_result else None
     return {
         name: float(value)
         for name, value in (rewards or {}).items()
-        if isinstance(value, int | float) and not isinstance(value, bool)
+        if isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
     }
 
 
@@ -120,106 +150,245 @@ def _is_scored(result: TrialResult) -> bool:
     return False
 
 
-def _trial_sample(
-    result: TrialResult, dataset: str, *, trajectory_uri: str | None
-) -> EvalSample:
-    """Normalize one finished Harbor trial into an agentic sample."""
+def _content_value(value: str | list[ContentPart] | None) -> Any:
+    if isinstance(value, list):
+        return [part.model_dump(mode="json") for part in value]
+    return value
+
+
+def _trajectory_conversation(
+    trajectory: Trajectory, *, attempt_id: str, rollout_id: str
+) -> RolloutConversation:
+    """Convert a Harbor ATIF trajectory into a canonical FineStore RolloutConversation."""
+    messages: list[RolloutMessage] = []
+    for step in trajectory.steps:
+        role = "assistant" if step.source == "agent" else step.source
+        tool_calls = (
+            tuple(
+                ToolCall(
+                    id=call.tool_call_id,
+                    name=call.function_name,
+                    arguments=call.arguments,
+                    extra=dict(call.extra) if call.extra else {},
+                )
+                for call in step.tool_calls
+            )
+            if step.tool_calls is not None
+            else None
+        )
+        generation: ModelGeneration | None = None
+        if step.source == "agent":
+            metrics = step.metrics
+            usage = (
+                RolloutTokenUsage(
+                    prompt_tokens=metrics.prompt_tokens or 0,
+                    completion_tokens=metrics.completion_tokens or 0,
+                )
+                if metrics is not None
+                and (
+                    metrics.prompt_tokens is not None
+                    or metrics.completion_tokens is not None
+                )
+                else None
+            )
+            generation = ModelGeneration(
+                prompt_token_ids=(
+                    list(metrics.prompt_token_ids)
+                    if metrics is not None and metrics.prompt_token_ids is not None
+                    else None
+                ),
+                response_token_ids=(
+                    list(metrics.completion_token_ids)
+                    if metrics is not None and metrics.completion_token_ids is not None
+                    else None
+                ),
+                logprobs=(
+                    list(metrics.logprobs)
+                    if metrics is not None and metrics.logprobs is not None
+                    else None
+                ),
+                model=step.model_name,
+                cost_usd=metrics.cost_usd if metrics is not None else None,
+                usage=usage,
+            )
+        messages.append(
+            rollout_message(
+                ChatMessage(
+                    role=role,
+                    content=_content_value(step.message),
+                    reasoning_content=step.reasoning_content,
+                    tool_calls=tool_calls,
+                ),
+                generation,
+            )
+        )
+        if step.observation is not None:
+            for obs in step.observation.results:
+                messages.append(
+                    rollout_message(
+                        ChatMessage(
+                            role="tool",
+                            content=_content_value(obs.content),
+                            tool_call_id=obs.source_call_id,
+                        )
+                    )
+                )
+    return RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        conversation_index=0,
+        messages=messages,
+    )
+
+
+def _trial_usage(
+    result: TrialResult, trajectory: Trajectory | None
+) -> RolloutTokenUsage | None:
+    n_input, _n_cache, n_output, _cost = result.compute_token_cost_totals()
+    if n_input is not None or n_output is not None:
+        return RolloutTokenUsage(
+            prompt_tokens=n_input or 0,
+            completion_tokens=n_output or 0,
+        )
+    if trajectory is None:
+        return None
+    final = trajectory.final_metrics
+    if final is not None and (
+        final.total_prompt_tokens is not None
+        or final.total_completion_tokens is not None
+    ):
+        return RolloutTokenUsage(
+            prompt_tokens=final.total_prompt_tokens or 0,
+            completion_tokens=final.total_completion_tokens or 0,
+        )
+    step_metrics = [
+        step.metrics
+        for step in trajectory.steps
+        if step.metrics is not None
+        and (
+            step.metrics.prompt_tokens is not None
+            or step.metrics.completion_tokens is not None
+        )
+    ]
+    if not step_metrics:
+        return None
+    return RolloutTokenUsage(
+        prompt_tokens=sum(m.prompt_tokens or 0 for m in step_metrics),
+        completion_tokens=sum(m.completion_tokens or 0 for m in step_metrics),
+    )
+
+
+def _trial_duration_seconds(result: TrialResult) -> float | None:
+    if result.started_at is None or result.finished_at is None:
+        return None
+    if (result.started_at.tzinfo is None) != (result.finished_at.tzinfo is None):
+        return None
+    return (result.finished_at - result.started_at).total_seconds()
+
+
+def _trial_rollout_attempt(
+    result: TrialResult,
+    dataset: str,
+    *,
+    trajectory: Trajectory | None,
+    artifacts: list[RolloutArtifact],
+) -> RolloutAttempt:
+    """Normalize one finished Harbor trial into a canonical FineStore RolloutAttempt."""
     rewards = _numeric_rewards(result)
     reward = rewards.get("reward", 0.0)
     scored = _is_scored(result)
     solved = reward >= SOLVED_REWARD if scored else None
     exception = result.exception_info
+    if not scored:
+        status = Outcome.INFRA_ERROR
+    elif (
+        exception is not None
+        and exception.category is ErrorCategory.AGENT
+        and result.verifier_result is None
+    ):
+        status = Outcome.SUBMISSION_FAILURE
+    else:
+        status = Outcome.GRADED
+    score = reward if scored else None
+    verdict = (
+        GradeVerdict.NOT_REPORTED
+        if solved is None
+        else (GradeVerdict.PASS if solved else GradeVerdict.FAIL)
+    )
     error = (
         {
             "type": exception.exception_type,
             "message": exception.exception_message,
             "category": exception.category.value,
         }
-        if exception
+        if exception is not None
         else None
     )
-    return EvalSample(
-        task=dataset,
-        doc_id=result.task_name,
-        kind=SampleKind.AGENTIC,
-        trajectory_uri=trajectory_uri,
-        grading=Grading(
-            method="harbor:verifier",
-            metric="reward",
-            score=reward if scored else None,
-            passed=solved,
-            detail=json.dumps(
-                {"rewards": rewards, "error": error, "scored": scored},
-                ensure_ascii=False,
+    reason = exception.exception_message if exception is not None else None
+    failure = (
+        RolloutFailure(
+            exception_type=exception.exception_type,
+            category=exception.category,
+            cause_type=exception.cause_type,
+            operation=exception.operation,
+            provider_status_code=exception.provider_status_code,
+            retry_disposition=exception.retry_disposition,
+            diagnostics_json=(
+                rollout_json(
+                    {
+                        **exception.diagnostics,
+                        "message": exception.exception_message,
+                    }
+                )
+                if exception.diagnostics or exception.exception_message
+                else None
             ),
-        ),
-        metrics=rewards if scored else {},
-        correct=solved,
-    )
-
-
-def _content_to_text(value: str | list[ContentPart]) -> str:
-    if isinstance(value, str):
-        return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
-    return json.dumps(
-        [part.model_dump(mode="json") for part in value], ensure_ascii=True
-    )
-
-
-def _trajectory_step_rows(
-    trajectory: Trajectory, *, task: str, doc_id: str, trial_id: str
-) -> list[StepRecord]:
-    """Convert a Harbor trajectory's top-level steps to normalized rows."""
-    records = []
-    for step in trajectory.steps:
-        metrics = step.metrics
-        records.append(
-            StepRecord(
-                task=task,
-                doc_id=doc_id,
-                trial_id=trial_id,
-                step_id=step.step_id,
-                source=step.source,
-                model_name=step.model_name,
-                message=_content_to_text(step.message),
-                reasoning_content=(
-                    _content_to_text(step.reasoning_content)
-                    if step.reasoning_content is not None
-                    else None
-                ),
-                tool_calls_json=(
-                    json.dumps(
-                        [
-                            tool_call.model_dump(mode="json")
-                            for tool_call in step.tool_calls
-                        ],
-                        ensure_ascii=True,
-                    )
-                    if step.tool_calls is not None
-                    else None
-                ),
-                observation_json=(
-                    json.dumps(
-                        step.observation.model_dump(mode="json"), ensure_ascii=True
-                    )
-                    if step.observation is not None
-                    else None
-                ),
-                prompt_tokens=metrics.prompt_tokens if metrics is not None else None,
-                completion_tokens=(
-                    metrics.completion_tokens if metrics is not None else None
-                ),
-                cost_usd=metrics.cost_usd if metrics is not None else None,
-                prompt_token_ids=(
-                    metrics.prompt_token_ids if metrics is not None else None
-                ),
-                completion_token_ids=(
-                    metrics.completion_token_ids if metrics is not None else None
-                ),
-                logprobs=metrics.logprobs if metrics is not None else None,
-            )
         )
-    return records
+        if exception is not None
+        else None
+    )
+    return RolloutAttempt(
+        attempt_id=dataset,
+        rollout_id=result.trial_name,
+        phase="eval",
+        evaluation=dataset,
+        evaluation_step=_EVAL_ONLY_STEP,
+        group_id=f"{dataset}:{result.task_name}",
+        repetition_index=0,
+        retry_index=0,
+        finished_at_ms=(
+            int(result.finished_at.timestamp() * 1000)
+            if result.finished_at is not None
+            else None
+        ),
+        duration_seconds=_trial_duration_seconds(result),
+        task_id=result.task_name,
+        native_uid=result.trial_name,
+        harness=result.agent_info.name if result.agent_info else "harbor",
+        usage=_trial_usage(result, trajectory),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=status,
+                score=score,
+                verdict=verdict,
+                reason=reason,
+                method="harbor:verifier",
+                metric="reward",
+                detail_json=rollout_json(
+                    {"rewards": rewards, "error": error, "scored": scored}
+                ),
+            )
+        ],
+        outcome=RolloutOutcome(status=status, reward=score, reason=reason),
+        passed=solved,
+        failure=failure,
+        artifacts=artifacts,
+        metrics=[
+            RolloutMetric(name=name, value=value)
+            for name, value in (rewards if scored else {}).items()
+        ],
+    )
 
 
 class TrialArchive:
@@ -227,12 +396,13 @@ class TrialArchive:
 
     def __init__(
         self,
-        store: EvaluationStore,
+        store: DataStore,
         dataset: str,
         trials_dir: Path | UPath | None,
         *,
         root: str,
     ) -> None:
+        register_rollout_tables(store)
         self._store = store
         self._dataset = dataset
         self._trials_dir = trials_dir
@@ -329,17 +499,23 @@ class TrialArchive:
     def _write_job_sources(self) -> None:
         if self._trials_dir is None:
             return
+        sources = []
         for name in _JOB_SOURCE_NAMES:
             path = self._trials_dir / name
             if path.exists():
-                self._store.add_source_artifact(
-                    f"harbor/job/{name}",
-                    path.read_bytes(),
-                    content_type=_JSON_CONTENT_TYPE,
+                sources.append((f"sources/harbor/job/{name}", path.read_bytes()))
+        if not sources:
+            return
+        with self._store.unbounded_transaction() as transaction:
+            for blob_name, raw in sources:
+                transaction.write_object(
+                    blob_name,
+                    raw,
+                    metadata=_blob_metadata(raw, content_type=_JSON_CONTENT_TYPE),
                 )
 
     def _write_attempt(self, result: TrialResult) -> None:
-        prefix = f"harbor/{result.trial_name}/attempts/{result.id}"
+        prefix = f"sources/harbor/{result.trial_name}/attempts/{result.id}"
         native = result.model_dump_json(indent=4).encode()
         trial_dir = result.resolve_trial_path(self._trials_dir)
         trajectory_path = trial_dir / "agent" / "trajectory.json"
@@ -372,23 +548,22 @@ class TrialArchive:
                         f"Native result or trajectory changed for immutable attempt {result.id}"
                     )
                 return
-            sources = [
-                SourceArtifact(
-                    name=f"{prefix}/result.json",
-                    raw=native,
-                    content_type=_JSON_CONTENT_TYPE,
-                    metadata={"trajectory_present": trajectory_present},
-                )
-            ]
-            if raw is not None:
-                sources.append(
-                    SourceArtifact(
-                        name=f"{prefix}/trajectory.json",
-                        raw=raw,
+            with self._store.unbounded_transaction() as transaction:
+                transaction.write_object(
+                    f"{prefix}/result.json",
+                    native,
+                    metadata=_blob_metadata(
+                        native,
                         content_type=_JSON_CONTENT_TYPE,
-                    )
+                        extra={"trajectory_present": trajectory_present},
+                    ),
                 )
-            self._store.add_source_artifacts(sources)
+                if raw is not None:
+                    transaction.write_object(
+                        f"{prefix}/trajectory.json",
+                        raw,
+                        metadata=_blob_metadata(raw, content_type=_JSON_CONTENT_TYPE),
+                    )
             self._attempt_digests[result.id] = fingerprint
 
     def _write_result(self, selected: TrialResult, reader: ReadView) -> None:
@@ -404,45 +579,75 @@ class TrialArchive:
             )
         result = TrialResult.model_validate_json(native)
         _validate_native_result(result, selected)
-        trajectory_uri = None
         assert result.completion is not None
         raw = (
             reader.read_blob(f"{prefix}/trajectory.json")
             if result.completion.trajectory_present
             else None
         )
+        trajectory: Trajectory | None = None
+        conversation: RolloutConversation | None = None
         if raw is not None:
             # Preserve the original JSON artifact, including surrogate escapes;
             # normalized Arrow text needs a UTF-8-safe representation.
             trajectory = Trajectory.model_validate(json.loads(raw))
-            trajectory_uri = self._store.add_artifact(
-                f"{result.trial_name}/trajectory.json",
-                raw,
-                metadata={
-                    "task": self._dataset,
-                    "doc_id": result.task_name,
-                    "trial_id": result.trial_name,
-                },
-            )
-            self._store.add_steps(
-                _trajectory_step_rows(
-                    trajectory,
-                    task=self._dataset,
-                    doc_id=result.task_name,
-                    trial_id=result.trial_name,
-                )
+            conversation = _trajectory_conversation(
+                trajectory,
+                attempt_id=self._dataset,
+                rollout_id=result.trial_name,
             )
 
-        self._store.add_source_artifact(
-            f"harbor/{result.trial_name}/result.json",
-            native,
-            content_type=_JSON_CONTENT_TYPE,
-        )
-        self._store.add_sample(
-            _trial_sample(result, self._dataset, trajectory_uri=trajectory_uri),
-            trial_id=result.trial_name,
-        )
-        self._store.flush()
+        trial_dir = result.resolve_trial_path(self._trials_dir)
+        captured_artifacts: list[tuple[str, str, bytes]] = []
+        for relpath, content_type in _TRIAL_ARTIFACTS:
+            artifact_path = trial_dir / relpath
+            try:
+                data = artifact_path.read_bytes()
+            except FileNotFoundError:
+                continue
+            captured_artifacts.append((relpath, content_type, data))
+
+        with self._store.unbounded_transaction() as transaction:
+            if raw is not None:
+                transaction.write_object(
+                    f"{result.trial_name}/trajectory.json",
+                    raw,
+                    metadata={
+                        "task": self._dataset,
+                        "doc_id": result.task_name,
+                        "trial_id": result.trial_name,
+                    },
+                )
+            transaction.write_object(
+                f"sources/harbor/{result.trial_name}/result.json",
+                native,
+                metadata=_blob_metadata(native, content_type=_JSON_CONTENT_TYPE),
+            )
+            artifacts: list[RolloutArtifact] = []
+            for relpath, content_type, data in captured_artifacts:
+                uri = transaction.write_object(
+                    f"{result.trial_name}/{relpath}",
+                    data,
+                    metadata=_blob_metadata(data, content_type=content_type),
+                )
+                artifacts.append(
+                    RolloutArtifact(
+                        path=relpath,
+                        uri=uri,
+                        size_bytes=len(data),
+                    )
+                )
+            attempt = _trial_rollout_attempt(
+                result,
+                self._dataset,
+                trajectory=trajectory,
+                artifacts=artifacts,
+            )
+            transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
+            if conversation is not None:
+                transaction.table(ROLLOUT_CONVERSATIONS_TABLE).add(
+                    conversation.model_dump()
+                )
         with self._lock:
             self._written_trial_ids.add(result.trial_name)
 
@@ -463,14 +668,14 @@ def _initialize_archive_process(
         )
         existing = ReadView(config.root).table_names()
         for table in (
-            ARCHIVE_SAMPLES_TABLE,
-            ARCHIVE_STEPS_TABLE,
-            ARCHIVE_ROLLOUTS_TABLE,
+            ROLLOUT_ATTEMPTS_TABLE,
+            ROLLOUT_CONVERSATIONS_TABLE,
+            *_LEGACY_DERIVED_TABLES,
         ):
             if table in existing:
                 drop_table(config.root, table)
         _PROCESS_ARCHIVE = TrialArchive(
-            EvaluationStore(store), config.dataset, trials_dir, root=config.root
+            store, config.dataset, trials_dir, root=config.root
         )
         cleanup.pop_all()
 

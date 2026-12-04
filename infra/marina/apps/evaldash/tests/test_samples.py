@@ -20,7 +20,25 @@ from finestore.eval import (
     sample_to_archive_row,
     write_sample_parquet,
 )
+from finestore.layout import BlobTables, build_uri
+from finestore.rl.rollouts import (
+    ModelGeneration,
+    RolloutArtifact,
+    RolloutAttempt,
+    RolloutConversation,
+    RolloutGrade,
+    RolloutLog,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutRecord,
+    RolloutTokenUsage,
+    ScoredChoice,
+    TaskInputRow,
+    rollout_message,
+)
 from fsspec.core import url_to_fs
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
+from rltypes.rollouts import ChatMessage
 
 
 def test_sample_reader_returns_typed_filtered_page(tmp_path) -> None:
@@ -742,3 +760,122 @@ def test_attempt_trajectory_preserves_role_and_generation_for_invalid_message_js
     assert agent["metrics"] == {"prompt_tokens": 5, "completion_tokens": 3}
     assert agent["annotations"] == {"stop_reason": "stop"}
     assert trajectory["final_metrics"] == {"total_prompt_tokens": 5, "total_completion_tokens": 3}
+
+
+def test_evaldash_browses_and_renders_canonical_rollout_attempts_and_conversations(tmp_path) -> None:
+    root = str(tmp_path / "results")
+    gen_attempt = RolloutAttempt(
+        attempt_id="run-1",
+        rollout_id="bench/0/0",
+        phase="eval",
+        evaluation="bench",
+        evaluation_step=-1,
+        group_id="ds:0",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="0",
+        harness="shell",
+        input_row=TaskInputRow(uri="ds", index=0, identity="0"),
+        usage=RolloutTokenUsage(prompt_tokens=8, completion_tokens=3),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+                method="taskcompendium:script",
+                metric="accuracy",
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        passed=True,
+        artifacts=[
+            RolloutArtifact(
+                path="verifier/test-stdout.txt",
+                uri=build_uri(BlobTables.DESCRIPTORS, "verifier/t1/stdout.txt"),
+                size_bytes=5,
+            )
+        ],
+        metrics=[RolloutMetric(name="accuracy", value=1.0)],
+    )
+    gen_conv = RolloutConversation(
+        attempt_id="run-1",
+        rollout_id="bench/0/0",
+        conversation_index=0,
+        messages=[
+            rollout_message(ChatMessage(role="user", content="Solve it.")),
+            rollout_message(
+                ChatMessage(role="assistant", content="Done."),
+                ModelGeneration(
+                    stop_reason="stop",
+                    reasoning="plan",
+                    usage=RolloutTokenUsage(prompt_tokens=8, completion_tokens=3),
+                ),
+            ),
+        ],
+    )
+    mcq_attempt = RolloutAttempt(
+        attempt_id="run-1",
+        rollout_id="mcq/0/0",
+        phase="eval",
+        evaluation="mcq",
+        evaluation_step=-1,
+        group_id="ds:1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t2",
+        native_uid="1",
+        harness="likelihood",
+        input_row=TaskInputRow(uri="ds", index=1, identity="1"),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=0.0,
+                verdict=GradeVerdict.FAIL,
+                method="taskcompendium:likelihood",
+                metric="accuracy",
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=0.0),
+        passed=False,
+        choices=[
+            ScoredChoice(label="0", text="yes", loglikelihood=-0.2, is_selected=True),
+            ScoredChoice(label="1", text="no", loglikelihood=-1.0, is_target=True),
+        ],
+        metrics=[RolloutMetric(name="accuracy", value=0.0)],
+    )
+    mcq_conv = RolloutConversation(
+        attempt_id="run-1",
+        rollout_id="mcq/0/0",
+        conversation_index=0,
+        messages=[rollout_message(ChatMessage(role="user", content="Yes or no?"))],
+    )
+    log = RolloutLog(root)
+    try:
+        log.write(
+            [RolloutRecord(gen_attempt, (gen_conv,)), RolloutRecord(mcq_attempt, (mcq_conv,))],
+            {"verifier/t1/stdout.txt": b"PASS\n"},
+        )
+    finally:
+        log.close()
+
+    tasks = list_sample_tasks(root)
+    assert tasks.available and [t.task for t in tasks.tasks] == ["bench", "mcq"]
+
+    page = fetch_samples(root, "bench", offset=0, limit=10, correct="all")
+    assert page.available and page.counts.all == 1 and page.counts.correct == 1
+    [row] = page.rows
+    assert row.kind is SampleKind.AGENTIC
+    assert row.trajectory_uri == "rollout-conversation://run-1/bench/0/0"
+    assert row.verifier_uris is not None and row.verifier_uris.stdout.startswith("finestore://")
+    traj = fetch_artifact(root, row.trajectory_uri)
+    assert traj.available and json.loads(traj.text)["steps"][1]["reasoning_content"] == "plan"
+    stdout = fetch_artifact(root, row.verifier_uris.stdout)
+    assert stdout.available and stdout.text == "PASS\n"
+
+    mcq_page = fetch_samples(root, "mcq", offset=0, limit=10, correct="all")
+    [mcq_row] = mcq_page.rows
+    assert mcq_row.kind is SampleKind.MULTIPLE_CHOICE
+    assert (mcq_row.prompt_text, mcq_row.model_choice, mcq_row.target_choice) == ("Yes or no?", 0, 1)

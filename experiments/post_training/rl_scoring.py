@@ -11,7 +11,9 @@ from collections.abc import Sequence
 
 import pyarrow as pa
 import pyarrow.compute as pc
+from finestore.rl.rollouts import RolloutAttempt
 from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow
+from finestore.rl.strata import TaskStrata
 from rltypes.grading import SCORED_OUTCOMES
 
 SLICE_COLUMNS = ("family", "aai_category", "source", "topic", "difficulty", "agentic")
@@ -37,6 +39,55 @@ def _has_verified_score(answer: EvaluationAnswerRow) -> bool:
 
 def _scored_answer(answer: EvaluationAnswerRow) -> bool:
     return _has_verified_score(answer) and not answer.error_type and not answer.error_treatment
+
+
+def _normalized_rollout_score(attempt: RolloutAttempt) -> float | None:
+    if attempt.grades:
+        grade = attempt.grades[-1]
+        if grade.score is not None:
+            if grade.score_min is not None and grade.score_max is not None and grade.score_max > grade.score_min:
+                return (grade.score - grade.score_min) / (grade.score_max - grade.score_min)
+            return grade.score
+    return attempt.outcome.reward
+
+
+def answer_table_from_rollouts(evaluation_name: str, attempts: Sequence[RolloutAttempt]) -> pa.Table:
+    """Arrange recorded RolloutAttempt evaluation rows into a table for scoring."""
+    latest: dict[tuple[int, str, int], RolloutAttempt] = {}
+    for attempt in attempts:
+        step = attempt.evaluation_step if attempt.evaluation_step is not None else -1
+        key = (step, attempt.group_id, attempt.repetition_index)
+        if key not in latest or attempt.retry_index > latest[key].retry_index:
+            latest[key] = attempt
+    rows = []
+    ordinals = Counter()
+    for attempt in sorted(
+        latest.values(),
+        key=lambda row: (
+            row.evaluation_step if row.evaluation_step is not None else -1,
+            row.task_id,
+            row.repetition_index,
+        ),
+    ):
+        step = attempt.evaluation_step if attempt.evaluation_step is not None else -1
+        score = _normalized_rollout_score(attempt)
+        verified = attempt.outcome.status in SCORED_OUTCOMES and score is not None
+        scored = verified and attempt.failure is None and not attempt.error_treatment
+        strata = attempt.task_identity.strata if attempt.task_identity is not None else TaskStrata()
+        rows.append(
+            {
+                "evaluation": evaluation_name,
+                "step": step,
+                "task_id": attempt.task_id,
+                "answer": ordinals[step, attempt.task_id],
+                **strata.model_dump(),
+                "score": score if verified else 0.0,
+                "scored": scored,
+                "response_token_count": attempt.usage.completion_tokens if attempt.usage is not None else None,
+            }
+        )
+        ordinals[step, attempt.task_id] += 1
+    return pa.Table.from_pylist(rows, schema=ANSWER_SCHEMA)
 
 
 def answer_table(evaluation_name: str, tasks: Sequence[EvaluationTaskRow]) -> pa.Table:

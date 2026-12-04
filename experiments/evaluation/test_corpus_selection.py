@@ -13,8 +13,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
+from finestore.rl.rollouts import iter_rollout_attempts
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, chat_messages_to_wire
@@ -482,6 +482,12 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         messages[1]["reasoning_content"] = ""
         expected_messages.append(messages)
     assert all(chat_messages_to_wire(request.messages) in expected_messages for request in mrcr_requests)
-    samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
-    assert len(samples) == 4
-    assert all(sample.metrics.get("accuracy", sample.metrics.get("f1")) == 1 for sample in samples)
+    attempts = list(iter_rollout_attempts(output))
+    assert len(attempts) == 4
+    assert all(
+        {metric.name: metric.value for metric in attempt.metrics}.get(
+            "accuracy", {metric.name: metric.value for metric in attempt.metrics}.get("f1")
+        )
+        == 1
+        for attempt in attempts
+    )

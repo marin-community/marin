@@ -13,7 +13,7 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, FiniteFloat, ValidationError
+from pydantic import BaseModel, Field, FiniteFloat, ValidationError, field_validator
 from pydantic_core import PydanticSerializationError, to_json
 from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
@@ -31,6 +31,7 @@ from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl.strata import TaskEvaluationIdentity
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 
@@ -39,6 +40,17 @@ ROLLOUT_CONVERSATIONS_TABLE = "rollout_conversations"
 ROLLOUT_ATTEMPT_KEY = ("attempt_id", "rollout_id")
 ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
 RolloutPhase = Literal["train", "eval"]
+
+
+class ScoredChoice(BaseModel):
+    """One scored candidate option in a likelihood or multiple-choice rollout."""
+
+    label: str
+    text: str
+    loglikelihood: float | None = None
+    is_greedy: bool | None = None
+    is_target: bool = False
+    is_selected: bool = False
 
 
 class RolloutGrade(BaseModel):
@@ -52,6 +64,10 @@ class RolloutGrade(BaseModel):
     score_max: float | None = None
     failure: GradingFailure | None = None
     reason: str | None = None
+    method: str | None = None
+    metric: str | None = None
+    filter: str | None = None
+    extracted: str | None = None
     detail_json: str | None = None
     diagnostics_json: str | None = None
     duration_seconds: float | None = None
@@ -66,19 +82,22 @@ class RolloutTokenUsage(BaseModel):
 class ModelGeneration(BaseModel):
     """Token and request evidence for a model response."""
 
-    prompt_token_ids: list[int]
-    response_token_ids: list[int]
-    request_options_json: str
+    prompt_token_ids: list[int] | None = None
+    response_token_ids: list[int] | None = None
+    request_options_json: str | None = None
     logprobs: list[float] | None = None
     response_policy_steps: list[int | None] | None = None
     """Policy step for each response token when stamped by the engine."""
-    stop_reason: str
+    stop_reason: str | None = None
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
     reasoning: str | None = None
     """Provider-reported reasoning text kept outside the wire message."""
     refusal: str | None = None
     """Provider-reported refusal text, if any."""
+    model: str | None = None
+    """Served model identifier when it varies across turns."""
+    cost_usd: float | None = None
     usage: RolloutTokenUsage | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
 
@@ -151,10 +170,10 @@ class RolloutArtifact(BaseModel):
 
 
 class TaskInputRow(BaseModel):
-    """The input artifact and its zero-based row position before filtering."""
+    """The input corpus/artifact and the row that produced this rollout."""
 
     uri: str
-    index: int
+    index: int | None = None
     identity: str | None = None
 
 
@@ -174,7 +193,7 @@ class RolloutMetric(BaseModel):
 class RolloutAttempt(BaseModel):
     """Task, grading, and execution data shared by one rollout's conversations."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     attempt_id: str
     rollout_id: str
     run_id: str | None = None
@@ -187,19 +206,37 @@ class RolloutAttempt(BaseModel):
     group_id: str
     repetition_index: int
     retry_index: int
-    finished_at_ms: int
+    seed: int | None = None
+    finished_at_ms: int | None = None
+    duration_seconds: float | None = None
     task_id: str
     native_uid: str
+    data_source: str | None = None
+    task_identity: TaskEvaluationIdentity | None = None
+    groups: dict[str, str] | None = None
     harness: str
     input_row: TaskInputRow | None = None
-    sampling_json: str
-    stop_reason: str
+    sampling_json: str | None = None
+    stop_reason: str | None = None
+    usage: RolloutTokenUsage | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
     outcome: RolloutOutcome
+    passed: bool | None = None
+    target_text: str | None = None
+    choices: list[ScoredChoice] | None = None
     failure: RolloutFailure | None = None
+    error_treatment: str | None = None
+    reused_from: str | None = None
     artifacts: list[RolloutArtifact] = Field(default_factory=list)
     metrics: list[RolloutMetric] = Field(default_factory=list)
+
+    @field_validator("groups", mode="before")
+    @classmethod
+    def _coerce_arrow_map(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return {k: v for k, v in value if v is not None}
+        return value
 
 
 @dataclass(frozen=True)
@@ -431,10 +468,10 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     )
     return ModelTurn(
         message=message,
-        prompt_token_ids=tuple(generation.prompt_token_ids),
-        response_token_ids=tuple(generation.response_token_ids),
+        prompt_token_ids=tuple(generation.prompt_token_ids or ()),
+        response_token_ids=tuple(generation.response_token_ids or ()),
         logprobs=tuple(generation.logprobs) if generation.logprobs is not None else None,
-        stop_reason=generation.stop_reason,
+        stop_reason=generation.stop_reason or "",
         text=text,
         reasoning=generation.reasoning,
         refusal=generation.refusal,
@@ -485,23 +522,28 @@ _ATTEMPT_SCHEMA = arrow_schema(RolloutAttempt)
 _CONVERSATION_SCHEMA = arrow_schema(RolloutConversation)
 
 
+def register_rollout_tables(store: DataStore) -> None:
+    """Register canonical rollout_attempts and rollout_conversations tables on an open FineStore."""
+    store.table(
+        ROLLOUT_ATTEMPTS_TABLE,
+        primary_key=ROLLOUT_ATTEMPT_KEY,
+        schema=_ATTEMPT_SCHEMA,
+        on_conflict=OnConflict.SUPERSEDE,
+    )
+    store.table(
+        ROLLOUT_CONVERSATIONS_TABLE,
+        primary_key=ROLLOUT_CONVERSATION_KEY,
+        schema=_CONVERSATION_SCHEMA,
+        on_conflict=OnConflict.SUPERSEDE,
+    )
+
+
 class RolloutLog:
     """Publish attempts, conversations, and captured files in one commit."""
 
     def __init__(self, records_uri: str):
         self._store = DataStore.open(records_uri)
-        self._store.table(
-            ROLLOUT_ATTEMPTS_TABLE,
-            primary_key=ROLLOUT_ATTEMPT_KEY,
-            schema=_ATTEMPT_SCHEMA,
-            on_conflict=OnConflict.SUPERSEDE,
-        )
-        self._store.table(
-            ROLLOUT_CONVERSATIONS_TABLE,
-            primary_key=ROLLOUT_CONVERSATION_KEY,
-            schema=_CONVERSATION_SCHEMA,
-            on_conflict=OnConflict.SUPERSEDE,
-        )
+        register_rollout_tables(self._store)
 
     def write(self, records: Sequence[RolloutRecord], artifacts: Mapping[str, bytes]) -> None:
         if not records:
@@ -518,6 +560,31 @@ class RolloutLog:
         self._store.close()
 
 
+def _attempt_filters(
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> list[tuple[str, str, object]] | None:
+    where: list[tuple[str, str, object]] = []
+    for column, value in (
+        ("attempt_id", attempt_id),
+        ("group_id", group_id),
+        ("phase", phase),
+        ("evaluation", evaluation),
+        ("evaluation_step", evaluation_step),
+        ("policy_step", policy_step),
+        ("task_id", task_id),
+    ):
+        if value is not None:
+            where.append((column, "==", value))
+    return where or None
+
+
 def _conversation_rows(view: ReadView, attempt_id: str, rollout_id: str | None = None) -> Generator[dict]:
     where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
     if rollout_id is not None:
@@ -525,12 +592,68 @@ def _conversation_rows(view: ReadView, attempt_id: str, rollout_id: str | None =
     return view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where)
 
 
+def read_rollout_attempts(
+    view: ReadView,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> Iterator[RolloutAttempt]:
+    """Scan rollout attempt metadata from one pinned FineStore view without loading conversations."""
+    where = _attempt_filters(
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
+    for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where):
+        yield RolloutAttempt.model_validate(row)
+
+
+def iter_rollout_attempts(
+    records_uri: str,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> Iterator[RolloutAttempt]:
+    """Scan rollout attempt metadata without loading conversation transcripts."""
+    yield from read_rollout_attempts(
+        ReadView(records_uri),
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
+
+
+def read_rollout_conversations(
+    view: ReadView, *, attempt_id: str, rollout_id: str | None = None
+) -> Iterator[RolloutConversation]:
+    """Read conversation rows from one pinned FineStore view in rollout and conversation order."""
+    for row in _conversation_rows(view, attempt_id, rollout_id):
+        yield RolloutConversation.model_validate(row)
+
+
 def iter_rollout_conversations(
     records_uri: str, *, attempt_id: str, rollout_id: str | None = None
 ) -> Iterator[RolloutConversation]:
     """Read conversation rows in rollout and conversation order."""
-    for row in _conversation_rows(ReadView(records_uri), attempt_id, rollout_id):
-        yield RolloutConversation.model_validate(row)
+    yield from read_rollout_conversations(ReadView(records_uri), attempt_id=attempt_id, rollout_id=rollout_id)
 
 
 def read_rollout_conversation(
@@ -546,27 +669,27 @@ def read_rollout_conversation(
 def iter_rollouts(
     records_uri: str,
     *,
-    attempt_id: str,
+    attempt_id: str | None = None,
     group_id: str | None = None,
     phase: RolloutPhase | None = None,
     evaluation: str | None = None,
     evaluation_step: int | None = None,
     policy_step: int | None = None,
+    task_id: str | None = None,
 ) -> Iterator[RolloutRecord]:
     """Scan rollout records from one pinned FineStore view."""
-    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
-    for column, value in (
-        ("group_id", group_id),
-        ("phase", phase),
-        ("evaluation", evaluation),
-        ("evaluation_step", evaluation_step),
-        ("policy_step", policy_step),
-    ):
-        if value is not None:
-            where.append((column, "==", value))
+    where = _attempt_filters(
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
     view = ReadView(records_uri)
     with closing(view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where)) as attempts:
-        if len(where) > 1:
+        if attempt_id is None or (where is not None and len(where) > 1):
             for row in attempts:
                 yield _assemble_rollout(view, RolloutAttempt.model_validate(row))
             return

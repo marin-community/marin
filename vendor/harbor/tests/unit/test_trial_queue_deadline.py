@@ -4,17 +4,15 @@ import contextlib
 import logging
 import threading
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
+from finestore.rl.rollouts import read_rollout_attempts
 from harbor.archive import open_archive
 from harbor.environments.base import SandboxDiskFullError
-from rltypes.task_errors import RetrySettings
-from harbor_config.errors import ERROR_CATEGORIES
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.paths import TrialPaths
 from harbor.models.trial.result import (
@@ -38,9 +36,9 @@ from harbor.utils.artifact_writer import (
     ArtifactUploadTimeoutError,
     ArtifactWriter,
 )
-from rltypes.task_errors import ErrorCategory, error_category
-from harbor_config.errors import is_resume_retryable
+from harbor_config.errors import ERROR_CATEGORIES, is_resume_retryable
 from harbor_config.models.job.config import ArchiveConfig
+from rltypes.task_errors import ErrorCategory, RetrySettings, error_category
 from shellbox.backends.daytona.machine import DaytonaOutputUnavailable
 from shellbox.machine import CommandOutputLost
 
@@ -882,7 +880,7 @@ async def test_attempt_deadline_returns_trial_timeout_and_persists_selection(
     async def reverify(trial: FakeTrial) -> None:
         trial.result.verifier_result = VerifierResult(rewards={"reward": 1.0})
         trial.result.completion = TrialCompletion(trajectory_present=False)
-        trial.result.finished_at = datetime.now(timezone.utc)
+        trial.result.finished_at = datetime.now(UTC)
 
     async def hold_verified_hook(event: TrialHookEvent) -> None:
         if event.result is not None and event.result.verifier_result is not None:
@@ -959,8 +957,10 @@ async def test_attempt_deadline_returns_trial_timeout_and_persists_selection(
             assert reader.is_sealed()
             native = reader.read_blob(f"sources/harbor/hung/attempts/{first.id}/result.json")
             assert TrialResult.model_validate_json(native) == first
-            [sample] = reader.scan(ARCHIVE_SAMPLES_TABLE).to_pylist(maps_as_pydicts="strict")
-            assert sample_from_archive_row(sample).grading.score == 1.0
+            [attempt] = list(read_rollout_attempts(reader))
+            assert attempt.grades[0].score == 1.0
+            assert attempt.outcome.reward == 1.0
+            assert attempt.passed is True
         return
     assert selected.trial_relpath == "hung/attempts/000"
     if grading == "slow_hook":

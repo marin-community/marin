@@ -35,8 +35,10 @@ from finestore.eval import (
     FILTER_COLUMN,
     SAMPLES_PREFIX,
     SAMPLES_SUFFIX,
+    Choice,
     EvalSample,
     Grading,
+    Message,
     SampleKind,
     sample_from_archive_row,
     samples_schema,
@@ -44,11 +46,19 @@ from finestore.eval import (
 from finestore.layout import BlobTables, FormatVersionError
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutAttempt,
+    RolloutGrade,
+    read_rollout_attempts,
+    read_rollout_conversations,
+    rollout_message_to_chat,
+)
 from fsspec.core import url_to_fs
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
 
-from .attempt_transcript import attempt_trajectory
+from .attempt_transcript import attempt_trajectory, conversations_trajectory
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +82,8 @@ _VERIFIER_RELPATHS = {"stdout": "verifier/test-stdout.txt", "stderr": "verifier/
 _STREAM_NOT_WRITTEN = "not written by this trial"
 # A curated attempt's conversation, addressed by the evidence blob the attempt recorded.
 _ATTEMPT_URI_PREFIX = "evaluation-attempt://"
+# A canonical FineStore rollout conversation reference: rollout-conversation://{attempt_id}/{rollout_id}.
+_ROLLOUT_URI_PREFIX = "rollout-conversation://"
 _HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
@@ -191,6 +203,7 @@ class _TtlCache(Generic[T]):
 
 
 _table_cache: _TtlCache[pa.Table] = _TtlCache(CACHE_TTL)
+_rollout_task_cache: _TtlCache[tuple[RolloutAttempt, ...]] = _TtlCache(CACHE_TTL)
 _artifact_cache: _TtlCache[ArtifactResponse] = _TtlCache(CACHE_TTL)
 _discovery_cache: _TtlCache[tuple[int, tuple[str, ...]]] = _TtlCache(CACHE_TTL)
 _attempt_blob_cache: _TtlCache[dict[tuple[str, str], str]] = _TtlCache(CACHE_TTL)
@@ -213,19 +226,32 @@ def _archive_view(results_path: str) -> ReadView | LegacyReadView:
         return LegacyReadView(results_path)
 
 
-def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
-    """The run's ``samples`` shard count and distinct task names; ``(0, ())`` means no archive.
+def _has_rollout_table(reader: ReadView | LegacyReadView) -> bool:
+    return isinstance(reader, ReadView) and ROLLOUT_ATTEMPTS_TABLE in reader.table_names()
 
-    A finestore archive is live-appended, so this is TTL-cached rather than memoized with
-    ``functools.cache``: the short window bounds repeated per-poll listings while still surfacing
-    shards a later flush adds.
+
+def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
+    """The run's shard count and distinct task names; ``(0, ())`` means no archive.
+
+    Prefers the canonical ``rollout_attempts`` table and falls back to legacy ``samples``.
     """
     cached = _discovery_cache.get(results_path)
     if cached is not None:
         return cached
     reader = _archive_view(results_path)
+    if _has_rollout_table(reader):
+        assert isinstance(reader, ReadView)
+        shard_count = len(reader.list_shards(ROLLOUT_ATTEMPTS_TABLE))
+        tasks: tuple[str, ...] = ()
+        if shard_count:
+            table = reader.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
+            if table is not None and table.num_rows:
+                tasks = tuple(sorted({value for value in table.column("evaluation").to_pylist() if value is not None}))
+        result = (shard_count, tasks)
+        _discovery_cache.put(results_path, result)
+        return result
     shard_count = len(reader.list_shards(ARCHIVE_SAMPLES_TABLE))
-    tasks: tuple[str, ...] = ()
+    tasks = ()
     if shard_count:
         table = reader.scan(ARCHIVE_SAMPLES_TABLE, columns=["task"])
         if table is not None and table.num_rows:
@@ -233,6 +259,255 @@ def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
     result = (shard_count, tasks)
     _discovery_cache.put(results_path, result)
     return result
+
+
+def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt, ...]:
+    """Latest retry per logical trial from canonical ``rollout_attempts`` for one task."""
+    key = f"rollouts|{results_path}|{task}"
+    cached = _rollout_task_cache.get(key)
+    if cached is not None:
+        return cached
+    reader = _archive_view(results_path)
+    assert isinstance(reader, ReadView)
+    latest: dict[tuple[str, str, int], RolloutAttempt] = {}
+    for attempt in read_rollout_attempts(reader, evaluation=task):
+        uri = attempt.input_row.uri if attempt.input_row is not None else ""
+        identity = (
+            attempt.input_row.identity
+            if attempt.input_row is not None and attempt.input_row.identity is not None
+            else attempt.native_uid
+        )
+        trial_key = (uri, identity, attempt.repetition_index)
+        if trial_key not in latest or attempt.retry_index > latest[trial_key].retry_index:
+            latest[trial_key] = attempt
+    result = tuple(latest.values())
+    _rollout_task_cache.put(key, result)
+    return result
+
+
+def _rollout_sample_grade(attempt: RolloutAttempt, selected_filter: str | None) -> RolloutGrade | None:
+    if not attempt.grades:
+        return None
+    if selected_filter is not None:
+        for grade in attempt.grades:
+            if grade.filter == selected_filter:
+                return grade
+    return attempt.grades[0]
+
+
+def _rollout_grade_detail(grade: RolloutGrade) -> str:
+    payload: dict[str, object] = {
+        "status": grade.status.value,
+        "reward": grade.score,
+        "error": grade.reason,
+        "passed": None if grade.verdict.value == "not_reported" else grade.verdict.value == "pass",
+        "detail": json.loads(grade.detail_json) if grade.detail_json else None,
+        "failure": grade.failure.value if grade.failure is not None else None,
+        "duration_seconds": grade.duration_seconds,
+        "process": grade.process.model_dump(mode="json") if grade.process is not None else None,
+    }
+    return json.dumps(payload, allow_nan=False)
+
+
+def _sample_row_from_rollout(
+    reader: ReadView,
+    attempt: RolloutAttempt,
+    *,
+    selected_filter: str | None,
+    primary_metric: str | None,
+    primary_metric_name: str | None,
+    resolved_correct: bool | None,
+) -> SampleRow:
+    conversations = list(
+        read_rollout_conversations(reader, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id)
+    )
+    prompt_text: str | None = None
+    prompt_messages: list[Message] | None = None
+    output: str | None = None
+    if conversations:
+        first_entries = conversations[0].messages
+        generated_indices = [idx for idx, entry in enumerate(first_entries) if entry.generation is not None]
+        prefix_end = generated_indices[0] if generated_indices else len(first_entries)
+        prefix = [rollout_message_to_chat(entry) for entry in first_entries[:prefix_end]]
+        if attempt.choices is not None or (
+            len(prefix) == 1 and prefix[0].role == "user" and attempt.harness == "likelihood"
+        ):
+            prompt_text = prefix[0].content if prefix and isinstance(prefix[0].content, str) else ""
+        elif prefix:
+            prompt_messages = [
+                Message(
+                    role=msg.role or "user",
+                    content=msg.content if isinstance(msg.content, str) else json.dumps(msg.content),
+                )
+                for msg in prefix
+            ]
+        last_generated = [entry for conv in conversations for entry in conv.generated_messages()]
+        if last_generated:
+            last_msg = rollout_message_to_chat(last_generated[-1])
+            gen = last_generated[-1].generation
+            raw_content = last_msg.content if isinstance(last_msg.content, str) else json.dumps(last_msg.content)
+            output = gen.response_text if gen is not None and gen.response_text is not None else raw_content
+
+    if attempt.choices is not None:
+        kind = SampleKind.MULTIPLE_CHOICE
+        choices = [
+            Choice(label=c.label, text=c.text, loglikelihood=c.loglikelihood, is_greedy=c.is_greedy)
+            for c in attempt.choices
+        ]
+        model_choice = next((i for i, c in enumerate(attempt.choices) if c.is_selected), None)
+        target_choice = next((i for i, c in enumerate(attempt.choices) if c.is_target), None)
+    elif attempt.harness not in ("exact_chat", "likelihood", "lm-eval"):
+        kind = SampleKind.AGENTIC
+        choices = None
+        model_choice = None
+        target_choice = None
+    else:
+        kind = SampleKind.GENERATION
+        choices = None
+        model_choice = None
+        target_choice = None
+
+    metrics = {metric.name: metric.value for metric in attempt.metrics}
+    grade = _rollout_sample_grade(attempt, selected_filter)
+    grading: Grading | None = None
+    if grade is not None:
+        grading = Grading(
+            method=grade.method or f"rollout:{grade.source.value}",
+            metric=primary_metric if primary_metric_name is not None else (grade.metric or primary_metric),
+            filter=grade.filter or selected_filter,
+            score=metrics.get(primary_metric) if primary_metric_name is not None and primary_metric else grade.score,
+            passed=(
+                resolved_correct
+                if primary_metric_name is not None
+                else (None if grade.verdict.value == "not_reported" else grade.verdict.value == "pass")
+            ),
+            detail=_rollout_grade_detail(grade),
+        )
+    verifier_uris: VerifierOutputUris | None = None
+    artifact_by_path = {artifact.path: artifact.uri for artifact in attempt.artifacts}
+    if "verifier/test-stdout.txt" in artifact_by_path or "verifier/test-stderr.txt" in artifact_by_path:
+        verifier_uris = VerifierOutputUris(
+            stdout=artifact_by_path.get("verifier/test-stdout.txt", ""),
+            stderr=artifact_by_path.get("verifier/test-stderr.txt", ""),
+        )
+    summary_uri = artifact_by_path.get("agent/sotopia-summary.json")
+    trajectory_uri = f"{_ROLLOUT_URI_PREFIX}{attempt.attempt_id}/{attempt.rollout_id}" if conversations else None
+    doc: dict[str, object] = {"source": attempt.native_uid}
+    if attempt.groups:
+        doc["groups"] = attempt.groups
+    return SampleRow(
+        task=attempt.evaluation or "",
+        doc_id=attempt.task_id,
+        trial_id=attempt.rollout_id,
+        kind=kind,
+        prompt_text=prompt_text,
+        prompt_messages=prompt_messages,
+        choices=choices,
+        model_choice=model_choice,
+        target_choice=target_choice,
+        output=output,
+        extracted=grade.extracted if grade is not None else None,
+        target_text=attempt.target_text,
+        trajectory_uri=trajectory_uri,
+        summary_uri=summary_uri,
+        verifier_uris=verifier_uris,
+        grading=grading,
+        metrics=metrics,
+        correct=resolved_correct,
+        doc=json.dumps(doc),
+    )
+
+
+def _fetch_rollout_samples(
+    results_path: str,
+    task: str,
+    *,
+    offset: int,
+    limit: int,
+    correct: str,
+    extraction_filter: str | None,
+    primary_metric_name: str | None,
+    primary_metric_kind: MetricKind | None,
+) -> SamplesResponse:
+    attempts = _rollout_task_attempts(results_path, task)
+    if not attempts:
+        return _empty_samples(
+            available=True, error=f"no samples for task {task!r}", task=task, offset=offset, limit=limit
+        )
+    available_filters = tuple(sorted({g.filter for a in attempts for g in a.grades if g.filter}))
+    if len(available_filters) <= 1:
+        selected_filter = available_filters[0] if available_filters else None
+    else:
+        selected_filter = (
+            extraction_filter if extraction_filter in available_filters else primary_filter(available_filters)
+        )
+    metric_maps = [{metric.name: metric.value for metric in attempt.metrics} for attempt in attempts]
+    metric_columns = tuple(sorted({name for row in metric_maps for name in row}))
+    primary = _sample_primary_metric(metric_columns, primary_metric_name)
+    selected_scores = [row.get(primary) if primary is not None else None for row in metric_maps]
+    if primary_metric_name is not None:
+        if primary is None:
+            return _empty_samples(
+                available=False,
+                error=f"selected metric {primary_metric_name!r} is missing",
+                task=task,
+                offset=offset,
+                limit=limit,
+            )
+        correct_values = [
+            score >= 1.0 if score is not None and primary_metric_kind is not MetricKind.CONTINUOUS else None
+            for score in selected_scores
+        ]
+        ungraded = [score is None for score in selected_scores]
+    else:
+        correct_values = [
+            attempt.passed if attempt.passed is not None or score is None else score >= 1.0
+            for attempt, score in zip(attempts, selected_scores, strict=True)
+        ]
+        ungraded = [value is None for value in correct_values]
+    continuous = primary_metric_kind is MetricKind.CONTINUOUS
+    counts = SampleCounts(
+        all=len(attempts),
+        correct=None if continuous else sum(value is True for value in correct_values),
+        incorrect=None if continuous else sum(value is False for value in correct_values),
+        ungraded=sum(ungraded),
+    )
+    if correct == "correct":
+        indices = [i for i, value in enumerate(correct_values) if value is True]
+    elif correct == "incorrect":
+        indices = [i for i, value in enumerate(correct_values) if value is False]
+    elif correct == "ungraded":
+        indices = [i for i, value in enumerate(ungraded) if value]
+    else:
+        indices = list(range(len(attempts)))
+    page_indices = indices[offset : offset + limit]
+    reader = _archive_view(results_path)
+    assert isinstance(reader, ReadView)
+    page = [
+        _sample_row_from_rollout(
+            reader,
+            attempts[i],
+            selected_filter=selected_filter,
+            primary_metric=primary,
+            primary_metric_name=primary_metric_name,
+            resolved_correct=correct_values[i],
+        )
+        for i in page_indices
+    ]
+    return SamplesResponse(
+        available=True,
+        error=None,
+        task=task,
+        primary_metric=primary,
+        metric_columns=metric_columns,
+        extraction_filters=available_filters,
+        extraction_filter=selected_filter,
+        total=len(indices),
+        offset=offset,
+        limit=limit,
+        counts=counts,
+        rows=tuple(page),
+    )
 
 
 def _archive_task_table(results_path: str, task: str) -> pa.Table:
@@ -422,6 +697,18 @@ def fetch_samples(
     if not results_path:
         return _empty_samples(available=False, error="run has no results_path", task=task, offset=offset, limit=limit)
     try:
+        reader = _archive_view(results_path)
+        if _has_rollout_table(reader):
+            return _fetch_rollout_samples(
+                results_path,
+                task,
+                offset=offset,
+                limit=limit,
+                correct=correct,
+                extraction_filter=extraction_filter,
+                primary_metric_name=primary_metric_name,
+                primary_metric_kind=primary_metric_kind,
+            )
         table = _task_table(results_path, task)
         if table is None:
             return _empty_samples(
@@ -592,6 +879,33 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
     )
 
 
+def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
+    """Resolve a ``rollout-conversation://{attempt_id}/{rollout_id}`` reference to an ATIF trajectory."""
+    body = uri.removeprefix(_ROLLOUT_URI_PREFIX)
+    attempt_id, sep, rollout_id = body.partition("/")
+    if not sep or not attempt_id or not rollout_id:
+        return _unavailable_artifact(uri, "invalid rollout conversation reference")
+    try:
+        reader = _archive_view(results_path)
+        if not isinstance(reader, ReadView):
+            return _unavailable_artifact(uri, "rollout conversations require a v2 FineStore archive")
+        conversations = list(read_rollout_conversations(reader, attempt_id=attempt_id, rollout_id=rollout_id))
+        if not conversations:
+            return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
+        text = json.dumps(conversations_trajectory(conversations))
+    except Exception as exc:
+        logger.info("rollout conversation resolve failed for %s: %s", uri, exc)
+        return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
+    size = len(text.encode())
+    if size > max_bytes:
+        return _unavailable_artifact(
+            uri, f"transcript is {size} bytes; exceeds the {max_bytes}-byte cap", size=size, truncated=True
+        )
+    return ArtifactResponse(
+        available=True, reason=None, uri=uri, media_type="application/json", size=size, truncated=False, text=text
+    )
+
+
 def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
     """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory."""
     name = uri.removeprefix(_ATTEMPT_URI_PREFIX)
@@ -707,6 +1021,12 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
     if uri.startswith(_ARCHIVE_URI_PREFIX):
         response = _resolve_archive_artifact(results_path, uri, max_bytes)
         if response.available:
+            _artifact_cache.put(cache_key, response)
+        return response
+
+    if uri.startswith(_ROLLOUT_URI_PREFIX):
+        response = _resolve_rollout_trajectory(results_path, uri, max_bytes)
+        if response.available or response.truncated:
             _artifact_cache.put(cache_key, response)
         return response
 

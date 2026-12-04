@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.rl_progress import AttemptSummary, Verdict
+from finestore.rl.rollouts import RolloutAttempt, RolloutGrade, RolloutOutcome, RolloutTokenUsage
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
@@ -31,7 +32,7 @@ from finestore.rl.run_records import (
     write_attempt,
     write_evaluations,
 )
-from finestore.rl.strata import TaskStrata
+from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from marin.execution.artifact import RECORD_FILENAME, Artifact
@@ -39,7 +40,7 @@ from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
 from rigging.filesystem.storage_path import StoragePath
-from rltypes.grading import Outcome
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
 from experiments.post_training import rl as runner
 from experiments.post_training import rl_compose as recipe
@@ -52,7 +53,7 @@ from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, lineage_gpu_hours, run_inputs
-from experiments.post_training.rl_scoring import answer_table
+from experiments.post_training.rl_scoring import answer_table, answer_table_from_rollouts
 from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
     cohort_from_fixtures,
@@ -881,3 +882,96 @@ def test_rl_scoring_includes_submission_failure_and_legacy_verified_answers():
     )
     rows = answer_table("eval/", [task]).to_pylist()
     assert [(row["score"], row["scored"]) for row in rows] == [(1.0, True), (0.0, True)]
+
+
+def test_rl_scoring_reads_canonical_rollout_attempts():
+    identity = TaskEvaluationIdentity(
+        panel_name="core",
+        panel_version="v1",
+        strata=TaskStrata(family="math", aai_category="general", agentic=False),
+    )
+    attempts = [
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r0",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=0,
+            retry_index=0,
+            task_id="t1",
+            native_uid="0",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=10),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.INFRA_ERROR,
+                    score=None,
+                    verdict=GradeVerdict.NOT_REPORTED,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.INFRA_ERROR, reward=None),
+        ),
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r1",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=0,
+            retry_index=1,
+            task_id="t1",
+            native_uid="0",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=12),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.GRADED,
+                    score=1.0,
+                    verdict=GradeVerdict.PASS,
+                    score_min=0.0,
+                    score_max=1.0,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+            passed=True,
+        ),
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r2",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=1,
+            retry_index=0,
+            task_id="t1",
+            native_uid="1",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=5),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.SUBMISSION_FAILURE,
+                    score=0.0,
+                    verdict=GradeVerdict.FAIL,
+                    score_min=0.0,
+                    score_max=1.0,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.SUBMISSION_FAILURE, reward=0.0),
+            passed=False,
+        ),
+    ]
+    rows = answer_table_from_rollouts("eval/", attempts).to_pylist()
+    assert [(row["score"], row["scored"], row["response_token_count"], row["family"]) for row in rows] == [
+        (1.0, True, 12, "math"),
+        (0.0, True, 5, "math"),
+    ]

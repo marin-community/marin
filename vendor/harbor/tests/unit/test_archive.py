@@ -10,18 +10,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from finestore.eval import (
-    ARCHIVE_ROLLOUTS_TABLE,
-    ARCHIVE_SAMPLES_TABLE,
-    ARCHIVE_STEPS_TABLE,
-    EvaluationStore,
-    RolloutRecord,
-    SourceArtifact,
-    sample_from_archive_row,
-)
 from finestore.reader import ReadView
-from rigging.filesystem.conditional_object import LocalConditionalObject
-
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
+    RolloutAttempt,
+    RolloutConversation,
+    read_rollout_attempts,
+    read_rollout_conversations,
+    rollout_message_to_chat,
+)
+from finestore.store import DataStore, Transaction, TransactionTable
 from harbor.archive import ProcessTrialArchive, TrialArchive, open_archive
 from harbor.models.agent.context import AgentContext
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
@@ -34,6 +33,8 @@ from harbor.models.trial.result import (
 from harbor.models.verifier.result import VerifierResult
 from harbor.trial.hooks import TrialEvent, TrialHookEvent
 from harbor_config.models.job.config import ArchiveConfig, JobConfig
+from rigging.filesystem.conditional_object import LocalConditionalObject
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
 
 def _end_event(
@@ -119,14 +120,31 @@ def _open_archive(root: str, *, trials_dir: Path | None = None) -> ProcessTrialA
     return archive
 
 
-def _sample_rows(root: str) -> list[dict]:
-    table = ReadView(root).scan(ARCHIVE_SAMPLES_TABLE)
-    if table is None:
+def _attempts(root: str) -> list[RolloutAttempt]:
+    view = ReadView(root)
+    if ROLLOUT_ATTEMPTS_TABLE not in view.table_names():
         return []
-    return table.to_pylist(maps_as_pydicts="strict")
+    return list(read_rollout_attempts(view))
 
 
-def test_finalize_archives_sample_native_result_trajectory_and_steps(tmp_path: Path):
+def _conversations(
+    root: str, *, attempt_id: str = "mybench", rollout_id: str | None = None
+) -> list[RolloutConversation]:
+    view = ReadView(root)
+    if ROLLOUT_CONVERSATIONS_TABLE not in view.table_names():
+        return []
+    return list(
+        read_rollout_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id)
+    )
+
+
+def _metrics_dict(attempt: RolloutAttempt) -> dict[str, float]:
+    return {metric.name: metric.value for metric in attempt.metrics}
+
+
+def test_finalize_archives_rollout_attempt_conversation_and_native_blobs(
+    tmp_path: Path,
+):
     root = str(tmp_path / "archive")
     archive = _open_archive(root)
     event = _end_event(tmp_path, reward=1.0)
@@ -140,23 +158,166 @@ def test_finalize_archives_sample_native_result_trajectory_and_steps(tmp_path: P
     archive.seal()
     archive.close()
 
-    (row,) = _sample_rows(root)
-    sample = sample_from_archive_row(row)
-    assert sample.task == "mybench"
-    assert sample.doc_id == "prob-1"
-    assert sample.correct is True
-    assert sample.metrics["reward"] == 1.0
-    assert sample.trajectory_uri is not None
+    (attempt,) = _attempts(root)
+    assert attempt.phase == "eval"
+    assert attempt.evaluation == "mybench"
+    assert attempt.evaluation_step == -1
+    assert attempt.attempt_id == "mybench"
+    assert attempt.rollout_id == "t0"
+    assert attempt.group_id == "mybench:prob-1"
+    assert attempt.repetition_index == 0
+    assert attempt.retry_index == 0
+    assert attempt.task_id == "prob-1"
+    assert attempt.native_uid == "t0"
+    assert attempt.harness == "a"
+    assert attempt.passed is True
+    assert attempt.outcome.status is Outcome.GRADED
+    assert attempt.outcome.reward == 1.0
+    assert _metrics_dict(attempt) == {"reward": 1.0}
+    assert attempt.usage is not None
+    assert attempt.usage.prompt_tokens == 5
+    assert attempt.usage.completion_tokens == 3
+    (grade,) = attempt.grades
+    assert grade.source is GraderSource.TASK_GRADING
+    assert grade.status is Outcome.GRADED
+    assert grade.score == 1.0
+    assert grade.verdict is GradeVerdict.PASS
+    assert grade.method == "harbor:verifier"
+    assert grade.metric == "reward"
+
+    (conversation,) = _conversations(root, rollout_id="t0")
+    assert conversation.conversation_index == 0
+    assert len(conversation.messages) == 1
+    entry = conversation.messages[0]
+    chat = rollout_message_to_chat(entry)
+    assert chat.role == "assistant"
+    assert chat.content == "the answer"
+    assert entry.generation is not None
+    assert entry.generation.model == "m"
+    assert entry.generation.usage is not None
+    assert entry.generation.usage.prompt_tokens == 5
+    assert entry.generation.usage.completion_tokens == 3
 
     view = ReadView(root)
-    steps_table = view.scan(ARCHIVE_STEPS_TABLE)
-    assert steps_table is not None
-    steps = steps_table.to_pylist()
-    assert len(steps) == 1
-    assert steps[0]["prompt_tokens"] == 5
     native_result = view.read_blob("sources/harbor/t0/result.json")
     assert native_result is not None
     assert json.loads(native_result)["trial_name"] == "t0"
+
+
+def test_finalize_archives_tool_observations_token_evidence_and_trial_artifacts(
+    tmp_path: Path,
+):
+    root = str(tmp_path / "archive")
+    archive = _open_archive(root, trials_dir=tmp_path)
+    event = _end_event(tmp_path, reward=1.0)
+    assert event.result is not None
+    trial_dir = event.result.resolve_trial_path(tmp_path)
+    (trial_dir / "agent" / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "agent": {"name": "a", "version": "1.0"},
+                "steps": [
+                    {"step_id": 1, "source": "user", "message": "solve it"},
+                    {
+                        "step_id": 2,
+                        "source": "agent",
+                        "model_name": "m",
+                        "message": "running shell",
+                        "reasoning_content": "plan step",
+                        "tool_calls": [
+                            {
+                                "tool_call_id": "call-1",
+                                "function_name": "bash",
+                                "arguments": {"cmd": "echo hi"},
+                            }
+                        ],
+                        "observation": {
+                            "results": [
+                                {"source_call_id": "call-1", "content": "hi\n"}
+                            ]
+                        },
+                        "metrics": {
+                            "prompt_tokens": 12,
+                            "completion_tokens": 4,
+                            "cost_usd": 0.002,
+                            "prompt_token_ids": [1, 2, 3],
+                            "completion_token_ids": [4, 5],
+                            "logprobs": [-0.1, -0.2],
+                        },
+                    },
+                ],
+            }
+        )
+    )
+    verifier_dir = trial_dir / "verifier"
+    verifier_dir.mkdir()
+    (verifier_dir / "test-stdout.txt").write_text("all tests passed\n")
+    (verifier_dir / "test-stderr.txt").write_text("minor warning\n")
+    sotopia_summary = {"evaluated_agent_index": 0, "scores": [], "transcript": []}
+    (trial_dir / "agent" / "sotopia-summary.json").write_text(
+        json.dumps(sotopia_summary)
+    )
+
+    asyncio.run(archive.on_trial_end(event))
+    asyncio.run(archive.finalize([event.result]))
+    archive.seal()
+    archive.close()
+
+    view = ReadView(root)
+    (attempt,) = _attempts(root)
+    artifacts = {artifact.path: artifact for artifact in attempt.artifacts}
+    assert set(artifacts) == {
+        "verifier/test-stdout.txt",
+        "verifier/test-stderr.txt",
+        "agent/sotopia-summary.json",
+    }
+    assert (
+        view.resolve(artifacts["verifier/test-stdout.txt"].uri)
+        == b"all tests passed\n"
+    )
+    assert (
+        view.resolve(artifacts["verifier/test-stderr.txt"].uri)
+        == b"minor warning\n"
+    )
+    assert (
+        json.loads(view.resolve(artifacts["agent/sotopia-summary.json"].uri))
+        == sotopia_summary
+    )
+    assert artifacts["verifier/test-stdout.txt"].size_bytes == len(
+        b"all tests passed\n"
+    )
+
+    (conversation,) = _conversations(root, rollout_id="t0")
+    assert len(conversation.messages) == 3
+    user_msg = rollout_message_to_chat(conversation.messages[0])
+    assert (user_msg.role, user_msg.content) == ("user", "solve it")
+    assert conversation.messages[0].generation is None
+
+    assistant_entry = conversation.messages[1]
+    assistant_msg = rollout_message_to_chat(assistant_entry)
+    assert assistant_msg.role == "assistant"
+    assert assistant_msg.content == "running shell"
+    assert assistant_msg.reasoning_content == "plan step"
+    assert assistant_msg.tool_calls is not None
+    assert len(assistant_msg.tool_calls) == 1
+    assert assistant_msg.tool_calls[0].id == "call-1"
+    assert assistant_msg.tool_calls[0].name == "bash"
+    assert assistant_msg.tool_calls[0].arguments == {"cmd": "echo hi"}
+    assert assistant_entry.generation is not None
+    assert assistant_entry.generation.prompt_token_ids == [1, 2, 3]
+    assert assistant_entry.generation.response_token_ids == [4, 5]
+    assert assistant_entry.generation.logprobs == [-0.1, -0.2]
+    assert assistant_entry.generation.model == "m"
+    assert assistant_entry.generation.cost_usd == pytest.approx(0.002)
+    assert assistant_entry.generation.usage is not None
+    assert assistant_entry.generation.usage.prompt_tokens == 12
+    assert assistant_entry.generation.usage.completion_tokens == 4
+
+    tool_msg = rollout_message_to_chat(conversation.messages[2])
+    assert tool_msg.role == "tool"
+    assert tool_msg.tool_call_id == "call-1"
+    assert tool_msg.content == "hi\n"
+    assert conversation.messages[2].generation is None
 
 
 def test_failed_trial_below_threshold_is_incorrect_without_trajectory(tmp_path: Path):
@@ -168,10 +329,12 @@ def test_failed_trial_below_threshold_is_incorrect_without_trajectory(tmp_path: 
     archive.seal()
     archive.close()
 
-    sample = sample_from_archive_row(_sample_rows(root)[0])
-    assert sample.correct is False
-    assert sample.metrics["reward"] == 0.0
-    assert sample.trajectory_uri is None
+    (attempt,) = _attempts(root)
+    assert attempt.passed is False
+    assert attempt.outcome.status is Outcome.GRADED
+    assert attempt.outcome.reward == 0.0
+    assert _metrics_dict(attempt) == {"reward": 0.0}
+    assert _conversations(root, rollout_id="t0") == []
 
 
 @pytest.mark.parametrize("reward", [0.0, 1.0])
@@ -195,13 +358,14 @@ def test_archive_preserves_surrogate_trace_and_verifier_reward(tmp_path: Path, r
 
     view = ReadView(root)
     assert view.is_sealed()
-    sample = sample_from_archive_row(_sample_rows(root)[0])
-    assert sample.correct is (reward == 1.0)
-    assert sample.metrics["reward"] == reward
+    (attempt,) = _attempts(root)
+    assert attempt.passed is (reward == 1.0)
+    assert _metrics_dict(attempt)["reward"] == reward
     assert view.read_blob("t0/trajectory.json") == raw
-    steps = view.scan(ARCHIVE_STEPS_TABLE).to_pylist()
-    assert steps[0]["message"] == "Analysis: \\ud83c café 🦖"
-    assert steps[0]["reasoning_content"] == "\\ud842"
+    (conversation,) = _conversations(root, rollout_id="t0")
+    chat = rollout_message_to_chat(conversation.messages[0])
+    assert chat.content == "Analysis: \ufffd café 🦖"
+    assert chat.reasoning_content == "\ufffd"
 
 
 def test_archive_resolves_trajectory_from_relocated_trial_root(tmp_path: Path):
@@ -221,8 +385,7 @@ def test_archive_resolves_trajectory_from_relocated_trial_root(tmp_path: Path):
     archive.seal()
     archive.close()
 
-    sample = sample_from_archive_row(_sample_rows(root)[0])
-    assert sample.trajectory_uri is not None
+    assert len(_conversations(root, rollout_id="t0")) == 1
 
 
 def test_finalize_archives_only_the_surviving_ungraded_attempt(tmp_path: Path):
@@ -249,12 +412,14 @@ def test_finalize_archives_only_the_surviving_ungraded_attempt(tmp_path: Path):
     archive.seal()
     archive.close()
 
-    (row,) = _sample_rows(root)
-    sample = sample_from_archive_row(row)
-    assert row["trial_id"] == "survivor"
-    assert sample.grading is not None
-    assert sample.grading.score is None
-    assert sample.correct is None
+    (attempt,) = _attempts(root)
+    assert attempt.rollout_id == "survivor"
+    assert attempt.outcome.status is Outcome.INFRA_ERROR
+    assert attempt.grades[0].score is None
+    assert attempt.grades[0].verdict is GradeVerdict.NOT_REPORTED
+    assert attempt.passed is None
+    assert attempt.failure is not None
+    assert attempt.failure.exception_type == "VerificationNotCompletedError"
     view = ReadView(root)
     assert view.read_blob("sources/harbor/abandoned/result.json") is None
     assert (
@@ -325,18 +490,24 @@ def test_retry_preserves_native_attempts_and_normalizes_only_selected_result(
 
     view = ReadView(root)
     assert view.is_sealed()
-    (row,) = _sample_rows(root)
-    assert (row["doc_id"], row["trial_id"]) == ("prob-1", "t0")
-    sample = sample_from_archive_row(row)
-    assert sample.grading.score == final_reward
-    assert sample.correct is (True if final_reward is not None else None)
-    assert sample.metrics == (
+    (attempt,) = _attempts(root)
+    assert (attempt.task_id, attempt.rollout_id) == ("prob-1", "t0")
+    assert attempt.grades[0].score == final_reward
+    assert attempt.passed is (True if final_reward is not None else None)
+    assert _metrics_dict(attempt) == (
         {"reward": final_reward} if final_reward is not None else {}
     )
     if final_error is not None:
-        assert json.loads(sample.grading.detail)["error"]["message"] == "trial failed"
-    steps = view.scan(ARCHIVE_STEPS_TABLE).to_pylist()
-    assert [(step["trial_id"], step["step_id"], step["message"]) for step in steps] == [
+        assert attempt.grades[0].detail_json is not None
+        assert (
+            json.loads(attempt.grades[0].detail_json)["error"]["message"]
+            == "trial failed"
+        )
+    (conversation,) = _conversations(root, rollout_id="t0")
+    assert [
+        (conversation.rollout_id, index + 1, rollout_message_to_chat(entry).content)
+        for index, entry in enumerate(conversation.messages)
+    ] == [
         ("t0", step_id, f"{selected.result.id}: step {step_id}")
         for step_id in range(1, 4)
     ]
@@ -388,9 +559,13 @@ def test_finalize_restores_full_native_resumed_result_before_normalizing(
         view.read_blob(f"sources/harbor/t0/attempts/{result.id}/trajectory.json") == raw
     )
     assert view.read_blob("t0/trajectory.json") == raw
-    assert len(view.scan(ARCHIVE_STEPS_TABLE).to_pylist()) == 1
-    sample = sample_from_archive_row(_sample_rows(root)[0])
-    assert json.loads(sample.grading.detail)["error"]["message"] == "trial failed"
+    (conversation,) = _conversations(root, rollout_id="t0")
+    assert len(conversation.messages) == 1
+    (attempt,) = _attempts(root)
+    assert attempt.grades[0].detail_json is not None
+    assert (
+        json.loads(attempt.grades[0].detail_json)["error"]["message"] == "trial failed"
+    )
 
 
 @pytest.mark.parametrize("replacement_trial", ["t0", "replacement"])
@@ -419,23 +594,10 @@ def test_reopened_archive_rebuilds_selected_rows_and_preserves_native_attempts(
     asyncio.run(archive.finalize([original.result, removed.result]))
     archive.seal()
     archive.close()
-    with EvaluationStore.open(root, writer_id="derived-rollouts") as store:
-        store.add_rollouts(
-            [
-                RolloutRecord(
-                    task="mybench",
-                    doc_id="old-doc",
-                    trial_id="removed",
-                    turn_id=0,
-                    part_id=0,
-                    conversation_type="agentic",
-                    participant_type="assistant",
-                    participant_id="m",
-                    content_type="message",
-                    content="stale derived rollout",
-                )
-            ]
-        )
+    # Seed legacy derived tables to verify reopening drops them too.
+    with DataStore.open(root, writer_id="legacy-tables") as store:
+        for table_name in ("samples", "steps", "rollouts_v1"):
+            store.table(table_name, primary_key=("k",)).append({"k": "stale"})
         store.seal()
 
     replacement = _end_event(
@@ -445,9 +607,10 @@ def test_reopened_archive_rebuilds_selected_rows_and_preserves_native_attempts(
     archive = _open_archive(root, trials_dir=tmp_path)
     reopened = ReadView(root)
     assert not reopened.is_sealed()
-    assert _sample_rows(root) == []
-    assert reopened.scan(ARCHIVE_STEPS_TABLE) is None
-    assert reopened.scan(ARCHIVE_ROLLOUTS_TABLE) is None
+    assert _attempts(root) == []
+    assert _conversations(root) == []
+    for table_name in ("samples", "steps", "rollouts_v1"):
+        assert reopened.scan(table_name) is None
     asyncio.run(archive.on_trial_end(replacement))
     asyncio.run(archive.finalize([replacement.result.slimmed()]))
     archive.seal()
@@ -455,14 +618,16 @@ def test_reopened_archive_rebuilds_selected_rows_and_preserves_native_attempts(
 
     view = ReadView(root)
     assert view.is_sealed()
-    (row,) = _sample_rows(root)
-    assert (row["doc_id"], row["trial_id"]) == ("prob-1", replacement_trial)
-    assert sample_from_archive_row(row).metrics == {"reward": 1.0}
-    steps = view.scan(ARCHIVE_STEPS_TABLE).to_pylist()
-    assert [(step["trial_id"], step["step_id"], step["message"]) for step in steps] == [
-        (replacement_trial, 1, "the answer")
-    ]
-    assert view.scan(ARCHIVE_ROLLOUTS_TABLE) is None
+    (attempt,) = _attempts(root)
+    assert (attempt.task_id, attempt.rollout_id) == ("prob-1", replacement_trial)
+    assert _metrics_dict(attempt) == {"reward": 1.0}
+    (conversation,) = _conversations(root)
+    assert [
+        (conversation.rollout_id, index + 1, rollout_message_to_chat(entry).content)
+        for index, entry in enumerate(conversation.messages)
+    ] == [(replacement_trial, 1, "the answer")]
+    for table_name in ("samples", "steps", "rollouts_v1"):
+        assert view.scan(table_name) is None
     prefix = f"sources/harbor/t0/attempts/{original.result.id}"
     assert view.read_blob(f"{prefix}/result.json") == original_native
     assert view.read_blob(f"{prefix}/trajectory.json") == original_trace
@@ -505,8 +670,8 @@ def test_repeated_end_preserves_immutable_attempt_and_reports_changed_content(
     assert (
         view.read_blob(f"sources/harbor/t0/attempts/{result.id}/result.json") == native
     )
-    (row,) = _sample_rows(root)
-    assert sample_from_archive_row(row).metrics == {"reward": 1.0}
+    (attempt,) = _attempts(root)
+    assert _metrics_dict(attempt) == {"reward": 1.0}
 
 
 @pytest.mark.parametrize("failure", ["missing", "different_id"])
@@ -528,7 +693,7 @@ def test_finalize_rejects_missing_or_mismatched_resumed_attempt(
         asyncio.run(archive.finalize([result.slimmed()]))
     archive.close()
 
-    assert _sample_rows(root) == []
+    assert _attempts(root) == []
     assert not ReadView(root).is_sealed()
 
 
@@ -571,12 +736,21 @@ def test_non_end_event_does_not_archive_attempt(tmp_path: Path):
     )
 
 
-@pytest.mark.parametrize("operation", ["add_sample", "add_source_artifact"])
+@pytest.mark.parametrize(
+    "target,method",
+    [
+        (TransactionTable, "add"),
+        (Transaction, "write_object"),
+    ],
+)
 def test_archive_failure_is_reported_during_finalization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: type,
+    method: str,
 ):
     archive = TrialArchive(
-        EvaluationStore.open(str(tmp_path / "archive"), writer_id="failure-test"),
+        DataStore.open(str(tmp_path / "archive"), writer_id="failure-test"),
         "mybench",
         None,
         root=str(tmp_path / "archive"),
@@ -587,7 +761,7 @@ def test_archive_failure_is_reported_during_finalization(
     def fail_archive_write(*_args, **_kwargs):
         raise OSError("archive unavailable")
 
-    monkeypatch.setattr(EvaluationStore, operation, fail_archive_write)
+    monkeypatch.setattr(target, method, fail_archive_write)
     asyncio.run(archive.on_trial_end(event))
 
     with pytest.raises(
@@ -644,31 +818,29 @@ def test_resume_repairs_interrupted_native_pair_from_final_trial_files(
     trajectory = (
         result.resolve_trial_path(None) / "agent" / "trajectory.json"
     ).read_bytes()
-    prefix = f"harbor/{result.trial_name}/attempts/{result.id}"
+    prefix = f"sources/harbor/{result.trial_name}/attempts/{result.id}"
     # Reproduce preemption after the old writer's first durable result write.
-    with EvaluationStore.open(root, writer_id="interrupted") as store:
-        store.add_source_artifacts(
-            [
-                SourceArtifact(
-                    f"{prefix}/result.json", native, "application/json", metadata
-                )
-            ]
-        )
+    with DataStore.open(root, writer_id="interrupted") as store:
+        with store.unbounded_transaction() as transaction:
+            transaction.write_object(
+                f"{prefix}/result.json",
+                native,
+                metadata={**(metadata or {}), "content_type": "application/json"},
+            )
     archive = _open_archive(root, trials_dir=tmp_path)
     asyncio.run(archive.finalize([result.slimmed()]))
     archive.seal()
     archive.close()
     reader = ReadView(root)
     assert reader.is_sealed()
-    assert reader.read_blob(f"sources/{prefix}/trajectory.json") == trajectory
+    assert reader.read_blob(f"{prefix}/trajectory.json") == trajectory
     assert (
-        reader.blob_metadata(f"sources/{prefix}/result.json")["trajectory_present"]
-        is True
+        reader.blob_metadata(f"{prefix}/result.json")["trajectory_present"] is True
     )
-    [sample] = _sample_rows(root)
-    assert sample_from_archive_row(sample).grading.score == 1.0
-    [step] = reader.scan(ARCHIVE_STEPS_TABLE).to_pylist()
-    assert step["message"] == "the answer"
+    (attempt,) = _attempts(root)
+    assert attempt.grades[0].score == 1.0
+    (conversation,) = _conversations(root, rollout_id="t0")
+    assert rollout_message_to_chat(conversation.messages[0]).content == "the answer"
 
 
 def test_failed_attempt_commit_is_retried_on_the_next_end_event(tmp_path, monkeypatch):
@@ -677,7 +849,7 @@ def test_failed_attempt_commit_is_retried_on_the_next_end_event(tmp_path, monkey
     assert event.result is not None
     # In-process retries must not confuse a failed commit with an archived END.
     archive = TrialArchive(
-        EvaluationStore.open(root, writer_id="interrupted"),
+        DataStore.open(root, writer_id="interrupted"),
         "mybench",
         tmp_path,
         root=root,
@@ -727,20 +899,21 @@ def test_resume_incomplete_attempt_without_required_native_evidence_stays_unseal
     else:
         native = result.model_copy(update={missing: None})
     (trial_dir / "result.json").write_text(native.model_dump_json())
-    with EvaluationStore.open(root, writer_id="interrupted") as store:
-        store.add_source_artifact(
-            f"harbor/t0/attempts/{result.id}/result.json",
-            result.model_dump_json().encode(),
-            content_type="application/json",
-        )
+    with DataStore.open(root, writer_id="interrupted") as store:
+        with store.unbounded_transaction() as transaction:
+            transaction.write_object(
+                f"sources/harbor/t0/attempts/{result.id}/result.json",
+                result.model_dump_json().encode(),
+                metadata={"content_type": "application/json"},
+            )
     archive = _open_archive(root, trials_dir=tmp_path)
     with pytest.raises((ValueError, ExceptionGroup)):
         asyncio.run(archive.finalize([result.slimmed()]))
     archive.close()
     reader = ReadView(root)
     assert not reader.is_sealed()
-    assert _sample_rows(root) == []
-    assert reader.scan(ARCHIVE_STEPS_TABLE) is None
+    assert _attempts(root) == []
+    assert _conversations(root) == []
 
 
 @pytest.mark.parametrize(
@@ -787,8 +960,8 @@ def test_incomplete_attempt_evidence_does_not_prevent_successful_retry_sealing(
     assert reader.blob_metadata(f"{prefix}/result.json")["trajectory_present"] is None
     raw = reader.read_blob(f"{prefix}/trajectory.json")
     assert raw == (b'{"partial":' if trajectory else None)
-    [row] = _sample_rows(root)
-    assert sample_from_archive_row(row).grading.score == 1.0
+    (attempt,) = _attempts(root)
+    assert attempt.grades[0].score == 1.0
     assert (
         reader.read_blob("sources/harbor/t0/result.json")
         == selected.result.model_dump_json(indent=4).encode()
@@ -814,7 +987,7 @@ def test_missing_declared_terminal_trajectory_still_prevents_retry_archive_seali
     assert not ReadView(root).is_sealed()
 
 
-def test_incomplete_scored_end_result_remains_evidence_without_normalized_sample(
+def test_incomplete_scored_end_result_remains_evidence_without_normalized_attempt(
     tmp_path,
 ):
     root = str(tmp_path / "archive")
@@ -829,7 +1002,7 @@ def test_incomplete_scored_end_result_remains_evidence_without_normalized_sample
 
     reader = ReadView(root)
     assert not reader.is_sealed()
-    assert _sample_rows(root) == []
+    assert _attempts(root) == []
     prefix = f"sources/harbor/t0/attempts/{event.result.id}"
     native = reader.read_blob(f"{prefix}/result.json")
     assert native is not None
