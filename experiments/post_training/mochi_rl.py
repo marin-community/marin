@@ -215,11 +215,12 @@ _AGENTIC_LIMITS = agentic_limits(
 )
 
 
+_TRAIN_LONG_UPDATES = 120
 _TRAIN_LONG = Preset(
     name="train-long",
     recipe=Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN),
-    updates=10_000,
-    measured=range(1, 10_001),
+    updates=_TRAIN_LONG_UPDATES,
+    measured=range(1, _TRAIN_LONG_UPDATES + 1),
     tasks_input="optional",
     accepts_settings=True,
     accepts_init=True,
@@ -269,7 +270,11 @@ _LEARNING_MEDIUM = replace(
     objectives=(_LEARNING_SCORE,),
 )
 
-_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS)
+# Agentic updates and their checkpoint cohorts take about an hour, so 30 updates fit the 48-hour job.
+_AGENTIC_UPDATES = 30
+_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
+    _AGENTIC_UPDATES
+)
 
 MOCHI = ModelPresets(
     model="mochi",
@@ -281,7 +286,9 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS),
+        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
+            _AGENTIC_UPDATES
+        ),
         # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
         curriculum_preset(
             _TRAIN_LONG_AGENTIC.with_updates(72),
