@@ -660,3 +660,38 @@ def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_
     assert called["tool_calls"] == [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"command": "ls"}}]
     assert called["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.txt"}]
     assert trajectory["final_metrics"] == {"total_prompt_tokens": 24, "total_completion_tokens": 7}
+
+
+def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conversation() -> None:
+    def conversation(messages: list[dict], reasoning: str) -> dict:
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {"metadata": {"reasoning": reasoning}}}]}
+
+    task = [{"role": "system", "content": "Use the shell."}, {"role": "user", "content": "Fix the bug."}]
+    call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    looked = {"role": "assistant", "content": "", "tool_calls": [call]}
+    listing = {"role": "tool", "tool_call_id": "call-1", "content": "a.py"}
+    rejected = {"role": "assistant", "content": "It is fixed."}
+    correction = {"role": "user", "content": "Every response must call a tool."}
+    # The harness sends the history back with the reply's reasoning attached, and leaves a rejected reply out.
+    sent_back = [*task, {**looked, "reasoning": "Look first."}, listing]
+    evidence = {
+        "conversations": [
+            conversation([*task, looked], "Look first."),
+            conversation([*sent_back, rejected], "Done, I think."),
+            conversation([*sent_back, correction, {"role": "assistant", "content": "Patching."}], "Patch it."),
+            conversation(
+                [{"role": "user", "content": "Summarize the fix."}, {"role": "assistant", "content": "Done."}], ""
+            ),
+        ]
+    }
+
+    steps = attempt_trajectory(evidence)["steps"]
+
+    assert [step["source"] for step in steps] == ["system", "user", "agent", "agent", "user", "agent", "user", "agent"]
+    assert [step["reasoning_content"] for step in steps if step["source"] == "agent"] == [
+        "Look first.",
+        "Done, I think.",
+        "Patch it.",
+        "",
+    ]
+    assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
