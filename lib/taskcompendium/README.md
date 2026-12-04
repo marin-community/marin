@@ -138,7 +138,7 @@ receives only declared submission paths.
 
 `TaskSpec.context` is the model-visible conversation prefix (`tuple[ChatMessage, ...]`). A text message retains its role and content. Historical assistant tool calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
-Conversation messages preserve their declared roles. A runtime harness determines how to use them: ordinary chat requests include completed assistant turns, while an explicitly selected `AssistantPrefixHarness` continues the final assistant text. The serving model chooses its tokenizer; historical token IDs are source provenance.
+Ordinary chat requests include completed assistant turns. An explicitly selected `AssistantPrefixHarness` continues the final assistant text. The serving model chooses its tokenizer. Historical token IDs are source provenance.
 
 `TaskSpec.context` is not a lossless Responses API transcript. It excludes provider reasoning items. The NeMo importer omits an unencrypted historical reasoning summary only when a visible assistant message or function call follows it. It rejects encrypted reasoning and reasoning left at the decision point. Exact provider continuation from reasoning state is outside this contract.
 
@@ -502,7 +502,6 @@ spec = TaskSpec(
 After execution, the caller supplies the complete conversation to `GradingAttempt`:
 
 ```python
-from rltypes.rollouts import ChatMessage
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import GradingAttempt
 

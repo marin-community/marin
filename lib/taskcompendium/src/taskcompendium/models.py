@@ -195,7 +195,7 @@ def _validate_message_shape(message: ChatMessage) -> None:
 
 
 def validate_history(messages: tuple[ChatMessage, ...]) -> None:
-    """Check that every tool call batch is nonempty, uniquely named and answered before the next message."""
+    """Require unique tool call IDs and matching results before the conversation continues."""
     pending: set[str] = set()
     seen: set[str] = set()
     for message in messages:
@@ -232,10 +232,9 @@ def validate_task_prefix(messages: tuple[ChatMessage, ...]) -> tuple[ChatMessage
 
 
 def validate_submission_trace(messages: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
-    """Validate a complete conversation ending in an assistant submission."""
+    """Validate a conversation ending in an assistant submission, allowing empty model replies."""
     if len(messages) < 2:
         raise ValueError("Grading evidence requires a prefix and final assistant message")
-    # The model may reply with nothing, so unlike a source conversation, a trace may hold empty messages.
     validate_history(messages[:-1])
     final = messages[-1]
     _validate_message_shape(final)
