@@ -1711,8 +1711,8 @@ def test_stage_index_correct_with_join(local_client, tmp_path):
 
 @pytest.mark.parametrize("stalled", [False, True])
 def test_heartbeat_failures_fail_actor_context(stalled):
-    """An unreachable coordinator must trigger the actor host shutdown."""
     pending: Future = Future()
+    actor_failure: Future = Future()
 
     class Heartbeat:
         def remote(self, *args, **kwargs):
@@ -1722,10 +1722,8 @@ def test_heartbeat_failures_fail_actor_context(stalled):
             failure.set_exception(ConnectionError("simulated coordinator unreachable"))
             return failure
 
-    shutdown_event = threading.Event()
-    actor_ctx = ActorContext(handle=MagicMock(), index=0, group_name="test-worker", shutdown_event=shutdown_event)
     worker = ZephyrWorker.__new__(ZephyrWorker)
-    worker._actor_ctx = actor_ctx
+    worker._actor_ctx = MagicMock(spec=ActorContext, fail=actor_failure.set_exception)
     worker._shutdown_event = threading.Event()
     worker._active_shards = []
     worker._resources_lock = threading.Lock()
@@ -1739,8 +1737,8 @@ def test_heartbeat_failures_fail_actor_context(stalled):
     )
     thread.start()
     try:
-        assert shutdown_event.wait(timeout=2.0)
-        assert isinstance(actor_ctx._errors[0], CoordinatorUnreachable)
+        with pytest.raises(CoordinatorUnreachable):
+            actor_failure.result(timeout=2.0)
     finally:
         worker._shutdown_event.set()
         pending.set_exception(ConnectionError("test finished"))
