@@ -21,6 +21,7 @@ from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
 from rltypes.grading import GradeResult
 from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, chat_messages_to_wire
+from rolloutengine.models import effective_cleanup_timeout
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import MachineFactory
 from taskcompendium.models import EnvironmentRequirements, TaskResource
@@ -169,7 +170,7 @@ def build_resources(
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(factories, command_timeout=command_timeout)
-    verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
+    verifiers = RoundVerifier(base_engine, effective_cleanup_timeout(settings.limits))
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
