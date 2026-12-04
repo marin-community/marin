@@ -13,12 +13,12 @@ import json
 import time
 from pathlib import Path
 
-OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run3"
-BATCH = "mrcr-real-trace-run3"
-SLOTS_PER_ENDPOINT = 2  # 12 in flight; shrike's ACC t3 adds 1 per endpoint (peak 3), which ringtail must approve
+OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run4"
+BATCH = "mrcr-real-trace-run4"
+SLOTS_PER_ENDPOINT = 2  # 12 in flight; chukar's #694 r3b adds 1 per endpoint (peak 3), per shoveler's relay queue
 WORKERS = 12
-KEPT_TARGET = 8000  # no early stop at the planned ~9,650 items
-HOURS = 13.0
+KEPT_TARGET = 100000  # no early stop: the HOURS cap ends the run (items interleave A and B, so both modes stay)
+HOURS = 20.0  # ~20k items at ~1,250 items/h needs ~16 h; the Iris timeout is 21 h
 
 
 def digest_file(path):

@@ -24,7 +24,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 MODELS = ("deepseek-v4.1-flash", "glm-5.3")
-SEED = "mrcr-real-trace-run3-20261204"
+SEED = "mrcr-real-trace-run4-20261204"
 MIN_A_DISTANCE = 4000
 # Mode A uses real multi-turn chat only. SWE/terminal traces: human follow-ups inside automated agent loops read
 # unnaturally and replies were incomplete (blinded smoke review 0/2). opencode: mostly system prompt, so the early

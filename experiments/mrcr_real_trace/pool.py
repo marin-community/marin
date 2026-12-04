@@ -20,28 +20,33 @@ CATALOG = Path("/mnt/storage/karan-scratchpad/v10-2-survival-check/evidence/cach
 CATALOG_SHA = "41a52e338ab3b68c84632e9fc6174b1fa3e1d161d325b746618f8d899e8946fc"
 CATALOG_URI = "s3://marin-us-east-08a/marin/users/benfeuer/exp3-data-mix/2026.11.25-v10-1-balanced-toolconv/release-v10.2/cache_catalog.json"
 TOKENIZER = Path("/mnt/storage/karan-scratchpad/task-12675-agent-traces/tokenizer.json")
-SEED = "mrcr-real-trace-pool-run3-20261204"
+SEED = "mrcr-real-trace-pool-run4-20261204"
 READERS = 6
-# raw (pre-strip) token windows used to prefilter rows from the cache offsets before download. On the IF v3 chat
-# leaf the Mode A window (10k+) and the thread/filler window (under 10k) are disjoint, so Mode A takes every long
-# row and threads and fillers split the short rows by row index. Other leaves keep the wider filler window.
-RAW_LENGTH = {"A_chat": (10000, 120000), "thread": (1500, 9999), "filler": (1500, 9999)}
-OTHER_FILLER_LENGTH = (1500, 25000)
 # V10.3 IF filter (#650), applied to the original rendered row (reasoning included) before parsing: rows V10.3 drops
 # are not used as sources.
 IF_FILTER = Path("/mnt/storage/karan-scratchpad/burndown-v10-2-if-finance/if_v10_3_filter.py")
 IF_FILTER_SHA = "1bfd2670eea374399868d0d4167c0967c2b3741910395c94096596a1e9dabc82"
 S = "sft/source/"
 CHAT = S + "nemotron_sft_v3/instruction_following_chat_v3/chat"
-# leaf -> (bucket, quota, max rows to read). run3 sizes: ~4,600 Mode A and ~5,000 Mode B items after screening.
-# Read budgets scale run2's yields (A_chat 9.0% kept of rows read, thread 13.9%, IF v3 chat filler 22.5%,
-# reasoning_off 66%, ultrachat 93%); Mode B uses a median of 12 fillers per item.
+IF3 = S + "nemotron_sft_v3/instruction_following_chat_v3/instruction_following"
+OFF = S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off"
+ON = S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_on"
+ULTRA = S + "ultrachat-persona-conversations"
+# (leaf, bucket, quota, max rows to read, raw (pre-strip) token window). The raw window prefilters rows from the cache
+# offsets before download; buckets that share a leaf use disjoint windows, so no row can serve two buckets.
+# run4 is mostly Mode B: Mode A supply on IF v3 chat is nearly used, so every remaining long row is read and two
+# unsampled IF leaves are added as Mode A sources. All short IF v3 chat rows go to threads; fillers come from the
+# other leaves. Budgets scale run3's yields (A_chat 8.6% kept of rows read, thread 10.7%, reasoning_off 65%,
+# ultrachat 94%); the new leaves' yields are unknown, so their budgets are their whole window.
 PLAN = [
-    (CHAT, "A_chat", 5100, 60000),
-    (CHAT, "thread", 5600, 44000),
-    (CHAT, "filler", 9000, 44000),
-    (S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off", "filler", 32000, 50000),
-    (S + "ultrachat-persona-conversations", "filler", 24000, 27000),
+    (CHAT, "A_chat", 6000, 80000, (10000, 120000)),
+    (IF3, "A_chat", 3000, 9175, (8000, 120000)),
+    (ON, "A_chat", 3000, 16609, (8000, 120000)),
+    (CHAT, "thread", 20000, 200000, (1500, 9999)),
+    (OFF, "filler", 150000, 240000, (1500, 25000)),
+    (ULTRA, "filler", 30000, 50000, (1500, 25000)),
+    (ON, "filler", 80000, 160000, (1500, 7999)),
+    (IF3, "filler", 30000, 70000, (1500, 7999)),
 ]
 HDR = re.compile(r"<\|start_header_id\|>(\w+)<\|end_header_id\|>")
 THINK = re.compile(r"<\|start_think\|>.*?<\|end_think\|>", re.S)
@@ -142,23 +147,19 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     streams = {b: gzip.open(args.out / f"{b}.jsonl.gz.part", "wt") for b in {p[1] for p in PLAN}}
     manifest, lock = [], threading.Lock()
-    # buckets that share a leaf read disjoint row ranges, so no row is used twice
-    slots = {}
-    for leaf, bucket, _, _ in PLAN:
-        if bucket != "A_chat":  # Mode A's length window is disjoint from the others
-            slots.setdefault(leaf, []).append(bucket)
+    windows = {}
+    for leaf, _, _, _, (lo, hi) in PLAN:  # buckets sharing a leaf must use disjoint windows
+        assert all(hi < a or lo > b for a, b in windows.get(leaf, [])), leaf
+        windows.setdefault(leaf, []).append((lo, hi))
 
     def run(item):
-        leaf, bucket, quota, budget = item
+        leaf, bucket, quota, budget, (lo_len, hi_len) = item
         entry = cat[leaf]
         store = TreeCache(entry.cache_dir, {"input_ids": np.zeros(0, np.int32)}, entry.ledger)
         ends = np.asarray(store._ensure_flat_field_offsets("input_ids")[1:], dtype=np.int64)
         lengths = np.diff(np.concatenate([[0], ends]))
-        lo_len, hi_len = RAW_LENGTH[bucket] if leaf == CHAT else OTHER_FILLER_LENGTH
         candidates = np.flatnonzero((lengths >= lo_len) & (lengths <= hi_len))
-        # buckets sharing a leaf take disjoint candidates (row index modulo the number of such buckets)
-        k, n = (0, 1) if bucket == "A_chat" else (slots[leaf].index(bucket), len(slots[leaf]))
-        candidates = [int(i) for i in candidates if i % n == k and f"v10.2/{leaf[len(S):]}/{i}" not in excluded]
+        candidates = [int(i) for i in candidates if f"v10.2/{leaf[len(S):]}/{i}" not in excluded]
         rng = random.Random(f"{SEED}/{leaf}/{bucket}")
         order = rng.sample(candidates, min(len(candidates), budget))
         kept, read, if_drops = [], 0, [0]

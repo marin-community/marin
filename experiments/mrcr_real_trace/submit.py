@@ -14,18 +14,18 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LAUNCH = Path("/mnt/storage/karan-scratchpad/mrcr-anti-recency-20261202/pillar2/launch-run3")
+LAUNCH = Path("/mnt/storage/karan-scratchpad/mrcr-anti-recency-20261202/pillar2/launch-run4")
 PACKET = LAUNCH / "packet"
 BASE_PACKET = Path("/mnt/storage/karan-scratchpad/mrcr-anti-recency-20261202/pilot-100-453456e333d0d21e")
 WT_DIR = Path("/mnt/storage/karan-scratchpad/task-openweight-sft-data/wt-a17f64eb")
 CONFIG = WT_DIR / "lib/iris/config/cw-rno2a.yaml"
-JOB_NAME = "mrcr-real-trace-run3"
+JOB_NAME = "mrcr-real-trace-run4"
 LAUNCH_FILES = ("submit.py", "transport.py")
 sys.path.insert(0, str(HERE))
 from transport import BASE_ASSETS, BASE_CONTENT, TRACE_ASSETS, digest, entries  # noqa: E402
 
-OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run3"
-RESOURCES = dict(cpu=4, ram="16GiB", disk="32GiB", gpu=0, preemptible=False, timeout_hours=14,
+OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run4"
+RESOURCES = dict(cpu=4, ram="16GiB", disk="32GiB", gpu=0, preemptible=False, timeout_hours=21,
                  max_retries_failure=0, max_retries_preemption=0, existing_job_policy="ERROR", secrets="ISOLATE")
 
 
