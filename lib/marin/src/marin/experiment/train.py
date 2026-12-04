@@ -40,7 +40,7 @@ from rigging.timing import Duration
 from marin.evaluation.evaluation_config import EvalTaskConfig, convert_to_levanter_task_config
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
-from marin.execution.remote import FailureBudget, remote
+from marin.execution.remote import remote
 from marin.experiment.data import mixture
 from marin.experiment.namespacing import user_namespaced_name
 from marin.processing.tokenize.tokenize import TokenizedCache
@@ -82,12 +82,7 @@ def _marin_mesh(tensor_parallel_size: int) -> MeshConfig:
     )
 
 
-def train_job(
-    pod_config: TrainLmOnPodConfig,
-    *,
-    timeout: Duration | None = None,
-    failure_budget: FailureBudget = FailureBudget(),
-) -> None:
+def train_job(pod_config: TrainLmOnPodConfig, *, timeout: Duration | None = None) -> None:
     """Dispatch the assembled config as its own Fray training job."""
     # GPU: resolve the env now so XLA_FLAGS is in the pod environment before the
     # worker imports JAX. TPU/CPU resolve in-worker, where mounted secrets are
@@ -97,13 +92,7 @@ def train_job(
         if isinstance(pod_config.resources.device, GpuConfig)
         else {}
     )
-    remote(
-        run_levanter_train_lm,
-        resources=pod_config.resources,
-        env_vars=env_vars,
-        timeout=timeout,
-        failure_budget=failure_budget,
-    )(pod_config)
+    remote(run_levanter_train_lm, resources=pod_config.resources, env_vars=env_vars, timeout=timeout)(pod_config)
 
 
 def train_lm(

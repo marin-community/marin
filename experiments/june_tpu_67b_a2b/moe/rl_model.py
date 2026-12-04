@@ -55,10 +55,10 @@ class JuneSnowballConfig(SnowballConfig):
         return JuneSnowballLMHeadModel
 
     def training_config(self) -> GrugModelConfig:
-        """The June training config: every Snowball field June's kernels share, from this config.
+        """Build the June training config from the shared Snowball fields.
 
-        Snowball-only runtime settings (numerics options of the Levanter forward) have no June kernel. They pass
-        through only at their defaults; a set one raises, so a run never trains without a setting it asked for.
+        Raises:
+            ValueError: A Snowball-only setting, such as expert weight sharding, differs from its default.
         """
         june_fields = {field.name for field in dataclasses.fields(GrugModelConfig)}
         defaults = SnowballConfig()

@@ -88,22 +88,22 @@ class WeightedBatch(eqx.Module):
     weights: hax.NamedArray
 
 
-def test_token_weighted_microbatches_match_full_weighted_update(tmp_path):
+def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     Batch = hax.Axis("batch", 4)
     values = jnp.asarray([1.0, 3.0, 5.0, 7.0])
-    weights = jnp.asarray([1.0, 0.0, 2.0, 8.0])
+    # Unweighted accumulation would give the lightly weighted second microbatch a quarter of the step.
+    weights = jnp.asarray([1.0, 0.25, 2.0, 8.0])
     batch = WeightedBatch(hax.named(values, Batch), hax.named(weights, Batch))
 
     def loss(model, batch, *, key=None):
-        del key
-        return hax.sum((model - batch.values) ** 2 * batch.weights).scalar()
+        squared_error = (model - batch.values) ** 2
+        return hax.nn.loss.maybe_reduce_loss(squared_error, hax.mean, None, where=None, weight=batch.weights).scalar()
 
-    def weight(batch, *, key=None):
-        del key
+    def weight(batch):
         return hax.sum(batch.weights).scalar()
 
     config = TrainerConfig(
-        id="weighted-microbatch-regression",
+        id="weighted-microbatches",
         train_batch_size=4,
         per_device_parallelism=1,
         mesh=MeshConfig(axes={"data": 1, "model": 1, "replica": 1, "context": 1}),
@@ -115,9 +115,9 @@ def test_token_weighted_microbatches_match_full_weighted_update(tmp_path):
     optimizer = optax.sgd(0.1)
     initial = jnp.asarray(2.0)
     reference_loss = jnp.sum((initial - values) ** 2 * weights) / weights.sum()
-    reference_update = initial - 0.1 * (2 * (initial - values) * weights).sum() / weights.sum()
-    with Trainer(config, optimizer, loss, add_default_hooks=False, loss_weight_fn=weight) as trainer:
+    reference_update = initial - 0.1 * jnp.sum(2 * (initial - values) * weights) / weights.sum()
+    with Trainer(config, optimizer, loss, add_default_hooks=False, microbatch_weight_fn=weight) as trainer:
         state = TrainerState.init(optimizer, initial, key=jax.random.key(0), mp=config.mp)
-        actual = trainer.train_step(state, batch)
-    np.testing.assert_allclose(actual.loss, reference_loss, rtol=1e-6)
-    np.testing.assert_allclose(actual.state.model, reference_update, rtol=1e-6)
+        info = trainer.train_step(state, batch)
+    np.testing.assert_allclose(info.loss, reference_loss, rtol=1e-6)
+    np.testing.assert_allclose(info.state.model, reference_update, rtol=1e-6)

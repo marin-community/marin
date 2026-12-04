@@ -1,11 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
 import json
 import sys
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -15,11 +13,11 @@ import pytest
 from fray.current_client import set_current_client
 from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, dataset_for_component
-from levanter.data.text.formats import PrebuiltLmDatasetFormat, TextLmDatasetFormat
+from levanter.data.text.formats import PrebuiltLmDatasetFormat, SerializedChatLmDatasetFormat, TextLmDatasetFormat
+from levanter.optim.config import OptimizerConfig
 from levanter.store.cache import SerialCacheWriter
 from levanter.utils.thread_utils import blocking_wait
 from marin.execution.artifact import Artifact
-from marin.execution.fingerprint import canonical_json
 from marin.execution.lazy import ArtifactStep, StepContext, materialized_config
 from marin.execution.step_status import StatusFile
 from marin.training.training import DEFAULT_HF_CHECKPOINTS_PATH
@@ -28,15 +26,15 @@ from rigging.timing import Duration
 
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.sft_launch import GrugModel
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, packed_manifest
 from experiments.post_training.snowball_sft import (
     EXP7_262K_32NODE,
-    EXP7_TOKENIZER,
+    EXP7_INITIALIZER,
     EXP7_UPDATES,
     HF_MODEL,
     HF_REVISION,
     MIXTURE_262K_32NODE,
     MIXTURE_SPEC,
-    MIXTURE_TOKENIZER,
     OPENTHOUGHTS_32K_4NODE,
     OPENTHOUGHTS_SPEC,
     SNOWBALL_SFT,
@@ -153,145 +151,6 @@ def test_sft_plan_refuses_invalid_gpu_geometry(monkeypatch, capsys, changes, mes
     assert message in capsys.readouterr().err
 
 
-def test_prepared_full_token_loss_ignores_assistant_weights_and_preserves_padding(tmp_path):
-    source = tmp_path / "release"
-    source.mkdir()
-    original = LmDataConfig(
-        tokenizer=MIXTURE_TOKENIZER,
-        auto_build_caches=False,
-        components={
-            "sft": DatasetComponent(
-                cache_dir="/regional/cache",
-                flat_cache=True,
-                format=PrebuiltLmDatasetFormat(loss_weights_key="loss_weights"),
-            )
-        },
-        num_validation_sequences={"sft": 8},
-    )
-    document = draccus.encode(original)
-    document["components"]["sft"]["format"].pop("loss_weight_transform")
-    contents = json.dumps(document).encode()
-    (source / "data.json").write_bytes(contents)
-    prepared = PreparedData(
-        ArtifactStep.adopt("tests/release", "2026.11.25", str(source)),
-        "data.json",
-        MIXTURE_TOKENIZER,
-        hashlib.sha256(contents).hexdigest(),
-    )
-    spec = replace(
-        MIXTURE_SPEC,
-        prepared_data=prepared,
-        prepared_data_format=TextLmDatasetFormat(),
-        pack=256,
-        pack_lookahead_window=128,
-    )
-    step = spec.trained(MIXTURE_262K_32NODE.resources).step
-    data = materialized_config(step, str(tmp_path)).train_config.data
-    [component] = data.components.values()
-    rows = [
-        {
-            "input_ids": np.array([11, 12, 13, 14, 15], dtype=np.int32),
-            "loss_weights": np.array([0, 0, 1, 1, 0], dtype=np.float32),
-        },
-        {"input_ids": np.array([21, 22, 23], dtype=np.int32), "loss_weights": np.array([0, 1, 0], dtype=np.float32)},
-    ]
-    with SerialCacheWriter(str(tmp_path / "cache"), rows[0]) as writer:
-        writer.write_batch(rows)
-    dataset = dataset_for_component(
-        component,
-        Axis("position", 12),
-        writer.result(),
-        eos_id=None,
-        block_cross_document_attention=True,
-        remainder="pad",
-    )
-    [example] = blocking_wait(dataset.get_batch([0]))
-    np.testing.assert_array_equal(example.tokens, [11, 12, 13, 14, 15, 21, 22, 23, 0, 0, 0, 0])
-    np.testing.assert_array_equal(example.loss_weight, [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
-    assert data.num_validation_sequences == original.num_validation_sequences
-    assert (source / "data.json").read_bytes() == contents
-    assert (
-        step.fingerprint()
-        != replace(spec, prepared_data_format=None).trained(MIXTURE_262K_32NODE.resources).step.fingerprint()
-    )
-
-
-def test_exp7_resolves_exp6_sft_controls_at_the_native_boundary(tmp_path):
-    reference = json.loads(
-        (Path(__file__).parents[1] / "post_training/snowball_sft_data/exp6-sft-controls.json").read_text()
-    )
-    contents = json.dumps(draccus.encode(LmDataConfig(tokenizer=EXP7_TOKENIZER, auto_build_caches=False))).encode()
-    (tmp_path / "data.json").write_bytes(contents)
-    source = ArtifactStep.adopt("tests/exp7", "2026.11.25", str(tmp_path))
-    binding = replace(EXP7_262K_32NODE.recipe.prepared_data, step=source, sha256=hashlib.sha256(contents).hexdigest())
-    spec = replace(EXP7_262K_32NODE.recipe, prepared_data=binding)
-    step = spec.trained(EXP7_262K_32NODE.resources).step
-    config = materialized_config(step, str(tmp_path)).train_config
-    actual = {
-        key: draccus.encode(getattr(config, key))
-        for key in reference
-        if not key.startswith("source_") and key != "trainer"
-    }
-    actual["trainer"] = {
-        key: (
-            json.loads(canonical_json(getattr(config.trainer, key)))
-            if key in {"mp", "progress_watchdog"}
-            else draccus.encode(getattr(config.trainer, key))
-        )
-        for key in reference["trainer"]
-    }
-    actual["snowball_sft"]["special_token_lr_multiplier"] = actual["snowball_sft"].pop("special_token_update_multiplier")
-    for key in ("model", "optimizer"):
-        actual[key].pop("type", None)
-    for key, value in reference.items():
-        if key.startswith("source_"):
-            continue
-        if key == "optimizer":
-            value = {**value, "decay": reference["source_cooldown"]["fraction"], "lr_schedule": "linear"}
-        if key == "trainer":
-            assert {name: actual[key][name] for name in value} == value
-        else:
-            assert actual[key] == value, key
-    for updates in (EXP7_UPDATES, 1893):
-        adjusted = replace(spec, num_train_steps=updates)
-        native = materialized_config(adjusted.trained(EXP7_262K_32NODE.resources).step, str(tmp_path)).train_config
-        cooldown = reference["source_cooldown"]
-        tail = int(cooldown["fraction"] * updates)
-        begin = updates - tail
-        points = (0, 15, 30, begin, begin + tail // 2, updates)
-        scales = [
-            min(point / 30, 1)
-            * max(cooldown["min_lr_ratio"], 1 - max(point - begin, 0) / tail * (1 - cooldown["min_lr_ratio"]))
-            for point in points
-        ]
-        for group in ("learning_rate", "adam_lr"):
-            peak = reference["optimizer"][group]
-            curve = native.optimizer.lr_scheduler(native.trainer.num_train_steps, override_lr=peak)
-            np.testing.assert_allclose([curve(point) for point in points], np.asarray(scales) * peak, rtol=1e-6)
-    requests = []
-    with set_current_client(
-        SimpleNamespace(
-            submit=lambda request: (requests.append(request) or SimpleNamespace(wait=lambda **_kwargs: None))
-        )
-    ):
-        step.run(materialized_config(step, str(tmp_path)))
-    [request] = requests
-    # The child leaves the band unset; the coordinator flow resolves it to the parent's band.
-    assert request.priority == 0
-    assert request.max_retries_failure == 2 and request.max_task_failures == 64
-    for name, expected in reference["source_runtime_env"].items():
-        observed = request.environment.env_vars[name]
-        if name == "XLA_FLAGS":
-            observed_flags = {flag.partition("=")[0]: flag.partition("=")[2] for flag in observed.split()}
-            expected_flags = {flag.partition("=")[0]: flag.partition("=")[2] for flag in expected.split()}
-            assert observed_flags == expected_flags
-        else:
-            assert observed == expected, name
-    assert request.resources.target_cluster == "cw-rno2a"
-    assert request.resources.replicas == 32 and request.resources.device.count == 8
-    assert request.timeout is None
-
-
 @pytest.mark.parametrize(
     ("scenario", "error"),
     [
@@ -299,13 +158,12 @@ def test_exp7_resolves_exp6_sft_controls_at_the_native_boundary(tmp_path):
         ("manifest", "file tokenizer does not match"),
         ("resolved", "resolved SFT model tokenizer"),
         ("epochs", "prepared_data requires num_train_steps"),
-        ("pin", "does not match its SHA-256 pin"),
     ],
 )
 def test_prepared_data_requires_matching_tokenizers_and_fixed_steps(tmp_path, scenario, error):
     artifact = ArtifactStep.adopt(name="mixture", version="2026.11.19", source=str(tmp_path), kind=Artifact)
     model = OPENTHOUGHTS_SPEC.model
-    source = PreparedData(artifact, "mix.json", model.tokenizer_cache_key(), "0" * 64)
+    source = PreparedData(artifact, "mix.json", model.tokenizer_cache_key())
     if scenario == "resolved":
         weights = ArtifactStep.adopt(
             name="weights", version="2026.11.19", source=str(tmp_path / "weights"), kind=Artifact
@@ -316,10 +174,7 @@ def test_prepared_data_requires_matching_tokenizers_and_fixed_steps(tmp_path, sc
         source = replace(source, tokenizer="different-tokenizer")
     tokenizer = "different-tokenizer" if scenario == "manifest" else source.tokenizer
     steps = {"num_train_steps": None, "num_train_epochs": 1} if scenario == "epochs" else {}
-    contents = json.dumps(draccus.encode(LmDataConfig(tokenizer=tokenizer))).encode()
-    (tmp_path / source.file).write_bytes(contents)
-    if scenario != "pin":
-        source = replace(source, sha256=hashlib.sha256(contents).hexdigest())
+    (tmp_path / source.file).write_text(json.dumps(draccus.encode(LmDataConfig(tokenizer=tokenizer))))
     with pytest.raises(ValueError, match=error):
         spec = replace(OPENTHOUGHTS_SPEC, model=model, datasets=(), prepared_data=source, **steps)
         materialized_config(replace(OPENTHOUGHTS_32K_4NODE, recipe=spec).model().step, str(tmp_path))
@@ -356,7 +211,7 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
     [pod_config] = configs
     config = pod_config.train_config
     assert config.initialize_from_hf == mirror_path
-    assert config.data.tokenizer == MIXTURE_TOKENIZER
+    assert config.data.tokenizer == SFT_MIX_TOKENIZER
     assert model.relative_path == f"{DEFAULT_HF_CHECKPOINTS_PATH}/step-203"
 
     [request] = requests
@@ -373,3 +228,38 @@ def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, mon
         assert (resources.target_cluster, resources.regions) == (None, ())
     with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
         MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
+
+
+def test_exp7_trains_the_anchor_seeded_initializer_with_experiment_6_controls(tmp_path):
+    spec = EXP7_262K_32NODE.recipe
+    mix = replace(spec.prepared_data, step=ArtifactStep.adopt("tests/exp7-mix", "2026.12.04", str(tmp_path)))
+    (tmp_path / mix.file).write_text(json.dumps(draccus.encode(LmDataConfig(tokenizer=SFT_MIX_TOKENIZER))))
+    step = replace(spec, prepared_data=mix).trained(EXP7_262K_32NODE.resources).step
+
+    config = materialized_config(step, str(tmp_path)).train_config
+    assert config.initialize_from_hf == EXP7_INITIALIZER.path(str(tmp_path))
+    assert config.data.tokenizer == SFT_MIX_TOKENIZER
+    assert (config.z_loss_weight, config.token_weighted_accumulation) == (1e-4, True)
+    assert config.trainer.offload_opt_state
+    assert (config.trainer.num_train_steps, config.trainer.train_batch_size) == (EXP7_UPDATES, 256)
+    # The pod reads its config from a draccus document, so the optimizer subclass must survive the round trip.
+    assert draccus.decode(OptimizerConfig, draccus.encode(config.optimizer, OptimizerConfig)) == spec.optimizer
+
+
+def test_packed_manifest_packs_chat_sources_with_assistant_masks_and_the_rest_as_text():
+    component = DatasetComponent(
+        format=PrebuiltLmDatasetFormat(loss_weights_key="loss_weights"), cache_dir="s3://bucket/cache", flat_cache=True
+    )
+    release = LmDataConfig(
+        components={"sft/a": component, "pretrain/b": component}, tokenizer="tokenizer", auto_build_caches=False
+    )
+
+    manifest = packed_manifest(draccus.encode(release), pack=256, pack_lookahead_window=128)
+    packed = draccus.decode(LmDataConfig, manifest).components
+
+    chat = SerializedChatLmDatasetFormat(message_start_id=128006, assistant_prefix=(128006, 78191, 128007, 198))
+    assert packed["sft/a"] == replace(component, format=chat, pack=256, pack_lookahead_window=128)
+    assert packed["pretrain/b"] == replace(component, format=TextLmDatasetFormat(), pack=256, pack_lookahead_window=128)
+
+    with pytest.raises(ValueError, match="only cached components"):
+        packed_manifest({"components": {"sft/a": {"type": "concat"}}}, pack=256, pack_lookahead_window=128)

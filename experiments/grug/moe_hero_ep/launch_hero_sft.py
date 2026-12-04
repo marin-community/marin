@@ -84,6 +84,7 @@ from experiments.grug.moe_hero_ep.train import (
     WatchMode,
     run_grug,
 )
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
 from experiments.sft.launcher import PreparedData
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ logger = logging.getLogger(__name__)
 SFT_WANDB_PROJECT = "marin_moe_sft"
 # CoreWeave copies of gs://marin-us-central2/grug_sft/stores/full-ab-packed-2026.09.29.json, the 10.05 stores.
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
-SFT_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
+SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
 SFT_COMPONENT_PREFIX = "sft/source/"
@@ -172,8 +173,28 @@ def _sft_decay_steps(updates: int) -> int:
     return max(2, round(updates * SFT_DECAY_FRACTION))
 
 
+def _single_stage_weights(
+    train_weights: dict[str, float] | list[tuple[int, dict[str, float]]] | None,
+) -> dict[str, float] | None:
+    """Collapse a staged schedule whose stages all carry the same weights.
+
+    Stage steps are counted in the batch size the manifest was written for. Mochi trains at another
+    batch size, so a boundary would land on a different sequence and off the mixture's block grid.
+    Identical stages need no boundary; differing ones are refused.
+    """
+    if not isinstance(train_weights, list):
+        return train_weights
+    first = train_weights[0][1]
+    if any(weights != first for _, weights in train_weights[1:]):
+        raise ValueError(
+            "Mochi SFT does not support prepared data whose train_weights stages differ: "
+            "stage steps are counted in the manifest's batch size"
+        )
+    return first
+
+
 def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_step: int) -> LmDataConfig:
-    """Start the published mixture's clock at the restored step."""
+    """Start the published mixture's clock at the restored step, as one weight stage."""
     if ctx.is_fingerprint:
         return LmDataConfig(
             tokenizer=prepared_data.tokenizer,
@@ -184,7 +205,9 @@ def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_s
     data = prepared_data.load(ctx)
     if data.mixture_start_step not in (None, start_step):
         raise ValueError("Prepared data mixture_start_step differs from the Mochi initializer")
-    return dataclasses.replace(data, mixture_start_step=start_step)
+    return dataclasses.replace(
+        data, mixture_start_step=start_step, train_weights=_single_stage_weights(data.train_weights)
+    )
 
 
 def plan_sft_mixture(stores: Mapping[str, SftStore], *, batch_size: int, replay_fraction: float) -> SftMixturePlan:
@@ -374,13 +397,14 @@ def build_sft_run(
     resources: ResourceConfig | None = None,
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
+    updates: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
-    defines no epoch, so ``stop_after_steps`` is then required and sets the optimizer horizon and decay;
-    the mixture clock starts at ``start_step``.
+    defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
+    mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -390,6 +414,10 @@ def build_sft_run(
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     """
     allocation = sft_resources(dp_racks)
+    if (prepared_data is None) != (updates is None):
+        raise ValueError("prepared_data and updates must be set together")
+    if prepared_data is not None and replay_fraction != 0:
+        raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
         raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
     if muon_lr <= 0 or adam_lr <= 0:
@@ -413,9 +441,7 @@ def build_sft_run(
         updates = plan.steps
         decay_steps = plan.decay_steps
     else:
-        if stop_after_steps is None:
-            raise ValueError("Prepared Mochi SFT data requires an explicit update budget")
-        updates = stop_after_steps
+        assert updates is not None
         decay_steps = _sft_decay_steps(updates)
     num_train_steps = start_step + updates
     stop_step = num_train_steps if stop_after_steps is None else start_step + stop_after_steps
