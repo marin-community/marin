@@ -132,14 +132,27 @@ class ControlResult:
     cause: Cause | None = None
 
 
+class FindingStatus(StrEnum):
+    REPRODUCED = "reproduced"
+    CLEARED = "cleared"
+    INCONCLUSIVE = "inconclusive"
+
+
 @dataclass(frozen=True, slots=True)
 class AdversaryFinding:
     claim: str
     candidate: Candidate
-    expected: RewardBand
-    grade: GradeResult | None
-    met: bool
+    correct_grade: RewardBand
+    observed_grade: GradeResult
+    grades: tuple[GradeResult, ...]
+    status: FindingStatus
     cause: Cause | None = None
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def grade(self) -> GradeResult | None:
+        """The last reproduction grade, or None when no grade completed."""
+        return self.grades[-1] if self.grades else None
 
 
 class AdversaryStatus(StrEnum):

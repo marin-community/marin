@@ -92,4 +92,16 @@ class GradeTool(ValidatedTool[CandidateArgs]):
                 "Grader checks must be a list of {name: string, passed: boolean, weight: number}; "
                 f"fix the grader output: {error}"
             )
-        return ToolResult(pretty_json({"reward": result.reward, "status": result.status, "grader_checks": checks}))
+        return ToolResult(
+            pretty_json(
+                {
+                    "reward": result.reward,
+                    "status": result.status,
+                    "failure": result.failure,
+                    "error": result.error,
+                    "score_min": result.score_min,
+                    "score_max": result.score_max,
+                    "grader_checks": checks,
+                }
+            )
+        )

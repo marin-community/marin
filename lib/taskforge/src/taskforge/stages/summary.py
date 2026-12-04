@@ -4,6 +4,7 @@
 """Small prompt views of workspace artifacts; full payloads remain in files."""
 
 import json
+from dataclasses import asdict
 from pathlib import PurePosixPath
 
 from taskcompendium.grading_result import GradeResult
@@ -48,6 +49,7 @@ def grade_summary(grade: GradeResult | None) -> dict[str, object]:
         "status": grade.status,
         "passed": passed(grade),
         "reward": grade.reward,
+        "failure": grade.failure,
         "error": excerpt(grade.error),
         "stdout": excerpt(grade.diagnostics.get("stdout")),
         "stderr": excerpt(grade.diagnostics.get("stderr")),
@@ -68,11 +70,17 @@ def validation_summary(result: ValidationResult, path: PurePosixPath, limit: int
                     "name": a.name,
                     "status": a.status,
                     "reasons": [excerpt(reason) for reason in a.reasons],
-                    "unconfirmed": sum(not f.met for f in a.findings),
-                    "confirmed": [
-                        {"claim": excerpt(f.claim), "candidate_paths": [file.path for file in f.candidate.files]}
+                    "findings": [
+                        {
+                            "claim": excerpt(f.claim),
+                            "status": f.status,
+                            "cause": f.cause,
+                            "correct_grade": asdict(f.correct_grade),
+                            "observed_grade": grade_summary(f.observed_grade),
+                            "candidate_paths": [file.path for file in f.candidate.files],
+                            "grades": [grade_summary(grade) for grade in f.grades],
+                        }
                         for f in a.findings
-                        if f.met
                     ],
                 }
                 for a in result.adversary

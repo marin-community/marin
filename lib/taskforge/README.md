@@ -206,8 +206,16 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   reverting to the earlier submission if the hardening broke something.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`.
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
-  `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh machine. An adversary
+  `adversary.image`. A finding explains why a candidate deserves `correct_grade` and records the
+  actual `GradeResult` in `observed_grade`, including failures and invalid rewards. The grade tool
+  exposes the observation's status, reward, failure, error, and declared score bounds. Task defects
+  request repair; infrastructure failures remain incomplete. When replay and fresh verification
+  reproduce an observation, review asks the author to verify the claimed correct grade against the task contract
+  before changing the task or grader. Reproduction establishes grader behavior, not claim correctness.
+  An initial replay meeting `correct_grade` clears the claim. Unexpected results or disagreement between
+  replay and fresh verification hold the workpiece; completed grades remain in its evidence.
+  `--resume-held` reuses cached completed grades, so after diagnosing these outcomes start a new
+  attempt with a new output directory to collect fresh evidence. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
 - **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,
@@ -220,6 +228,10 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 Prompts live in `defaults/prompts/<role>/`; the author's system prompt renders the live
 `TaskSpec` and control schemas, and the adversary's user prompt renders the task without file
 payloads (they are in the workdir).
+
+The adversary report and validation-evidence schemas changed from `expected`/`met` to a claimed
+correct-grade band, an actual observation, and reproduction states. Persisted workpieces and report
+calls from the old schema cannot be resumed on this version; start a new run with a new output directory.
 
 ## Environments
 
