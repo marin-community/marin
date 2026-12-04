@@ -593,11 +593,7 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
 
 
 def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
-    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory.
-
-    The cap applies to the trajectory: older archived evidence blobs repeated the conversation on
-    every step, so a blob can be far larger than what is served.
-    """
+    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory."""
     name = uri.removeprefix(_ATTEMPT_URI_PREFIX)
     try:
         reader = _archive_view(results_path)
