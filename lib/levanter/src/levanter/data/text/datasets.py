@@ -1129,8 +1129,9 @@ class LmDataConfig:
                 continue
 
             documents = None
-            if split == "train" and name in (self.validation_document_fraction or {}):
-                documents = np.flatnonzero(~heldout_document_mask(cache, self.validation_document_fraction[name]))
+            heldout_fraction = (self.validation_document_fraction or {}).get(name)
+            if split == "train" and heldout_fraction is not None:
+                documents = np.flatnonzero(~heldout_document_mask(cache, heldout_fraction))
             datasets[name] = dataset_for_component(
                 component,
                 Pos,
