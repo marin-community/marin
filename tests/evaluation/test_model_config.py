@@ -20,7 +20,7 @@ from marin.evaluation.model_config import (
     serve_config_vllm_args,
 )
 from marin.evaluation.serving_config import _serve_host_memory, inference_config_for_model
-from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmSource
+from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmEngineConfig, VllmSource
 from marin.inference.vllm_backend import vllm_launcher
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
@@ -117,7 +117,7 @@ def test_serve_config_vllm_args_renders_typed_knobs():
         tool_call_parser="hermes",
         vllm_extra_args=("--enable-prefix-caching",),
     )
-    args = serve_config_vllm_args(serve)
+    args = serve_config_vllm_args(serve, geometry=None)
 
     assert args[args.index("--data-parallel-size") + 1] == "2"
     assert args[args.index("--limit-mm-per-prompt") + 1] == '{"image":0,"video":0}'
@@ -134,7 +134,7 @@ def test_serve_config_vllm_args_explicit_flag_wins_over_typed_knob():
     # An operator who hand-wrote --data-parallel-size in the escape hatch must not get a second one
     # from the typed knob; the typed knob fills a gap, it does not duplicate.
     serve = ServeConfig(data_parallel_size=2, vllm_extra_args=("--data-parallel-size", "4"))
-    args = serve_config_vllm_args(serve)
+    args = serve_config_vllm_args(serve, geometry=None)
     assert args.count("--data-parallel-size") == 1
     assert args[args.index("--data-parallel-size") + 1] == "4"
 
@@ -201,6 +201,44 @@ serve:
     requirements = [command[index + 1] for index, value in enumerate(command) if value == "--with"]
     assert "aleph-alpha-inference==1.0.0" in requirements
     assert launcher.cache_identity() != vllm_launcher(replace(engine, extra_requirements=())).cache_identity()
+
+
+def test_gpu_catalog_can_pin_an_upstream_vllm_nightly(tmp_path):
+    commit = "12eb1d4eec9288b21f5d6d0ac31ffe84f47d91da"
+    model = load_model_config(
+        _write(
+            tmp_path,
+            "nightly.yaml",
+            f"""\
+name: nightly-smoke
+location: org/model
+resource_hint:
+  gpu:
+    GB200: 4
+  memory: 128g
+serve:
+  tensor_parallel_size: 4
+  auto_overrides: false
+  vllm_source: upstream
+  vllm_version: 0.34.1rc1.dev13+g12eb1d4ee
+  vllm_nightly:
+    commit: {commit}
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
+""",
+        )
+    )
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="GB200", gpu_count=4)
+    engine = inference_config_for_model(model, choice, env_vars={}, priority=job_pb2.PRIORITY_BAND_INHERIT).engine
+
+    launcher = vllm_launcher(engine)
+    command = launcher.command()
+    assert command[command.index("--from") + 1] == "vllm[runai]==0.34.1rc1.dev13+g12eb1d4ee"
+    assert command[command.index("--extra-index-url") + 1] == f"https://wheels.vllm.ai/{commit}/"
+    assert command[command.index("--torch-backend") + 1] == "cu132"
+    requirements = [command[index + 1] for index, value in enumerate(command) if value == "--with"]
+    assert "nvidia-cuda-nvcc==13.2.78" in requirements
+    assert launcher.cache_identity() != vllm_launcher(replace(engine, nightly=None)).cache_identity()
 
 
 def test_gpu_lowering_sets_catalog_owned_runai_request_timeout():
@@ -449,7 +487,7 @@ def test_pipeline_catalog_lowers_a_gang_and_rejects_incompatible_overrides(tmp_p
     assert config.iris.serving_geometry is not None
     assert config.iris.worker_resources.replicas == config.iris.serving_geometry.task_count == 2
     assert config.iris.worker_resources.ram == "512g"
-    with pytest.raises(ValueError, match="requiring 8 GPUs"):
+    with pytest.raises(ValueError, match=r"resource_hint\.gpu"):
         MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override="H100x4")
     with pytest.raises(ValueError, match="requires GPU"):
         MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override="v6e-4")
@@ -459,6 +497,63 @@ def test_pipeline_catalog_lowers_a_gang_and_rejects_incompatible_overrides(tmp_p
         replace(config, instances=2)
     with pytest.raises(ValueError, match="vLLM backend"):
         replace(config, engine=LevanterEngineConfig())
+
+
+def test_data_parallel_server_spans_tasks_of_the_selected_gpus():
+    model = ModelConfig(
+        name="multi-host-dp",
+        location="s3://models/model",
+        tokenizer="org/tokenizer",
+        resource_hint=ResourceHint(gpu={"GB200": 4}, memory="880g"),
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=16, auto_overrides=False),
+    )
+    choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
+
+    assert choice.geometry is not None
+    assert config.iris.worker_resources.replicas == choice.geometry.task_count == 4
+    assert config.iris.worker_resources.chip_count() == 16
+    assert config.broker is None
+    # The task gang sets every rank's data-parallel flags.
+    assert isinstance(config.engine, VllmEngineConfig)
+    assert "--data-parallel-size" not in config.engine.extra_args
+
+
+@pytest.mark.parametrize("override", ["H100x4", None], ids=["smaller-override", "hbm-sized"])
+def test_ranks_span_tasks_only_of_the_shape_the_model_declares(override):
+    hint = ResourceHint(gpu={"H100": 8}) if override else ResourceHint(hbm_gb=40)
+    model = ModelConfig(
+        name="eight-rank-dp",
+        location="org/model",
+        resource_hint=hint,
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=8, auto_overrides=False),
+    )
+
+    with pytest.raises(ValueError, match=r"resource_hint\.gpu"):
+        MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=override)
+
+
+@pytest.mark.parametrize(
+    ("serve", "rule"),
+    [
+        ({"tensor_parallel_size": 1, "data_parallel_size": 6}, "not a whole number of"),
+        ({"tensor_parallel_size": 8, "data_parallel_size": 2}, "divisible by tensor_parallel_size"),
+        (
+            {"tensor_parallel_size": 1, "data_parallel_size": 8, "pipeline_parallel_size": 2},
+            "all data-parallel ranks on each host",
+        ),
+    ],
+    ids=["partial-host", "tensor-parallel-across-hosts", "pipeline-and-multi-host-dp"],
+)
+def test_gpu_ranks_that_do_not_tile_whole_tasks_fail_at_selection(serve, rule):
+    model = ModelConfig(
+        name="bad-shape",
+        location="org/model",
+        resource_hint=ResourceHint(gpu={"GB200": 4}),
+        serve=ServeConfig(**serve, auto_overrides=False),
+    )
+    with pytest.raises(ValueError, match=rule):
+        MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
 
 
 @pytest.mark.parametrize("instances", [1, 8])

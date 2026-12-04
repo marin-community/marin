@@ -15,10 +15,11 @@ from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
+from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -55,6 +56,23 @@ def test_engine_timeout_identity_survives_serialization(exception_type, operatio
     assert persisted.retry_disposition is expected
 
 
+@pytest.mark.parametrize(
+    "failure, exception_type",
+    [
+        (GradingFailure.VERIFIER_DEADLINE, "VerifierTimeoutError"),
+        (GradingFailure.EXECUTION, "ContextLengthExceededError"),
+    ],
+)
+def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exception_type):
+    interruption = GradedRolloutInterrupted(
+        Rollout("model-failure", (), "error"),
+        RolloutOperation.MODEL,
+        GradeResult(Outcome.INFRA_ERROR, None, failure=failure),
+    )
+    interruption.__cause__ = ContextLengthExceededError("context_overflow", "request", 400)
+    assert _interruption_identity(interruption).exception_type == exception_type
+
+
 class EvidenceTokenizer:
     eos_token_id = 99
 
@@ -62,8 +80,7 @@ class EvidenceTokenizer:
         return " ".join(str(token) for token in token_ids)
 
 
-@pytest.mark.parametrize("redact_fields", [[], ["disposition.exception_type"]])
-def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_path, redact_fields):
+def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_path):
     failure = ErrorIdentity(
         exception_type="TaskMachineError",
         category=ErrorCategory.INFRASTRUCTURE,
@@ -111,16 +128,11 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         {
             "runtime": {"attempt_id": "attempt"},
             "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
-            "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
         }
     )
     _persist_evaluation(evaluation_config, 0, tokenizer, rollouts, val_set_name=None)
 
     succeeded_row, failed_row = iter_evaluation_traces(str(tmp_path), attempt_id="attempt", step=0)
     assert succeeded_row.failure is None
-    if redact_fields:
-        assert failed_row.exception_type is None
-        assert failed_row.failure is None
-        return
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})

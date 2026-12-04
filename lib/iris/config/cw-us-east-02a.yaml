@@ -118,6 +118,8 @@ auth:
     - ravwojdyla@rav-openathena.iam.gserviceaccount.com
     - morrisy@stanford.edu
     - wg0420@princeton.edu
+    - percyliang@gmail.com
+    - michaeljryan@stanford.edu
 
 kubernetes_provider:
   namespace: iris
