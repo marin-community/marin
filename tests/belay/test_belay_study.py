@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from experiments.belay.__main__ import STUDY_JOB_RESOURCES, analysis_resources
 from experiments.belay.code_change import refuse_outside_allowed, study_change_parts
 from experiments.belay.config import TRACKS, Track
 from experiments.belay.study import (
@@ -159,3 +160,25 @@ def test_an_analysis_script_runs_on_a_tiny_synthetic_checkpoint(tmp_path: Path) 
     )
     with pytest.raises(SystemExit, match=r"wrote no report\.md"):
         selftest(silent)
+
+
+def gpu_analysis_spec(gpus: int, hours: float) -> str:
+    return STUDY_SPEC.replace("    input: base\n", f"    input: base\n    gpus: {gpus}\n    hours: {hours}\n")
+
+
+def test_an_analysis_step_runs_on_cpu_by_default_or_on_one_h100_node() -> None:
+    assert analysis_resources(parse_study(STUDY_SPEC).analysis[0]) == STUDY_JOB_RESOURCES
+    step = parse_study(gpu_analysis_spec(8, 1)).analysis[0]
+    assert "H100x8" in analysis_resources(step)
+    check_study(parse_study(gpu_analysis_spec(8, 1)), Budget(nodes=2, hours=1))
+
+
+@pytest.mark.parametrize(
+    ("gpus", "hours", "refusal"),
+    [(4, 1, "gpus 0 \\(CPU\\) or 8"), (8, 3, "analysis on base is 3.0 h; the budget is 0 to 1 h")],
+)
+def test_an_analysis_step_with_other_gpus_or_past_the_budget_hours_is_refused(
+    gpus: int, hours: float, refusal: str
+) -> None:
+    with pytest.raises(SystemExit, match=refusal):
+        check_study(parse_study(gpu_analysis_spec(gpus, hours)), Budget(nodes=2, hours=1))

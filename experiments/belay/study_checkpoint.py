@@ -9,16 +9,19 @@ A study script (``experiments/belay/studies/X####.py``) defines ``analyze(checkp
   to a NumPy array), read from storage only when a step is looked up, so a script can walk every step over training;
 - ``history`` is the run's W&B log, one dict per logged row (``_step`` and the metrics logged at it), so statistics
   the run logged during training (``train/layer_out/*``, say) need no checkpoint;
-- the script writes ``report.md`` and any PNG figures it links into ``out_dir``. It reads nothing else and changes no
-  model code.
+- the script writes ``report.md`` and any PNG figures it links into ``out_dir``.
+
+On a GPU step (``gpus: 8`` in the spec) the job holds one H100 node, and the script may also restore the run's model
+with the fast_track code from ``checkpoints.path(step)`` and evaluate it, for example on the Tracks' validation data.
 
     python -m experiments.belay.study_checkpoint run --script <path> --input <checkpoints dir> --history <json> \
         --out <dir>
     python -m experiments.belay.study_checkpoint selftest --script <path>     # the code-change gate's CPU test
 
-``run`` is what ``B analyze`` submits as an Iris CPU job next to the checkpoints; it copies the report to ``--out``
-(the study's ``report/`` directory in the cluster's bucket). ``selftest`` builds a tiny fast_track run (two
-checkpoints written with the same writer training uses, and a short synthetic history) and runs the script on it.
+``run`` is what ``B analyze`` submits as an Iris job (CPU, or one H100 node) next to the checkpoints; it copies the
+report to ``--out`` (the study's ``report/`` directory in the cluster's bucket). ``selftest`` builds a tiny
+fast_track run (two checkpoints written with the same writer training uses, and a short synthetic history) and runs
+the script on it.
 """
 
 import argparse
@@ -80,6 +83,10 @@ class Checkpoints(Mapping[int, dict[str, np.ndarray]]):
 
     def __getitem__(self, step: int) -> dict[str, np.ndarray]:
         return read_params(self._steps[step])
+
+    def path(self, step: int) -> str:
+        """The step's checkpoint directory, for a script that restores the model itself."""
+        return self._steps[step]
 
     def __iter__(self) -> Iterator[int]:
         return iter(self._steps)

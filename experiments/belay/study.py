@@ -5,9 +5,10 @@
 
 A study spec (``experiments/belay/runs/X####.yaml``, ``kind: study``) lists runs, each launched through an existing
 Track's command (``B tracks``) with its output under ``tmp/ttl=30d/belay/studies/X####/``, and analysis steps, each a
-script ``experiments/belay/studies/X####.py`` run on one run's saved checkpoints and W&B history by ``B analyze``.
+script ``experiments/belay/studies/X####.py`` run on one run's saved checkpoints and W&B history by ``B analyze``, as
+a CPU job or on one H100 node.
 The maintainer's approval sets the budget (nodes and hours); a study whose runs could exceed it is refused. New model
-code, production priority and the hero rack are not studies: those go to a maintainer.
+code may be added as default-off flags; production priority and the hero rack go to a maintainer.
 
     experiment: X0300
     kind: study
@@ -23,6 +24,8 @@ code, production priority and the hero rack are not studies: those go to a maint
     analysis:
       - script: experiments/belay/studies/X0300.py
         input: base              # the run whose checkpoints and history it reads
+        gpus: 0                  # 0: a CPU job; 8: one H100 node, for analysis that runs the model
+        hours: 0.5               # the session's estimate of the job's wall time; Iris stops it after that
 """
 
 import re
@@ -78,11 +81,19 @@ class StudyRun:
     flags: tuple[str, ...] = ()
 
 
+ANALYSIS_GPU_COUNTS = (0, 8)
+"""An analysis step runs as a CPU job (0) or on one H100 node (8)."""
+DEFAULT_ANALYSIS_HOURS = 0.5
+
+
 @dataclass(frozen=True)
 class Analysis:
     script: str
     input: str
     """The key of the run whose checkpoint the script reads."""
+    gpus: int = 0
+    hours: float = DEFAULT_ANALYSIS_HOURS
+    """The job's time limit; at most the budget's hours."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +123,15 @@ def parse_study(text: str) -> Study:
         )
         for key, run in data["runs"].items()
     }
-    analysis = [Analysis(str(a["script"]), str(a["input"])) for a in data.get("analysis") or ()]
+    analysis = [
+        Analysis(
+            str(a["script"]),
+            str(a["input"]),
+            int(a.get("gpus", 0)),
+            float(a.get("hours", DEFAULT_ANALYSIS_HOURS)),
+        )
+        for a in data.get("analysis") or ()
+    ]
     return Study(data["experiment"], str(data["question"]), runs, analysis)
 
 
@@ -189,6 +208,12 @@ def check_study(study: Study, budget: Budget | None) -> None:
             raise SystemExit(f"refusing: the analysis script is {script_path(study.experiment)}, not {step.script}")
         if step.input not in study.runs:
             raise SystemExit(f"refusing: analysis input {step.input!r} is not a run; runs: {', '.join(study.runs)}")
+        if step.gpus not in ANALYSIS_GPU_COUNTS:
+            raise SystemExit(f"refusing: an analysis step takes gpus 0 (CPU) or 8 (one H100 node), not {step.gpus}")
+        if not 0 < step.hours <= budget.hours:
+            raise escalation(
+                study.experiment, f"analysis on {step.input} is {step.hours} h; the budget is 0 to {budget.hours} h"
+            )
 
 
 def study_command(study: Study, run: StudyRun, band: str | None = None) -> list[str]:
