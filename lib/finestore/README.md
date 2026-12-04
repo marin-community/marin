@@ -235,9 +235,14 @@ Two adapters build cache behavior on this primitive:
   into a local directory and publishes newly created files in payload-bounded batches.
   Iris uses it for XLA's per-fusion autotune directory, replacing the ZIP mirror.
   A fetch preserves a regular local file when its bytes match the committed blob;
-  missing or different files are atomically replaced.
+  missing or different local files, including those that cannot be opened for
+  reading, are atomically replaced.
+  `FileSetFetchLimits` lets callers cap fetched files, bytes, and time. Reaching
+  a limit stops the fetch or subsequent uploads without failing the caller.
+  A mirror excludes files present at construction from later uploads. Concurrent
+  mirrors can still grow the shared remote set beyond their individual limits.
 
-Both adapters are caches: failures may be treated as misses by their callers. Cache
+Both adapters are caches: callers choose whether a failure is a miss or a startup error. Cache
 cleanup does not acknowledge persistence or return a commit token. Use
 `DataStore.transaction()` when a write must become visible before the caller continues.
 The core `DataStore` and `ReadView` APIs propagate storage and commit errors.
@@ -435,7 +440,13 @@ and CPU report readers need no trainer or inference-engine dependencies.
 `finestore.rl.run_records` defines numeric metrics keyed by `(attempt_id, step, name)`
 and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
-`(attempt_id, step, evaluation, task_id)`. `update_attempt` commits a writer's supplied fields;
+`(attempt_id, step, evaluation, task_id)`. Evaluators without rollout IDs use
+`evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
+`finestore.rl.rollouts` reads native train and eval transcripts and their
+attempts from the same store. See the [SkyRL guide](../../docs/dev-guide/skyrl.md)
+for the reader entry points.
+
+`update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.
 `read_attempt_metrics` joins only that attempt and its known bounded ancestors;

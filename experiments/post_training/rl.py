@@ -48,6 +48,7 @@ from marin.rl.cli import (
     CACHED_ATTEMPTS_ENV,
     CONTROL_COHORT_ENV,
     RUN_INDEX_ENV,
+    submission_route,
     submit_or_run,
     validate_coordinator_graph,
 )
@@ -71,6 +72,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempts,
 )
 from pydantic import BaseModel, TypeAdapter
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
 from skyrlrecipe.documents import MISSING, get_path
@@ -126,6 +128,8 @@ class RLExperiment:
     gate: ArtifactStep[rl_gate.GateReport] | None = None
     inputs: RunInputs | None = None
     group_name: str = ""
+    # Nominal preset configuration; set only when build_experiment validates the plan.
+    nominal_config: dict | None = None
 
 
 def _provenance(*, control: bool) -> Provenance:
@@ -197,8 +201,12 @@ def _with_run_options(
     export: presets.CheckpointPolicy | None,
     priority: str | None,
 ) -> presets.Preset:
-    if preset.gated and any(value is not None for value in (checkpoints, checkpoint_every, export)):
-        raise click.BadParameter("gated presets do not accept --checkpoints, --checkpoint-every, or --export")
+    owns_retention = preset.gated or preset.training_holdout is not None
+    if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
+        raise click.BadParameter(
+            f"{preset.name} owns its checkpoint policy and does not accept "
+            "--checkpoints, --checkpoint-every, or --export"
+        )
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
@@ -276,10 +284,12 @@ def build_experiment(
     spec = recipe.run_spec(
         preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
     )
+    # A training holdout is the evaluated selection; the spec carries the derived step.
+    evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)
         for evaluation in preset.evaluations
-        for source in (recipe.evaluation_source(evaluation, selection, default, preset.held_out_tasks),)
+        for source in (recipe.evaluation_source(evaluation, evaluated, default, preset.held_out_tasks),)
     ]
     changes = {
         "tasks": (selection.name, selection.version),
@@ -321,8 +331,11 @@ def build_experiment(
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
-    if validate_plan:
-        rl_gate.validate_plan(preset, replace(spec, name=runs[0].name), runs[0])
+    nominal_config = (
+        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        if validate_plan
+        else None
+    )
     group_name = _run_name(
         preset,
         provenance,
@@ -332,7 +345,7 @@ def build_experiment(
         control=None,
         resume_step=resume.step if resume is not None else None,
     )
-    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name)
+    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name, nominal_config=nominal_config)
 
 
 def _evaluation_failed(snapshot: dict, preset: presets.Preset) -> bool:
@@ -912,6 +925,21 @@ def _validate_launch_issue(run: RLExperiment, preset: presets.Preset, issue: int
             raise click.BadParameter(str(error), param_hint="--issue") from None
 
 
+def _micro210_steps(runs: Sequence[ArtifactStep]) -> tuple[ArtifactStep, ...]:
+    """Score each run's export with Micro210, refusing a route that one coordinator cannot submit."""
+    from experiments.evaluation.micro210 import micro210_policy_step  # noqa: PLC0415 - load only for --micro210
+
+    steps = tuple(micro210_policy_step(run) for run in runs)
+    executions = tuple(execution for step in (*runs, *steps) if (execution := skyrl_execution(step)) is not None)
+    try:
+        submission_route(executions)
+    except ValueError as error:
+        raise click.BadParameter(
+            f"{error}. Micro210's frozen policy fixes its cluster and priority.", param_hint="--micro210"
+        ) from error
+    return steps
+
+
 def command(
     table: presets.ModelPresets,
     *,
@@ -931,6 +959,7 @@ def command(
         "--checkpoint-every", type=click.IntRange(min=0), help="Save every N updates. Use 0 for no periodic saves."
     )
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
+    @click.option("--micro210", is_flag=True, help="Score the selected export with Micro210 after RL. Needs an export.")
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
@@ -981,9 +1010,9 @@ def command(
         "--init",
         "init_name",
         metavar="NAME@VERSION",
-        help="Initial weights: a published model artifact. "
-        "Only presets that accept initial weights. The initial weights are evaluated too, so the report shows "
-        "the gain.",
+        help="Initial weights: a published model artifact. Defaults to the preset's model, which for Snowball is "
+        "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
+        "the report shows the gain.",
     )
     @click.option(
         "--replicates",
@@ -1020,6 +1049,7 @@ def command(
         checkpoint_every: int | None,
         export: presets.CheckpointPolicy | None,
         priority: str | None,
+        micro210: bool,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1028,7 +1058,9 @@ def command(
             raise click.UsageError("Choose either --plan or --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
-        if control and any(value is not None for value in (checkpoints, checkpoint_every, export, priority)):
+        if control and (
+            micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority))
+        ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
             table.by_name[preset_name],
@@ -1037,6 +1069,11 @@ def command(
             export=export,
             priority=priority,
         )
+        if micro210 and preset.export == "none":
+            raise click.BadParameter(
+                f"{preset.name} selects no export for Micro210 to score; add --export latest or best",
+                param_hint="--micro210",
+            )
         if init is not None and init_name is not None:
             raise click.UsageError("Python init and --init cannot be used together")
         initializer = init
@@ -1099,9 +1136,10 @@ def command(
             provenance=provenance,
         )
         assert run.inputs is not None
+        scored = _micro210_steps(run.runs) if micro210 else ()
         preset_version = None
-        if from_launcher and (do_run or plan):
-            config = rl_gate.compose_preset(preset, run.inputs)
+        config = run.nominal_config
+        if config is not None and (do_run or plan):
             preset_version = rl_gate.config_version(config)
             if do_run:
                 if issue is not None:
@@ -1152,7 +1190,7 @@ def command(
         following = tuple(after_run(step) for step in run.runs) if after_run is not None else ()
         rl_handles = (*run.runs, *((run.gate,) if run.gate else ()))
         click.get_current_context().meta["rl_handle_count"] = len(rl_handles)
-        return (*rl_handles, *following)
+        return (*rl_handles, *following, *scored)
 
     if sft_presets is not None:
         run_command.params.append(
@@ -1191,6 +1229,7 @@ def _preset_config_command(table: presets.ModelPresets) -> click.Command:
     @click.argument("preset")
     def describe(preset: str) -> None:
         selected = table.by_name.get(preset)
+        configure_coreweave_s3()
         with redirect_stdout(sys.stderr):
             config = rl_gate.compose_preset(selected) if selected is not None else None
         click.echo(json.dumps(config))

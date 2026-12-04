@@ -33,6 +33,7 @@ METADATA_IDENTITY_URL = "http://metadata.google.internal/computeMetadata/v1/inst
 SLACK_API_URL = "https://slack.com/api"
 MAX_ALERTS_PER_SESSION = 20
 MAX_TEXT_LENGTH = 2_000
+CAPACITY_DIGEST_NOTIFICATION = "capacity-daily"
 # Longer than Grafana's 4h `repeat_interval`, so a still-firing alert re-notified
 # on that cycle threads under its original announcement instead of starting over.
 THREAD_TTL = 6 * 60 * 60
@@ -407,7 +408,7 @@ class LoomAlertClient:
         """Build the Loom request for the selected operator behavior."""
         request: dict[str, Any] = {
             "profile": self._config.profile,
-            "idempotency_key": _idempotency_key(payload, firing),
+            "idempotency_key": _idempotency_key(payload, firing, thread),
             "source": "grafana",
             "channel": behavior.channel,
             "session": {
@@ -486,7 +487,7 @@ def _operator_behavior(
     return behaviors[DEFAULT_OPERATOR_BEHAVIOR]
 
 
-def _idempotency_key(payload: object, alerts: list[Mapping[str, object]]) -> str:
+def _idempotency_key(payload: object, alerts: list[Mapping[str, object]], thread: SlackThread | None) -> str:
     assert isinstance(payload, Mapping)
     identities = sorted(
         [
@@ -499,11 +500,11 @@ def _idempotency_key(payload: object, alerts: list[Mapping[str, object]]) -> str
         ],
         key=lambda value: json.dumps(value, sort_keys=True, separators=(",", ":")),
     )
-    seed = json.dumps(
-        {"groupKey": str(payload.get("groupKey", "")), "alerts": identities},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    identity: dict[str, object] = {"groupKey": str(payload.get("groupKey", "")), "alerts": identities}
+    if thread is not None and _is_capacity_digest(payload):
+        # Consecutive digests can carry the same alert instances on different Slack threads.
+        identity["slackThread"] = dataclasses.asdict(thread)
+    seed = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return f"grafana:{hashlib.sha256(seed.encode()).hexdigest()}"
 
 
@@ -518,9 +519,16 @@ def _slack_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _is_capacity_digest(payload: Mapping[str, object]) -> bool:
+    return _text_mapping(payload.get("commonLabels")).get("notification") == CAPACITY_DIGEST_NOTIFICATION
+
+
 def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
     """The announcement an operator reads: what fired, why, and where to look."""
     assert isinstance(payload, Mapping)
+    if _is_capacity_digest(payload):
+        return _capacity_digest_card(alerts)
+
     common = _text_mapping(payload.get("commonAnnotations"))
     first = _text_mapping(alerts[0].get("annotations"))
     summary = common.get("summary") or first.get("summary") or first.get("description") or ""
@@ -532,18 +540,39 @@ def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
         (label, str(alerts[0].get(field, "")))
         for label, field in (("Dashboard", "dashboardURL"), ("Panel", "panelURL"), ("Silence", "silenceURL"))
     ]
-    links.append((first.get("related_label", "More"), first.get("related_url", "")))
+    links.append(_related_link(first))
+    rendered = _slack_links(links)
+    if rendered:
+        lines.append(" · ".join(rendered))
+    return "\n".join(lines)
+
+
+def _capacity_digest_card(alerts: list[Mapping[str, object]]) -> str:
+    rows = []
+    for alert in alerts:
+        labels = _text_mapping(alert.get("labels"))
+        annotations = _text_mapping(alert.get("annotations"))
+        cluster = labels.get("cluster", "")
+        chip_type = labels.get("chip_type", "")
+        summary = annotations.get("summary") or annotations.get("description") or "Capacity alert is firing."
+        links = _slack_links([_related_link(annotations)])
+        rows.append((cluster, chip_type, " · ".join([_slack_escape(_truncate(summary, 500)), *links])))
+    return "\n".join([":warning: *Iris preemptible capacity*", *(f"• {row}" for _, _, row in sorted(rows))])
+
+
+def _related_link(annotations: Mapping[str, str]) -> tuple[str, str]:
+    return annotations.get("related_label", "More"), annotations.get("related_url", "")
+
+
+def _slack_links(links: list[tuple[str, str]]) -> list[str]:
     # `<url|label>` gives the url no escape of its own, so a value carrying Slack's
     # link delimiters would rewrite the rest of the message. Drop those outright
     # rather than rendering a mangled link.
-    rendered = [
+    return [
         f"<{url}|{_slack_escape(_truncate(label, 80))}>"
         for label, url in links
         if url.startswith(("http://", "https://")) and not set(url) & set("<>|") and "|" not in label
     ]
-    if rendered:
-        lines.append(" · ".join(rendered))
-    return "\n".join(lines)
 
 
 def _alert_title(payload: object, alerts: list[Mapping[str, object]]) -> str:

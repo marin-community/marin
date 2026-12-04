@@ -52,6 +52,7 @@ from iris.cluster.federation.store import (
 from iris.cluster.types import JobName
 from iris.managed_thread import ManagedThread, ThreadContainer
 from iris.rpc import controller_pb2
+from iris.rpc.proto_display import PRIORITY_BAND_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +103,10 @@ def _backend_availability(peer_id: str, backend: controller_pb2.Controller.Backe
 
     A backend supplies a usable capacity metric only when it set the availability
     wrapper at a version this parent knows how to read; anything newer is dropped to
-    shape-only matching rather than acted on with the wrong semantics.
+    shape-only matching rather than acted on with the wrong semantics. Capacity held
+    at a band this parent does not know, such as a band added in a newer peer, is
+    dropped too: the parent cannot rank that band, so it does not count that
+    capacity as reclaimable.
     """
     understood = backend.HasField("availability") and backend.availability.version <= AVAILABILITY_METRIC_VERSION
     if backend.HasField("availability") and not understood:
@@ -113,13 +117,27 @@ def _backend_availability(peer_id: str, backend: controller_pb2.Controller.Backe
             backend.availability.version,
             AVAILABILITY_METRIC_VERSION,
         )
+    unknown_bands = sorted(
+        {held.band for held in backend.availability.held_by_band if held.band and held.band not in PRIORITY_BAND_VALUES}
+    )
+    if understood and unknown_bands:
+        logger.warning(
+            "Peer %s backend %s reports capacity held at unknown priority bands %s: not counting it as reclaimable",
+            peer_id,
+            backend.backend_id,
+            unknown_bands,
+        )
     return BackendAvailability(
         backend_id=backend.backend_id,
         supplies_metric=understood,
         generation=backend.availability.observation_epoch_ms if understood else 0,
         amounts=dict(backend.availability.amounts) if understood else {},
         held_by_band=(
-            {held.band: dict(held.amounts) for held in backend.availability.held_by_band if held.band}
+            {
+                held.band: dict(held.amounts)
+                for held in backend.availability.held_by_band
+                if held.band in PRIORITY_BAND_VALUES
+            }
             if understood
             else {}
         ),
@@ -523,6 +541,7 @@ class FederationManager:
             cursor_stale=response.cursor_stale,
             endpoints=list(response.endpoints),
         )
+        peer.record_sync()
 
     # -- helpers -------------------------------------------------------------
 
@@ -584,6 +603,7 @@ class FederationManager:
             controller_address=peer.controller_address,
             reachable=heartbeat.reachable,
             last_contact_ms=heartbeat.last_contact_ms,
+            last_sync_ms=peer.last_sync_ms(),
             active_federated_jobs=active,
             backends=backends,
         )

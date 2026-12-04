@@ -622,13 +622,21 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):
         config["artifacts"][field] = f"<output:{field}>"
-    for path, field, suffix in (
+    artifact_paths = [
         ("skyrl.trainer.ckpt_path", "checkpoint_root", ""),
         ("skyrl.trainer.export_path", "export_root", ""),
         ("ray.rendezvous_dir", "attempts_root", "rendezvous"),
         ("ray.log_dir", "attempts_root", "ray-logs"),
         ("skyrl.generator.trajectory_retention.output_path", "attempts_root", "trajectories"),
-    ):
+    ]
+    if "trace_jobs_root" in launch["artifacts"]:
+        config["artifacts"]["trace_jobs_root"] = "<output:trace_jobs_root>"
+        artifact_paths.append(("skyrl.generator.loop_judge.trace_root", "trace_jobs_root", "loop_judge_traces"))
+    else:
+        # Judge traces arrived after the archived launches; drop the new field so
+        # documents from both sides of the schema change compare equal.
+        config["artifacts"].pop("trace_jobs_root", None)
+    for path, field, suffix in artifact_paths:
         root = launch["artifacts"][field]
         replace_alias(path, [prefix_join(root, suffix) if suffix else root], f"<output:{field}/{suffix}>")
     for path in (
@@ -733,30 +741,34 @@ def compose_preset(preset: presets.Preset, inputs: RunInputs | None = None) -> d
     return _compose_plans(preset, (inputs or RunInputs(preset_name=preset.name),))[0]
 
 
+def _write_preset_launches(
+    root: Path, preset: presets.Preset, inputs: Sequence[RunInputs], *, model: ResolvedModelLocator | None = None
+) -> list[str]:
+    paths = []
+    for index, candidate in enumerate(inputs):
+        try:
+            path = root / f"config-{index}.yaml"
+            path.write_text(
+                preset_launch_yaml(
+                    preset,
+                    name=f"current-config-{index}",
+                    tasks=recipe.selection_artifact(candidate.tasks) if candidate.tasks else None,
+                    init=recipe.model_from_reference(candidate.init, resolved=model) if candidate.init else None,
+                    resume=candidate.resume,
+                    settings=candidate.settings,
+                )
+            )
+            paths.append(str(path))
+        except (ValueError, click.BadParameter) as error:
+            raise InvalidComparison(f"recorded inputs cannot build the current preset: {error}") from error
+    return paths
+
+
 def _compose_plans(
     preset: presets.Preset, inputs: Sequence[RunInputs], *, model: ResolvedModelLocator | None = None
 ) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="rl-current-config-") as directory:
-        root = Path(directory)
-        paths = []
-        for index, candidate in enumerate(inputs):
-            try:
-                path = root / f"config-{index}.yaml"
-                path.write_text(
-                    preset_launch_yaml(
-                        preset,
-                        name=f"current-config-{index}",
-                        tasks=recipe.selection_artifact(candidate.tasks) if candidate.tasks else None,
-                        init=recipe.model_from_reference(candidate.init, resolved=model) if candidate.init else None,
-                        resume=candidate.resume,
-                        settings=candidate.settings,
-                    )
-                )
-                paths.append(str(path))
-            except (ValueError, click.BadParameter) as error:
-                raise InvalidComparison(f"recorded inputs cannot build the current preset: {error}") from error
-
-        return compose_configs(paths)
+        return compose_configs(_write_preset_launches(Path(directory), preset, inputs, model=model))
 
 
 def _native_diagnostic(
@@ -823,8 +835,13 @@ def compose_configs(paths: Sequence[str], *, validate_driver: bool = False) -> l
     return configs
 
 
-def validate_plan(preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyRLRun]) -> None:
-    """Validate a planned launch through the native CPU composer and driver."""
+def validated_preset_config(
+    preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyRLRun], inputs: RunInputs
+) -> dict:
+    """Validate a planned launch and return ``compose_preset(preset, inputs)``.
+
+    Raises InvalidComparison when SkyRL cannot compose or validate either configuration.
+    """
     # The artifact root supplies the storage reference before the initializer's export exists.
     model = spec.model
     if isinstance(model, SkyRLPolicyModel):
@@ -837,9 +854,14 @@ def validate_plan(preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[Sk
         step = skyrl_step(replace(spec, model=model), execution, export_hf=preset.export != "none")
     config = materialized_config(step, recipe.run_prefix(preset))
     with tempfile.TemporaryDirectory(prefix="rl-plan-") as directory:
-        path = Path(directory) / "launch.yaml"
-        path.write_text(config.launch_config_yaml)
-        compose_configs([str(path)], validate_driver=True)
+        root = Path(directory)
+        launch = root / "launch.yaml"
+        launch.write_text(config.launch_config_yaml)
+        (nominal,) = _write_preset_launches(root, preset, (inputs,))
+        # One native process composes both documents, so a plan imports SkyRL once. The driver
+        # check also covers the nominal document: same preset and inputs, other names.
+        _, nominal_config = compose_configs([str(launch), nominal], validate_driver=True)
+    return nominal_config
 
 
 def _changed_config_keys(left: dict[str, object], right: dict[str, object]) -> set[str]:

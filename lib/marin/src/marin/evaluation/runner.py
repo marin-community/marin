@@ -38,6 +38,7 @@ from evalrecords.records import (
 )
 from evalrecords.rollout_results import score_curated_record
 from fray.client import JobHandle
+from fray.types import JobTags
 from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -263,6 +264,8 @@ class EvaluationBatch:
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
+    tags: JobTags | None = None
+    """The orchestrator job's Iris tags; a child job takes each tag it does not set itself."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
 
@@ -305,7 +308,7 @@ def _record(
             tensor_parallel_size=serve.tensor_parallel_size,
             data_parallel_size=serve.data_parallel_size,
             pipeline_parallel_size=serve.pipeline_parallel_size,
-            task_count=serve.pipeline_parallel_size * serve.instances,
+            task_count=batch.accelerator.task_count(serve.instances),
             max_model_len=serve.max_model_len,
         )
     evalchemy = identity.eval_ref.evalchemy

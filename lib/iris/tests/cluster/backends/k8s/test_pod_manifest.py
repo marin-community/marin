@@ -436,14 +436,15 @@ def test_build_pod_manifest_env_vars():
     assert "IRIS_ADVERTISE_HOST" in env_names
 
 
-def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env():
+@pytest.mark.parametrize(("grace_ms", "pod_grace"), [(60001, 66), (600000, 605)])
+def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env(grace_ms, pod_grace):
     req = make_run_req("/test-job/0")
-    req.termination_grace.milliseconds = 60001
+    req.termination_grace.milliseconds = grace_ms
     req.environment.env_vars["IRIS_TERMINATION_GRACE_MS"] = "999999"
     manifest = _build_pod_manifest(req, pod_config())
-    assert manifest["spec"]["terminationGracePeriodSeconds"] == 66
+    assert manifest["spec"]["terminationGracePeriodSeconds"] == pod_grace
     env = {entry["name"]: entry.get("value") for entry in manifest["spec"]["containers"][0]["env"]}
-    assert env["IRIS_TERMINATION_GRACE_MS"] == "60001"
+    assert env["IRIS_TERMINATION_GRACE_MS"] == str(grace_ms)
     assert "IRIS_TERMINATION_GRACE_MS" not in json.loads(env["IRIS_JOB_ENV"])
 
 
@@ -1819,6 +1820,7 @@ def test_build_pdb_manifest_selector_and_cleanup_labels():
         (job_pb2.PRIORITY_BAND_PRODUCTION, {"minAvailable": 1}),
         (job_pb2.PRIORITY_BAND_INTERACTIVE, {"maxUnavailable": 1}),
         (job_pb2.PRIORITY_BAND_BATCH, {"maxUnavailable": 1}),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, {"maxUnavailable": 1}),
     ],
 )
 def test_build_pdb_manifest_applies_band_availability_policy(band, expected_availability):
@@ -1887,6 +1889,7 @@ def test_kueue_priority_class_orders_cpu_below_standalone_accelerator(device, ex
     [
         (job_pb2.PRIORITY_BAND_SYSTEM, "iris-coscheduled-system", "iris-system"),
         (job_pb2.PRIORITY_BAND_BATCH, "iris-coscheduled-batch", "iris-batch"),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, "iris-coscheduled-scavenger", "iris-scavenger"),
     ],
 )
 def test_kueue_coscheduled_gang_uses_band_priority_classes(band, workload_class, pod_class):
