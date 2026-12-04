@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
+from shellbox.transfer import DownloadRejected
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.output_capture import captured_output_files
@@ -18,7 +19,7 @@ from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
-from rolloutengine.grading import _grade_rollout
+from rolloutengine.grading import _grade_rollout, _grading_attempt
 from rolloutengine.harness.core import Harness, HarnessContext
 from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
@@ -33,8 +34,10 @@ from rolloutengine.models import (
     GradedRolloutInterrupted,
     MachineReady,
     Model,
+    RolloutContractError,
     RolloutObserver,
     RolloutOperation,
+    TaskGradeSource,
     TaskRolloutSpec,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
@@ -76,6 +79,7 @@ class _Attempt:
     verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
+    grade_source: TaskGradeSource | None = None
 
 
 class RolloutEngine:
@@ -112,6 +116,7 @@ class RolloutEngine:
         *,
         rollout_id: str | None = None,
         verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+        observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
 
@@ -122,11 +127,12 @@ class RolloutEngine:
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
         ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
+        ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
-        events = _EventDelivery(self.observer, rollout_id, spec.task.id)
+        events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)
         attempt = _Attempt(
             spec,
             harness,
@@ -169,10 +175,13 @@ class RolloutEngine:
             metrics[SETUP_SECONDS_METRIC] = (attempt.setup_seconds or 0.0) + grade.verifier_setup_seconds
         rollout = replace(rollout, metrics=metrics)
         if failure is None:
-            return GradedRollout(rollout, grade)
+            return GradedRollout(rollout, grade, attempt.grade_source)
         operation, cause = failure
         rollout = replace(rollout, failure=_failure_record(operation, cause))
-        raise GradedRolloutInterrupted(rollout, operation, grade) from cause
+        if isinstance(cause, RolloutContractError):
+            cause.partial_rollout = GradedRollout(rollout, grade, attempt.grade_source)
+            raise cause
+        raise GradedRolloutInterrupted(rollout, operation, grade, attempt.grade_source) from cause
 
     async def _attempt(self, attempt: _Attempt) -> tuple[RolloutOperation, BaseException] | None:
         """Run the attempt under its deadline and release its resources; return the failure, if any."""
@@ -225,7 +234,11 @@ class RolloutEngine:
             attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, recorder.no_response_reason)
         # A model failure leaves the completed turns intact, so the engine grades them. An attempt that ended
         # before the first response, at a limit or with an agent that gave up, leaves its answer on the machine.
-        elif failure is None or (failure[0] == RolloutOperation.MODEL and recorder.has_response):
+        elif failure is None or (
+            failure[0] == RolloutOperation.MODEL
+            and recorder.has_response
+            and not isinstance(failure[1], RolloutContractError)
+        ):
             try:
                 await self._grade(attempt, machine, resources)
             except _Interrupted as interrupted:
@@ -248,25 +261,45 @@ class RolloutEngine:
             model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
         started = time.monotonic()
         failure = None
+        deadline = asyncio.timeout(spec.limits.verifier_timeout)
         try:
-            async with asyncio.timeout(spec.limits.verifier_timeout):
-                attempt.outputs = await _captured_outputs(spec, machine)
-                grade = await _grade_rollout(
-                    spec,
-                    messages,
-                    model_message_indices,
-                    attempt.outputs,
-                    machine,
-                    self.machine_factories,
-                    attempt.cleanup,
-                    resources,
-                    stop_reason=recorder.stop_reason,
-                    verifier=attempt.verifier,
-                )
+            async with deadline:
+                attempt.grade_source = TaskGradeSource.OUTPUT_CAPTURE
+                try:
+                    attempt.outputs = await _captured_outputs(spec, machine)
+                except DownloadRejected as error:
+                    attempt.grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Output file rejected: {error}")
+                else:
+                    grader = spec.task.grader
+                    if isinstance(grader, NoGrader):
+                        attempt.grade_source = None
+                        attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
+                    else:
+                        attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
+                        submission = _grading_attempt(
+                            messages, model_message_indices, attempt.outputs, stop_reason=recorder.stop_reason
+                        )
+                        if isinstance(submission, GradeResult):
+                            attempt.grade = submission
+                        else:
+                            attempt.grade_source = TaskGradeSource.TASK_GRADING
+                            attempt.grade = await _grade_rollout(
+                                spec,
+                                submission,
+                                machine,
+                                self.machine_factories,
+                                attempt.cleanup,
+                                resources,
+                                verifier=attempt.verifier,
+                            )
         except TimeoutError as error:
-            attempt.grade = GradeResult(
-                Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.TIMEOUT
-            )
+            # A timeout of its own, such as a verifier machine that did not start, is an execution failure.
+            if deadline.expired():
+                attempt.grade = GradeResult(
+                    Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.VERIFIER_DEADLINE
+                )
+            else:
+                failure = GradingFailure.EXECUTION
             raise _Interrupted(RolloutOperation.GRADE) from error
         except asyncio.CancelledError:
             # If the attempt deadline fired during grading, the caller receives this observation.
@@ -275,8 +308,6 @@ class RolloutEngine:
         except Exception as error:
             failure = GradingFailure.EXECUTION
             raise _Interrupted(RolloutOperation.GRADE) from error
-        else:
-            attempt.grade = grade
         finally:
             duration = time.monotonic() - started
             attempt.grading_seconds = duration
