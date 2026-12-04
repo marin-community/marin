@@ -14,6 +14,7 @@ import click
 import fsspec
 import pytest
 import yaml
+from botocore.exceptions import NoCredentialsError
 from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -29,7 +30,6 @@ from marin.rl import skyrl as skyrl_api
 from marin.rl.cli import RUN_INDEX_ENV
 from marin.rl.skyrl import ArtifactHfModel
 from marin.training.training import LevanterCheckpoint
-from rigging.filesystem.s3_compat import s3_credential_options
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
 
@@ -66,7 +66,9 @@ def test_preset_table_rejects_duplicate_names():
         replace(table, presets=(*table.presets, table.by_name["eval-short"]))
 
 
-def test_preset_config_reads_s3_with_coreweave_credentials(monkeypatch, capsys):
+def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
+    selection, cache_native_compositions, tmp_path, monkeypatch, capsys
+):
     # The gate rebuilds main's preset in a `_preset-config` subprocess, which reads
     # task-selection summaries from CoreWeave S3 with only CW_KEY_* credentials.
     for name in (
@@ -81,11 +83,20 @@ def test_preset_config_reads_s3_with_coreweave_credentials(monkeypatch, capsys):
         monkeypatch.delenv(name)
     monkeypatch.setenv("CW_KEY_ID", "cw-key")
     monkeypatch.setenv("CW_KEY_SECRET", "cw-secret")
-    monkeypatch.setattr(fsspec.config, "conf", {})
-    monkeypatch.setattr(gate, "compose_preset", lambda preset: s3_credential_options())
+    monkeypatch.setattr(fsspec.config, "conf", {"s3": {"skip_instance_cache": True}})
+    bucket = "marin-test"
+    monkeypatch.setattr(recipe, "SELECTION_ROOT", f"s3://{bucket}/{recipe.SELECTION_PREFIX}")
+
+    def open_object(filesystem, path, mode="rb", **kwargs):
+        if (filesystem.key, filesystem.secret) != ("cw-key", "cw-secret"):
+            raise NoCredentialsError()
+        return (tmp_path / path.removeprefix("s3://").removeprefix(f"{bucket}/")).open(mode)
+
+    monkeypatch.setattr("s3fs.S3FileSystem._open", open_object)
 
     assert snowball.main(snowball_model.SNOWBALL, argv=["_preset-config", "speed-medium"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"key": "cw-key", "secret": "cw-secret"}
+    launch = json.loads(capsys.readouterr().out)
+    assert launch["run"]["id"]
 
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
