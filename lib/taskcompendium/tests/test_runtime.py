@@ -701,8 +701,7 @@ def test_script_grader_scores_captured_files_in_sandbox_and_task_grading(
 
 
 def test_stdout_grader_printing_past_the_capture_cap_still_scores_from_its_last_line(tmp_path, shell_task):
-    """A verbose grader keeps its reward line: capture retains the tail, not the head."""
-    # ~260 KiB of newline-terminated lines, past the 256 KiB cap, with the reward as the true last line.
+    # The noise alone is about 260 KiB, enough to exceed the 256 KiB cap.
     script = b"#!/bin/bash\nfor i in $(seq 1 14000); do printf 'setup noise %06d\\n' \"$i\"; done\necho 0.75\n"
     task = shell_task.model_copy(
         update={
@@ -720,7 +719,6 @@ def test_stdout_grader_printing_past_the_capture_cap_still_scores_from_its_last_
     attempt = grading_attempt(finished(task), RuntimeEvidence({}, "{}"))
     result = asyncio.run(grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE))
     assert (result.status, result.reward) == (Outcome.GRADED, 0.75), result.error
-    # The retained diagnostics are the tail: truncated, ending at the reward line, and bounded by the cap.
     process = result.diagnostics
     assert process["stdout_truncated"] is True
     assert process["stdout"].endswith("0.75\n")

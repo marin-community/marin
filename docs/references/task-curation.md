@@ -586,11 +586,11 @@ package:
 The script puts `/tests` on its import path, reads `config.json` and the reply
 at `/app/answer.txt` (or the conversation at `/tests/conversation.json`), and
 prints the reward, fractional when the scorer is, as its last nonempty stdout
-line. The runtime keeps the last 256 KiB of stdout, so the script keeps the tail
-of its output, including its reward line, below that. It exits nonzero when it cannot import its scorer or a
-dependency, which the runtime reports as an infrastructure error, never a zero
-reward. The grader's environment supplies third-party dependencies only; scorer code
-always ships with the task.
+line. The runtime keeps the last 256 KiB of stdout. Keep the reward line and any
+trailing whitespace within that window. The script exits nonzero when it cannot
+import its scorer or a dependency. The runtime reports that exit as an unscored
+infrastructure error. The grader's environment supplies third-party dependencies
+only. Scorer code always ships with the task.
 
 Conversion preserves the source's grading semantics. It does not repair
 comparators or rewrite tests to accept a reference.

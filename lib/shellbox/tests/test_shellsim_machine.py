@@ -431,7 +431,6 @@ def test_tail_retention_keeps_the_last_window_of_oversized_output(tmp_path: Path
             )
             assert tail.stdout.endswith(b"0.25\n")
             assert tail.stdout_truncated
-            # The retained window is exactly the limit; the reward line survived.
             assert len(tail.stdout) == 32
 
             quiet = await machine.run(
@@ -439,7 +438,6 @@ def test_tail_retention_keeps_the_last_window_of_oversized_output(tmp_path: Path
             )
             assert (quiet.stdout, quiet.stdout_truncated) == (b"setup\nnoise\n0.25\n", False)
 
-            # A zero limit retains nothing even in tail mode: ``data[-0:]`` would be the whole stream.
             nothing = await machine.run(
                 Command(("cat", "/workspace/counter.txt"), output_limit_bytes=0, retain_output=OutputRetention.TAIL)
             )

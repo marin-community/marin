@@ -556,8 +556,8 @@ class StdoutReward(BaseModel):
     """The command exits zero and its last nonempty stdout line is one finite number.
 
     Earlier lines, such as library output, are ignored. The runtime retains the
-    last 256 KiB of stdout, so a grader keeps the tail of its output below that
-    for its reward line to be read.
+    last 256 KiB of stdout. Keep the reward line and any trailing whitespace
+    within that window.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
