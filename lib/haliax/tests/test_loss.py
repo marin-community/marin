@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import jax
 import jax.numpy as jnp
 
 import haliax as hax
@@ -22,6 +23,18 @@ def test_maybe_reduce_loss_weighted_mean():
         ]
     )
     assert jnp.allclose(reduced.array, expected)
+
+
+def test_weighted_mean_of_all_zero_weights_has_zero_gradient():
+    Pos = hax.Axis("Pos", 3)
+    weights = hax.zeros(Pos)
+
+    def loss(x):
+        return maybe_reduce_loss(hax.named(x, Pos) ** 2, hax.mean, None, where=None, weight=weights).scalar()
+
+    value, grad = jax.value_and_grad(loss)(jnp.array([1.0, 2.0, 3.0]))
+    assert value == 0
+    assert jnp.array_equal(grad, jnp.zeros(3))
 
 
 def test_maybe_reduce_loss_weighted_sum():

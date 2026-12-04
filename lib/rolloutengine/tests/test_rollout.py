@@ -21,6 +21,7 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import DockerfileSource
 from shellbox.machine import (
+    DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Backend,
     Command,
     DockerImage,
@@ -515,8 +516,39 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
     assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.TIMEOUT
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+        GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
+    )
     assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
+
+
+class UnstartedVerifierFactory(RecordingShellSimFactory):
+    """Machines whose second creation, the verifier's, times out on its own startup deadline."""
+
+    async def create(self, spec):
+        if self.machines:
+            raise TimeoutError("The verifier machine did not start")
+        return await super().create(spec)
+
+
+async def test_a_verifier_machine_startup_timeout_is_an_execution_failure_not_the_deadline():
+    spec = rollout_spec(
+        report_task(output_paths=("/workspace/report.txt",)),
+        machine=machine_runtime(),
+        verifier_machine=machine_runtime(),
+        harness="fixture",
+        verifier_timeout=60,
+    )
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, "echo ready > /workspace/report.txt"))
+    with pytest.raises(RolloutInterrupted) as caught:
+        await engine(
+            ReplayModel([{"role": "assistant", "content": "ready"}]),
+            {"local": UnstartedVerifierFactory()},
+            harnesses={"fixture": harness},
+        ).run_task(spec)
+    assert caught.value.operation == RolloutOperation.GRADE
+    assert caught.value.grade.failure is None
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
 
 
 async def test_output_capture_over_the_file_budget_interrupts_grading():
@@ -2209,7 +2241,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
             )
             assert isinstance(caught.value.__cause__, TimeoutError)
             if phase == "grade" and budget == "per_phase":
-                assert caught.value.grade.failure == GradingFailure.TIMEOUT
+                assert caught.value.grade.failure == GradingFailure.VERIFIER_DEADLINE
     finally:
         factory.release.set()
     assert rollout.conversations[-1].response_token_ids == (20,)
@@ -3528,6 +3560,60 @@ async def test_a_host_judge_grades_the_captured_answer_file_instead_of_the_reply
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     [request] = judge_server.requests
     assert "Reference: 12\nCandidate: twelve" in request["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "reward"),
+    [
+        ("echo twelve > /workspace/real.txt && ln -s /workspace/real.txt /workspace/answer.txt", Outcome.GRADED, 1.0),
+        ("ln -s /workspace/missing.txt /workspace/answer.txt", Outcome.SUBMISSION_FAILURE, 0.0),
+    ],
+    ids=["link-to-a-file", "dangling-link"],
+)
+async def test_a_symlinked_answer_file_is_graded_from_its_target(judge_server, command, status, reward):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (status, reward)
+    assert record.rollout.outputs == ({"/workspace/answer.txt": b"twelve\n"} if status is Outcome.GRADED else {})
+
+
+# 20 MiB is over the transfer's whole-archive budget as well as the per-file limit.
+@pytest.mark.parametrize("size", [DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1, 20 * 1024 * 1024], ids=["file", "archive"])
+async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server, size):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    command = f"head -c {size} /dev/zero > /workspace/answer.txt"
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert record.grade.error is not None
+    assert "/workspace/answer.txt" in record.grade.error
+    assert str(size) in record.grade.error
+    assert judge_server.requests == []
 
 
 async def test_a_judge_task_without_a_connection_uses_the_environment(judge_server, monkeypatch):

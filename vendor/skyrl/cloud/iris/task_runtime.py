@@ -132,6 +132,7 @@ except ImportError as error:
 RENDEZVOUS_FILENAME = "ray_head.json"
 DONE_FILENAME = "ray_head.done"
 HEAD_RESULT_SUCCEEDED = "succeeded"
+LOCAL_SANDBOX_TOOLS = ("bwrap", "skopeo", "umoci")
 
 
 @dataclass(frozen=True)
@@ -1724,12 +1725,24 @@ def _print_env_snapshot() -> None:
         print(f"  {key}={os.environ.get(key, '<unset>')}", flush=True)
 
 
+def _check_local_sandbox_tools(launch_config: DictConfig) -> None:
+    if (
+        launch_config.run.mode == RunMode.CHECKPOINT_EXPORT
+        or OmegaConf.select(launch_config, "skyrl.environment.task_sessions.local") is None
+    ):
+        return
+    missing_tools = ", ".join(tool for tool in LOCAL_SANDBOX_TOOLS if shutil.which(tool) is None)
+    if missing_tools:
+        raise SystemExit(f"LOCAL sandbox toolchain is incomplete. Missing executables on PATH: {missing_tools}")
+
+
 def main() -> None:
     cli_args = parse_args()
     config_path = Path(materialize_launch_config(str(cli_args.config)))
     launch_config = load_launch_config(config_path)
     if not cli_args.environment_prepared:
         os.environ.update({str(key): str(value) for key, value in launch_config.runtime.task_env.items()})
+    _check_local_sandbox_tools(launch_config)
     args = _runtime_namespace(launch_config)
     if args.role_topology is not None:
         args.ray_labels = {
