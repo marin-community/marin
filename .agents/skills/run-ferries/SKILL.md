@@ -91,8 +91,12 @@ Confirm requester approval in-thread unless they already gave explicit "launch w
 
 ```bash
 uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \
+  --tracking-category ci-testing \
   -- python -m experiments.ferries.daily
 ```
+
+Ferries and canaries are `ci-testing` jobs. Add `--tracking-gh-issue <owner>/<repo>#<n>` when the run is for an
+issue; see [job tags](../use-iris/references/job-tags.md).
 
 After launch, capture and post to the issue:
 - Iris job id (printed by `iris job run`, form `/<user>/iris-run-job-YYYYMMDD-HHMMSS`)
@@ -103,6 +107,7 @@ After launch, capture and post to the issue:
 Optional deterministic daily rerun name:
 ```bash
 uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \
+  --tracking-category ci-testing \
   -e FERRY_DATE "$(date +%Y%m%d-%H%M%S)-daily-ferry" \
   -- python -m experiments.ferries.daily
 ```
@@ -149,6 +154,7 @@ Launch (TPU):
 ```bash
 uv run iris --config=lib/iris/config/marin.yaml \
   job run --memory=16G --disk=16G --cpu=1 --extra=tpu \
+  --tracking-category ci-testing \
   -- python -m experiments.ferries.canary_ferry
 ```
 
@@ -156,6 +162,7 @@ Launch (GPU / CoreWeave):
 ```bash
 uv run iris --cluster=cw-us-east-02a \
   job run --memory=16G --disk=16G --cpu=1 --extra=cpu \
+  --tracking-category ci-testing \
   -e MARIN_PREFIX s3://marin-us-east-02a/marin \
   -e CANARY_ACCELERATOR gpu \
   -- python -m experiments.ferries.canary_ferry

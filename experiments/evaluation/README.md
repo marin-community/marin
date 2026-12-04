@@ -61,6 +61,13 @@ uv run python -m experiments.evaluation.cli launch \
 | `--version <label>` | Set the cohort label. Labels do not change evaluator settings. |
 | `--records-prefix <URI>` | Choose the root for records and default result paths. |
 | `--run-id <id>` | Set a launch ID that you can reuse to retry failed evaluations. |
+| `--tracking-category <category>` | Tag the orchestrator job with an Iris job category. Default: `evaluation`. |
+| `--tracking-gh-issue <owner>/<repo>#<n>` | Tag the orchestrator job with the GitHub issue the launch is for; the issue URL also works. |
+| `--description <text>` | Note why the launch was run. The evaluation records keep all of it, and its first 1,000 characters become the orchestrator job's description. |
+
+The tags and the description are copied to Finelog and kept permanently, so leave out credentials and sensitive
+content. Child jobs inherit the tags unless a library sets its own: the model servers are `inference`. The categories
+are in [job tags](../../.agents/skills/use-iris/references/job-tags.md).
 
 Use `launch --help` for all options. See the
 [evaluation guide](../../docs/tutorials/run-lm-evals.md) for more command examples.
