@@ -25,6 +25,7 @@ from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
     GraderMachine,
     ConversationInput,
+    DockerBuildContext,
     EnvironmentRequirements,
     ResourceGroups,
     ScriptGrader,
@@ -118,16 +119,25 @@ def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_
     assert loaded[2].harness == ASSISTANT_PREFIX_HARNESS
 
 
-def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_path: Path):
+@pytest.mark.parametrize("build_image", [False, True], ids=["registry-image", "docker-build"])
+def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_path: Path, build_image: bool):
+    image_environment = (
+        EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM fixture@sha256:" + b"0" * 64),)),
+        )
+        if build_image
+        else EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image="fixture@sha256:" + "0" * 64,
+        )
+    )
     image = text_task("image-task", source="nvidia/Nemotron-RL-Ultra-Training-Blends").model_copy(
         update={
             "labels": {"subset_id": "competitive-coding"},
             "grader": ScriptGrader(
                 argv=("sh", "/tests/grade.sh"),
-                placement=GraderMachine(environment=EnvironmentRequirements(
-                    command_semantics=CommandSemantics.LINUX_PROCESS,
-                    docker_image="fixture@sha256:" + "0" * 64,
-                )),
+                placement=GraderMachine(environment=image_environment),
             )
         }
     )
@@ -153,6 +163,7 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     loaded = [item.spec for item in inputs]
     assert is_shell_harness(loaded[0].harness)
     assert loaded[1].harness == ASSISTANT_PREFIX_HARNESS
+    # Both image forms and locked package graders must admit without allocating a sandbox.
     for spec in loaded:
         validate_spec(spec, ShellboxContext(FACTORIES.values()))
 
