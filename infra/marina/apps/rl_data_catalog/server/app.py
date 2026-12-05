@@ -10,7 +10,6 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, Confidence, Defect, ReferenceStatus, Verdict
-from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import taxonomy_tables
 from marina.applets import AppletServices
 from shellbox.requirements import Requirement
@@ -48,7 +47,7 @@ from .evidence_content import unpack_content
 from .identity_measurements import IDENTITY_REVIEWS_SQL, IDENTITY_SURVEY_SQL
 from .inventory_state import CachedInventory, inventory_input_key
 from .licensing import license_projection, license_registry_key
-from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection
+from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection, served_lifecycle_row
 from .methods import variant_projection
 from .quality import intended_use, issue_rate, quality_display, result, review_coverage
 from .quality_evidence import full_review_records, quality_explanation
@@ -485,7 +484,7 @@ def create_api(services: AppletServices) -> FastAPI:
             inventory = connection.execute(text(LIFECYCLE_SELECT), {"load_id": metadata["load_id"]}).mappings().one()
             records = []
             for row in inventory["sources"]:
-                record = LifecycleRow.model_validate(row).model_dump(mode="json")
+                record = served_lifecycle_row(row)
                 if record["content_withheld"] or content_is_withheld(record):
                     projected = withheld_declaration_projection(record)
                     record = {
@@ -509,7 +508,7 @@ def create_api(services: AppletServices) -> FastAPI:
             if cached is not None and cached.input_key == input_key:
                 return cached.payload
             lifecycle = connection.execute(text(LIFECYCLE_SELECT), {"load_id": metadata["load_id"]}).mappings().one()
-            lifecycle_rows = {row["id"]: LifecycleRow.model_validate(row) for row in lifecycle["sources"]}
+            lifecycle_rows = {row["id"]: served_lifecycle_row(row) for row in lifecycle["sources"]}
             counts = selected_count_evidence(connection, metadata["load_id"])
             measurements = difficulty_records(connection)
             sealed_measurements = sealed_difficulty_records(connection, metadata["load_id"])
@@ -559,7 +558,7 @@ def create_api(services: AppletServices) -> FastAPI:
             for retained_row in rows:
                 row = canonical_source_record(dict(retained_row))
                 decision = lifecycle_rows[row["id"]]
-                row["declaration"] = lifecycle_projection(row["declaration"], decision.model_dump(mode="json"))
+                row["declaration"] = lifecycle_projection(row["declaration"], decision)
                 withheld = content_is_withheld(row["declaration"])
                 restriction = declaration_restriction(row["declaration"])
                 row["declaration"] = license_projection(

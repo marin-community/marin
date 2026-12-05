@@ -33,14 +33,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
 from marina.applets import package_applet, read_applet_package
-from marina.client import bearer_token, marina_token_provider, publish_applet
+from marina.client import applet_query, bearer_token, marina_token_provider, publish_applet
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.release_stages import live_applet as live_applet_module
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from infra.marina.apps.rl_data_catalog.release_gateway import probe_candidate_compatibility
 
 ACCESS_MODES = ("private", "public")
 PACKAGE_RECEIPT_KIND_SUFFIX = "preview-package"
@@ -50,6 +52,7 @@ RELEASE_DOCUMENT = "release-v1.json"
 MANIFEST_DOCUMENT = "deployment-manifest.json"
 
 Publish = Callable[[bytes], dict]
+CandidateProbe = Callable[[bytes], dict]
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,7 @@ def run_marina_release(
     dry_run: bool,
     repo_root: Path,
     publish: Publish | None = None,
+    probe_candidate: CandidateProbe | None = None,
     feeds: tuple | None = None,
 ) -> dict:
     """Publish the preview applet and seal the release documents; dry run writes nothing."""
@@ -276,6 +280,15 @@ def run_marina_release(
             )
         payload = package_applet(Path(package["package"]["uri"]))
         verify_packaged_modules(payload, package["packaged"])
+        if probe_candidate is not None:
+            proof["candidate_compatibility"] = probe_candidate(payload)
+        elif publish is None:
+            proof["candidate_compatibility"] = probe_candidate_compatibility(
+                applet_query(inputs.service_url, inputs.applet_id),
+                UUID(inputs.applet_id),
+                inputs.base_version + 1,
+                read_applet_package(payload),
+            )
         publish_fn = (
             publish if publish is not None else (lambda payload_bytes: publish_with_iap_token(inputs, payload_bytes))
         )

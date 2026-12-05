@@ -3,9 +3,75 @@
 
 """Read catalog lifecycle and all counts in one DB snapshot."""
 
+import logging
 from collections import Counter
+from typing import Any
 
-from finestore.rl.status_taxonomy import SourceStatus
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import DataRestriction, PendingStage, SourceStatus
+from pydantic import ValidationError
+
+LOGGER = logging.getLogger(__name__)
+
+_LIFECYCLE_SERVE_KEYS = (
+    "id",
+    "display_name",
+    "status",
+    "stage",
+    "owner",
+    "exclusion_claims",
+    "pending_claims",
+    "consumer_findings",
+    "intended_use",
+    "data_restriction",
+    "content_withheld",
+    "method_tags",
+    "replacement_source_id",
+    "notes",
+)
+
+
+def served_lifecycle_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Validate one served lifecycle row without 500ing on pre-migration evidence or extra fields.
+
+    Strict ``LifecycleRow`` validation enforces write/load invariants. At serve time,
+    pre-migration rows (for example legacy ``evidence.kind == 'note'`` claims from an
+    older catalog load) or forward-compatible extra fields must log drift instead of
+    taking down ``/sources`` and ``/source-statuses``.
+    """
+    try:
+        return LifecycleRow.model_validate(row).model_dump(mode="json")
+    except ValidationError as error:
+        source_id = row.get("id")
+        if not isinstance(source_id, str) or not source_id:
+            raise
+        status = SourceStatus(row.get("status")).value
+        raw_stage = row.get("stage")
+        stage = PendingStage(raw_stage).value if raw_stage is not None else None
+        raw_restriction = row.get("data_restriction")
+        restriction = (
+            DataRestriction(raw_restriction).value
+            if raw_restriction is not None
+            else DataRestriction.OPEN.value
+        )
+        LOGGER.warning("served lifecycle row %s fell back from strict validation: %s", source_id, error)
+        normalized: dict[str, Any] = {
+            "id": source_id,
+            "display_name": row.get("display_name") or source_id,
+            "status": status,
+            "stage": stage,
+            "owner": row.get("owner"),
+            "exclusion_claims": list(row.get("exclusion_claims") or ()),
+            "pending_claims": list(row.get("pending_claims") or ()),
+            "consumer_findings": list(row.get("consumer_findings") or ()),
+            "intended_use": row.get("intended_use"),
+            "data_restriction": restriction,
+            "content_withheld": bool(row.get("content_withheld", False)),
+            "method_tags": list(row.get("method_tags") or ()),
+            "replacement_source_id": row.get("replacement_source_id"),
+            "notes": row.get("notes") or "",
+        }
+        return {key: normalized[key] for key in _LIFECYCLE_SERVE_KEYS}
 
 LIFECYCLE_SELECT = """
 SELECT COALESCE(jsonb_agg(l.record || jsonb_build_object('id',l.id,'status',l.status,'stage',l.stage,
