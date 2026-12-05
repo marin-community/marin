@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from experiments.post_training.atlas_v2.db import AtlasDb
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+
+from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     IntegrityError,
     PrerequisiteMissingError,
     RLSource,
-    SourceStatus,
     StageName,
     StageReceipt,
     UpstreamPin,
@@ -24,7 +26,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
-RAW_BUCKET_PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/raw"
+ARCHIVE_LEASE_TTL = 300
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
@@ -73,8 +75,9 @@ class LocalDirectoryUpstreamFetcher:
         elif upstream.repo in self._shas:
             resolved_rev = self._shas[upstream.repo]
         else:
-            # Deterministic 40-char SHA from repo + revision + file digests.
-            combined = "".join(f"{f.relpath}:{f.expected_sha256}" for f in files).encode("utf-8")
+            combined = (
+                f"{upstream.repo}@{upstream.revision}:" + "".join(f"{f.relpath}:{f.expected_sha256}" for f in files)
+            ).encode("utf-8")
             resolved_rev = sha256_bytes(combined)[:40]
 
         return resolved_rev, files
@@ -89,11 +92,12 @@ def _copy_one(remote: RemoteFile, raw_prefix: str, store: ObjectStore) -> dict[s
         raise IntegrityError(
             f"SHA-256 mismatch for {remote.relpath}: expected {remote.expected_sha256}, got {actual_sha}"
         )
-    dest_uri = f"{raw_prefix}/{remote.relpath}"
+    rel = remote.relpath.lstrip("/")
+    dest_uri = prefix_join(raw_prefix, rel)
     if not store.exists_with_sha256(dest_uri, actual_sha):
         store.write_bytes_immutable(dest_uri, remote.data, expected_sha256=actual_sha)
     return {
-        "relpath": remote.relpath,
+        "relpath": rel,
         "s3_uri": dest_uri,
         "bytes": actual_bytes,
         "sha256": actual_sha,
@@ -109,105 +113,92 @@ def run_archive(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
     max_workers: int = 8,
 ) -> StageReceipt:
     """Execute Stage 2 (archive) atomically for a single source."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source.source_id,
         stage=StageName.ARCHIVE,
         run_id=run_id,
         iris_job_id=iris_job_id,
-        ttl=300,
-    )
-    try:
-        with db.source_lock_heartbeat(lock, interval=60.0, ttl=300):
-            if existing := db.get_valid_receipt(source.source_id, StageName.ARCHIVE):
-                db.release_source_lock(lock)
-                return existing
+        ttl=ARCHIVE_LEASE_TTL,
+    ) as lock:
+        if existing := db.get_valid_receipt(source.source_id, StageName.ARCHIVE):
+            return existing
 
-            lic = db.get_valid_receipt(source.source_id, StageName.LICENSE_CHECK)
-            if lic is None or lic.output_ref.get("disposition") != "permit":
-                raise PrerequisiteMissingError("valid permit license_check receipt required")
+        lic = db.get_valid_receipt(source.source_id, StageName.LICENSE_CHECK)
+        if lic is None or lic.output_ref.get("disposition") != "permit":
+            raise PrerequisiteMissingError("valid permit license_check receipt required")
 
-            try:
-                resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream)
-                if not _SHA40_RE.match(resolved_rev):
-                    raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
+        try:
+            resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream)
+            if not _SHA40_RE.match(resolved_rev):
+                raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
 
-                raw_prefix = f"{RAW_BUCKET_PREFIX}/{slug(source.source_id)}/{resolved_rev}"
-                if max_workers <= 1 or len(remote_files) <= 1:
-                    copied_entries = [_copy_one(f, raw_prefix, store) for f in remote_files]
-                else:
-                    with ThreadPoolExecutor(max_workers=min(max_workers, len(remote_files))) as pool:
-                        copied_entries = list(pool.map(lambda f: _copy_one(f, raw_prefix, store), remote_files))
+            raw_prefix = str(StoragePath.parse(storage_root) / "raw" / slug(source.source_id) / resolved_rev)
+            if max_workers <= 1 or len(remote_files) <= 1:
+                copied_entries = [_copy_one(f, raw_prefix, store) for f in remote_files]
+            else:
+                with ThreadPoolExecutor(max_workers=min(max_workers, len(remote_files))) as pool:
+                    copied_entries = list(pool.map(lambda f: _copy_one(f, raw_prefix, store), remote_files))
 
-                copied_entries.sort(key=lambda e: str(e["relpath"]))
-                total_bytes = sum(int(e["bytes"]) for e in copied_entries)
-                manifest = {
-                    "source_id": source.source_id,
-                    "upstream_host": source.upstream.host.value,
-                    "upstream_repo": source.upstream.repo,
-                    "resolved_revision": resolved_rev,
-                    "files": copied_entries,
+            copied_entries.sort(key=lambda e: str(e["relpath"]))
+            total_bytes = sum(int(e["bytes"]) for e in copied_entries)
+            manifest = {
+                "source_id": source.source_id,
+                "upstream_host": source.upstream.host.value,
+                "upstream_repo": source.upstream.repo,
+                "resolved_revision": resolved_rev,
+                "files": copied_entries,
+                "total_bytes": total_bytes,
+            }
+            manifest_uri, manifest_sha256 = store.write_json_immutable(
+                prefix_join(raw_prefix, "manifest.json"),
+                manifest,
+            )
+        except IntegrityError as exc:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.ARCHIVE,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=source.upstream.to_dict(),
+                output_ref={"error": str(exc)},
+                exclusion_reason="archive-integrity-failed",
+            )
+
+        with db.transaction() as tx:
+            receipt = tx.insert_stage_receipt(
+                source_id=source.source_id,
+                stage=StageName.ARCHIVE,
+                stage_commit_sha=stage_commit_sha,
+                input_pin={**source.upstream.to_dict(), "resolved_revision": resolved_rev},
+                output_ref={
+                    "disposition": "pass",
+                    "raw_prefix": raw_prefix,
+                    "manifest_uri": manifest_uri,
+                    "manifest_sha256": manifest_sha256,
+                    "file_count": len(copied_entries),
                     "total_bytes": total_bytes,
-                }
-                manifest_uri, manifest_sha256 = store.write_json_immutable(
-                    f"{raw_prefix}/manifest.json",
-                    manifest,
-                )
-            except IntegrityError as exc:
-                with db.transaction() as tx:
-                    receipt = tx.insert_stage_receipt(
-                        source_id=source.source_id,
-                        stage=StageName.ARCHIVE,
-                        stage_commit_sha=stage_commit_sha,
-                        input_pin=source.upstream.to_dict(),
-                        output_ref={
-                            "disposition": "failed",
-                            "error": str(exc),
-                        },
-                    )
-                    tx.set_source_status(
-                        source.source_id,
-                        SourceStatus.EXCLUDED,
-                        exclusion_reason="archive-integrity-failed",
-                    )
-                    tx.release_source_lock(lock)
-                return receipt
-
-            with db.transaction() as tx:
-                receipt = tx.insert_stage_receipt(
-                    source_id=source.source_id,
-                    stage=StageName.ARCHIVE,
-                    stage_commit_sha=stage_commit_sha,
-                    input_pin={**source.upstream.to_dict(), "resolved_revision": resolved_rev},
-                    output_ref={
-                        "disposition": "pass",
-                        "raw_prefix": raw_prefix,
-                        "manifest_uri": manifest_uri,
-                        "manifest_sha256": manifest_sha256,
-                        "file_count": len(copied_entries),
-                        "total_bytes": total_bytes,
-                        "resolved_revision": resolved_rev,
-                    },
-                )
-                tx.revoke_downstream_if_output_changed(
-                    source_id=source.source_id,
-                    by_stage=StageName.ARCHIVE,
-                    stages=(
-                        StageName.CONVERT,
-                        StageName.DEDUP,
-                        StageName.BUILD_ENV,
-                        StageName.RUNTIME_CHECK,
-                        StageName.QC_REVIEW,
-                        StageName.DECONTAMINATE,
-                        StageName.COMMIT_DB,
-                    ),
-                    output_key="resolved_revision",
-                    new_value=resolved_rev,
-                )
-                tx.release_source_lock(lock)
-            return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise
+                    "resolved_revision": resolved_rev,
+                },
+            )
+            tx.revoke_downstream_if_output_changed(
+                source_id=source.source_id,
+                by_stage=StageName.ARCHIVE,
+                stages=(
+                    StageName.CONVERT,
+                    StageName.DEDUP,
+                    StageName.BUILD_ENV,
+                    StageName.RUNTIME_CHECK,
+                    StageName.QC_REVIEW,
+                    StageName.DECONTAMINATE,
+                    StageName.COMMIT_DB,
+                ),
+                output_key="resolved_revision",
+                new_value=resolved_rev,
+            )
+            tx.release_source_lock(lock)
+        return receipt

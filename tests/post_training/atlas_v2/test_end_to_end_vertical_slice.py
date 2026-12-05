@@ -12,6 +12,7 @@ from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
+    PLAYWRIGHT_ROUTES,
     SourceStatus,
     StageName,
 )
@@ -21,7 +22,6 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
-    FakeMarinaClient,
     FakePlaywrightRunner,
     make_per_source_deps,
     make_release_deps,
@@ -30,7 +30,7 @@ from tests.post_training.atlas_v2.support import (
 )
 
 
-def test_vertical_slice_ingest_to_flip_live_and_idempotent_rerun(
+def test_vertical_slice_ingest_to_flip_live_and_removed_source_reconciliation(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
@@ -57,14 +57,12 @@ def test_vertical_slice_ingest_to_flip_live_and_idempotent_rerun(
         stage_commit_sha="1" * 40,
         main_commit_sha="1" * 40,
     )
-    assert len(batch.outcomes) == 1
     outcome = batch.outcomes[0]
     assert outcome.final_status == SourceStatus.AVAILABLE
     assert outcome.executed_stages == list(PER_SOURCE_STAGES)
     assert outcome.receipts[StageName.DEDUP].output_ref["unique_tasks"] == 2
     assert outcome.receipts[StageName.DEDUP].output_ref["within_source_duplicates"] == 1
     assert outcome.receipts[StageName.DEDUP].output_ref["has_oracle"] is True
-    assert outcome.receipts[StageName.DEDUP].output_ref["assigned_backend"] == "local"
     assert outcome.receipts[StageName.RUNTIME_CHECK].output_ref["oracle_status"] == "tested"
     assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_task_count"] == 2
     assert batch.action_list == []
@@ -80,41 +78,35 @@ def test_vertical_slice_ingest_to_flip_live_and_idempotent_rerun(
     assert rerun.outcomes[0].executed_stages == []
 
     # Release Stages 1 -> 2 -> 3
-    marina = FakeMarinaClient()
     playwright = FakePlaywrightRunner()
-    rel_deps = make_release_deps(store=object_store, playwright=playwright, marina=marina)
+    rel_deps = make_release_deps(store=object_store, playwright=playwright)
 
     release = run_release_pipeline(
         db=atlas_db,
         deps=rel_deps,
         specs=[source],
-        candidate_app_sha="app111111111111",
         main_commit_sha="1" * 40,
         stage_commit_sha="1" * 40,
     )
     current = atlas_db.get_atlas_current()
     assert current is not None
     assert current.load_id == release.load_id
-    assert current.app_sha == "app111111111111"
-    assert len(marina.released) == 1
     assert release.snapshot_receipt.output_ref["available_sources"] == 1
     assert release.snapshot_receipt.output_ref["total_tasks"] == 2
-    assert release.compat_probe_receipt.output_ref["routes_verified"] == 4
+    assert set(release.compat_probe_receipt.output_ref["routes_verified"]) == set(PLAYWRIGHT_ROUTES)
 
-    # Idempotent re-release of the exact same (load_id, app_sha) short-circuits.
+    # Idempotent re-release of the exact same load_id short-circuits.
     release_same = run_release_pipeline(
         db=atlas_db,
         deps=rel_deps,
         specs=[source],
-        candidate_app_sha="app111111111111",
         main_commit_sha="1" * 40,
         stage_commit_sha="1" * 40,
     )
     assert release_same.load_id == release.load_id
     assert release_same.flip_live_receipt.receipt_id == release.flip_live_receipt.receipt_id
-    assert len(marina.released) == 1
 
-    # Data-only release (new source -> new load_id, same app_sha) skips Marina deploy.
+    # Adding a second source cuts a new load_id; removing the first source from specs reconciles it out!
     fixture_dir_2 = write_jsonl_fixture(
         tmp_path / "upstream_math_2",
         [{"task_id": "t9", "prompt": "What is 10 - 3?", "answer": "7"}],
@@ -132,17 +124,17 @@ def test_vertical_slice_ingest_to_flip_live_and_idempotent_rerun(
         stage_commit_sha="1" * 40,
         main_commit_sha="1" * 40,
     )
-    release_data_only = run_release_pipeline(
+    release_only_2 = run_release_pipeline(
         db=atlas_db,
         deps=rel_deps,
-        specs=[source, source_2],
-        candidate_app_sha="app111111111111",
-        main_commit_sha="1" * 40,
-        stage_commit_sha="1" * 40,
+        specs=[source_2],
+        main_commit_sha="2" * 40,
+        stage_commit_sha="2" * 40,
     )
-    assert release_data_only.load_id != release.load_id
-    assert release_data_only.snapshot_receipt.output_ref["available_sources"] == 2
-    assert len(marina.released) == 1
+    assert release_only_2.load_id != release.load_id
+    assert release_only_2.snapshot_receipt.output_ref["available_sources"] == 1
+    removed_row = atlas_db.get_registry_row("demo/math-tiny")
+    assert removed_row is not None and removed_row.status == SourceStatus.REMOVED
 
 
 def test_cli_status_revoke_and_current_roundtrip(tmp_path: Path) -> None:

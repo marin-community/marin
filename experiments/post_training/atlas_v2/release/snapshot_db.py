@@ -25,7 +25,14 @@ def run_snapshot_db(
     main_commit_sha: str,
 ) -> ReleaseReceipt:
     """Reconcile origin/main specs via Stage 0, then freeze an immutable load_id in 1 transaction."""
-    run_spec_sync(db, specs=specs, git_commit_sha=main_commit_sha, on_main=True)
+    if specs:
+        run_spec_sync(
+            db,
+            specs=specs,
+            git_commit_sha=main_commit_sha,
+            on_main=True,
+            reconcile_removals=True,
+        )
 
     lock = db.acquire_release_lock(
         stage=ReleaseStageName.SNAPSHOT_DB,

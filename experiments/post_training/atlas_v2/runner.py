@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Python entry points for batch ingest and catalog release."""
+"""Unified per-source runner (`atlas-run`) and global release runner (`atlas-release`)."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     GroupedActionItem,
     InfraActionItem,
@@ -16,10 +17,12 @@ from experiments.post_training.atlas_v2.models import (
     ReleaseReceipt,
     RevocationEvent,
     RLSource,
+    RunContext,
     RunVerb,
     SourceStatus,
     StageName,
     StageReceipt,
+    is_blocked_receipt,
 )
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProber,
@@ -28,7 +31,7 @@ from experiments.post_training.atlas_v2.release.compat_probe import (
     StaticAssetValidator,
     run_compat_probe,
 )
-from experiments.post_training.atlas_v2.release.flip_live import MarinaClient, run_flip_live
+from experiments.post_training.atlas_v2.release.flip_live import run_flip_live
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.stages.archive import UpstreamFetcher, run_archive
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, run_build_env
@@ -72,6 +75,7 @@ class PerSourceDeps:
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
     dedup_version: str = DEFAULT_DEDUP_VERSION
     push_ghcr: bool = False
+    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)
@@ -83,7 +87,7 @@ class ReleaseDeps:
     server_factory: EphemeralServerFactory
     api_prober: ApiProber
     playwright: PlaywrightSmokeRunner
-    marina: MarinaClient
+    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)
@@ -112,38 +116,42 @@ class ReleaseRunOutcome:
     flip_live_receipt: ReleaseReceipt
 
 
+@dataclass
+class _ActionGroupAccumulator:
+    diagnosis: str
+    sources: list[str]
+    tasks: int
+    uris: list[str]
+
+
 def group_action_items(items: Sequence[InfraActionItem]) -> list[GroupedActionItem]:
     """Deduplicate and group infra action items by failure signature."""
-    grouped: dict[str, dict[str, object]] = {}
+    grouped: dict[str, _ActionGroupAccumulator] = {}
     for item in items:
-        entry = grouped.get(item.signature)
-        if entry is None:
-            grouped[item.signature] = {
-                "diagnosis": item.diagnosis,
-                "sources": [item.source_id],
-                "tasks": item.affected_task_count,
-                "uris": [item.evidence_uri] if item.evidence_uri else [],
-            }
+        acc = grouped.get(item.signature)
+        if acc is None:
+            grouped[item.signature] = _ActionGroupAccumulator(
+                diagnosis=item.diagnosis,
+                sources=[item.source_id],
+                tasks=item.affected_task_count,
+                uris=[item.evidence_uri] if item.evidence_uri else [],
+            )
             continue
-        sources = entry["sources"]
-        assert isinstance(sources, list)
-        if item.source_id not in sources:
-            sources.append(item.source_id)
-        entry["tasks"] = int(entry["tasks"]) + item.affected_task_count  # type: ignore[arg-type]
-        uris = entry["uris"]
-        assert isinstance(uris, list)
-        if item.evidence_uri and item.evidence_uri not in uris:
-            uris.append(item.evidence_uri)
+        if item.source_id not in acc.sources:
+            acc.sources.append(item.source_id)
+        acc.tasks += item.affected_task_count
+        if item.evidence_uri and item.evidence_uri not in acc.uris:
+            acc.uris.append(item.evidence_uri)
 
     return [
         GroupedActionItem(
             signature=sig,
-            diagnosis=str(data["diagnosis"]),
-            affected_sources=sorted(data["sources"]),  # type: ignore[arg-type]
-            total_affected_tasks=int(data["tasks"]),  # type: ignore[arg-type]
-            evidence_uris=sorted(data["uris"]),  # type: ignore[arg-type]
+            diagnosis=acc.diagnosis,
+            affected_sources=sorted(acc.sources),
+            total_affected_tasks=acc.tasks,
+            evidence_uris=sorted(acc.uris),
         )
-        for sig, data in sorted(grouped.items())
+        for sig, acc in sorted(grouped.items())
     ]
 
 
@@ -173,10 +181,6 @@ def _first_missing_stage(
     return None
 
 
-def _is_non_passing(receipt: StageReceipt) -> bool:
-    return receipt.output_ref.get("disposition") in ("ban", "unresolved", "failed")
-
-
 def _run_one_stage(
     *,
     db: AtlasDb,
@@ -184,11 +188,7 @@ def _run_one_stage(
     source: RLSource,
     stage: StageName,
     verb: RunVerb,
-    run_id: UUID,
-    iris_job_id: str | None,
-    stage_commit_sha: str,
-    main_commit_sha: str,
-    on_main: bool,
+    ctx: RunContext,
 ) -> StageReceipt | PendingInfraBlock:
     if stage == StageName.LICENSE_CHECK:
         return run_license_check(
@@ -196,10 +196,10 @@ def _run_one_stage(
             fetcher=deps.license_fetcher,
             source=source,
             verb=verb,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
-            on_main=on_main,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
+            on_main=ctx.on_main,
         )
     if stage == StageName.ARCHIVE:
         return run_archive(
@@ -207,28 +207,31 @@ def _run_one_stage(
             store=deps.store,
             fetcher=deps.upstream_fetcher,
             source=source,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.CONVERT:
         return run_convert(
             db=db,
             store=deps.store,
             source=source,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.DEDUP:
         return run_dedup(
             db=db,
             store=deps.store,
             source_id=source.source_id,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             dedup_version=deps.dedup_version,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.BUILD_ENV:
         return run_build_env(
@@ -236,11 +239,12 @@ def _run_one_stage(
             store=deps.store,
             builder=deps.env_builder,
             source_id=source.source_id,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             build_mode=source.modes.build_mode,
             push_ghcr=deps.push_ghcr,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.RUNTIME_CHECK:
         return run_runtime_check(
@@ -249,10 +253,11 @@ def _run_one_stage(
             runner=deps.runtime_runner,
             triage_judge=deps.triage_judge,
             source=source,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             runtime_mode=source.modes.runtime_mode,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.QC_REVIEW:
         return run_qc_review(
@@ -260,11 +265,12 @@ def _run_one_stage(
             store=deps.store,
             judge=deps.qc_judge,
             source_id=source.source_id,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             qc_tier=source.modes.qc_tier,
             qc_mode=source.modes.qc_mode,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.DECONTAMINATE:
         return run_decontaminate(
@@ -272,18 +278,19 @@ def _run_one_stage(
             store=deps.store,
             source_id=source.source_id,
             benchmark_corpus=deps.benchmark_corpus,
-            run_id=run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
+            run_id=ctx.run_id,
+            iris_job_id=ctx.iris_job_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             decontam_mode=source.modes.decontam_mode,
+            storage_root=deps.storage_root,
         )
     if stage == StageName.COMMIT_DB:
         return run_commit_db(
             db=db,
             source=source,
-            main_commit_sha=main_commit_sha,
-            run_id=run_id,
-            stage_commit_sha=stage_commit_sha,
+            main_commit_sha=ctx.main_commit_sha,
+            run_id=ctx.run_id,
+            stage_commit_sha=ctx.stage_commit_sha,
             git_ancestor_fn=deps.git_ancestor_fn,
         )
     raise ValueError(f"Unknown stage: {stage}")
@@ -303,38 +310,34 @@ def run_source_pipeline(
     stop_before_commit: bool = False,
 ) -> SourceRunOutcome:
     """Run the unified single-loop pipeline for one source from its earliest missing valid stage."""
-    effective_run_id = run_id or uuid4()
+    ctx = RunContext(
+        run_id=run_id or uuid4(),
+        iris_job_id=iris_job_id,
+        stage_commit_sha=stage_commit_sha,
+        main_commit_sha=main_commit_sha,
+        on_main=on_main,
+        storage_root=deps.storage_root,
+    )
     target_stages = PER_SOURCE_STAGES[:-1] if stop_before_commit else PER_SOURCE_STAGES
     executed: list[StageName] = []
     infra_block: PendingInfraBlock | None = None
 
     while True:
         valid = db.get_valid_receipts(source.source_id)
-        if any(_is_non_passing(r) for r in valid.values()):
+        if any(is_blocked_receipt(r) for r in valid.values()):
             break
 
         next_stage = _first_missing_stage(valid, target_stages)
         if next_stage is None:
             break
 
-        result = _run_one_stage(
-            db=db,
-            deps=deps,
-            source=source,
-            stage=next_stage,
-            verb=verb,
-            run_id=effective_run_id,
-            iris_job_id=iris_job_id,
-            stage_commit_sha=stage_commit_sha,
-            main_commit_sha=main_commit_sha,
-            on_main=on_main,
-        )
+        result = _run_one_stage(db=db, deps=deps, source=source, stage=next_stage, verb=verb, ctx=ctx)
         executed.append(next_stage)
 
         if isinstance(result, PendingInfraBlock):
             infra_block = result
             break
-        if _is_non_passing(result):
+        if is_blocked_receipt(result):
             break
 
     reg = db.get_registry_row(source.source_id)
@@ -363,29 +366,23 @@ def run_batch_pipeline(
 ) -> BatchRunOutcome:
     """Execute Stage 0 spec_sync + unified per-source loop + end-of-run Infra Action List."""
     effective_run_id = run_id or uuid4()
-    revocations = run_spec_sync(
-        db=db,
-        specs=specs,
-        git_commit_sha=stage_commit_sha,
-        on_main=on_main,
-    )
+    revocations = run_spec_sync(db=db, specs=specs, git_commit_sha=stage_commit_sha, on_main=on_main)
 
-    outcomes: list[SourceRunOutcome] = []
-    for source in specs:
-        outcomes.append(
-            run_source_pipeline(
-                db=db,
-                deps=deps,
-                source=source,
-                verb=verb,
-                run_id=effective_run_id,
-                iris_job_id=iris_job_id,
-                stage_commit_sha=stage_commit_sha,
-                main_commit_sha=main_commit_sha,
-                on_main=on_main,
-                stop_before_commit=stop_before_commit,
-            )
+    outcomes = [
+        run_source_pipeline(
+            db=db,
+            deps=deps,
+            source=source,
+            verb=verb,
+            run_id=effective_run_id,
+            iris_job_id=iris_job_id,
+            stage_commit_sha=stage_commit_sha,
+            main_commit_sha=main_commit_sha,
+            on_main=on_main,
+            stop_before_commit=stop_before_commit,
         )
+        for source in specs
+    ]
 
     raw_items = db.list_ingest_action_items(effective_run_id)
     action_list = group_action_items(raw_items)
@@ -402,13 +399,12 @@ def run_release_pipeline(
     db: AtlasDb,
     deps: ReleaseDeps,
     specs: Sequence[RLSource],
-    candidate_app_sha: str,
     main_commit_sha: str,
     stage_commit_sha: str,
     run_id: UUID | None = None,
     iris_job_id: str | None = None,
 ) -> ReleaseRunOutcome:
-    """Execute the global release pipeline: snapshot_db -> compat_probe -> flip_live."""
+    """Execute the global data release pipeline: snapshot_db -> compat_probe -> flip_live."""
     effective_run_id = run_id or uuid4()
 
     snap = run_snapshot_db(
@@ -429,18 +425,16 @@ def run_release_pipeline(
         api_prober=deps.api_prober,
         playwright=deps.playwright,
         load_id=load_id,
-        candidate_app_sha=candidate_app_sha,
         run_id=effective_run_id,
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
+        storage_root=deps.storage_root,
     )
 
     flip = run_flip_live(
         db=db,
-        marina=deps.marina,
         playwright=deps.playwright,
         load_id=load_id,
-        candidate_app_sha=candidate_app_sha,
         run_id=effective_run_id,
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,

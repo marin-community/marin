@@ -1,10 +1,11 @@
--- Atlas v2 Postgres schema
+-- Atlas v2 Postgres DDL (isolated atlas_v2_* namespace; zero collision with live rl_data_catalog tables)
 
-CREATE TABLE IF NOT EXISTS atlas_source_registry (
+CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
     source_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated')),
+    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')),
     exclusion_reason TEXT,
     replacement_source_id TEXT,
+    parent_source_id TEXT,
     spec_digest TEXT,
     upstream_digest TEXT,
     converter_digest TEXT,
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS atlas_source_registry (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS atlas_repackager_origins (
+CREATE TABLE IF NOT EXISTS atlas_v2_repackager_origins (
     source_id TEXT NOT NULL,
     upstream_repo TEXT NOT NULL,
     origin_host TEXT NOT NULL,
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS atlas_repackager_origins (
     PRIMARY KEY (source_id, upstream_repo)
 );
 
-CREATE TABLE IF NOT EXISTS atlas_source_locks (
+CREATE TABLE IF NOT EXISTS atlas_v2_source_locks (
     source_id TEXT PRIMARY KEY,
     stage TEXT NOT NULL,
     run_id UUID NOT NULL,
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS atlas_source_locks (
     lease_expires_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS atlas_stage_receipts (
+CREATE TABLE IF NOT EXISTS atlas_v2_stage_receipts (
     receipt_id UUID PRIMARY KEY,
     source_id TEXT NOT NULL,
     stage TEXT NOT NULL,
@@ -54,14 +55,14 @@ CREATE TABLE IF NOT EXISTS atlas_stage_receipts (
     revoked_reason TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS atlas_stage_receipts_valid_uidx
-    ON atlas_stage_receipts (source_id, stage)
+CREATE UNIQUE INDEX IF NOT EXISTS atlas_v2_stage_receipts_valid_uidx
+    ON atlas_v2_stage_receipts (source_id, stage)
     WHERE status = 'valid';
 
-CREATE INDEX IF NOT EXISTS atlas_stage_receipts_source_stage_idx
-    ON atlas_stage_receipts (source_id, stage, created_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_v2_stage_receipts_source_stage_idx
+    ON atlas_v2_stage_receipts (source_id, stage, created_at DESC);
 
-CREATE TABLE IF NOT EXISTS atlas_ingest_action_items (
+CREATE TABLE IF NOT EXISTS atlas_v2_ingest_action_items (
     item_id UUID PRIMARY KEY,
     run_id UUID NOT NULL,
     source_id TEXT NOT NULL,
@@ -71,13 +72,14 @@ CREATE TABLE IF NOT EXISTS atlas_ingest_action_items (
     affected_task_count INTEGER NOT NULL,
     evidence_uri TEXT NOT NULL,
     evidence_sha256 TEXT NOT NULL,
+    resolved_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS atlas_ingest_action_items_run_idx
-    ON atlas_ingest_action_items (run_id, signature);
+CREATE INDEX IF NOT EXISTS atlas_v2_ingest_action_items_run_idx
+    ON atlas_v2_ingest_action_items (run_id, signature);
 
-CREATE TABLE IF NOT EXISTS atlas_release_locks (
+CREATE TABLE IF NOT EXISTS atlas_v2_release_locks (
     lock_key TEXT PRIMARY KEY,
     stage TEXT NOT NULL,
     run_id UUID NOT NULL,
@@ -86,7 +88,7 @@ CREATE TABLE IF NOT EXISTS atlas_release_locks (
     lease_expires_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS atlas_loads (
+CREATE TABLE IF NOT EXISTS atlas_v2_loads (
     load_id TEXT PRIMARY KEY,
     main_commit_sha TEXT NOT NULL,
     run_id UUID NOT NULL,
@@ -95,13 +97,20 @@ CREATE TABLE IF NOT EXISTS atlas_loads (
     excluded_sources INTEGER NOT NULL,
     deprecated_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
+    open_action_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS atlas_load_sources (
-    load_id TEXT NOT NULL REFERENCES atlas_loads (load_id),
+CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
+    load_id TEXT NOT NULL REFERENCES atlas_v2_loads (load_id),
     source_id TEXT NOT NULL,
     status TEXT NOT NULL,
+    exclusion_reason TEXT,
+    replacement_source_id TEXT,
+    duplicate_group_id TEXT,
+    parent_source_id TEXT,
+    overlap_fraction DOUBLE PRECISION,
+    relation TEXT,
     final_tasks_uri TEXT,
     final_tasks_sha256 TEXT,
     final_task_count INTEGER,
@@ -110,11 +119,10 @@ CREATE TABLE IF NOT EXISTS atlas_load_sources (
     PRIMARY KEY (load_id, source_id)
 );
 
-CREATE TABLE IF NOT EXISTS atlas_release_receipts (
+CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
     receipt_id UUID PRIMARY KEY,
     load_id TEXT NOT NULL,
     stage TEXT NOT NULL,
-    app_sha TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK (status IN ('valid', 'revoked')),
     stage_commit_sha TEXT NOT NULL,
     input_pin JSONB NOT NULL,
@@ -125,21 +133,19 @@ CREATE TABLE IF NOT EXISTS atlas_release_receipts (
     revoked_reason TEXT
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS atlas_release_receipts_valid_uidx
-    ON atlas_release_receipts (load_id, stage, app_sha)
+CREATE UNIQUE INDEX IF NOT EXISTS atlas_v2_release_receipts_valid_uidx
+    ON atlas_v2_release_receipts (load_id, stage)
     WHERE status = 'valid';
 
-CREATE TABLE IF NOT EXISTS atlas_current (
+CREATE TABLE IF NOT EXISTS atlas_v2_current (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
     load_id TEXT NOT NULL,
     previous_load_id TEXT,
-    app_sha TEXT NOT NULL,
-    marina_revision TEXT NOT NULL,
     flipped_by_run_id UUID NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS atlas_duplicate_groups (
+CREATE TABLE IF NOT EXISTS atlas_v2_duplicate_groups (
     group_id TEXT NOT NULL,
     source_id TEXT NOT NULL,
     parent_source_id TEXT,
@@ -149,5 +155,5 @@ CREATE TABLE IF NOT EXISTS atlas_duplicate_groups (
     PRIMARY KEY (group_id, source_id)
 );
 
-CREATE INDEX IF NOT EXISTS atlas_duplicate_groups_source_idx
-    ON atlas_duplicate_groups (source_id);
+CREATE INDEX IF NOT EXISTS atlas_v2_duplicate_groups_source_idx
+    ON atlas_v2_duplicate_groups (source_id);

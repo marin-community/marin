@@ -115,7 +115,7 @@ class LocalAtlasServerFactory:
         self._db = db
 
     @contextmanager
-    def start(self, *, db_dsn: str, pinned_load_id: str, app_sha: str) -> Iterator[str]:
+    def start(self, *, db_dsn: str, pinned_load_id: str) -> Iterator[str]:
         server = AtlasPreviewServer(self._db, pinned_load_id=pinned_load_id)
         base_url = server.start()
         try:

@@ -26,7 +26,6 @@ from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailu
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeEnvBuilder,
-    FakeMarinaClient,
     FakePlaywrightRunner,
     FakeQcJudge,
     FakeRuntimeRunner,
@@ -289,7 +288,7 @@ def test_decontaminate_permissive_remediates_and_strict_excludes(
         assert row is not None and row.exclusion_reason == "contamination-risk"
 
 
-def test_flip_live_auto_rollback_on_post_flip_playwright_failure(
+def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
@@ -302,7 +301,7 @@ def test_flip_live_auto_rollback_on_post_flip_playwright_failure(
     deps = make_per_source_deps(
         store=object_store,
         fixtures_by_repo={"demo/rel": fixture_dir},
-        licenses_by_repo={"demo/rel": ("MIT",)},
+        licenses_by_repo={"demo/rel": ("ODC-By",)},
     )
     run_batch_pipeline(
         db=atlas_db,
@@ -312,45 +311,59 @@ def test_flip_live_auto_rollback_on_post_flip_playwright_failure(
         main_commit_sha="1" * 40,
     )
 
-    marina = FakeMarinaClient()
-    rel_deps_ok = make_release_deps(
-        store=object_store,
-        playwright=FakePlaywrightRunner(),
-        marina=marina,
-    )
-    rel_1 = run_release_pipeline(
-        db=atlas_db,
-        deps=rel_deps_ok,
-        specs=[source],
-        candidate_app_sha="app_good_111111",
-        main_commit_sha="1" * 40,
-        stage_commit_sha="1" * 40,
-    )
-    live_1 = atlas_db.get_atlas_current()
-    assert live_1 is not None
-    assert live_1.load_id == rel_1.load_id
-    rev_1 = live_1.marina_revision
-
-    # Second release has a new app_sha that passes ephemeral compat_probe (http://127.0.0.1)
-    # but fails post-flip live smoke on https://atlas.oa.dev -> automatic rollback!
+    # First release failing post-flip smoke must leave atlas_v2_current unset and no stale flip_live receipt.
     rel_deps_bad_live = make_release_deps(
         store=object_store,
         playwright=FakePlaywrightRunner(fail_on_prefix="https://atlas.oa.dev"),
-        marina=marina,
     )
     with pytest.raises(PostFlipSmokeFailedError):
         run_release_pipeline(
             db=atlas_db,
             deps=rel_deps_bad_live,
             specs=[source],
-            candidate_app_sha="app_bad_2222222",
+            main_commit_sha="1" * 40,
+            stage_commit_sha="1" * 40,
+        )
+    assert atlas_db.get_atlas_current() is None
+
+    # Retrying the exact same load_id after fixing live smoke succeeds without DuplicateValidReceiptError!
+    rel_deps_ok = make_release_deps(store=object_store, playwright=FakePlaywrightRunner())
+    rel_1 = run_release_pipeline(
+        db=atlas_db,
+        deps=rel_deps_ok,
+        specs=[source],
+        main_commit_sha="1" * 40,
+        stage_commit_sha="1" * 40,
+    )
+    live_1 = atlas_db.get_atlas_current()
+    assert live_1 is not None and live_1.load_id == rel_1.load_id
+
+    # A second load failing post-flip smoke rolls back cleanly to rel_1.load_id.
+    fixture_dir_2 = write_jsonl_fixture(
+        tmp_path / "rel_src_2",
+        [{"task_id": "t2", "prompt": "Second release task", "answer": "2"}],
+    )
+    source_2 = make_source(source_id="demo/rel-2", repo="demo/rel-2")
+    deps_2 = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/rel": fixture_dir, "demo/rel-2": fixture_dir_2},
+        licenses_by_repo={"demo/rel": ("ODC-By",), "demo/rel-2": ("MIT",)},
+    )
+    run_batch_pipeline(
+        db=atlas_db,
+        deps=deps_2,
+        specs=[source, source_2],
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    with pytest.raises(PostFlipSmokeFailedError):
+        run_release_pipeline(
+            db=atlas_db,
+            deps=rel_deps_bad_live,
+            specs=[source, source_2],
             main_commit_sha="1" * 40,
             stage_commit_sha="1" * 40,
         )
 
     rolled_back = atlas_db.get_atlas_current()
-    assert rolled_back is not None
-    assert rolled_back.load_id == rel_1.load_id
-    assert rolled_back.app_sha == "app_good_111111"
-    assert rolled_back.marina_revision == rev_1
-    assert marina.rolled_back == [("rl_data_catalog", rev_1)]
+    assert rolled_back is not None and rolled_back.load_id == rel_1.load_id

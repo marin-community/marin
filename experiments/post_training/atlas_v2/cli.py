@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Atlas CLI commands for status, receipt revocation, and the live pointer."""
+"""Atlas v2 CLI commands for status, revocation, spec sync, planning, projection, and clean-room parity."""
 
 import json
 import sys
@@ -27,7 +27,7 @@ from experiments.post_training.atlas_v2.db import (
     PostgresAtlasDb,
     revoke_source,
 )
-from experiments.post_training.atlas_v2.models import RunVerb, StageName
+from experiments.post_training.atlas_v2.models import PER_SOURCE_STAGES, StageName, is_blocked_receipt
 from experiments.post_training.atlas_v2.projection import (
     project_api_load_meta,
     project_api_sources,
@@ -39,12 +39,21 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
+_POSTGRES_PREFIXES = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
+
 
 def _open_db(dsn: str) -> AtlasDb:
-    if dsn.startswith(("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")):
+    if dsn.startswith(_POSTGRES_PREFIXES):
         db = PostgresAtlasDb(dsn)
         db.ensure_schema()
         return db
+    path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
+    return LocalAtlasDb(path)
+
+
+def _open_local_clean_room_db(dsn: str) -> LocalAtlasDb:
+    if dsn.startswith(_POSTGRES_PREFIXES):
+        raise click.UsageError("clean-room commands are restricted to local SQLite / :memory: databases")
     path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
     return LocalAtlasDb(path)
 
@@ -67,12 +76,7 @@ def cli() -> None:
 def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
     """Authorized receipt revocation (`atlas-revoke`) with transactional downstream cascade."""
     db = _open_db(dsn)
-    event = revoke_source(
-        db,
-        source_id=source_id,
-        stage=StageName(stage),
-        reason=reason,
-    )
+    event = revoke_source(db, source_id=source_id, stage=StageName(stage), reason=reason)
     click.echo(
         json.dumps(
             {
@@ -107,7 +111,7 @@ def status_cmd(dsn: str, source_id: str) -> None:
 @cli.command(name="current")
 @click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
 def current_cmd(dsn: str) -> None:
-    """Print the current live Atlas pointer (`atlas_current`)."""
+    """Print the current live Atlas data pointer (`atlas_v2_current`)."""
     db = _open_db(dsn)
     current = db.get_atlas_current()
     if current is None:
@@ -118,8 +122,6 @@ def current_cmd(dsn: str) -> None:
             {
                 "load_id": current.load_id,
                 "previous_load_id": current.previous_load_id,
-                "app_sha": current.app_sha,
-                "marina_revision": current.marina_revision,
             },
             sort_keys=True,
         )
@@ -127,7 +129,7 @@ def current_cmd(dsn: str) -> None:
 
 
 @cli.command(name="clean-room-recreate")
-@click.option("--dsn", default=":memory:", show_default=True, help="Target clean-room DB (SQLite path or Postgres DSN).")
+@click.option("--dsn", default=":memory:", show_default=True, help="Local SQLite path or :memory:.")
 @click.option(
     "--reference-json",
     type=click.Path(exists=True, path_type=Path),
@@ -141,13 +143,13 @@ def current_cmd(dsn: str) -> None:
     help="Live Marina applet ID for read-only reference query.",
 )
 def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
-    """Recreate the Atlas catalog in a fresh clean-room DB via Atlas v2 stages."""
+    """Recreate the Atlas catalog state machine in an isolated local SQLite DB."""
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
         else fetch_live_v49_reference(applet_id=applet_id)
     )
-    db = _open_db(dsn)
+    db = _open_local_clean_room_db(dsn)
     summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
     click.echo(
         json.dumps(
@@ -168,7 +170,7 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
 
 
 @cli.command(name="verify-parity")
-@click.option("--dsn", default=":memory:", show_default=True, help="Target clean-room DB (SQLite path or Postgres DSN).")
+@click.option("--dsn", default=":memory:", show_default=True, help="Local SQLite path or :memory:.")
 @click.option(
     "--reference-json",
     type=click.Path(exists=True, path_type=Path),
@@ -182,13 +184,13 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
     help="Live Marina applet ID for read-only reference query.",
 )
 def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
-    """Recreate the catalog in a clean-room DB and verify 100% parity + Atlas v2 invariants."""
+    """Recreate the catalog in a local clean-room DB and verify 100% status/reason parity + invariants."""
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
         else fetch_live_v49_reference(applet_id=applet_id)
     )
-    db = _open_db(dsn)
+    db = _open_local_clean_room_db(dsn)
     summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
     report = verify_clean_room_parity(db=db, reference=snapshots, load_id=summary.load_id)
     click.echo(
@@ -218,14 +220,11 @@ def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> 
 @cli.command(name="spec-sync")
 @click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
 @click.option("--source", "source_ids", multiple=True, help="Optional source IDs to sync (defaults to all).")
-@click.option("--on-main/--branch", default=True, show_default=True, help="Whether specs are synced from origin/main.")
+@click.option("--on-main/--branch", default=False, show_default=True, help="Whether specs are synced from origin/main.")
 def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
     """Run Stage 0 spec_sync over real origin/main RLSource declarations."""
     git_sha = current_git_sha()
-    specs = load_origin_main_sources(
-        spec_commit_sha=git_sha,
-        source_ids=source_ids or None,
-    )
+    specs = load_origin_main_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
     db = _open_db(dsn)
     events = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
     click.echo(
@@ -248,41 +247,33 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
     )
 
 
-@cli.command(name="ingest")
+@cli.command(name="plan")
 @click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
-@click.option("--source", "source_ids", multiple=True, help="Source ID(s) to reconcile and inspect for ingest.")
+@click.option("--source", "source_ids", multiple=True, help="Source ID(s) to reconcile and plan.")
 @click.option("--all", "run_all", is_flag=True, default=False, help="Select all origin/main sources.")
-@click.option(
-    "--verb",
-    type=click.Choice([v.value for v in RunVerb]),
-    default=RunVerb.INGEST.value,
-    show_default=True,
-    help="Pipeline verb (ingest, repair, improve).",
-)
-@click.option("--on-main/--branch", default=True, show_default=True, help="Whether specs are on origin/main.")
-def ingest_cmd(dsn: str, source_ids: tuple[str, ...], run_all: bool, verb: str, on_main: bool) -> None:
-    """Reconcile specs via Stage 0, compute next due stage per source, and print open Infra Action List."""
+@click.option("--on-main/--branch", default=False, show_default=True, help="Whether specs are on origin/main.")
+def plan_cmd(dsn: str, source_ids: tuple[str, ...], run_all: bool, on_main: bool) -> None:
+    """Reconcile specs via Stage 0, compute the next due stage per source, and print open Infra Action List."""
     if not run_all and not source_ids:
         raise click.UsageError("Specify --source <id> or --all")
     git_sha = current_git_sha()
-    specs = load_origin_main_sources(
-        spec_commit_sha=git_sha,
-        source_ids=None if run_all else source_ids,
-    )
+    specs = load_origin_main_sources(spec_commit_sha=git_sha, source_ids=None if run_all else source_ids)
     db = _open_db(dsn)
     revocations = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
 
     plan: list[dict[str, object]] = []
     for spec in specs:
         valid = db.get_valid_receipts(spec.source_id)
-        next_due = next((s.value for s in StageName if s not in valid), None)
+        if any(is_blocked_receipt(r) for r in valid.values()):
+            next_due = None
+        else:
+            next_due = next((s.value for s in PER_SOURCE_STAGES if s not in valid), None)
         plan.append({"source_id": spec.source_id, "next_stage": next_due, "valid_count": len(valid)})
 
     grouped_actions = group_action_items(db.list_all_open_action_items())
     click.echo(
         json.dumps(
             {
-                "verb": verb,
                 "git_commit_sha": git_sha,
                 "sources_selected": len(specs),
                 "revocations": len(revocations),

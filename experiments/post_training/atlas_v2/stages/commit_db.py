@@ -15,8 +15,10 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     StageName,
     StageReceipt,
+    is_blocked_receipt,
 )
 
+COMMIT_LEASE_TTL = 60
 GitAncestorFn = Callable[[str, str], bool]
 
 
@@ -42,16 +44,14 @@ def run_commit_db(
     git_ancestor_fn: GitAncestorFn = git_is_ancestor,
 ) -> StageReceipt:
     """Execute Stage 9 (commit_db) atomically, promoting Pending -> Available."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source.source_id,
         stage=StageName.COMMIT_DB,
         run_id=run_id,
         iris_job_id=None,
-        ttl=60,
-    )
-    try:
+        ttl=COMMIT_LEASE_TTL,
+    ) as lock:
         if existing := db.get_valid_receipt(source.source_id, StageName.COMMIT_DB):
-            db.release_source_lock(lock)
             return existing
 
         if not git_ancestor_fn(source.spec_commit_sha, main_commit_sha):
@@ -66,11 +66,7 @@ def run_commit_db(
             if missing:
                 raise PrerequisiteMissingError(f"missing valid receipts: {missing}")
 
-            failed = [
-                s.value
-                for s, r in receipts.items()
-                if r.output_ref.get("disposition") in ("ban", "unresolved", "failed")
-            ]
+            failed = [s.value for s, r in receipts.items() if is_blocked_receipt(r)]
             if failed:
                 raise PromotionBlockedError(f"non-passing receipts: {failed}")
 
@@ -102,6 +98,3 @@ def run_commit_db(
             )
             tx.release_source_lock(lock)
         return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise

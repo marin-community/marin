@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from experiments.post_training.atlas_v2.models import TaskSpec
+from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -181,10 +181,11 @@ class ConcurrentRuntimeControlExecutor:
         tasks: list[TaskSpec],
         env_output: dict[str, Any],
         backend: str,
-        run_noop: bool,
-        run_oracle: bool,
+        control_mode: ControlMode,
         max_concurrency: int,
     ) -> ControlRunResult:
+        run_noop = True
+        run_oracle = control_mode == ControlMode.NOOP_AND_ORACLE
         if not tasks:
             return ControlRunResult(
                 controls_tested=0,

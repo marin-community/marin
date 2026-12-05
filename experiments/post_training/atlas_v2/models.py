@@ -5,12 +5,17 @@
 
 import hashlib
 import json
+import random
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from types import MappingProxyType
+from typing import Any, TypeVar
 from uuid import UUID
+
+_T = TypeVar("_T")
 
 
 class SourceStatus(StrEnum):
@@ -18,6 +23,7 @@ class SourceStatus(StrEnum):
     AVAILABLE = "Available"
     EXCLUDED = "Excluded"
     DEPRECATED = "Deprecated"
+    REMOVED = "Removed"
 
 
 class StageName(StrEnum):
@@ -85,10 +91,22 @@ class BackendType(StrEnum):
     DAYTONA = "daytona"
 
 
+class ControlMode(StrEnum):
+    NOOP_ONLY = "noop_only"
+    NOOP_AND_ORACLE = "noop_and_oracle"
+
+
 class TriageClassification(StrEnum):
     DETERMINISTIC_SOURCE_CAUSAL = "deterministic_source_causal"
     INFRA_OR_NON_SOURCE = "infra_or_non_source"
 
+
+DEFAULT_STARTUP_TIMEOUT = 60.0
+DEFAULT_HEARTBEAT_INTERVAL = 60.0
+DEFAULT_LEASE_TTL = 300
+DEFAULT_STORAGE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas"
+
+BLOCKED_DISPOSITIONS: frozenset[str] = frozenset({"ban", "unresolved", "failed"})
 
 PER_SOURCE_STAGES: tuple[StageName, ...] = (
     StageName.LICENSE_CHECK,
@@ -104,53 +122,55 @@ PER_SOURCE_STAGES: tuple[StageName, ...] = (
 
 REQUIRED_COMMIT_STAGES: tuple[StageName, ...] = PER_SOURCE_STAGES[:-1]
 
-# Downstream stages that must be revoked whenever an upstream stage is revoked.
-# Fixing a container/runtime issue in Stage 5 or Stage 6 does NOT revoke qc_review.
-DOWNSTREAM_CASCADE: dict[StageName, tuple[StageName, ...]] = {
-    StageName.LICENSE_CHECK: (
-        StageName.ARCHIVE,
-        StageName.CONVERT,
-        StageName.DEDUP,
-        StageName.BUILD_ENV,
-        StageName.RUNTIME_CHECK,
-        StageName.QC_REVIEW,
-        StageName.DECONTAMINATE,
-        StageName.COMMIT_DB,
-    ),
-    StageName.ARCHIVE: (
-        StageName.CONVERT,
-        StageName.DEDUP,
-        StageName.BUILD_ENV,
-        StageName.RUNTIME_CHECK,
-        StageName.QC_REVIEW,
-        StageName.DECONTAMINATE,
-        StageName.COMMIT_DB,
-    ),
-    StageName.CONVERT: (
-        StageName.DEDUP,
-        StageName.BUILD_ENV,
-        StageName.RUNTIME_CHECK,
-        StageName.QC_REVIEW,
-        StageName.DECONTAMINATE,
-        StageName.COMMIT_DB,
-    ),
-    StageName.DEDUP: (
-        StageName.BUILD_ENV,
-        StageName.RUNTIME_CHECK,
-        StageName.QC_REVIEW,
-        StageName.DECONTAMINATE,
-        StageName.COMMIT_DB,
-    ),
-    StageName.BUILD_ENV: (
-        StageName.RUNTIME_CHECK,
-        StageName.DECONTAMINATE,
-        StageName.COMMIT_DB,
-    ),
-    StageName.RUNTIME_CHECK: (StageName.COMMIT_DB,),
-    StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
-    StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
-    StageName.COMMIT_DB: (),
-}
+# Immutable downstream cascade table. Fixing a container/runtime issue in Stage 5 or Stage 6
+# does NOT revoke qc_review.
+DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType(
+    {
+        StageName.LICENSE_CHECK: (
+            StageName.ARCHIVE,
+            StageName.CONVERT,
+            StageName.DEDUP,
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        StageName.ARCHIVE: (
+            StageName.CONVERT,
+            StageName.DEDUP,
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        StageName.CONVERT: (
+            StageName.DEDUP,
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        StageName.DEDUP: (
+            StageName.BUILD_ENV,
+            StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        StageName.BUILD_ENV: (
+            StageName.RUNTIME_CHECK,
+            StageName.DECONTAMINATE,
+            StageName.COMMIT_DB,
+        ),
+        StageName.RUNTIME_CHECK: (StageName.COMMIT_DB,),
+        StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
+        StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
+        StageName.COMMIT_DB: (),
+    }
+)
 
 PLAYWRIGHT_ROUTES: tuple[str, ...] = (
     "/",
@@ -173,13 +193,26 @@ def slug(source_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "-", source_id).strip("-").lower()
 
 
-def expand_cascade(stages: tuple[StageName, ...] | list[StageName] | set[StageName]) -> list[StageName]:
+def seeded_sample(items: Sequence[_T], n: int, seed: int = 0) -> list[_T]:
+    """Draw up to n items uniformly without replacement while preserving input order."""
+    if len(items) <= n:
+        return list(items)
+    rng = random.Random(seed)
+    indices = sorted(rng.sample(range(len(items)), n))
+    return [items[i] for i in indices]
+
+
+def expand_cascade(stages: Sequence[StageName] | set[StageName]) -> list[StageName]:
     """Expand a set of stages with their transitive downstream cascade in pipeline order."""
     expanded: set[StageName] = set()
     for stage in stages:
         expanded.add(stage)
         expanded.update(DOWNSTREAM_CASCADE[stage])
     return [s for s in PER_SOURCE_STAGES if s in expanded]
+
+
+def is_blocked_receipt(receipt: "StageReceipt") -> bool:
+    return str(receipt.output_ref.get("disposition") or "") in BLOCKED_DISPOSITIONS
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +241,7 @@ class IntegrityError(AtlasError):
 
 
 class DuplicateValidReceiptError(AtlasError):
-    """Raised when attempting to insert a second valid receipt for the same (source_id, stage)."""
+    """Raised when attempting to insert a second valid receipt for the same key."""
 
 
 class CompatProbeFailedError(AtlasError):
@@ -220,8 +253,20 @@ class PostFlipSmokeFailedError(AtlasError):
 
 
 # ---------------------------------------------------------------------------
-# Desired-State Source Specs (Git-versioned)
+# Desired-State Source Specs & Run Context
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """Shared execution metadata threaded through pipeline stages."""
+
+    run_id: UUID
+    stage_commit_sha: str
+    main_commit_sha: str
+    iris_job_id: str | None = None
+    on_main: bool = True
+    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)
@@ -263,7 +308,7 @@ class EnvSpec:
     name: str
     version: str
     dockerfile: str | None = None
-    declared_startup_timeout: float = 60.0
+    declared_startup_timeout: float = DEFAULT_STARTUP_TIMEOUT
 
     def digest(self) -> str:
         return sha256_json(
@@ -358,12 +403,14 @@ class RLSource:
 
 
 # ---------------------------------------------------------------------------
-# TaskSpec (Canonical Converted Row)
+# Task Row & Fingerprint Projections
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class TaskSpec:
+    """Lightweight Atlas v2 task-row projection for Parquet persistence and stage validation."""
+
     task_id: str
     prompt: str
     grader_type: GraderType
@@ -395,7 +442,7 @@ class TaskSpec:
         }
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "TaskSpec":
+    def from_row(cls, row: Mapping[str, Any]) -> "TaskSpec":
         return cls(
             task_id=str(row["task_id"]),
             prompt=str(row["prompt"]),
@@ -411,8 +458,22 @@ class TaskSpec:
         )
 
 
+@dataclass(frozen=True)
+class TaskFingerprint:
+    task_id: str
+    prompt_sha256: str
+    minhash: list[int]
+
+    def to_row(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "prompt_sha256": self.prompt_sha256,
+            "minhash": self.minhash,
+        }
+
+
 # ---------------------------------------------------------------------------
-# Postgres State Records
+# Database State Records
 # ---------------------------------------------------------------------------
 
 
@@ -436,6 +497,7 @@ class RegistryRow:
     status: SourceStatus
     exclusion_reason: str | None = None
     replacement_source_id: str | None = None
+    parent_source_id: str | None = None
     spec_digest: str | None = None
     upstream_digest: str | None = None
     converter_digest: str | None = None
@@ -450,6 +512,22 @@ class RegistryRow:
     final_tasks_sha256: str | None = None
     final_task_count: int | None = None
     commit_receipt_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class SnapshotSourceInput:
+    source_id: str
+    status: str
+    exclusion_reason: str | None
+    replacement_source_id: str | None
+    final_tasks_uri: str | None
+    final_tasks_sha256: str | None
+    final_task_count: int | None
+    commit_receipt_id: str | None
+    valid_receipts: dict[str, str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -492,7 +570,6 @@ class ReleaseReceipt:
     receipt_id: UUID
     load_id: str
     stage: ReleaseStageName
-    app_sha: str
     status: ReceiptStatus
     stage_commit_sha: str
     input_pin: dict[str, Any]
@@ -542,8 +619,6 @@ class PendingInfraBlock:
 class AtlasCurrent:
     load_id: str
     previous_load_id: str | None
-    app_sha: str
-    marina_revision: str
     flipped_by_run_id: UUID
     updated_at: datetime
 
@@ -567,6 +642,7 @@ class LoadMetadata:
     excluded_sources: int
     deprecated_sources: int
     total_tasks: int
+    open_action_items: list[dict[str, Any]]
     created_at: datetime
 
 
@@ -575,6 +651,12 @@ class LoadSourceRecord:
     load_id: str
     source_id: str
     status: SourceStatus
+    exclusion_reason: str | None
+    replacement_source_id: str | None
+    duplicate_group_id: str | None
+    parent_source_id: str | None
+    overlap_fraction: float | None
+    relation: str | None
     final_tasks_uri: str | None
     final_tasks_sha256: str | None
     final_task_count: int | None

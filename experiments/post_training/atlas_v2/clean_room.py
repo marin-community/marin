@@ -1,7 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Clean-room Atlas v2 catalog recreation and live v49 parity verification."""
+"""Clean-room Atlas v2 state-machine projection fixture and live v49 schema-parity harness.
+
+Projects recorded source statuses and exclusion claims from the live public Atlas v49
+Marina applet (`c9742a15-fb46-4d56-bc88-aa916351ebd3`, read-only SELECT) through the
+Atlas v2 stage-receipt state machine into an isolated local SQLite DB (never Postgres).
+"""
 
 import json
 import time

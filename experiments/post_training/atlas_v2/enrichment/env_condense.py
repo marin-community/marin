@@ -7,8 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     DuplicateGroupMember,
     IntegrityError,
     PendingInfraBlock,
@@ -28,7 +31,6 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
     run_commit_db,
 )
 from experiments.post_training.atlas_v2.stages.dedup import (
-    DEDUPED_BUCKET_PREFIX,
     dedup_fingerprint_and_tag,
     normalize_prompt,
 )
@@ -104,6 +106,7 @@ def run_env_condense(
     run_id: UUID | None = None,
     iris_job_id: str | None = None,
     git_ancestor_fn: GitAncestorFn = git_is_ancestor,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> EnvCondenseResult:
     """Fork an Available parent with condensed Dockerfiles, inheriting 1/2/7/8 and running fresh 5/6/9."""
     effective_run_id = run_id or uuid4()
@@ -126,83 +129,94 @@ def run_env_condense(
     parent_tasks = [TaskSpec.from_row(r) for r in parent_raw]
     verify_condensed_subset_integrity(parent_tasks=parent_tasks, child_tasks=condensed_tasks)
 
-    deduped_tasks, fingerprints, stats = dedup_fingerprint_and_tag(list(condensed_tasks))
-    out_prefix = f"{DEDUPED_BUCKET_PREFIX}/{slug(child_source.source_id)}/condensed/{effective_run_id}"
+    dedup_out = dedup_fingerprint_and_tag(list(condensed_tasks))
+    out_prefix = str(
+        StoragePath.parse(storage_root) / "deduped" / slug(child_source.source_id) / "condensed" / str(effective_run_id)
+    )
     tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-        f"{out_prefix}/tasks.parquet",
-        [t.to_row() for t in deduped_tasks],
+        prefix_join(out_prefix, "tasks.parquet"),
+        [t.to_row() for t in dedup_out.unique_tasks],
     )
     fp_uri, fp_sha256 = store.write_parquet_immutable(
-        f"{out_prefix}/fingerprints.parquet",
-        fingerprints,
+        prefix_join(out_prefix, "fingerprints.parquet"),
+        [fp.to_row() for fp in dedup_out.fingerprints],
     )
+    meta = dedup_out.metadata
 
-    with db.transaction() as tx:
-        tx.upsert_registry_status(
-            source_id=child_source.source_id,
-            status=SourceStatus.PENDING,
-            upstream=child_source.upstream,
-            digests=child_source.component_digests(),
-            spec_commit_sha=child_source.spec_commit_sha,
-            on_main=True,
-        )
-        for stage in INHERITED_STAGES:
-            parent_r = parent_receipts[stage]
-            out_ref = dict(parent_r.output_ref)
-            if stage == StageName.DECONTAMINATE:
-                out_ref["input_tasks"] = len(deduped_tasks)
-                out_ref["retained_tasks"] = len(deduped_tasks)
-                out_ref["remediated_uri"] = tasks_uri
-                out_ref["remediated_sha256"] = tasks_sha256
+    with db.stage_lease(
+        source_id=child_source.source_id,
+        stage=StageName.DEDUP,
+        run_id=effective_run_id,
+        iris_job_id=iris_job_id,
+        ttl=300,
+    ) as lock:
+        with db.transaction() as tx:
+            tx.upsert_registry_status(
+                source_id=child_source.source_id,
+                status=SourceStatus.PENDING,
+                parent_source_id=parent_source_id,
+                upstream=child_source.upstream,
+                digests=child_source.component_digests(),
+                spec_commit_sha=child_source.spec_commit_sha,
+                on_main=git_ancestor_fn(child_source.spec_commit_sha, main_commit_sha),
+            )
+            for stage in INHERITED_STAGES:
+                parent_r = parent_receipts[stage]
+                out_ref = dict(parent_r.output_ref)
+                if stage == StageName.DECONTAMINATE:
+                    out_ref["input_tasks"] = len(dedup_out.unique_tasks)
+                    out_ref["retained_tasks"] = len(dedup_out.unique_tasks)
+                    out_ref["remediated_uri"] = tasks_uri
+                    out_ref["remediated_sha256"] = tasks_sha256
+                tx.insert_stage_receipt(
+                    source_id=child_source.source_id,
+                    stage=stage,
+                    stage_commit_sha=stage_commit_sha,
+                    input_pin={
+                        "inherited_from_parent": parent_source_id,
+                        "parent_receipt_id": str(parent_r.receipt_id),
+                    },
+                    output_ref=out_ref,
+                )
+
             tx.insert_stage_receipt(
                 source_id=child_source.source_id,
-                stage=stage,
+                stage=StageName.CONVERT,
                 stage_commit_sha=stage_commit_sha,
-                input_pin={
-                    "inherited_from_parent": parent_source_id,
-                    "parent_receipt_id": str(parent_r.receipt_id),
+                input_pin={"derived_from_parent": parent_source_id},
+                output_ref={
+                    "disposition": "pass",
+                    "converted_uri": tasks_uri,
+                    "converted_sha256": tasks_sha256,
+                    "raw_rows": len(condensed_tasks),
+                    "converted_rows": len(condensed_tasks),
                 },
-                output_ref=out_ref,
             )
+            tx.insert_stage_receipt(
+                source_id=child_source.source_id,
+                stage=StageName.DEDUP,
+                stage_commit_sha=stage_commit_sha,
+                input_pin={"derived_from_parent": parent_source_id},
+                output_ref={
+                    "disposition": "pass",
+                    "tasks_uri": tasks_uri,
+                    "tasks_sha256": tasks_sha256,
+                    "fingerprints_uri": fp_uri,
+                    "fingerprints_sha256": fp_sha256,
+                    "input_tasks": len(condensed_tasks),
+                    "unique_tasks": len(dedup_out.unique_tasks),
+                    "within_source_duplicates": dedup_out.duplicate_count,
+                    "shape_tags": meta.shape_tags,
+                    "requires_image": meta.requires_image,
+                    "grader_type": meta.grader_type,
+                    "shared_vs_separate_grader": meta.shared_vs_separate_grader,
+                    "has_oracle": meta.has_oracle,
+                    "backend_capabilities": meta.backend_capabilities,
+                    "assigned_backend": meta.assigned_backend,
+                },
+            )
+            tx.release_source_lock(lock)
 
-        tx.insert_stage_receipt(
-            source_id=child_source.source_id,
-            stage=StageName.CONVERT,
-            stage_commit_sha=stage_commit_sha,
-            input_pin={"derived_from_parent": parent_source_id},
-            output_ref={
-                "disposition": "pass",
-                "converted_uri": tasks_uri,
-                "converted_sha256": tasks_sha256,
-                "raw_rows": len(condensed_tasks),
-                "converted_rows": len(condensed_tasks),
-            },
-        )
-        tx.insert_stage_receipt(
-            source_id=child_source.source_id,
-            stage=StageName.DEDUP,
-            stage_commit_sha=stage_commit_sha,
-            input_pin={"derived_from_parent": parent_source_id},
-            output_ref={
-                "disposition": "pass",
-                "tasks_uri": tasks_uri,
-                "tasks_sha256": tasks_sha256,
-                "fingerprints_uri": fp_uri,
-                "fingerprints_sha256": fp_sha256,
-                "input_tasks": len(condensed_tasks),
-                "unique_tasks": stats.unique_count,
-                "within_source_duplicates": stats.duplicate_count,
-                "shape_tags": stats.shape_tags,
-                "requires_image": stats.requires_image,
-                "grader_type": stats.grader_type,
-                "shared_vs_separate_grader": stats.shared_vs_separate_grader,
-                "has_oracle": stats.has_oracle,
-                "backend_capabilities": stats.backend_capabilities,
-                "assigned_backend": stats.assigned_backend,
-            },
-        )
-
-    # Fresh Stage 5 (build_env on condensed Dockerfiles)
     env_receipt = run_build_env(
         db=db,
         store=store,
@@ -212,6 +226,7 @@ def run_env_condense(
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
         build_mode=child_source.modes.build_mode,
+        storage_root=storage_root,
     )
     if env_receipt.output_ref.get("disposition") != "pass":
         return EnvCondenseResult(
@@ -219,12 +234,11 @@ def run_env_condense(
             child_source_id=child_source.source_id,
             group_id=f"dup:{slug(parent_source_id)}",
             retained_tasks=0,
-            dropped_from_parent=len(parent_tasks) - len(deduped_tasks),
+            dropped_from_parent=len(parent_tasks) - len(dedup_out.unique_tasks),
             final_status=SourceStatus.EXCLUDED,
             commit_receipt=None,
         )
 
-    # Fresh Stage 6 (runtime_check with no-op/oracle controls + mandatory LLM triage)
     rt_result = run_runtime_check(
         db=db,
         store=store,
@@ -235,14 +249,15 @@ def run_env_condense(
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
         runtime_mode=child_source.modes.runtime_mode,
+        storage_root=storage_root,
     )
     if isinstance(rt_result, PendingInfraBlock):
         return EnvCondenseResult(
             parent_source_id=parent_source_id,
             child_source_id=child_source.source_id,
             group_id=f"dup:{slug(parent_source_id)}",
-            retained_tasks=len(deduped_tasks),
-            dropped_from_parent=len(parent_tasks) - len(deduped_tasks),
+            retained_tasks=len(dedup_out.unique_tasks),
+            dropped_from_parent=len(parent_tasks) - len(dedup_out.unique_tasks),
             final_status=SourceStatus.PENDING,
             commit_receipt=None,
             infra_block=rt_result,
@@ -253,12 +268,11 @@ def run_env_condense(
             child_source_id=child_source.source_id,
             group_id=f"dup:{slug(parent_source_id)}",
             retained_tasks=0,
-            dropped_from_parent=len(parent_tasks) - len(deduped_tasks),
+            dropped_from_parent=len(parent_tasks) - len(dedup_out.unique_tasks),
             final_status=SourceStatus.EXCLUDED,
             commit_receipt=None,
         )
 
-    # Fresh Stage 9 (commit_db -> Available)
     commit_receipt = run_commit_db(
         db=db,
         source=child_source,
@@ -269,7 +283,7 @@ def run_env_condense(
     )
 
     group_id = f"dup:{slug(parent_source_id)}"
-    overlap_fraction = len(deduped_tasks) / len(parent_tasks) if parent_tasks else 1.0
+    overlap_fraction = len(dedup_out.unique_tasks) / len(parent_tasks) if parent_tasks else 1.0
     with db.transaction() as tx:
         tx.upsert_duplicate_group_members(
             [
@@ -294,8 +308,8 @@ def run_env_condense(
         parent_source_id=parent_source_id,
         child_source_id=child_source.source_id,
         group_id=group_id,
-        retained_tasks=len(deduped_tasks),
-        dropped_from_parent=len(parent_tasks) - len(deduped_tasks),
+        retained_tasks=len(dedup_out.unique_tasks),
+        dropped_from_parent=len(parent_tasks) - len(dedup_out.unique_tasks),
         final_status=SourceStatus.AVAILABLE,
         commit_receipt=commit_receipt,
     )

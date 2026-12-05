@@ -1,19 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read-model projection from an immutable Atlas v2 load_id to rl_data_catalog API payloads."""
+"""Immutable read-model projection from an Atlas v2 load_id to rl_data_catalog API payloads."""
 
 from collections import Counter
 from dataclasses import asdict
 from typing import Any
 
 from experiments.post_training.atlas_v2.db import AtlasDb
-from experiments.post_training.atlas_v2.models import SourceStatus
+from experiments.post_training.atlas_v2.models import InfraActionItem, SourceStatus
 from experiments.post_training.atlas_v2.runner import group_action_items
 
 
 def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
-    """Project /api/load-meta for an immutable load_id."""
+    """Project /api/load-meta purely from the immutable atlas_v2_loads row."""
     meta = db.get_load_metadata(load_id)
     if meta is None:
         raise KeyError(f"Unknown load_id: {load_id}")
@@ -33,45 +33,35 @@ def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
 
 
 def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
-    """Project /api/sources with duplicate_group pulldown nesting and Deprecated replacement pointers."""
+    """Project /api/sources purely from immutable atlas_v2_load_sources rows."""
     load_sources = db.list_load_sources(load_id)
-    reg_by_id = {r.source_id: r for r in db.list_registry_rows()}
-    dup_members = db.list_duplicate_groups()
-
-    dup_by_source = {m.source_id: m for m in dup_members}
     children_by_parent: dict[str, list[dict[str, Any]]] = {}
-    for m in dup_members:
-        if m.parent_source_id is not None:
-            children_by_parent.setdefault(m.parent_source_id, []).append(
+    for rec in load_sources:
+        if rec.parent_source_id is not None and rec.duplicate_group_id is not None:
+            children_by_parent.setdefault(rec.parent_source_id, []).append(
                 {
-                    "source_id": m.source_id,
-                    "group_id": m.group_id,
-                    "overlap_fraction": m.overlap_fraction,
-                    "relation": m.relation,
+                    "source_id": rec.source_id,
+                    "group_id": rec.duplicate_group_id,
+                    "overlap_fraction": rec.overlap_fraction,
+                    "relation": rec.relation,
                 }
             )
 
-    sources_payload: list[dict[str, Any]] = []
-    for rec in load_sources:
-        reg = reg_by_id.get(rec.source_id)
-        dup = dup_by_source.get(rec.source_id)
-        sources_payload.append(
-            {
-                "id": rec.source_id,
-                "status": rec.status.value,
-                "exclusion_reason": reg.exclusion_reason if reg is not None else None,
-                "replacement_source_id": reg.replacement_source_id if reg is not None else None,
-                "final_tasks_uri": rec.final_tasks_uri,
-                "final_tasks_sha256": rec.final_tasks_sha256,
-                "task_count": rec.final_task_count or 0,
-                "duplicate_group": dup.group_id if dup is not None else None,
-                "parent_source_id": dup.parent_source_id if dup is not None else None,
-                "folded_children": sorted(
-                    children_by_parent.get(rec.source_id, []),
-                    key=lambda c: str(c["source_id"]),
-                ),
-            }
-        )
+    sources_payload = [
+        {
+            "id": rec.source_id,
+            "status": rec.status.value,
+            "exclusion_reason": rec.exclusion_reason,
+            "replacement_source_id": rec.replacement_source_id,
+            "final_tasks_uri": rec.final_tasks_uri,
+            "final_tasks_sha256": rec.final_tasks_sha256,
+            "task_count": rec.final_task_count or 0,
+            "duplicate_group": rec.duplicate_group_id,
+            "parent_source_id": rec.parent_source_id,
+            "folded_children": sorted(children_by_parent.get(rec.source_id, []), key=lambda c: str(c["source_id"])),
+        }
+        for rec in load_sources
+    ]
 
     return {
         "load_id": load_id,
@@ -81,20 +71,30 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
 
 
 def project_api_status(db: AtlasDb, load_id: str) -> dict[str, Any]:
-    """Project /api/status with lifecycle counts, exclusion breakdown, and open Infra Action List."""
+    """Project /api/status purely from the immutable load snapshot (including frozen action items)."""
     meta = db.get_load_metadata(load_id)
     if meta is None:
         raise KeyError(f"Unknown load_id: {load_id}")
 
     load_sources = db.list_load_sources(load_id)
-    reg_by_id = {r.source_id: r for r in db.list_registry_rows()}
     excl_counts: Counter[str] = Counter()
     for rec in load_sources:
         if rec.status == SourceStatus.EXCLUDED:
-            reg = reg_by_id.get(rec.source_id)
-            excl_counts[reg.exclusion_reason or "<none>" if reg is not None else "<none>"] += 1
+            excl_counts[rec.exclusion_reason or "<none>"] += 1
 
-    grouped_actions = group_action_items(db.list_all_open_action_items())
+    frozen_items = [
+        InfraActionItem(
+            signature=str(item["signature"]),
+            diagnosis=str(item["diagnosis"]),
+            affected_task_count=int(item["affected_task_count"]),
+            source_id=str(item["source_id"]),
+            stage=str(item["stage"]),
+            evidence_uri=str(item["evidence_uri"]),
+            evidence_sha256=str(item["evidence_sha256"]),
+        )
+        for item in meta.open_action_items
+    ]
+    grouped_actions = group_action_items(frozen_items)
     return {
         "load_id": load_id,
         "status_counts": {

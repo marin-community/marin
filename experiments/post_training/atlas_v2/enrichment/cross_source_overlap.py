@@ -132,6 +132,6 @@ def compute_cross_source_overlap(
 
     if members:
         with db.transaction() as tx:
-            tx.upsert_duplicate_group_members(members)
+            tx.upsert_duplicate_group_members(members, replace_relation="cross_source_overlap")
 
     return overlaps, members

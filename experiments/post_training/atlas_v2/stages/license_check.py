@@ -1,12 +1,22 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 1: license_check (atomic per-source license policy evaluation)."""
+"""Stage 1: license_check backed directly by canonical finestore.rl.licenses policy."""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
+
+from finestore.rl.licenses import (
+    LICENSE_RESOLVER_VERSION,
+)
+from finestore.rl.licenses import (
+    LicenseVerdict as CanonicalLicenseVerdict,
+)
+from finestore.rl.licenses import (
+    license_verdict as canonical_license_verdict,
+)
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -20,33 +30,7 @@ from experiments.post_training.atlas_v2.models import (
     sha256_json,
 )
 
-LICENSE_POLICY_VERSION = "atlas-v2-spdx-1"
-
-PERMITTED_SPDX: frozenset[str] = frozenset(
-    {
-        "apache-2.0",
-        "mit",
-        "bsd-2-clause",
-        "bsd-3-clause",
-        "cc-by-4.0",
-        "cc0-1.0",
-        "isc",
-        "mpl-2.0",
-        "unlicense",
-    }
-)
-
-BANNED_SPDX: frozenset[str] = frozenset(
-    {
-        "cc-by-nc-4.0",
-        "cc-by-nc-sa-4.0",
-        "cc-by-nc-nd-4.0",
-        "gpl-3.0-only",
-        "agpl-3.0-only",
-        "proprietary",
-        "non-commercial",
-    }
-)
+LICENSE_LEASE_TTL = 120
 
 
 class LicenseDisposition(StrEnum):
@@ -75,11 +59,11 @@ class LicenseEvidence:
 
 
 @dataclass(frozen=True)
-class LicenseVerdict:
+class LicensePolicyResult:
     disposition: LicenseDisposition
     spdx_ids: list[str]
     reason: str
-    policy_version: str = LICENSE_POLICY_VERSION
+    policy_version: str = LICENSE_RESOLVER_VERSION
 
 
 class LicenseFetcher(Protocol):
@@ -104,49 +88,35 @@ class StaticLicenseFetcher:
         )
 
 
-def _normalize_spdx(spdx_id: str) -> str:
-    return spdx_id.strip().lower()
-
-
-def evaluate_license_policy(evidence: LicenseEvidence) -> LicenseVerdict:
-    """Pure, deterministic SPDX allowlist/banlist evaluation with zero overrides."""
-    normalized = [_normalize_spdx(s) for s in evidence.spdx_ids if s.strip()]
+def evaluate_license_policy(evidence: LicenseEvidence) -> LicensePolicyResult:
+    """Evaluate license evidence using canonical finestore.rl.licenses.license_verdict."""
+    normalized = tuple(s.strip().lower() for s in evidence.spdx_ids if s.strip())
     if evidence.upstream_origin is not None:
-        origin_verdict = evaluate_license_policy(evidence.upstream_origin)
-        if origin_verdict.disposition != LicenseDisposition.PERMIT:
-            return LicenseVerdict(
-                disposition=origin_verdict.disposition,
-                spdx_ids=sorted(set(normalized) | set(origin_verdict.spdx_ids)),
-                reason=f"repackager origin rejected: {origin_verdict.reason}",
+        origin_res = evaluate_license_policy(evidence.upstream_origin)
+        if origin_res.disposition != LicenseDisposition.PERMIT:
+            return LicensePolicyResult(
+                disposition=origin_res.disposition,
+                spdx_ids=sorted(set(normalized) | set(origin_res.spdx_ids)),
+                reason=f"repackager origin rejected: {origin_res.reason}",
             )
 
-    if not normalized:
-        return LicenseVerdict(
-            disposition=LicenseDisposition.UNRESOLVED,
-            spdx_ids=[],
-            reason="no SPDX license metadata found",
+    canonical = canonical_license_verdict(normalized)
+    if canonical == CanonicalLicenseVerdict.ALLOWED:
+        return LicensePolicyResult(
+            disposition=LicenseDisposition.PERMIT,
+            spdx_ids=sorted(set(normalized)),
+            reason="permitted by finestore.rl.licenses",
         )
-
-    banned = [s for s in normalized if s in BANNED_SPDX]
-    if banned:
-        return LicenseVerdict(
+    if canonical == CanonicalLicenseVerdict.REJECTED:
+        return LicensePolicyResult(
             disposition=LicenseDisposition.BAN,
             spdx_ids=sorted(set(normalized)),
-            reason=f"banned license(s): {', '.join(sorted(set(banned)))}",
+            reason="rejected by finestore.rl.licenses",
         )
-
-    unknown = [s for s in normalized if s not in PERMITTED_SPDX]
-    if unknown:
-        return LicenseVerdict(
-            disposition=LicenseDisposition.UNRESOLVED,
-            spdx_ids=sorted(set(normalized)),
-            reason=f"unrecognized license(s): {', '.join(sorted(set(unknown)))}",
-        )
-
-    return LicenseVerdict(
-        disposition=LicenseDisposition.PERMIT,
+    return LicensePolicyResult(
+        disposition=LicenseDisposition.UNRESOLVED,
         spdx_ids=sorted(set(normalized)),
-        reason="permitted SPDX license",
+        reason="needs review or missing license metadata",
     )
 
 
@@ -169,16 +139,14 @@ def run_license_check(
     on_main: bool = False,
 ) -> StageReceipt:
     """Execute Stage 1 (license_check) atomically for a single source."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source.source_id,
         stage=StageName.LICENSE_CHECK,
         run_id=run_id,
         iris_job_id=iris_job_id,
-        ttl=120,
-    )
-    try:
+        ttl=LICENSE_LEASE_TTL,
+    ) as lock:
         if existing := db.get_valid_receipt(source.source_id, StageName.LICENSE_CHECK):
-            db.release_source_lock(lock)
             return existing
 
         row = db.get_registry_row(source.source_id)
@@ -235,6 +203,3 @@ def run_license_check(
                 )
             tx.release_source_lock(lock)
         return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise

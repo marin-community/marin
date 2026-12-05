@@ -10,14 +10,15 @@ from typing import Any
 from uuid import UUID
 
 import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.post_training.atlas_v2.db import AtlasDb
+from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     GraderType,
     PrerequisiteMissingError,
     RLSource,
     SourceFormat,
-    SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
@@ -25,7 +26,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
-CONVERTED_BUCKET_PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/converted"
+CONVERT_LEASE_TTL = 600
 
 
 @dataclass(frozen=True)
@@ -80,11 +81,7 @@ def _parse_raw_records(
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 
-def _row_to_taskspec(
-    raw: dict[str, Any],
-    index: int,
-    source: RLSource,
-) -> TaskSpec:
+def _row_to_taskspec(raw: dict[str, Any], index: int, source: RLSource) -> TaskSpec:
     prompt = str(raw.get("prompt") or raw.get("question") or "").strip()
     if not prompt:
         raise ValueError(f"Row {index} missing non-empty prompt")
@@ -124,40 +121,6 @@ def _row_to_taskspec(
     )
 
 
-def _commit_convert_exclusion(
-    *,
-    db: AtlasDb,
-    lock: Any,
-    source: RLSource,
-    archive_receipt_id: UUID,
-    stage_commit_sha: str,
-    exclusion_reason: str,
-    error_detail: str = "",
-) -> StageReceipt:
-    with db.transaction() as tx:
-        receipt = tx.insert_stage_receipt(
-            source_id=source.source_id,
-            stage=StageName.CONVERT,
-            stage_commit_sha=stage_commit_sha,
-            input_pin={
-                "archive_receipt_id": str(archive_receipt_id),
-                "converter_digest": source.converter.digest(),
-            },
-            output_ref={
-                "disposition": "failed",
-                "exclusion_reason": exclusion_reason,
-                "error": error_detail,
-            },
-        )
-        tx.set_source_status(
-            source.source_id,
-            SourceStatus.EXCLUDED,
-            exclusion_reason=exclusion_reason,
-        )
-        tx.release_source_lock(lock)
-    return receipt
-
-
 def run_convert(
     *,
     db: AtlasDb,
@@ -166,141 +129,135 @@ def run_convert(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> StageReceipt:
     """Execute Stage 3 (convert) atomically for a single source."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source.source_id,
         stage=StageName.CONVERT,
         run_id=run_id,
         iris_job_id=iris_job_id,
-        ttl=600,
-    )
-    try:
-        with db.source_lock_heartbeat(lock, interval=60.0, ttl=600):
-            if existing := db.get_valid_receipt(source.source_id, StageName.CONVERT):
-                db.release_source_lock(lock)
-                return existing
+        ttl=CONVERT_LEASE_TTL,
+    ) as lock:
+        if existing := db.get_valid_receipt(source.source_id, StageName.CONVERT):
+            return existing
 
-            arch = db.get_valid_receipt(source.source_id, StageName.ARCHIVE)
-            if arch is None or arch.output_ref.get("disposition") != "pass":
-                raise PrerequisiteMissingError("valid archive receipt required")
+        arch = db.get_valid_receipt(source.source_id, StageName.ARCHIVE)
+        if arch is None or arch.output_ref.get("disposition") != "pass":
+            raise PrerequisiteMissingError("valid archive receipt required")
 
-            manifest = store.read_json_verified(
-                arch.output_ref["manifest_uri"],
-                expected_sha256=arch.output_ref["manifest_sha256"],
+        input_pin = {
+            "archive_receipt_id": str(arch.receipt_id),
+            "converter_digest": source.converter.digest(),
+        }
+        manifest = store.read_json_verified(
+            arch.output_ref["manifest_uri"],
+            expected_sha256=arch.output_ref["manifest_sha256"],
+        )
+        discovered = _discover_matching_files(manifest, source.converter.source_format)
+        if not discovered:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={"error": "no raw files matched source_format"},
+                exclusion_reason="empty-source",
             )
-            discovered = _discover_matching_files(manifest, source.converter.source_format)
-            if not discovered:
-                return _commit_convert_exclusion(
-                    db=db,
-                    lock=lock,
-                    source=source,
-                    archive_receipt_id=arch.receipt_id,
-                    stage_commit_sha=stage_commit_sha,
-                    exclusion_reason="empty-source",
-                    error_detail="no raw files matched source_format",
-                )
 
-            tasks: list[TaskSpec] = []
-            raw_rows = 0
-            no_grader_count = 0
+        tasks: list[TaskSpec] = []
+        raw_rows = 0
+        no_grader_count = 0
 
+        for entry in discovered:
+            raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
+            relpath = str(entry["relpath"])
             try:
-                for entry in discovered:
-                    raw_bytes = store.read_bytes_verified(
-                        str(entry["s3_uri"]),
-                        expected_sha256=str(entry["sha256"]),
-                    )
-                    records = _parse_raw_records(
-                        raw_bytes,
-                        str(entry["relpath"]),
-                        source.converter.source_format,
-                    )
-                    for rec in records:
-                        raw_rows += 1
-                        spec = _row_to_taskspec(rec, raw_rows - 1, source)
-                        if spec.grader_type == GraderType.NO_GRADER:
-                            no_grader_count += 1
-                        tasks.append(spec)
+                records = _parse_raw_records(raw_bytes, relpath, source.converter.source_format)
+                for rec in records:
+                    raw_rows += 1
+                    spec = _row_to_taskspec(rec, raw_rows - 1, source)
+                    if spec.grader_type == GraderType.NO_GRADER:
+                        no_grader_count += 1
+                    tasks.append(spec)
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
-                return _commit_convert_exclusion(
+                return commit_stage_exclusion(
                     db=db,
                     lock=lock,
-                    source=source,
-                    archive_receipt_id=arch.receipt_id,
-                    stage_commit_sha=stage_commit_sha,
-                    exclusion_reason="conversion-failed",
-                    error_detail=str(exc),
-                )
-
-            if not tasks:
-                return _commit_convert_exclusion(
-                    db=db,
-                    lock=lock,
-                    source=source,
-                    archive_receipt_id=arch.receipt_id,
-                    stage_commit_sha=stage_commit_sha,
-                    exclusion_reason="empty-source",
-                )
-            if no_grader_count > 0:
-                return _commit_convert_exclusion(
-                    db=db,
-                    lock=lock,
-                    source=source,
-                    archive_receipt_id=arch.receipt_id,
-                    stage_commit_sha=stage_commit_sha,
-                    exclusion_reason="grader-missing",
-                    error_detail=f"{no_grader_count} rows declared no_grader",
-                )
-
-            stats = ConvertStats(
-                raw_rows=raw_rows,
-                converted_rows=len(tasks),
-                no_grader_count=no_grader_count,
-            )
-            out_prefix = (
-                f"{CONVERTED_BUCKET_PREFIX}/{slug(source.source_id)}/"
-                f"{arch.output_ref['resolved_revision']}/{source.converter.digest()[:12]}"
-            )
-            converted_uri, converted_sha256 = store.write_parquet_immutable(
-                f"{out_prefix}/converted.parquet",
-                [t.to_row() for t in tasks],
-            )
-
-            with db.transaction() as tx:
-                receipt = tx.insert_stage_receipt(
                     source_id=source.source_id,
                     stage=StageName.CONVERT,
                     stage_commit_sha=stage_commit_sha,
-                    input_pin={
-                        "archive_receipt_id": str(arch.receipt_id),
-                        "converter_digest": source.converter.digest(),
-                    },
-                    output_ref={
-                        "disposition": "pass",
-                        "converted_uri": converted_uri,
-                        "converted_sha256": converted_sha256,
-                        "source_format": source.converter.source_format.value,
-                        "raw_rows": stats.raw_rows,
-                        "converted_rows": stats.converted_rows,
-                    },
+                    input_pin=input_pin,
+                    output_ref={"error": str(exc)},
+                    exclusion_reason="conversion-failed",
                 )
-                tx.revoke_downstream_if_output_changed(
-                    source_id=source.source_id,
-                    by_stage=StageName.CONVERT,
-                    stages=(
-                        StageName.DEDUP,
-                        StageName.BUILD_ENV,
-                        StageName.RUNTIME_CHECK,
-                        StageName.QC_REVIEW,
-                        StageName.DECONTAMINATE,
-                        StageName.COMMIT_DB,
-                    ),
-                    output_key="converted_sha256",
-                    new_value=converted_sha256,
-                )
-                tx.release_source_lock(lock)
-            return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise
+
+        if not tasks:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={},
+                exclusion_reason="empty-source",
+            )
+        if no_grader_count > 0:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={"error": f"{no_grader_count} rows declared no_grader"},
+                exclusion_reason="grader-missing",
+            )
+
+        stats = ConvertStats(raw_rows=raw_rows, converted_rows=len(tasks), no_grader_count=no_grader_count)
+        out_prefix = str(
+            StoragePath.parse(storage_root)
+            / "converted"
+            / slug(source.source_id)
+            / str(arch.output_ref["resolved_revision"])
+            / source.converter.digest()[:12]
+        )
+        converted_uri, converted_sha256 = store.write_parquet_immutable(
+            prefix_join(out_prefix, "converted.parquet"),
+            [t.to_row() for t in tasks],
+        )
+
+        with db.transaction() as tx:
+            receipt = tx.insert_stage_receipt(
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={
+                    "disposition": "pass",
+                    "converted_uri": converted_uri,
+                    "converted_sha256": converted_sha256,
+                    "source_format": source.converter.source_format.value,
+                    "raw_rows": stats.raw_rows,
+                    "converted_rows": stats.converted_rows,
+                },
+            )
+            tx.revoke_downstream_if_output_changed(
+                source_id=source.source_id,
+                by_stage=StageName.CONVERT,
+                stages=(
+                    StageName.DEDUP,
+                    StageName.BUILD_ENV,
+                    StageName.RUNTIME_CHECK,
+                    StageName.QC_REVIEW,
+                    StageName.DECONTAMINATE,
+                    StageName.COMMIT_DB,
+                ),
+                output_key="converted_sha256",
+                new_value=converted_sha256,
+            )
+            tx.release_source_lock(lock)
+        return receipt

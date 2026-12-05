@@ -1,11 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Concrete Release Stage 2 (compat_probe) and Release Stage 3 (Marina deploy) adapters."""
+"""Release Stage 2 (compat_probe) adapters: static asset validator and HTTP API prober."""
 
 import json
-import re
-import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -23,20 +21,13 @@ DEFAULT_API_ROUTES: tuple[str, ...] = (
     "/api/curriculum",
     "/api/load-meta",
 )
-_REV_RE = re.compile(r"\b(v\d+)\b")
 
 HttpGetFn = Callable[[str], tuple[int, bytes]]
-CommandFn = Callable[[Sequence[str]], tuple[int, str, str]]
 
 
 def _default_http_get(url: str) -> tuple[int, bytes]:
     with urlopen(url, timeout=15) as resp:
         return int(resp.status), resp.read()
-
-
-def _default_command(argv: Sequence[str]) -> tuple[int, str, str]:
-    proc = subprocess.run(list(argv), check=False, capture_output=True, text=True)
-    return proc.returncode, proc.stdout, proc.stderr
 
 
 class DistMeasurementAssetValidator:
@@ -51,7 +42,7 @@ class DistMeasurementAssetValidator:
         self._dist_dir = dist_dir
         self._required_keys = required_keys_by_file or {}
 
-    def validate(self, app_sha: str) -> StaticAssetReport:
+    def validate(self) -> StaticAssetReport:
         measurements_dir = self._dist_dir / "measurements"
         if not measurements_dir.exists():
             return StaticAssetReport(ok=True, checked_files=0, errors=[])
@@ -126,23 +117,3 @@ class HttpApiProber:
             available_sources=available_sources,
             errors=errors,
         )
-
-
-class SubprocessMarinaDeployer:
-    """MarinaClient adapter wrapping `uv run marina release` and rollback commands."""
-
-    def __init__(self, *, app_dir: Path, run_cmd: CommandFn = _default_command) -> None:
-        self._app_dir = app_dir
-        self._run_cmd = run_cmd
-
-    def release_app(self, *, app: str, app_sha: str) -> str:
-        code, stdout, stderr = self._run_cmd(["uv", "run", "marina", "release", str(self._app_dir)])
-        if code != 0:
-            raise RuntimeError(f"marina release failed for {app}@{app_sha[:10]}: {stderr.strip()}")
-        match = _REV_RE.search(stdout)
-        return match.group(1) if match else f"rev-{app_sha[:8]}"
-
-    def rollback_app(self, *, app: str, revision: str) -> None:
-        code, _, stderr = self._run_cmd(["uv", "run", "marina", "apps", "rollback", app, revision])
-        if code != 0:
-            raise RuntimeError(f"marina rollback failed for {app} -> {revision}: {stderr.strip()}")

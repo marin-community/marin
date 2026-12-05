@@ -16,7 +16,7 @@ from experiments.post_training.atlas_v2.clean_room import (
     recreate_catalog_clean_room,
 )
 from experiments.post_training.atlas_v2.cli import cli
-from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.db import LocalAtlasDb, revoke_source
 from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import (
     compute_cross_source_overlap,
 )
@@ -24,7 +24,6 @@ from experiments.post_training.atlas_v2.enrichment.env_condense import (
     run_env_condense,
 )
 from experiments.post_training.atlas_v2.enrichment.grader_normalize import (
-    apply_grader_consolidation_plan,
     propose_grader_consolidations,
 )
 from experiments.post_training.atlas_v2.models import (
@@ -156,6 +155,13 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     groups = atlas_db.list_duplicate_groups()
     assert any(m.source_id == child.source_id and m.parent_source_id == parent.source_id for m in groups)
 
+    # Revoking the parent's license cascades automatically to the derived child and demotes it!
+    revoke_source(atlas_db, source_id=parent.source_id, stage=StageName.LICENSE_CHECK, reason="parent license banned")
+    child_row_after = atlas_db.get_registry_row(child.source_id)
+    assert child_row_after is not None and child_row_after.status == SourceStatus.PENDING
+    assert StageName.LICENSE_CHECK not in atlas_db.get_valid_receipts(child.source_id)
+    assert StageName.COMMIT_DB not in atlas_db.get_valid_receipts(child.source_id)
+
 
 def test_grader_normalize_clusters_duplicates_and_revokes_to_stage_3(
     tmp_path: Path,
@@ -205,15 +211,9 @@ def test_grader_normalize_clusters_duplicates_and_revokes_to_stage_3(
     assert len(prop.migrations) == 1
     assert prop.migrations[0].source_id == "demo/math-3"
     assert prop.migrations[0].revoke_stage == StageName.CONVERT
-
-    events = apply_grader_consolidation_plan(db=atlas_db, proposal=prop)
-    assert len(events) == 1
-    assert events[0].demoted_from_available is True
-    # Stages 1 and 2 remain valid; Stage 3+ are revoked for re-run!
-    valid_s3 = atlas_db.get_valid_receipts("demo/math-3")
-    assert StageName.LICENSE_CHECK in valid_s3
-    assert StageName.ARCHIVE in valid_s3
-    assert StageName.CONVERT not in valid_s3
+    # Proposal is strictly read-only: Available sources remain untouched until declarations change.
+    row_s3 = atlas_db.get_registry_row("demo/math-3")
+    assert row_s3 is not None and row_s3.status == SourceStatus.AVAILABLE
 
 
 def test_cross_source_overlap_and_projection_roundtrip(

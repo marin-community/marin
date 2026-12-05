@@ -9,6 +9,7 @@ from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     RevocationEvent,
     RLSource,
+    SourceStatus,
     StageName,
 )
 
@@ -18,23 +19,24 @@ def run_spec_sync(
     specs: Sequence[RLSource],
     git_commit_sha: str,
     on_main: bool,
+    *,
+    reconcile_removals: bool = False,
 ) -> list[RevocationEvent]:
-    """Diff desired RLSource specs against atlas_source_registry and revoke affected stages.
+    """Diff desired RLSource specs against atlas_v2_source_registry and revoke affected stages.
 
     No-op fast path performs zero DB writes when stored digests match desired specs.
+    When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
+    non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
     """
     desired = {s.source_id: s.component_digests() for s in specs}
     stored = db.get_registry_digests(list(desired.keys()))
+    events: list[RevocationEvent] = []
 
     changed = {sid: d for sid, d in desired.items() if sid not in stored or stored[sid].spec_digest != d.spec_digest}
-    if not changed:
-        return []
 
-    events: list[RevocationEvent] = []
     for source_id, new in changed.items():
         old = stored.get(source_id)
         if old is None:
-            # Brand-new source; Stage 1 creates its registry row and records initial digests.
             continue
 
         stages_to_revoke: set[StageName] = set()
@@ -87,5 +89,19 @@ def run_spec_sync(
                 on_main=on_main,
             )
             events.append(event)
+
+    if reconcile_removals and desired:
+        for row in db.list_registry_rows():
+            if row.source_id in desired or row.status == SourceStatus.REMOVED or row.parent_source_id is not None:
+                continue
+            with db.transaction() as tx:
+                event = tx.revoke_stages(
+                    source_id=row.source_id,
+                    stages=[StageName.LICENSE_CHECK],
+                    revoked_by_stage="spec_sync",
+                    revoked_reason=f"source removed from desired specs @ {git_commit_sha[:10]}",
+                )
+                tx.set_source_status(row.source_id, SourceStatus.REMOVED)
+                events.append(event)
 
     return events

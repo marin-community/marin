@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from experiments.post_training.atlas_v2.models import (
+    ControlMode,
     ConverterSpec,
     EnvSpec,
     GraderSpec,
@@ -95,10 +96,10 @@ class FakeRuntimeRunner:
         tasks: list[TaskSpec],
         env_output: dict[str, Any],
         backend: str,
-        run_noop: bool,
-        run_oracle: bool,
+        control_mode: ControlMode,
         max_concurrency: int,
     ) -> ControlRunResult:
+        run_oracle = control_mode == ControlMode.NOOP_AND_ORACLE
         self.observed_oracle_flags.append(run_oracle)
         oracle_tested = len(tasks) if run_oracle else 0
         oracle_failures = [f for f in self.failures if f.control_kind == "oracle"]
@@ -153,7 +154,7 @@ class FakeQcJudge:
 class FakeStaticAssetValidator:
     ok: bool = True
 
-    def validate(self, app_sha: str) -> StaticAssetReport:
+    def validate(self) -> StaticAssetReport:
         return StaticAssetReport(
             ok=self.ok,
             checked_files=3,
@@ -163,7 +164,7 @@ class FakeStaticAssetValidator:
 
 class FakeEphemeralServerFactory:
     @contextmanager
-    def start(self, *, db_dsn: str, pinned_load_id: str, app_sha: str) -> Iterator[str]:
+    def start(self, *, db_dsn: str, pinned_load_id: str) -> Iterator[str]:
         yield f"http://127.0.0.1:18080/{pinned_load_id[:8]}"
 
 
@@ -194,22 +195,6 @@ class FakePlaywrightRunner:
             row_counts={r: 5 for r in routes},
             http_errors=["500 /"] if should_fail else [],
         )
-
-
-@dataclass
-class FakeMarinaClient:
-    released: list[tuple[str, str]] = field(default_factory=list)
-    rolled_back: list[tuple[str, str]] = field(default_factory=list)
-    _counter: int = 0
-
-    def release_app(self, *, app: str, app_sha: str) -> str:
-        self._counter += 1
-        rev = f"rev-{self._counter}-{app_sha[:6]}"
-        self.released.append((app, app_sha))
-        return rev
-
-    def rollback_app(self, *, app: str, revision: str) -> None:
-        self.rolled_back.append((app, revision))
 
 
 def write_jsonl_fixture(root: Path, rows: list[dict[str, Any]]) -> Path:
@@ -282,7 +267,6 @@ def make_release_deps(
     *,
     store: LocalObjectStore,
     playwright: FakePlaywrightRunner | None = None,
-    marina: FakeMarinaClient | None = None,
     asset_validator: FakeStaticAssetValidator | None = None,
     api_prober: FakeApiProber | None = None,
 ) -> ReleaseDeps:
@@ -292,5 +276,4 @@ def make_release_deps(
         server_factory=FakeEphemeralServerFactory(),
         api_prober=api_prober or FakeApiProber(),
         playwright=playwright or FakePlaywrightRunner(),
-        marina=marina or FakeMarinaClient(),
     )

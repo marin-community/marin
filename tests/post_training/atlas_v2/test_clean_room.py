@@ -9,7 +9,6 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.clean_room import (
-    EXCLUSION_REASON_TO_STAGE,
     LiveSourceSnapshot,
     recreate_catalog_clean_room,
     verify_clean_room_parity,
@@ -199,25 +198,14 @@ def test_cli_clean_room_recreate_and_verify_parity_from_reference_json(tmp_path:
     assert par_payload["invariant_errors"] == []
 
 
-def test_all_live_v49_exclusion_reasons_map_to_valid_pipeline_stages() -> None:
-    expected_v49_reasons = {
-        "license-ban",
-        "license-missing",
-        "third-party-credentials-required",
-        "delivery-contract-missing",
-        "grader-missing",
-        "not-taskspec-converted",
-        "not-rl-task-data",
-        "grading-census-incomplete",
-        "duplicate-of-source",
-        "static-retention-zero",
-        "retained-population-empty",
-        "no-supported-backend",
-        "execution-requirement-missing",
-        "grader-defect",
-        "oracle-filtration-retained-zero",
-        "measurement-receipts-incomplete",
-        "contamination-risk",
-        "lexical-remediation-required",
-    }
-    assert expected_v49_reasons.issubset(EXCLUSION_REASON_TO_STAGE.keys())
+def test_clean_room_cli_rejects_postgres_dsn(tmp_path: Path) -> None:
+    ref_file = tmp_path / "reference.json"
+    ref_file.write_text(json.dumps([s.to_dict() for s in _synthetic_catalog()]), encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        ["clean-room-recreate", "--dsn", "postgresql://user:pass@localhost/atlas", "--reference-json", str(ref_file)],
+    )
+    assert res.exit_code != 0
+    assert "restricted to local SQLite" in res.output

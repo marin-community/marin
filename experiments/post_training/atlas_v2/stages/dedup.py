@@ -6,32 +6,33 @@
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
+
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     BackendType,
     GraderType,
     PrerequisiteMissingError,
     StageName,
     StageReceipt,
+    TaskFingerprint,
     TaskSpec,
     sha256_bytes,
     slug,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
-DEDUPED_BUCKET_PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/deduped"
+DEDUP_LEASE_TTL = 600
 DEFAULT_DEDUP_VERSION = "v1"
 _WHITESPACE_RE = re.compile(r"\s+")
 _MINHASH_NUM_BANDS = 16
 
 
 @dataclass(frozen=True)
-class DedupStats:
-    unique_count: int
-    duplicate_count: int
+class StaticAtlasMetadata:
     shape_tags: list[str]
     requires_image: bool
     grader_type: str
@@ -39,6 +40,14 @@ class DedupStats:
     has_oracle: bool
     backend_capabilities: list[str]
     assigned_backend: str
+
+
+@dataclass(frozen=True)
+class DedupOutput:
+    unique_tasks: list[TaskSpec]
+    fingerprints: list[TaskFingerprint]
+    duplicate_count: int
+    metadata: StaticAtlasMetadata
 
 
 def normalize_prompt(prompt: str) -> str:
@@ -64,31 +73,8 @@ def compute_minhash_signature(normalized_prompt: str, num_hashes: int = _MINHASH
     return signature
 
 
-def dedup_fingerprint_and_tag(
-    tasks: list[TaskSpec],
-) -> tuple[list[TaskSpec], list[dict[str, Any]], DedupStats]:
-    """Deduplicate tasks by normalized prompt SHA-256, build fingerprints, and compute static metadata."""
-    seen_hashes: set[str] = set()
-    unique_tasks: list[TaskSpec] = []
-    fingerprints: list[dict[str, Any]] = []
-    duplicate_count = 0
-
-    for task in tasks:
-        norm = normalize_prompt(task.prompt)
-        prompt_sha = sha256_bytes(norm.encode("utf-8"))
-        if prompt_sha in seen_hashes:
-            duplicate_count += 1
-            continue
-        seen_hashes.add(prompt_sha)
-        unique_tasks.append(task)
-        fingerprints.append(
-            {
-                "task_id": task.task_id,
-                "prompt_sha256": prompt_sha,
-                "minhash": compute_minhash_signature(norm),
-            }
-        )
-
+def derive_static_metadata(unique_tasks: list[TaskSpec]) -> StaticAtlasMetadata:
+    """Compute static Atlas metadata (grader type, oracle presence, assigned backend) without containers."""
     requires_image = any(t.dockerfile is not None for t in unique_tasks)
     has_oracle = any(bool(t.reference_solution) for t in unique_tasks)
 
@@ -110,15 +96,11 @@ def dedup_fingerprint_and_tag(
         backend_capabilities = [BackendType.LOCAL.value, BackendType.SHELLBOX.value]
         assigned_backend = BackendType.LOCAL.value
 
-    shape_tags: list[str] = []
-    shape_tags.append("containerized" if requires_image else "image_free")
+    shape_tags = ["containerized" if requires_image else "image_free", f"grader:{grader_type}"]
     if has_oracle:
         shape_tags.append("has_oracle")
-    shape_tags.append(f"grader:{grader_type}")
 
-    stats = DedupStats(
-        unique_count=len(unique_tasks),
-        duplicate_count=duplicate_count,
+    return StaticAtlasMetadata(
         shape_tags=sorted(shape_tags),
         requires_image=requires_image,
         grader_type=grader_type,
@@ -127,7 +109,37 @@ def dedup_fingerprint_and_tag(
         backend_capabilities=backend_capabilities,
         assigned_backend=assigned_backend,
     )
-    return unique_tasks, fingerprints, stats
+
+
+def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
+    """Deduplicate tasks by normalized prompt SHA-256, build fingerprints, and derive static metadata."""
+    seen_hashes: set[str] = set()
+    unique_tasks: list[TaskSpec] = []
+    fingerprints: list[TaskFingerprint] = []
+    duplicate_count = 0
+
+    for task in tasks:
+        norm = normalize_prompt(task.prompt)
+        prompt_sha = sha256_bytes(norm.encode("utf-8"))
+        if prompt_sha in seen_hashes:
+            duplicate_count += 1
+            continue
+        seen_hashes.add(prompt_sha)
+        unique_tasks.append(task)
+        fingerprints.append(
+            TaskFingerprint(
+                task_id=task.task_id,
+                prompt_sha256=prompt_sha,
+                minhash=compute_minhash_signature(norm),
+            )
+        )
+
+    return DedupOutput(
+        unique_tasks=unique_tasks,
+        fingerprints=fingerprints,
+        duplicate_count=duplicate_count,
+        metadata=derive_static_metadata(unique_tasks),
+    )
 
 
 def run_dedup(
@@ -139,87 +151,83 @@ def run_dedup(
     iris_job_id: str | None,
     stage_commit_sha: str,
     dedup_version: str = DEFAULT_DEDUP_VERSION,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> StageReceipt:
     """Execute Stage 4 (dedup) atomically for a single source."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source_id,
         stage=StageName.DEDUP,
         run_id=run_id,
         iris_job_id=iris_job_id,
-        ttl=600,
-    )
-    try:
-        with db.source_lock_heartbeat(lock, interval=60.0, ttl=600):
-            if existing := db.get_valid_receipt(source_id, StageName.DEDUP):
-                db.release_source_lock(lock)
-                return existing
+        ttl=DEDUP_LEASE_TTL,
+    ) as lock:
+        if existing := db.get_valid_receipt(source_id, StageName.DEDUP):
+            return existing
 
-            conv = db.get_valid_receipt(source_id, StageName.CONVERT)
-            if conv is None or conv.output_ref.get("disposition") != "pass":
-                raise PrerequisiteMissingError("valid convert receipt required")
+        conv = db.get_valid_receipt(source_id, StageName.CONVERT)
+        if conv is None or conv.output_ref.get("disposition") != "pass":
+            raise PrerequisiteMissingError("valid convert receipt required")
 
-            raw_rows = store.read_parquet_verified(
-                conv.output_ref["converted_uri"],
-                expected_sha256=conv.output_ref["converted_sha256"],
-            )
-            tasks = [TaskSpec.from_row(r) for r in raw_rows]
-            deduped_tasks, fingerprints, stats = dedup_fingerprint_and_tag(tasks)
+        raw_rows = store.read_parquet_verified(
+            conv.output_ref["converted_uri"],
+            expected_sha256=conv.output_ref["converted_sha256"],
+        )
+        tasks = [TaskSpec.from_row(r) for r in raw_rows]
+        out = dedup_fingerprint_and_tag(tasks)
 
-            out_prefix = (
-                f"{DEDUPED_BUCKET_PREFIX}/{slug(source_id)}/"
-                f"{conv.output_ref['converted_sha256'][:12]}/{dedup_version}"
-            )
-            tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-                f"{out_prefix}/tasks.parquet",
-                [t.to_row() for t in deduped_tasks],
-            )
-            fp_uri, fp_sha256 = store.write_parquet_immutable(
-                f"{out_prefix}/fingerprints.parquet",
-                fingerprints,
-            )
+        out_prefix = str(
+            StoragePath.parse(storage_root)
+            / "deduped"
+            / slug(source_id)
+            / str(conv.output_ref["converted_sha256"])[:12]
+            / dedup_version.strip("/")
+        )
+        tasks_uri, tasks_sha256 = store.write_parquet_immutable(
+            prefix_join(out_prefix, "tasks.parquet"),
+            [t.to_row() for t in out.unique_tasks],
+        )
+        fp_uri, fp_sha256 = store.write_parquet_immutable(
+            prefix_join(out_prefix, "fingerprints.parquet"),
+            [fp.to_row() for fp in out.fingerprints],
+        )
 
-            with db.transaction() as tx:
-                receipt = tx.insert_stage_receipt(
-                    source_id=source_id,
-                    stage=StageName.DEDUP,
-                    stage_commit_sha=stage_commit_sha,
-                    input_pin={
-                        "convert_receipt_id": str(conv.receipt_id),
-                        "dedup_version": dedup_version,
-                    },
-                    output_ref={
-                        "disposition": "pass",
-                        "tasks_uri": tasks_uri,
-                        "tasks_sha256": tasks_sha256,
-                        "fingerprints_uri": fp_uri,
-                        "fingerprints_sha256": fp_sha256,
-                        "input_tasks": len(tasks),
-                        "unique_tasks": stats.unique_count,
-                        "within_source_duplicates": stats.duplicate_count,
-                        "shape_tags": stats.shape_tags,
-                        "requires_image": stats.requires_image,
-                        "grader_type": stats.grader_type,
-                        "shared_vs_separate_grader": stats.shared_vs_separate_grader,
-                        "has_oracle": stats.has_oracle,
-                        "backend_capabilities": stats.backend_capabilities,
-                        "assigned_backend": stats.assigned_backend,
-                    },
-                )
-                tx.revoke_downstream_if_output_changed(
-                    source_id=source_id,
-                    by_stage=StageName.DEDUP,
-                    stages=(
-                        StageName.BUILD_ENV,
-                        StageName.RUNTIME_CHECK,
-                        StageName.QC_REVIEW,
-                        StageName.DECONTAMINATE,
-                        StageName.COMMIT_DB,
-                    ),
-                    output_key="tasks_sha256",
-                    new_value=tasks_sha256,
-                )
-                tx.release_source_lock(lock)
-            return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise
+        meta = out.metadata
+        with db.transaction() as tx:
+            receipt = tx.insert_stage_receipt(
+                source_id=source_id,
+                stage=StageName.DEDUP,
+                stage_commit_sha=stage_commit_sha,
+                input_pin={"convert_receipt_id": str(conv.receipt_id), "dedup_version": dedup_version},
+                output_ref={
+                    "disposition": "pass",
+                    "tasks_uri": tasks_uri,
+                    "tasks_sha256": tasks_sha256,
+                    "fingerprints_uri": fp_uri,
+                    "fingerprints_sha256": fp_sha256,
+                    "input_tasks": len(tasks),
+                    "unique_tasks": len(out.unique_tasks),
+                    "within_source_duplicates": out.duplicate_count,
+                    "shape_tags": meta.shape_tags,
+                    "requires_image": meta.requires_image,
+                    "grader_type": meta.grader_type,
+                    "shared_vs_separate_grader": meta.shared_vs_separate_grader,
+                    "has_oracle": meta.has_oracle,
+                    "backend_capabilities": meta.backend_capabilities,
+                    "assigned_backend": meta.assigned_backend,
+                },
+            )
+            tx.revoke_downstream_if_output_changed(
+                source_id=source_id,
+                by_stage=StageName.DEDUP,
+                stages=(
+                    StageName.BUILD_ENV,
+                    StageName.RUNTIME_CHECK,
+                    StageName.QC_REVIEW,
+                    StageName.DECONTAMINATE,
+                    StageName.COMMIT_DB,
+                ),
+                output_key="tasks_sha256",
+                new_value=tasks_sha256,
+            )
+            tx.release_source_lock(lock)
+        return receipt

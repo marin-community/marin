@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 5: build_env (static Dockerfile checks + Daytona build & startup timeout validation)."""
+"""Stage 5: build_env (targeted Dockerfile checks + Daytona build & startup timeout validation)."""
 
 import math
 import re
@@ -9,11 +9,14 @@ from dataclasses import asdict, dataclass
 from typing import Protocol
 from uuid import UUID
 
-from experiments.post_training.atlas_v2.db import AtlasDb
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STARTUP_TIMEOUT,
+    DEFAULT_STORAGE_ROOT,
     ExecutionMode,
     PrerequisiteMissingError,
-    SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
@@ -21,9 +24,8 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
-ENV_BUCKET_PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/envs"
+BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
-DEFAULT_STARTUP_TIMEOUT = 60.0
 _FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<image>\S+)", re.IGNORECASE)
 
 
@@ -51,18 +53,13 @@ class EnvBuildResult:
 class EnvBuilder(Protocol):
     """Builds a unique Dockerfile on Daytona (and optionally pushes to GHCR)."""
 
-    def build_and_time(
-        self,
-        env: UniqueEnvSpec,
-        *,
-        push_ghcr: bool = False,
-    ) -> EnvBuildResult: ...
+    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult: ...
 
 
 def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
-    """Validate Dockerfile syntax, pinned base images, and forbidden options.
+    """Check a Dockerfile for non-empty content, pinned FROM base images, no --privileged, and positive timeout.
 
-    Returns an error string if invalid, or None if valid.
+    Returns an error string if a targeted rule fails, or None if all targeted checks pass.
     """
     lines = [line.strip() for line in env.dockerfile.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not lines:
@@ -80,9 +77,7 @@ def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
         return "Dockerfile missing FROM instruction"
 
     for image in from_images:
-        if image.lower() == "scratch":
-            continue
-        if "@sha256:" in image:
+        if image.lower() == "scratch" or "@sha256:" in image:
             continue
         if ":" not in image:
             return f"unpinned base image {image!r} (must pin tag or @sha256 digest)"
@@ -120,48 +115,57 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[idx]
 
 
-def _commit_env_exclusion(
+def _build_and_partition_envs(
+    unique_envs: list[UniqueEnvSpec],
     *,
-    db: AtlasDb,
-    lock: object,
-    source_id: str,
-    dedup_receipt_id: UUID,
-    stage_commit_sha: str,
+    builder: EnvBuilder,
     build_mode: ExecutionMode,
     push_ghcr: bool,
-    reason: str,
-    evidence_uri: str,
-    evidence_sha256: str,
-    unique_envs: int,
-    passed_envs: int,
-    failed_envs: int,
-) -> StageReceipt:
-    with db.transaction() as tx:
-        receipt = tx.insert_stage_receipt(
-            source_id=source_id,
-            stage=StageName.BUILD_ENV,
-            stage_commit_sha=stage_commit_sha,
-            input_pin={
-                "dedup_receipt_id": str(dedup_receipt_id),
-                "build_mode": build_mode.value,
-                "push_ghcr": push_ghcr,
-            },
-            output_ref={
-                "disposition": "failed",
-                "kind": "daytona_builds",
-                "build_mode": build_mode.value,
-                "exclusion_reason": reason,
-                "unique_envs": unique_envs,
-                "passed_envs": passed_envs,
-                "failed_envs": failed_envs,
-                "retained_tasks": 0,
-                "env_builds_uri": evidence_uri,
-                "env_builds_sha256": evidence_sha256,
-            },
-        )
-        tx.set_source_status(source_id, SourceStatus.EXCLUDED, exclusion_reason=reason)
-        tx.release_source_lock(lock)  # type: ignore[arg-type]
-    return receipt
+) -> tuple[list[EnvBuildResult], list[EnvBuildResult], list[EnvBuildResult]]:
+    static_ok: list[UniqueEnvSpec] = []
+    static_failed: list[EnvBuildResult] = []
+    for env in unique_envs:
+        err = static_check_dockerfile(env)
+        if err is not None:
+            static_failed.append(
+                EnvBuildResult(
+                    env_digest=env.env_digest,
+                    status="static_failed",
+                    build_seconds=0.0,
+                    startup_seconds=0.0,
+                    declared_startup_timeout=env.declared_startup_timeout,
+                    error=err,
+                )
+            )
+        else:
+            static_ok.append(env)
+
+    build_results: list[EnvBuildResult] = []
+    if build_mode == ExecutionMode.PERMISSIVE or not static_failed:
+        for env in static_ok:
+            res = builder.build_and_time(env, push_ghcr=push_ghcr)
+            if (
+                res.status == "ready"
+                and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR
+            ):
+                res = EnvBuildResult(
+                    env_digest=res.env_digest,
+                    status="timeout_undersized",
+                    build_seconds=res.build_seconds,
+                    startup_seconds=res.startup_seconds,
+                    declared_startup_timeout=res.declared_startup_timeout,
+                    ghcr_uri=res.ghcr_uri,
+                    error=(
+                        f"declared_startup_timeout={res.declared_startup_timeout} < "
+                        f"1.5x measured startup={res.startup_seconds}"
+                    ),
+                )
+            build_results.append(res)
+
+    all_results = [*build_results, *static_failed]
+    ready = [r for r in build_results if r.status == "ready"]
+    failed = [r for r in all_results if r.status != "ready"]
+    return all_results, ready, failed
 
 
 def run_build_env(
@@ -175,172 +179,126 @@ def run_build_env(
     stage_commit_sha: str,
     build_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
     push_ghcr: bool = False,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> StageReceipt:
     """Execute Stage 5 (build_env) atomically for a single source."""
-    lock = db.acquire_source_lock(
+    with db.stage_lease(
         source_id=source_id,
         stage=StageName.BUILD_ENV,
         run_id=run_id,
         iris_job_id=iris_job_id,
-        ttl=3600,
-    )
-    try:
-        with db.source_lock_heartbeat(lock, interval=60.0, ttl=3600):
-            if existing := db.get_valid_receipt(source_id, StageName.BUILD_ENV):
-                db.release_source_lock(lock)
-                return existing
+        ttl=BUILD_ENV_LEASE_TTL,
+    ) as lock:
+        if existing := db.get_valid_receipt(source_id, StageName.BUILD_ENV):
+            return existing
 
-            dedup = db.get_valid_receipt(source_id, StageName.DEDUP)
-            if dedup is None or dedup.output_ref.get("disposition") != "pass":
-                raise PrerequisiteMissingError("valid dedup receipt required")
+        dedup = db.get_valid_receipt(source_id, StageName.DEDUP)
+        if dedup is None or dedup.output_ref.get("disposition") != "pass":
+            raise PrerequisiteMissingError("valid dedup receipt required")
 
-            raw_rows = store.read_parquet_verified(
-                dedup.output_ref["tasks_uri"],
-                expected_sha256=dedup.output_ref["tasks_sha256"],
-            )
-            tasks = [TaskSpec.from_row(r) for r in raw_rows]
-            unique_envs = _extract_unique_envs(tasks)
+        raw_rows = store.read_parquet_verified(
+            dedup.output_ref["tasks_uri"],
+            expected_sha256=dedup.output_ref["tasks_sha256"],
+        )
+        tasks = [TaskSpec.from_row(r) for r in raw_rows]
+        unique_envs = _extract_unique_envs(tasks)
+        input_pin = {
+            "dedup_receipt_id": str(dedup.receipt_id),
+            "build_mode": build_mode.value,
+            "push_ghcr": push_ghcr,
+        }
 
-            if not unique_envs:
-                with db.transaction() as tx:
-                    receipt = tx.insert_stage_receipt(
-                        source_id=source_id,
-                        stage=StageName.BUILD_ENV,
-                        stage_commit_sha=stage_commit_sha,
-                        input_pin={
-                            "dedup_receipt_id": str(dedup.receipt_id),
-                            "build_mode": build_mode.value,
-                            "push_ghcr": push_ghcr,
-                        },
-                        output_ref={
-                            "disposition": "pass",
-                            "kind": "image_free",
-                            "build_mode": build_mode.value,
-                            "unique_envs": 0,
-                            "passed_envs": 0,
-                            "failed_envs": 0,
-                            "retained_tasks": len(tasks),
-                            "dropped_tasks": 0,
-                            "dropped_task_ids": [],
-                        },
-                    )
-                    tx.release_source_lock(lock)
-                return receipt
-
-            static_ok: list[UniqueEnvSpec] = []
-            static_failed: list[EnvBuildResult] = []
-            for env in unique_envs:
-                err = static_check_dockerfile(env)
-                if err is not None:
-                    static_failed.append(
-                        EnvBuildResult(
-                            env_digest=env.env_digest,
-                            status="static_failed",
-                            build_seconds=0.0,
-                            startup_seconds=0.0,
-                            declared_startup_timeout=env.declared_startup_timeout,
-                            error=err,
-                        )
-                    )
-                else:
-                    static_ok.append(env)
-
-            build_results: list[EnvBuildResult] = []
-            if build_mode == ExecutionMode.PERMISSIVE or not static_failed:
-                for env in static_ok:
-                    res = builder.build_and_time(env, push_ghcr=push_ghcr)
-                    if (
-                        res.status == "ready"
-                        and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR
-                    ):
-                        res = EnvBuildResult(
-                            env_digest=res.env_digest,
-                            status="timeout_undersized",
-                            build_seconds=res.build_seconds,
-                            startup_seconds=res.startup_seconds,
-                            declared_startup_timeout=res.declared_startup_timeout,
-                            ghcr_uri=res.ghcr_uri,
-                            error=(
-                                f"declared_startup_timeout={res.declared_startup_timeout} < "
-                                f"1.5x measured startup={res.startup_seconds}"
-                            ),
-                        )
-                    build_results.append(res)
-
-            all_results = [*build_results, *static_failed]
-            ready = [r for r in build_results if r.status == "ready"]
-            failed = [r for r in all_results if r.status != "ready"]
-            ready_digests = {r.env_digest for r in ready}
-
-            dropped_task_ids = sorted(
-                t.task_id for t in tasks if t.env_digest is not None and t.env_digest not in ready_digests
-            )
-            retained_count = len(tasks) - len(dropped_task_ids)
-
-            builds_uri, builds_sha256 = store.write_parquet_immutable(
-                f"{ENV_BUCKET_PREFIX}/{slug(source_id)}/{run_id}/env-builds.parquet",
-                [r.to_row() for r in all_results],
-            )
-
-            if (build_mode == ExecutionMode.STRICT and failed) or retained_count == 0:
-                only_timeout = bool(failed) and all(r.status == "timeout_undersized" for r in failed)
-                reason = "environment-timeout-undersized" if only_timeout else "environment-build-failed"
-                return _commit_env_exclusion(
-                    db=db,
-                    lock=lock,
-                    source_id=source_id,
-                    dedup_receipt_id=dedup.receipt_id,
-                    stage_commit_sha=stage_commit_sha,
-                    build_mode=build_mode,
-                    push_ghcr=push_ghcr,
-                    reason=reason,
-                    evidence_uri=builds_uri,
-                    evidence_sha256=builds_sha256,
-                    unique_envs=len(unique_envs),
-                    passed_envs=len(ready),
-                    failed_envs=len(failed),
-                )
-
+        if not unique_envs:
             with db.transaction() as tx:
                 receipt = tx.insert_stage_receipt(
                     source_id=source_id,
                     stage=StageName.BUILD_ENV,
                     stage_commit_sha=stage_commit_sha,
-                    input_pin={
-                        "dedup_receipt_id": str(dedup.receipt_id),
-                        "build_mode": build_mode.value,
-                        "push_ghcr": push_ghcr,
-                    },
+                    input_pin=input_pin,
                     output_ref={
                         "disposition": "pass",
-                        "kind": "daytona_builds",
+                        "kind": "image_free",
                         "build_mode": build_mode.value,
-                        "unique_envs": len(unique_envs),
-                        "passed_envs": len(ready),
-                        "failed_envs": len(failed),
-                        "retained_tasks": retained_count,
-                        "dropped_tasks": len(dropped_task_ids),
-                        "dropped_task_ids": dropped_task_ids,
-                        "p50_build_seconds": _percentile([r.build_seconds for r in ready], 50.0),
-                        "max_build_seconds": max((r.build_seconds for r in ready), default=0.0),
-                        "max_startup_seconds": max((r.startup_seconds for r in ready), default=0.0),
-                        "env_builds_uri": builds_uri,
-                        "env_builds_sha256": builds_sha256,
+                        "unique_envs": 0,
+                        "passed_envs": 0,
+                        "failed_envs": 0,
+                        "retained_tasks": len(tasks),
+                        "dropped_tasks": 0,
+                        "dropped_task_ids": [],
                     },
-                )
-                tx.revoke_downstream_if_output_changed(
-                    source_id=source_id,
-                    by_stage=StageName.BUILD_ENV,
-                    stages=(
-                        StageName.RUNTIME_CHECK,
-                        StageName.DECONTAMINATE,
-                        StageName.COMMIT_DB,
-                    ),
-                    output_key="env_builds_sha256",
-                    new_value=builds_sha256,
                 )
                 tx.release_source_lock(lock)
             return receipt
-    except Exception:
-        db.release_source_lock(lock)
-        raise
+
+        all_results, ready, failed = _build_and_partition_envs(
+            unique_envs,
+            builder=builder,
+            build_mode=build_mode,
+            push_ghcr=push_ghcr,
+        )
+        ready_digests = {r.env_digest for r in ready}
+        dropped_task_ids = sorted(
+            t.task_id for t in tasks if t.env_digest is not None and t.env_digest not in ready_digests
+        )
+        retained_count = len(tasks) - len(dropped_task_ids)
+
+        builds_path = str(
+            StoragePath.parse(storage_root) / "envs" / slug(source_id) / str(run_id) / "env-builds.parquet"
+        )
+        builds_uri, builds_sha256 = store.write_parquet_immutable(builds_path, [r.to_row() for r in all_results])
+
+        if (build_mode == ExecutionMode.STRICT and failed) or retained_count == 0:
+            only_timeout = bool(failed) and all(r.status == "timeout_undersized" for r in failed)
+            reason = "environment-timeout-undersized" if only_timeout else "environment-build-failed"
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source_id,
+                stage=StageName.BUILD_ENV,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={
+                    "kind": "daytona_builds",
+                    "build_mode": build_mode.value,
+                    "unique_envs": len(unique_envs),
+                    "passed_envs": len(ready),
+                    "failed_envs": len(failed),
+                    "retained_tasks": 0,
+                    "env_builds_uri": builds_uri,
+                    "env_builds_sha256": builds_sha256,
+                },
+                exclusion_reason=reason,
+            )
+
+        with db.transaction() as tx:
+            receipt = tx.insert_stage_receipt(
+                source_id=source_id,
+                stage=StageName.BUILD_ENV,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={
+                    "disposition": "pass",
+                    "kind": "daytona_builds",
+                    "build_mode": build_mode.value,
+                    "unique_envs": len(unique_envs),
+                    "passed_envs": len(ready),
+                    "failed_envs": len(failed),
+                    "retained_tasks": retained_count,
+                    "dropped_tasks": len(dropped_task_ids),
+                    "dropped_task_ids": dropped_task_ids,
+                    "p50_build_seconds": _percentile([r.build_seconds for r in ready], 50.0),
+                    "max_build_seconds": max((r.build_seconds for r in ready), default=0.0),
+                    "max_startup_seconds": max((r.startup_seconds for r in ready), default=0.0),
+                    "env_builds_uri": builds_uri,
+                    "env_builds_sha256": builds_sha256,
+                },
+            )
+            tx.revoke_downstream_if_output_changed(
+                source_id=source_id,
+                by_stage=StageName.BUILD_ENV,
+                stages=(StageName.RUNTIME_CHECK, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+                output_key="env_builds_sha256",
+                new_value=builds_sha256,
+            )
+            tx.release_source_lock(lock)
+        return receipt

@@ -22,7 +22,6 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
     HttpApiProber,
-    SubprocessMarinaDeployer,
 )
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
@@ -30,6 +29,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    ControlMode,
     GraderType,
     IntegrityError,
     SourceStatus,
@@ -173,8 +173,7 @@ def test_daytona_env_builder_and_concurrent_runtime_executor() -> None:
         tasks=tasks,
         env_output={},
         backend="local",
-        run_noop=True,
-        run_oracle=True,
+        control_mode=ControlMode.NOOP_AND_ORACLE,
         max_concurrency=16,
     )
     assert ctrl.controls_tested == 2
@@ -283,22 +282,22 @@ def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_p
     (meas / "summary.json").write_text(json.dumps({"version": 1, "sources": []}), encoding="utf-8")
 
     validator = DistMeasurementAssetValidator(tmp_path, required_keys_by_file={"summary.json": ("version", "sources")})
-    assert validator.validate("app123").ok is True
+    assert validator.validate().ok is True
 
     # Simulate an accidental 401 HTML page written as a JSON asset.
     (meas / "corrupt.json").write_text("<!DOCTYPE html><html><body>401 Unauthorized</body></html>", encoding="utf-8")
-    report = validator.validate("app123")
+    report = validator.validate()
     assert report.ok is False
     assert any("corrupt.json" in e and "HTML" in e for e in report.errors)
 
     (meas / "corrupt.json").unlink()
     (meas / "summary.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
-    missing_key_report = validator.validate("app123")
+    missing_key_report = validator.validate()
     assert missing_key_report.ok is False
     assert any("sources" in e for e in missing_key_report.errors)
 
 
-def test_http_api_prober_and_subprocess_marina_deployer(tmp_path: Path) -> None:
+def test_http_api_prober_validates_routes_and_counts() -> None:
     def _fake_get(url: str) -> tuple[int, bytes]:
         if url.endswith("/api/sources"):
             return 200, json.dumps({"sources": [{"id": "s1"}, {"id": "s2"}]}).encode("utf-8")
@@ -308,16 +307,3 @@ def test_http_api_prober_and_subprocess_marina_deployer(tmp_path: Path) -> None:
     report = prober.probe(base_url="http://127.0.0.1:8080", live_counts={"available_sources": 2})
     assert report.ok is True
     assert report.available_sources == 2
-
-    commands: list[list[str]] = []
-
-    def _fake_cmd(argv: object) -> tuple[int, str, str]:
-        cmd = list(argv)  # type: ignore[arg-type]
-        commands.append(cmd)
-        return 0, "Released rl_data_catalog as v50\n", ""
-
-    deployer = SubprocessMarinaDeployer(app_dir=tmp_path, run_cmd=_fake_cmd)
-    rev = deployer.release_app(app="rl_data_catalog", app_sha="abcdef123456")
-    assert rev == "v50"
-    deployer.rollback_app(app="rl_data_catalog", revision="v49")
-    assert commands[1][-2:] == ["rl_data_catalog", "v49"]

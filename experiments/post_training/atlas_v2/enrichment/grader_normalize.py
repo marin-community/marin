@@ -1,15 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Async enrichment: grader_normalize (cross-source grader consolidation proposals)."""
+"""Async enrichment: grader_normalize (read-only cross-source grader consolidation report)."""
 
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from experiments.post_training.atlas_v2.db import AtlasDb, revoke_source
+from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    RevocationEvent,
     RLSource,
     SourceStatus,
     StageName,
@@ -49,7 +48,12 @@ def propose_grader_consolidations(
     specs: Sequence[RLSource],
     upstream_changed_sources: set[str] | None = None,
 ) -> list[GraderConsolidationProposal]:
-    """Detect duplicate grader implementations across Available sources and emit atlas-improve plans."""
+    """Detect duplicate grader implementations across Available sources and emit report-only plans.
+
+    Consolidation proposals are intentionally read-only: operators update the source
+    declarations in a PR and let Stage 0 `spec_sync` revoke the edited sources rather than
+    demoting live sources before their declarations change.
+    """
     available_ids = {r.source_id for r in db.list_registry_rows() if r.status == SourceStatus.AVAILABLE}
     available_specs = [s for s in specs if s.source_id in available_ids]
     upstream_changed = upstream_changed_sources or set()
@@ -64,7 +68,6 @@ def propose_grader_consolidations(
         if len(impl_counts) < 2:
             continue
 
-        # Elect the most widely adopted implementation (deterministic tiebreak by name).
         canonical = sorted(impl_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
         duplicates = sorted(impl for impl in impl_counts if impl != canonical)
 
@@ -92,21 +95,3 @@ def propose_grader_consolidations(
             )
         )
     return proposals
-
-
-def apply_grader_consolidation_plan(
-    *,
-    db: AtlasDb,
-    proposal: GraderConsolidationProposal,
-) -> list[RevocationEvent]:
-    """Execute authorized atlas-revoke for each migrated source without touching live snapshots."""
-    return [
-        revoke_source(
-            db,
-            source_id=m.source_id,
-            stage=m.revoke_stage,
-            reason=m.revoke_reason,
-            revoked_by_stage="grader_normalize",
-        )
-        for m in proposal.migrations
-    ]
