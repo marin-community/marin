@@ -330,8 +330,8 @@ class JudgeCompletionPolicy(StrEnum):
 class JudgePromptFormat(StrEnum):
     """How a label judge's user message carries its fields.
 
-    ``TEMPLATE`` formats ``prompt_template``. ``JSON`` sends the question, reference and candidate
-    as one JSON object, so candidate text cannot end a field early.
+    ``TEMPLATE`` formats ``prompt_template``. ``JSON`` sends the question, reference, candidate and any
+    context as one JSON object, so candidate text cannot end a field early.
     """
 
     TEMPLATE = "template"
