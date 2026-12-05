@@ -1,0 +1,13 @@
+experiment: X0297
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: MTP targets [1,.5,.25]; t+3 off by 25%, t+2 by 50%
+    flags:
+    - --model-set
+    - mtp3_target_anneal=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
