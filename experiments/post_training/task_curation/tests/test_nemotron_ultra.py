@@ -483,6 +483,26 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert (result.status, result.reward) == ("scored", 0.5)
 
 
+def test_abstention_rejects_questions_citing_an_absent_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "During which years was Bleak House originally published, as cited in the passage?",
+        "answer": "1852-1853",
+    }
+    result = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "missing_referenced_context")
+
+
+def test_abstention_keeps_software_documentation_questions_without_a_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "What does the new slice function in the text/template package return?",
+    }
+    converted = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert not isinstance(converted, ImportRejection), converted
+
+
 def test_instruction_following_accepts_source_null_constraint_parameters(staged):
     task = task_for("ultra_sft_step3200_instruction_following", staged, kwargs=[None])
     spec = verifyit_spec(task.grader)
