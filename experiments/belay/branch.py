@@ -133,6 +133,8 @@ class Rollover:
     carried: int = 0
     ports: dict[str, str] = dataclasses.field(default_factory=dict)
     dropped: list[str] = dataclasses.field(default_factory=list)
+    recorded: dict[str, str] = dataclasses.field(default_factory=dict)
+    """Carried copy -> the older commit the registry records for it (``last_weeks_copies``)."""
 
 
 ROLLOVER_FILE = "belay-rollover.json"
@@ -243,6 +245,41 @@ def with_dependencies(
     spelled = {git(repo, "rev-parse", c): c for c in owners}
     ordered = git(repo, "log", "--no-walk=sorted", "--format=%H", *spelled).splitlines()[::-1]
     return [spelled[c] for c in ordered], owners, needed_by
+
+
+def last_weeks_copies(repo: Path, commits: list[str], previous: str | None) -> tuple[list[str], dict[str, str]]:
+    """``commits`` as last week's branch ``previous`` carries them, in its order. The registry may still hold an
+    idea's original commit while last week carried a port or a re-based copy of it, and only those copies are known to
+    apply in that order, so each commit with a copy there (matched by subject: a cherry-pick or a port keeps it) is
+    replaced by the copy. Commits with no copy follow, in the order given. Returns the commits to carry and, for each
+    substituted copy, the commit the registry records."""
+    if previous is None:
+        return commits, {}
+    applied = git(
+        repo, "log", "--reverse", "--no-merges", "--format=%H %s", f"origin/{CONFIG.base_branch}..origin/{previous}"
+    ).splitlines()
+    copies = dict(reversed(line.split(" ", 1)) for line in applied if " " in line)
+    position = {subject: i for i, subject in enumerate(copies)}
+    carried, recorded = [], {}
+    for commit in commits:
+        subject = git(repo, "log", "-1", "--format=%s", commit)
+        copy = copies.get(subject, commit)
+        if copy != commit and git(repo, "rev-parse", commit) != copy:
+            recorded[copy] = commit
+        carried.append((subject not in position, position.get(subject, 0), copy))
+    return [copy for *_, copy in sorted(carried, key=lambda item: item[:2])], recorded
+
+
+def registry_updates(rollover: "Rollover") -> list[tuple[str, str, str]]:
+    """(idea, commit the registry records, commit the cut carried) for every carried commit the registry does not
+    yet record: last week's copies that replaced an older commit, and ports made during this cut."""
+    updates = {}
+    for carried, old in rollover.recorded.items():
+        updates[old] = (rollover.owners[carried], rollover.ports.get(carried, carried))
+    for old, new in rollover.ports.items():
+        if old not in rollover.recorded:
+            updates[old] = (rollover.owners[old], new)
+    return [(idea, old, new) for old, (idea, new) in updates.items()]
 
 
 def cut_fresh_week(repo: Path, rollover: Rollover, *, dry_run: bool) -> str | None:

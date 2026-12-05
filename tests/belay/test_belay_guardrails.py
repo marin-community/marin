@@ -50,8 +50,10 @@ from experiments.belay.branch import (
     enter_week,
     finish_port,
     git,
+    last_weeks_copies,
     load_rollover,
     mark_rollover_blocked,
+    registry_updates,
     require_clean_pushed_head,
     require_week_branch,
     rollover_blocked,
@@ -1251,3 +1253,32 @@ def test_speedruns_and_other_tracks_are_capped_in_separate_pools(tmp_path: Path,
     with pytest.raises(SystemExit, match="held: speedrun soft cap"):
         check_launch(parse_spec(speedrun), speedruns_full, CAPS)
     check_launch(parse_spec(SPEC), speedruns_full, CAPS)  # and full speedruns do not hold a ladder rung
+
+
+def subject_commit(repo: Path, name: str, subject: str) -> str:
+    (repo / name).write_text(subject + "\n")
+    git(repo, "add", name)
+    git(repo, "commit", "--quiet", "-m", subject)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_a_cut_carries_last_weeks_copies_in_its_order_and_records_them(repo: Path) -> None:
+    last_week = CONFIG.week_branch(MONDAY - datetime.timedelta(days=7))
+    git(repo, "checkout", "--quiet", "-b", "older-week", f"origin/{CONFIG.base_branch}")
+    original = subject_commit(repo, "decay.py", "X0048: decay (default off)")  # the registry still records this one
+    git(repo, "checkout", "--quiet", last_week)
+    port = subject_commit(repo, "head.py", "X0045: head (default off)")  # ported at last week's cut, dated later
+    copy = subject_commit(repo, "decay.py", "X0048: decay (default off)")  # last week's copy of X0048, after the port
+    git(repo, "push", "--quiet", "origin", last_week)
+    unseen = subject_commit(repo, "new.py", "X0050: new (default off)")
+
+    commits, recorded = last_weeks_copies(repo, [original, unseen, port], last_week)
+
+    assert commits == [port, copy, unseen]
+    assert recorded == {copy: original}
+    assert last_weeks_copies(repo, [original, port], None) == ([original, port], {})
+    owners = {port: "X0045", copy: "X0048", unseen: "X0050"}
+    rollover = Rollover("week", commits, owners, ports={unseen: "u2"}, recorded=recorded)
+    assert sorted(registry_updates(rollover)) == [("X0048", original, copy), ("X0050", unseen, "u2")]
+    rollover.ports[copy] = "c2"  # the copy itself needed a port this week: the registry gets the port
+    assert ("X0048", original, "c2") in registry_updates(rollover)
