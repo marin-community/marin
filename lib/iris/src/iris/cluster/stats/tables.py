@@ -430,6 +430,9 @@ class IrisTaskAttempt:
     # object; "{}" until assigned or when the backend exposes none.
     topology_json: str
     ts: datetime
+    # The worker's region when the attempt was assigned; None when the worker
+    # advertises no region or the attempt has no local worker.
+    region: str | None = None
 
 
 class ProfileType(StrEnum):
