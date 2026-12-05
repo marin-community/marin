@@ -153,10 +153,9 @@ uv run --no-project infra/ci/run_tests.py
 - Dataclass/namedtuple over raw dicts. `StrEnum` over string keys or untyped
   status/category strings.
 - Prefer `list[Record]` over parallel lists (`list[a]`, `list[b]`).
-- Keep archival and storage schemas normalized around raw facts: do not bake
-  derived business aggregates (`score_min`/`score_max`) into storage, and avoid
-  manual pointer/reference indirection where columnar storage (Arrow/Parquet)
-  compresses naturally.
+- Keep archival and storage schemas normalized around raw facts: avoid baking
+  derived business aggregates into storage, and avoid manual pointer/reference
+  indirection where columnar storage compresses naturally.
 - Use `Protocol` for decoupling; avoid hard-coupling to concrete types or
   branching on `isinstance` across variants that should share a uniform method.
 - Avoid `X | str` unions that require `isinstance` checks — pick one input type.
@@ -173,15 +172,14 @@ uv run --no-project infra/ci/run_tests.py
 ## API Design
 
 - Accept only what's necessary. Replace boolean flags with meaningful parameters (e.g., `num_workers: int` instead of `parallel: bool`).
-- Prefer one composite identifier (`org/model@rev`, `nightly@sha`) over paired
-  flags (`--model` + `--model-revision`) that allow invalid or partial
-  combinations, and keep one authoritative source of truth per setting.
-- Pass structured configuration directly from the owning layer; do not serialize
-  options into CLI argv, JSON flags, or env strings only to scan or parse them
-  back out downstream.
-- Keep one name per concept across a subsystem (no overlapping synonyms like
-  `claim`/`lease`/`acquire` or `close`/`release`), and keep single-dataset or
-  single-caller heuristics out of shared core libraries.
+- Prefer one composite identifier (`name@ref`) over paired options that allow
+  invalid or partial combinations, and keep one authoritative source of truth
+  per setting.
+- Pass structured configuration directly from the owning layer; do not
+  serialize options into CLI flags, JSON strings, or env strings only to parse
+  them back out downstream.
+- Keep one name per concept across a subsystem, and keep caller- or
+  dataset-specific heuristics out of shared core libraries.
 - Use separate classes over boolean flags for variant behavior (`NativeVllm` / `DockerVllm`, not `Vllm(docker=True)`).
 - Normalize inputs to a standard format once at the boundary, not throughout.
 
@@ -226,22 +224,20 @@ uv run --no-project infra/ci/run_tests.py
 ## Comments
 
 - Write comments for module/class-level behavior or subtle logic. State what
-  the code does, not what it does *not* do ("without rewriting argv"). Do not
-  restate the code.
+  the code does, not what it does *not* do. Do not restate the code.
 - Delete stale comments immediately on discovery.
 - Inline comments to clarify non-obvious boolean arguments.
 
 ## LLM-Generated Code Pitfalls
 
 Watch for and eliminate these patterns in generated code:
-- Conflating unrelated changes or dead-experiment edits into one PR
-- Parallel subsystems (one-off stores, feeds, CLIs) where an existing Marin
-  system already owns the job
-- Parsing back CLI flags, JSON strings, or env vars that our own code builds
+- Conflating unrelated changes or dead-code edits into one PR
+- Parallel subsystems where an existing Marin system already owns the job
+- Round-tripping structured configuration through CLI/env/JSON strings
 - Over-protective try/except and defensive None checks
-- Tautological, laundered argv/env echo, and guard-mirroring tests (type exists,
-  constant has value, nonpositive scalar raises without a regression or public
-  compatibility contract)
+- Tautological, input-echoing, and guard-mirroring tests (type exists, constant
+  has value, stub echoes test inputs, nonpositive scalar raises without a
+  regression or public compatibility contract)
 - Verbose/redundant/negative docstrings and `__all__` in `__init__.py`
 - Boolean dispatch instead of separate classes
 - Environment variables instead of explicit parameters

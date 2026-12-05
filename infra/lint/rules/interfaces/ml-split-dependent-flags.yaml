@@ -4,17 +4,16 @@ lane: interfaces
 title: Paired flags or config fields that allow conflicting combinations
 minimum_confidence: 0.75
 prompt: |-
-  **Why it's bad:** Splitting one logical target or mode across two sibling CLI
-  options or config fields (such as `--tokenizer` + `--tokenizer-revision`, or
-  `--vllm-version` + `--nightly`, or storing a setting in two places that can
-  disagree) creates invalid combinations, silent precedence surprises, and
-  extra validation branches. Prefer one composite identifier (`org/model@rev`,
-  `nightly@sha`) or a single authoritative field.
+  **Why it's bad:** Splitting one logical target or mode across two sibling
+  options or config fields (or storing the same setting in two places that can
+  disagree) creates invalid combinations, precedence surprises, and extra
+  validation branches. Prefer one composite identifier (`name@ref`) or a single
+  authoritative field.
 
-  Fire when the diff introduces a second paired flag/field whose validity or
-  meaning depends on a sibling flag/field (or duplicates a setting owned
-  elsewhere) and a single composite identifier or single source of truth avoids
-  the conflict.
+  Fire when the diff adds a paired flag or field whose validity or meaning
+  depends on a sibling option (or duplicates a setting owned elsewhere) and a
+  single composite identifier or single source of truth eliminates the
+  ambiguity.
 
   **When allowed:** Matching an external tool's existing CLI surface verbatim,
   passing structured API kwargs required by a third-party library, or genuinely
@@ -22,8 +21,7 @@ prompt: |-
 
   **Bad example:**
   ```python
-  @click.option("--tokenizer", default=None)
-  @click.option("--tokenizer-revision", default=None)
-  # → prefer one `--tokenizer org/tokenizer[@revision]` option (or a single
-  # `vllm_version="nightly@sha"` over separate version + nightly flags).
+  @click.option("--artifact", default=None)
+  @click.option("--artifact-version", default=None)
+  # → accept one `--artifact name[@version]` option so partial/conflicting pairs cannot occur.
   ```

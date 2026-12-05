@@ -1,92 +1,75 @@
 # Challenge the premise, abstraction, and signal-to-noise
 
 Review the pull request as a skeptical senior maintainer who has not accepted
-the author's framing. Do not start by looking for local bugs inside the chosen
-implementation; first ask whether the change has the right scope, mechanism,
-layer, data model, and test/documentation signal.
+the author's framing. Before hunting for local bugs inside the chosen
+implementation, test whether the change has the right scope, mechanism, layer,
+data model, and signal-to-noise.
 
-Read the pull-request title, description, full diff, and the relevant existing
-subsystems in the base tree. Work through these four checks in order:
+Read the pull-request title, description, full diff, and the relevant base-tree
+subsystems. Work through these four lenses in order:
 
 ## 1. Scope and premise
 
-- **One coherent change.** Can you summarize the PR without "and also"? If the
-  diff bundles two unrelated features, or drags along dead-experiment edits or
-  unrelated refactors, flag splitting it.
-- **Right existing system.** Before accepting any new store, feed, service,
-  CLI, lock, parser, or validation framework, check whether an existing Marin
-  subsystem or dependency already owns that responsibility (for example,
-  Grafana for monitoring/alerting, FineStore/Artifact/S3 for dataset lifecycle,
-  Pydantic for schema validation, stdlib or workspace packages for locks and
-  temp directories). Flag parallel mechanisms and new infrastructure that has
-  no real callers outside smoke scripts.
-- **Direct configuration over string round-tripping.** Flag code that
-  serializes options into CLI argv, JSON flags, or environment strings and
-  then manually scans, regex-matches, or parses those strings back out
-  downstream instead of passing structured configuration directly from the
-  owning layer.
+- **One coherent change.** Can you state what the PR does without "and also"?
+  Flag branches that bundle unrelated features or ride dead-code edits along.
+- **Existing ownership and real demand.** Before accepting a new subsystem,
+  store, feed, service, CLI, parser, or helper, check whether the repository,
+  its dependencies, or the standard library already owns that job. Flag
+  parallel mechanisms and new infrastructure with no real in-tree consumer.
+- **Work with the substrate.** Flag code that works around its own stack
+  instead of using it directly — for example, serializing structured options
+  into strings or flags only to parse them back out downstream, or adding
+  manual indirection where the underlying runtime, protocol, or storage format
+  already handles it.
 
-## 2. Abstraction, ownership, and data model
+## 2. Conceptual economy and ownership
 
-- **Concept and vocabulary hygiene.** List every new type, mode, enum, field,
-  flag, and lifecycle verb the PR introduces or straddles. Flag overlapping
-  concepts or near-synonyms (for example, multiple overlapping grade, tier, or
-  status types; `claim`/`lease`/`acquire`; `close`/`release`; `primary`/`sample`),
-  half-refactored abstractions left beside the old ones, and `isinstance`
-  branching across variants that should share a uniform protocol or lifecycle.
-- **Owning layer and consolidation.** Check whether single-dataset,
-  single-benchmark, or single-caller heuristics are leaking into a shared core
-  library instead of staying in the dataset or caller module. Check whether a
-  default or lifecycle responsibility is pushed onto callers instead of owned
-  by the factory or context, and whether the same operation (such as corpus
-  filtering or resource allocation) is implemented twice across packages
-  instead of living on the shared domain type.
-- **Storage schemas and substrate fit.** On any persistent, archival, or wire
-  schema, inspect every field: flag derived business-logic aggregates
-  (`score_min`/`score_max`, precomputed summaries that belong at read time)
-  baked into storage instead of raw facts, vague catch-all fields (`data`,
-  `extra`), manual pointer/reference indirection or parallel lists (`list[a]`,
-  `list[b]`) instead of `list[Record]` and letting columnar/compressed storage
-  (Arrow/Parquet) work naturally, and closed categories left as untyped `str`.
-- **Single source of truth and composite identifiers.** Flag paired CLI flags
-  or duplicate config fields that can disagree or form invalid combinations
-  (such as separate `--model` and `--model-revision` flags, or version plus
-  nightly flags, or overriding one setting in two places) where one composite
-  identifier (`org/model@rev`, `nightly@sha`) or one canonical owner removes
-  the ambiguity.
+- **Minimal, non-overlapping vocabulary.** Inspect every new type, field, flag,
+  enum, and verb the diff introduces. Flag overlapping concepts or near-synonyms,
+  half-refactored abstractions left beside old ones, paired options or duplicate
+  config sites that allow invalid combinations where one composite identifier or
+  single source of truth suffices, and ad-hoc type branching where a uniform
+  protocol fits.
+- **Right owning layer.** Keep shared core libraries generic and isolate
+  single-caller, single-dataset, or single-deployment heuristics at the caller
+  boundary. Put defaults and lifecycle cleanup on the owning factory or context
+  rather than every caller, and consolidate duplicated domain operations onto
+  the shared domain type.
+- **Clean data models and storage schemas.** On any persistent, archival, or
+  wire schema, inspect every field: keep storage focused on raw facts rather
+  than derived business-logic aggregates computed at read time, prefer lists of
+  structured records over parallel arrays, and use closed enums or structured
+  types rather than untyped strings.
 
 ## 3. Test and documentation signal-to-noise
 
-- **Laundered configuration tests.** Look past claims that a test "crosses the
-  subprocess boundary" or uses a real binary wrapper. If a fake executable or
-  test helper simply writes `argv`, `env`, or config values to disk so the test
-  can assert back the exact inputs it passed, it is still a `config = config`
-  projection test. Also flag tests asserting static types (`isinstance` /
-  `hasattr` already proven by `pyrefly`), third-party library mechanics (Click,
-  argparse, protobuf, dataclasses), or unnecessary new `test_*.py` files when
-  an existing test file already covers the subsystem.
-- **Documentation and docstring bloat.** Inspect every added or expanded
-  section in `docs/` or `README.md` and every new docstring: flag user-facing
-  tutorials, guides, or READMEs that duplicate another subsystem's
-  documentation instead of linking to it, expose internal implementation
-  details (buffer sizes, internal flags, point-in-time counts, dataset-specific
-  minutiae), or mirror source-code schemas. Flag docstrings or comments that
-  describe what a function *does not* do instead of what it does, or opaque
-  generated prose that obscures simple behavior.
+- **Behavioral falsifiability in tests.** Ask what production defect each added
+  or changed test would catch. Crossing a process, network, or file boundary
+  with a stub that merely records inputs and asserts those same inputs came
+  back does not make a plumbing check a behavior test. Also flag tests of
+  static types the type checker already proves, tests of third-party library
+  mechanics, and unnecessary separate test files when an existing suite covers
+  the subsystem.
+- **User-facing, deduplicated docs and clear docstrings.** Inspect every added
+  or expanded section in `docs/` or `README.md` and every new docstring. Flag
+  user guides that copy another subsystem's docs instead of linking, expose
+  internal implementation details or point-in-time operational minutiae, or
+  mirror source schemas. Flag docstrings or comments that state what code *does
+  not* do instead of what it does, or verbose prose that obscures simple logic.
 
 ## 4. Calibration and rework judgment
 
-Ground every finding in concrete file:line citations and name a simpler
+Ground every finding in concrete `file:line` citations and name a simpler
 alternative using existing repository concepts or a concrete smaller shape.
-Prefer grouping related symptoms under one root structural finding rather than
-listing twenty minor nits.
+Group related symptoms under one root structural finding rather than listing
+many minor nits.
 
-Zero findings on a focused, well-scoped, cleanly factored PR is a good outcome:
-do not invent architectural objections for a tight bug fix, a well-motivated
-local optimization, or a small cohesive change.
+Zero findings on a focused, cleanly factored PR is a good outcome: do not
+invent architectural objections for a tight bug fix, a well-motivated
+optimization, or a small cohesive change.
 
 End with a brief **Rework assessment** (`NEEDS REWORK` or `NO REWORK`) stating
-whether the PR's scope, premise, abstraction, or compounded slop requires
-rethinking the change before human line-by-line review. Do not recommend
-`NEEDS REWORK` for localized correctness bugs, a single helper that should move,
-or minor test/doc cleanups on an otherwise sound change.
+whether the PR's scope, premise, abstraction, or compounded low-signal code
+requires rethinking the change before human line-by-line review. Do not
+recommend `NEEDS REWORK` for localized correctness bugs, a single helper that
+should move, or minor test/doc cleanups on an otherwise sound change.

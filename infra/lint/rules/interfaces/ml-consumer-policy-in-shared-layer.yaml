@@ -24,6 +24,6 @@ prompt: |-
 
   **Bad examples:** A Zephyr-only dashboard component in Iris's generic
   scheduler UI; a production Marina URL fixed inside the Zephyr coordinator
-  instead of resolved through cluster configuration; single-dataset statement
-  regex heuristics placed in a shared `taskcompendium` converter instead of the
-  dataset's curation module.
+  instead of resolved through cluster configuration; single-dataset filtering
+  heuristics placed in a shared core converter instead of that dataset's own
+  module.

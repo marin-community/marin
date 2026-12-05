@@ -32,14 +32,14 @@ A reviewable Marin pull request:
   neither condition.
   Check source provenance; downloading artifacts or executing builds is not
   required for this review.
-- Uses tests for behavior rather than implementation details, incidental prose,
-  private state, tautologies, laundered argv/env echo fakes, or mocks below an
-  I/O boundary.
+- Uses tests for observable behavior rather than implementation details,
+  incidental prose, private state, tautologies, input-echoing stubs, or mocks
+  below an I/O boundary.
 - Keeps scope unified and abstraction proportional to demonstrated reuse. Flag
-  conflated unrelated changes, parallel mechanisms where an existing Marin
-  system owns the job, concept sprawl, policy baked into storage schemas,
-  self-parsed CLI/config strings, and avoidable indirection — not only hard
-  contract bugs.
+  conflated unrelated changes, parallel mechanisms where an existing system
+  owns the job, overlapping concepts, policy baked into storage schemas,
+  round-tripping structured config through strings, and avoidable indirection —
+  not only hard contract bugs.
 - Keeps documentation synchronized with behavior, user-facing, and
   deduplicated. The pull-request title and body must follow
   `docs/dev-guide/writing-style/pull-requests.md`; the body is the squash-merge

@@ -74,10 +74,9 @@ labeling, and telemetry.
    ([simplification review](simplification.md)) — for any non-trivial change
    (more than ~50 changed lines, or adding a new module, schema, CLI option,
    test file, or documentation section). Steps outside the author's framing to
-   challenge PR scope, choice of mechanism/system, concept sprawl, storage
-   schema hygiene, self-parsed strings, laundered `config = config` tests, and
-   documentation bloat, and returns an independent `NEEDS REWORK` / `NO REWORK`
-   assessment.
+   challenge PR scope, choice of mechanism/system, conceptual economy, data
+   model hygiene, test falsifiability, and documentation bloat, and returns an
+   independent `NEEDS REWORK` / `NO REWORK` assessment.
 
 If the runtime cannot start independent sub-reviewers, work through both
 `design.md` and `simplification.md` explicitly before the implementation audit
@@ -143,11 +142,11 @@ checks whose inputs and relevant results are already known.
    independent PRs and notes that either merge order works.
 7. **Test value.** Apply the TESTING.md gate to every added or changed test:
    "this test fails when ___ behavior is wrong". List tests to drop with the
-   reason: projection of a fixture, laundered argv/env echo fake, guard
-   mirroring, static type check (`isinstance` proven by `pyrefly`), framework
-   mechanics (Click/protobuf/dataclass), prose assertion, private state,
-   unnecessary separate test file, or implementation copied into the
-   expectation. Name redundant matrices that one parametrized test replaces.
+   reason: projection of a fixture, input-echoing stub across a boundary, guard
+   mirroring, static type check (`pyrefly` already proves it), third-party
+   framework mechanics, prose assertion, private state, unnecessary separate
+   test file, or implementation copied into the expectation. Name redundant
+   matrices that one parametrized test replaces.
 8. **Scope and doc hygiene.** Separate what the title promises from what the
    diff does. Flag conflated unrelated changes that should be split into
    separate PRs, evidence files nothing reads, scripts inside library packages,
@@ -221,11 +220,10 @@ Flag `NEEDS REWORK` when one or more of these hold:
 - **Conflated scope:** the PR bundles two or more unrelated changes that should
   be split into separate PRs, especially when at least one has design or
   testing defects.
-- **Compounded abstraction and slop breakdown:** multiple layers of the change
-  need redesign together — for example, parsing our own CLI/config strings or
-  splitting dependent flags *plus* laundered argv/env echo tests or bloated
-  docs/docstrings — so reviewing the current diff line by line wastes reviewer
-  time.
+- **Compounded abstraction and signal-to-noise breakdown:** multiple layers of
+  the change need redesign together — for example, awkward config or interface
+  plumbing combined with low-value plumbing tests or bloated docs — so
+  reviewing the current diff line by line wastes reviewer time.
 
 Do **not** flag `NEEDS REWORK` for localized correctness bugs, a missing edge
 case, one helper that should move to a shared module, a stale PR body, or a few

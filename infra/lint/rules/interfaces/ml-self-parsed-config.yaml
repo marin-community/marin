@@ -1,33 +1,32 @@
 schema_version: 1
 code: ml-self-parsed-config
 lane: interfaces
-title: Parses back CLI flags, JSON, or strings that our own code constructs
+title: Parses back serialized flags or strings that our own code constructs
 minimum_confidence: 0.75
 prompt: |-
-  **Why it's bad:** Scanning `argv`/`extra_args`, splitting flag strings like
-  `XLA_FLAGS`, or running `json.loads`/regex over CLI or env strings that our
-  own launcher built turns structured configuration into fragile string
-  round-tripping and splits ownership across layers. Pass structured
-  configuration (a dataclass, typed parameter, or dedicated builder) directly
-  from the owning layer instead of parsing it back out downstream.
+  **Why it's bad:** Serializing structured options into CLI arguments, JSON
+  flag strings, or environment strings in one layer and then scanning or
+  parsing those strings back out downstream splits ownership and introduces
+  fragile string round-tripping. Pass structured configuration directly from
+  the owning layer instead.
 
-  Fire when code inspects or parses a serialized flag/JSON/env string that an
-  internal caller or launcher in this repo produces, and a structured config
-  field or direct helper on that launcher could carry the setting cleanly.
+  Fire when code inspects or decodes a serialized flag, JSON blob, or env
+  string produced by an internal caller in this repository, and a typed config
+  or direct parameter on the owning layer could carry the setting cleanly.
 
-  **When allowed:** Parsing genuinely external input the repo does not control
-  (user CLI arguments at an entry point, third-party tool output, external wire
-  formats, or an explicit user-supplied passthrough blob whose keys cannot be
-  modeled upfront).
+  **When allowed:** Parsing genuinely external input the repository does not
+  control (user CLI arguments at an entry point, third-party tool output,
+  external wire formats, or an explicit user passthrough blob whose keys
+  cannot be modeled upfront).
 
   **Bad example:**
   ```python
-  # launcher prepends --model-loader-extra-config '{"distributed":true}',
-  # then a downstream helper walks extra_args and json.loads it to set env vars:
-  for i, tok in enumerate(extra_args):
-      if tok == "--model-loader-extra-config":
-          cfg = json.loads(extra_args[i + 1])
-          if cfg.get("distributed"):
-              env.setdefault("RUNAI_STREAMER_CONCURRENCY", "4")
-  # → accept a structured streamer config and set both argv and env from it.
+  # caller formats ["--opts", '{"retry":true}'], then a downstream helper
+  # scans argv and json.loads it back out to configure the child environment:
+  for i, token in enumerate(args):
+      if token == "--opts":
+          opts = json.loads(args[i + 1])
+          if opts.get("retry"):
+              env.setdefault("WORKER_MAX_RETRIES", "3")
+  # → pass structured WorkerOptions and derive both args and env from it once.
   ```
