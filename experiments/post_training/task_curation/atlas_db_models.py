@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed current lifecycle and immutable evidence for Atlas ingestion."""
+"""Typed source lifecycle and stage receipts for Atlas ingestion."""
 
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal

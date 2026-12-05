@@ -63,7 +63,7 @@ def _without_timestamp(row: dict, column: str) -> dict:
 
 
 class AtlasDbStore:
-    """Use a caller-owned connection so lifecycle changes and receipts commit together."""
+    """Read and write Atlas lifecycle rows and receipts on a caller-owned connection."""
 
     def __init__(self, connection: Connection):
         self.connection = connection

@@ -46,11 +46,10 @@ GHCR_PULL_DOCKER_CONFIG_SPEC = (
 """The pull-side dockercfg the candidate platform gate probes authenticate with."""
 
 
-def catalog_snapshot(repo_root: Path) -> dict:
-    """Capture DB lifecycle metadata for worker provenance without reading git truth stores."""
+def catalog_snapshot() -> dict[str, dict]:
+    """Capture Atlas DB declarations for eligibility and worker provenance."""
     with configured_atlas_store() as store:
-        declarations = store.declarations()
-    return {"catalog": declarations, "starting": declarations}
+        return store.declarations()
 
 
 def candidate_platform_gate(policy: IngestConfig) -> dict[str, list[str]]:
@@ -139,11 +138,11 @@ def served_release_document(declaration: dict) -> dict:
 
 def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: Path) -> dict[str, ArtifactRef]:
     """Check eligibility before queue mutation, issue comments or any payload transfer."""
-    state = catalog_snapshot(repo_root)
-    require_starting_state(policy, state["starting"])
+    declarations = catalog_snapshot()
+    require_starting_state(policy, declarations)
     documents: dict[str, dict] = {}
     if policy.mode is IngestMode.IMPROVE:
-        declaration = state["starting"][policy.source_id]
+        declaration = declarations[policy.source_id]
         documents["served-release"] = served_release_document(declaration)
         # The candidate platform gate: the claimed rows' pinned images must run where the
         # consumers run (the Daytona x86_64 pool) — the RST improve's measured finding
@@ -152,7 +151,7 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
     if policy.mode is IngestMode.INGEST:
         selection = select_queue(queue.read_bytes(), policy)
     else:
-        declaration = state["starting"][policy.source_id]
+        declaration = declarations[policy.source_id]
         # Eligibility bound repair/continue to this exact pin. Improve's claim
         # names its candidate pin. Build all links from the validated policy.
         url = urlunsplit(
@@ -185,8 +184,8 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
     )
     documents.update(
         {
-            "catalog-declarations": state["catalog"],
-            "starting-declarations": state["starting"],
+            "catalog-declarations": declarations,
+            "starting-declarations": declarations,
             "queue-claim": queue_claim.model_dump(mode="json"),
             "license-context": (
                 capture_license_context(policy, repo_root / LICENSE_RECEIPT_INDEX.relative_to(repo_root)).model_dump(

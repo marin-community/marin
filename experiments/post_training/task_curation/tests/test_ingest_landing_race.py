@@ -212,7 +212,7 @@ def test_race_resurveys_at_the_refreshed_head_and_lands(tmp_path, landing_state,
     calls = {"pushes": 0}
     captured_stage: list = []
     captured_resurvey: dict = {}
-    monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
+    monkeypatch.setattr(landing, "catalog_snapshot", dict)
     monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, captured_stage))
     monkeypatch.setattr(landing, "run_resurvey", passing_resurvey(tmp_path, execution, outputs, captured_resurvey))
     monkeypatch.setattr(landing.subprocess, "run", atlas_push_race(1, calls))
@@ -244,7 +244,7 @@ def test_race_with_a_new_unacknowledged_overlap_refuses_the_landing(
     def refusing_resurvey(execution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
         raise ValueError("resolve or acknowledge measured source-overlap flags before admission")
 
-    monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
+    monkeypatch.setattr(landing, "catalog_snapshot", dict)
     monkeypatch.setattr(landing, "run_resurvey", refusing_resurvey)
     monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, []))
     monkeypatch.setattr(landing.subprocess, "run", atlas_push_race(99, calls))
@@ -258,7 +258,7 @@ def test_a_head_that_keeps_moving_fails_typed(tmp_path, landing_state, outputs, 
     execution, checkout = landing_state
     calls = {"pushes": 0}
     captured: dict = {}
-    monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
+    monkeypatch.setattr(landing, "catalog_snapshot", dict)
     monkeypatch.setattr(landing, "run_resurvey", passing_resurvey(tmp_path, execution, outputs, captured))
     monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, []))
     monkeypatch.setattr(landing.subprocess, "run", atlas_push_race(landing.RACE_ATTEMPTS + 1, calls))

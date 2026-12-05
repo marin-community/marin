@@ -315,9 +315,6 @@ def test_continue_resume_guard_fires_on_an_external_flip(tmp_path, monkeypatch, 
 
 
 def test_continue_landing_gate_refuses_an_external_flip(tmp_path, monkeypatch) -> None:
-    """(f) landing: the landing re-runs the gate against the LIVE rebased tip's
-    declarations before any commit or push; an external flip refuses before the
-    worktree is created, and a still-Pending source proceeds past the gate."""
     config_path = tmp_path / "continue.json"
     config_path.write_text(json.dumps(continue_config()))
     execution = type(
@@ -327,8 +324,8 @@ def test_continue_landing_gate_refuses_an_external_flip(tmp_path, monkeypatch) -
     )()
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    flipped = {"starting": {SOURCE: pending_declaration(status="Available")}, "catalog": {}}
-    monkeypatch.setattr(qualification_run, "catalog_snapshot", lambda root: flipped)
+    flipped = {SOURCE: pending_declaration(status="Available")}
+    monkeypatch.setattr(qualification_run, "catalog_snapshot", lambda: flipped)
 
     def _guard_subprocess(command, *args, **kwargs):
         if "worktree" in command:
@@ -344,8 +341,8 @@ def test_continue_landing_gate_refuses_an_external_flip(tmp_path, monkeypatch) -
             tmp_path / "landings.jsonl",
         )
 
-    pending = {"starting": {SOURCE: pending_declaration()}, "catalog": {}}
-    monkeypatch.setattr(qualification_run, "catalog_snapshot", lambda root: pending)
+    pending = {SOURCE: pending_declaration()}
+    monkeypatch.setattr(qualification_run, "catalog_snapshot", lambda: pending)
     monkeypatch.setattr(qualification_run, "already_landed", lambda *args, **kwargs: None)
 
     def _worktree_reached(command, *args, **kwargs):

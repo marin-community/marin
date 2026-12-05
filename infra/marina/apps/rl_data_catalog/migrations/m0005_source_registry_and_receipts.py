@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Make mutable source lifecycle and immutable stage evidence database-owned."""
+"""Store Atlas source lifecycle and stage receipts in Postgres."""
 
 from sqlalchemy import Connection, text
 

@@ -448,7 +448,7 @@ def _resurvey_on_race(execution: IngestExecution, report: ArtifactRef, checkout:
         fingerprint_reference=ArtifactRef.model_validate(outputs["fingerprint-reference"]),
         locators=ArtifactRef.model_validate(outputs["locators"]),
         pointers=pointers,
-        catalog=catalog_snapshot(checkout)["catalog"],
+        catalog=catalog_snapshot(),
         output_root=output_root,
     )
     # Bundle the resurvey from the tree that sealed this request: the worktree's

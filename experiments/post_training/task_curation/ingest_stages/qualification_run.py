@@ -203,12 +203,8 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         # sealed receipts' data, so landed workflow improvements (claim
         # retirement, family supersession, gate fixes) apply to older sealed
         # executions. Both identities seal into the landing receipt below.
-        # The landing re-runs the eligibility gate against the LIVE rebased tip's
-        # declarations before any commit or push: a status flipped by another workflow
-        # between entry and landing refuses here (the intended exit — this execution's
-        # own Pending→Available transition — happens after this gate, so it passes).
-        state = catalog_snapshot(checkout)
-        require_starting_state(execution.policy, state["starting"])
+        # Recheck DB eligibility before creating a landing worktree.
+        require_starting_state(execution.policy, catalog_snapshot())
         landing_code_revision = _git(checkout, "rev-parse", "HEAD")
         subprocess.run(
             ["git", "worktree", "add", "-b", branch, str(target), landing_code_revision], cwd=checkout, check=True

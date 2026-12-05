@@ -211,27 +211,24 @@ def test_the_superseding_landing_types_the_replaced_pointer_in_its_receipt(
     monkeypatch.setattr(
         qualification_run,
         "catalog_snapshot",
-        lambda root: {
-            "starting": {
-                source.info.id: {
-                    "id": source.info.id,
-                    "status": "Excluded",
-                    "dataset_id": retained.publication.plan.source_dataset_id,
-                    "dataset_revision": retained.publication.plan.source_revision,
-                    "exclusion_claims": [
-                        {
-                            "reason": "no-supported-backend",
-                            "evidence": {
-                                "kind": "check-output",
-                                "message": "fixture",
-                                "uri": "https://example.test/exclusion",
-                                "sha256": None,
-                            },
-                        }
-                    ],
-                }
-            },
-            "catalog": {},
+        lambda: {
+            source.info.id: {
+                "id": source.info.id,
+                "status": "Excluded",
+                "dataset_id": retained.publication.plan.source_dataset_id,
+                "dataset_revision": retained.publication.plan.source_revision,
+                "exclusion_claims": [
+                    {
+                        "reason": "no-supported-backend",
+                        "evidence": {
+                            "kind": "check-output",
+                            "message": "fixture",
+                            "uri": "https://example.test/exclusion",
+                            "sha256": None,
+                        },
+                    }
+                ],
+            }
         },
     )
 
