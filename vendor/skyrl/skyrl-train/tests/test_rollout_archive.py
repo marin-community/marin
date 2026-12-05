@@ -335,7 +335,7 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         TimedOutModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
