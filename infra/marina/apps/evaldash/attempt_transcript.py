@@ -8,14 +8,57 @@ token usage on the turn that produced each reply. The sample viewer reads trajec
 puts that evidence into the same shape as an agent run's.
 """
 
+import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_chat
-from rltypes.rollouts import ToolCall
+from rltypes.rollouts import ChatMessage, ToolCall
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
+TERMINUS_HARNESS = "terminus-2"
+TERMINUS_COMMAND_TOOL = "bash_command"
+MINI_SWE_HARNESS = "mini-swe-agent"
+
+
+@dataclass(frozen=True)
+class NotRunRule:
+    """How a harness tells the model that it ran nothing from the reply before."""
+
+    opening: str
+    """How the harness's next prompt starts."""
+    reason: str
+    """What the transcript says about the reply."""
+    stated_error: re.Pattern[str]
+    """Finds the harness's own error in that prompt, as the first group."""
+
+
+# EvalDash's image does not carry the rollout engine, so these restate the prompts its harnesses send.
+REPLY_NOT_RUN = {
+    TERMINUS_HARNESS: (
+        NotRunRule(
+            opening="Previous response had parsing errors:",
+            reason="the harness could not parse this reply",
+            # The parser's error, without the preview of the reply it appends.
+            stated_error=re.compile(r"^ERROR: (.*?)(?: \| Content(?: preview)?: .*)?$", re.MULTILINE),
+        ),
+        NotRunRule(
+            opening="ERROR!! NONE of the actions you just requested were performed",
+            reason="this reply ran past the output limit",
+            stated_error=re.compile(r"because you (exceeded [^.]*)\."),
+        ),
+    ),
+    MINI_SWE_HARNESS: (
+        NotRunRule(
+            opening="Tool call error:",
+            reason="this reply has no valid tool call",
+            stated_error=re.compile(r"<error>\s*(.*?)\s*</error>", re.DOTALL),
+        ),
+    ),
+}
 
 
 def _parse_arguments(arguments: Any) -> dict[str, Any]:
@@ -40,38 +83,174 @@ def _tool_calls(calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
     ]
 
 
+def _not_run_reason(harness: object, answer: object) -> str | None:
+    """Return the rejection reason if the harness's next prompt matches a known rejection prefix."""
+    if not isinstance(answer, str):
+        return None
+    for rule in REPLY_NOT_RUN.get(harness, ()):
+        if answer.startswith(rule.opening):
+            error = rule.stated_error.search(answer)
+            return f"{rule.reason} ({error.group(1)})" if error else rule.reason
+    return None
+
+
+def _terminus_reply(content: object) -> dict[str, Any] | None:
+    """A Terminus reply as its analysis, plan and commands, or None when it is shown as written.
+
+    Terminus asks for one JSON object per reply and types each command's keystrokes into a terminal.
+    A reply with no readable command list is not interpreted here and keeps its text.
+    """
+    if not isinstance(content, str):
+        return None
+    start = content.find("{")
+    if start < 0:
+        return None
+    try:
+        reply, end = json.JSONDecoder().raw_decode(content, start)
+    except ValueError:
+        return None
+    commands = reply.get("commands")
+    if not isinstance(commands, list):
+        return None
+    if not all(isinstance(command, dict) and isinstance(command.get("keystrokes"), str) for command in commands):
+        return None
+    # The harness reads the first JSON object and ignores text around it, which stays in the message.
+    around = [content[:start].strip(), *(reply.get(name) for name in ("analysis", "plan")), content[end:].strip()]
+    titles = ("Before the JSON", "Analysis", "Plan", "After the JSON")
+    step: dict[str, Any] = {
+        "message": "\n\n".join(
+            f"**{title}**\n\n{text}"
+            for title, text in zip(titles, around, strict=True)
+            if isinstance(text, str) and text
+        ),
+        "tool_calls": [
+            {"tool_call_id": None, "function_name": TERMINUS_COMMAND_TOOL, "arguments": command} for command in commands
+        ],
+    }
+    if reply.get("task_complete"):
+        step["annotations"] = {"task_complete": json.dumps(reply["task_complete"])}
+    step["extra"] = {"raw_message": content}
+    return step
+
+
+def _step_ranges(step_ids: Sequence[int]) -> str:
+    """Step numbers as ranges, such as ``steps 4-9, 12``."""
+    ranges: list[list[int]] = []
+    for step_id in sorted(set(step_ids)):
+        if ranges and step_id == ranges[-1][1] + 1:
+            ranges[-1][1] = step_id
+        else:
+            ranges.append([step_id, step_id])
+    return "steps " + ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in ranges)
+
+
+def _digests(messages: Sequence[ChatMessage]) -> tuple[list[bytes], list[bytes]]:
+    """A digest of each message, and of each leading run of the messages, shortest first.
+
+    A message counts by what it says, since a harness sending one back may add fields such as the
+    reply's reasoning, write empty content as null, and serialize tool arguments again.
+    """
+    each, leading = [], []
+    running = hashlib.blake2b(digest_size=16)
+    for message in messages:
+        said = [
+            message.role or "user",
+            message.content or "",
+            _tool_calls(message.tool_calls or ()),
+            message.tool_call_id,
+        ]
+        each.append(hashlib.blake2b(json.dumps(said, sort_keys=True).encode(), digest_size=16).digest())
+        running.update(each[-1])
+        leading.append(running.digest())
+    return each, leading
+
+
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     """Build the trajectory of an attempt's conversations from its evidence blob.
 
     Each assistant message becomes an agent step, carrying its turn's reasoning, token usage and stop
     reason when the model produced it. A tool message joins the agent step that called it; every
     other message is its own step.
+
+    Repeated prefixes appear once. When a conversation resumes at an earlier step, its first new
+    step names that point. A compaction summary lists the earlier steps the harness sent after it.
     """
     steps: list[dict[str, Any]] = []
-    prompt_tokens = completion_tokens = 0
+    harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
+    # The step that shows the last message of each leading run of messages seen so far.
+    shown: dict[bytes, int] = {}
+    # The step that last showed each message.
+    said: dict[bytes, int] = {}
     for raw_conversation in evidence.get("conversations") or ():
         conversation = conversation_from_evidence(raw_conversation)
-        for entry in conversation.messages:
-            message = rollout_message_to_chat(entry)
+        entries = conversation.messages
+        messages = [rollout_message_to_chat(entry) for entry in entries]
+        each, digests = _digests(messages)
+        kept: list[int] = []
+        # The messages sent before this conversation's first reply. A reply it recorded is always shown.
+        opening = next((index for index, entry in enumerate(entries) if entry.generation is not None), len(entries))
+        restated = next((count for count in range(opening, 0, -1) if digests[count - 1] in shown), 0)
+        resumed = shown[digests[restated - 1]] if restated else None
+        carries_on = not steps or resumed == len(steps)
+        # The step showing the message before the current one, which a tool result answers.
+        before = resumed
+        context = (
+            None
+            if carries_on
+            else "new conversation" if resumed is None else f"resumes the conversation as of step {resumed}"
+        )
+        for index, (entry, message) in enumerate(zip(entries, messages, strict=True)):
+            if index < restated:
+                continue
             role = message.role or "user"
             content = message.content
-            if role == "tool" and steps and steps[-1]["source"] == "agent":
-                results = steps[-1].setdefault("observation", {"results": []})["results"]
+            if restated < index < opening and each[index] in said and steps:
+                # Sent after new context, as a compaction keeps recent messages after its summary.
+                shown[digests[index]] = before = said[each[index]]
+                kept.append(before)
+                steps[-1].setdefault("annotations", {})["then_sent_again"] = _step_ranges(kept)
+                continue
+            not_run = _not_run_reason(harness, content) if role == "user" else None
+            if not_run and steps and steps[-1]["source"] == "agent":
+                steps[-1].setdefault("annotations", {})["not_run"] = not_run
+            # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
+            if role == "tool" and before and steps[before - 1]["source"] == "agent":
+                results = steps[before - 1].setdefault("observation", {"results": []})["results"]
                 results.append({"source_call_id": message.tool_call_id, "content": content})
+                shown[digests[index]] = said[each[index]] = before
+                continue
+            shown[digests[index]] = said[each[index]] = before = len(steps) + 1
+            answers_reply = (
+                index > 0
+                and (messages[index - 1].role or "user") == "assistant"
+                and (index > restated or carries_on)
+                and bool(steps)
+                and steps[-1]["source"] == "agent"
+            )
+            if harness == TERMINUS_HARNESS and role == "user" and answers_reply:
+                # Terminus has no tool messages: its next prompt is the terminal after the reply's commands.
+                results = steps[-1].setdefault("observation", {"results": []})["results"]
+                results.append({"content": content})
+                shown[digests[index]] = said[each[index]] = before = len(steps)
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
                 "source": "agent" if role == "assistant" else role,
                 "message": content,
             }
+            if context is not None:
+                step["annotations"] = {"context": context}
+                context = None
             if role == "assistant":
                 generation = entry.generation
+                if generation is None:
+                    step.setdefault("annotations", {})["origin"] = "prompt, not a model turn"
                 usage = generation.usage if generation is not None else None
-                metrics: dict[str, int] = {}
-                if usage is not None:
-                    prompt_tokens += usage.prompt_tokens
-                    completion_tokens += usage.completion_tokens
-                    metrics = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
+                metrics = (
+                    {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
+                    if usage is not None
+                    else {}
+                )
                 reasoning = message.reasoning_content
                 if reasoning is None and generation is not None:
                     reasoning = generation.reasoning
@@ -79,10 +258,22 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 step["tool_calls"] = _tool_calls(message.tool_calls or ())
                 step["metrics"] = metrics
                 if generation is not None and generation.stop_reason:
-                    step["annotations"] = {"stop_reason": generation.stop_reason}
+                    step.setdefault("annotations", {})["stop_reason"] = generation.stop_reason
             steps.append(step)
+    if harness == TERMINUS_HARNESS:
+        for step in steps:
+            # A reply the harness ran nothing from keeps its text: no command in it reached the terminal.
+            if step["source"] == "agent" and "not_run" not in step.get("annotations", {}):
+                reply = _terminus_reply(step["message"]) or {}
+                step.setdefault("annotations", {}).update(reply.pop("annotations", {}))
+                step.update(reply)
+    usage = [step.get("metrics") or {} for step in steps]
     return {
         "schema_version": ATIF_SCHEMA_VERSION,
+        **({"agent": {"name": harness}} if harness else {}),
         "steps": steps,
-        "final_metrics": {"total_prompt_tokens": prompt_tokens, "total_completion_tokens": completion_tokens},
+        "final_metrics": {
+            "total_prompt_tokens": sum(used.get("prompt_tokens") or 0 for used in usage),
+            "total_completion_tokens": sum(used.get("completion_tokens") or 0 for used in usage),
+        },
     }
