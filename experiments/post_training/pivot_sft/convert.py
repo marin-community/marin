@@ -6,9 +6,8 @@
 The pivot reconstruction stores one row per assistant turn, in the Responses-API layout (SWE and
 tool-call sources) or the Terminus-2 layout (terminal source). This script keeps, for
 each trajectory and branch, the row with the longest history, appends that row's teacher action,
-and writes one document with canonical OpenAI ``messages``, the tool definitions as
-``chat_template_kwargs``, and ``text``: the conversation rendered with the Marin chat template, as
-the Datakit SFT stores hold it.
+and writes one document with OpenAI ``messages``, tool definitions in ``chat_template_kwargs``,
+and ``text`` rendered with the Marin chat template.
 
 A trajectory is dropped when any of its turns is defective, because a defective turn stays in the
 context of every later turn:
@@ -203,7 +202,7 @@ def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect
 
 
 def render_text(document: dict[str, Any]) -> str:
-    """Render a document as Marin chat text without BOS, the form the Datakit SFT stores tokenize."""
+    """Render a document as Marin chat text without a beginning-of-sequence token."""
     rendered, _ = render_jinja_template(
         conversations=[document["messages"]],
         chat_template=MARIN_CHAT_TEMPLATE,

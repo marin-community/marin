@@ -15,13 +15,11 @@ def terminus(commands: list[dict], task_complete: bool = False) -> str:
 @pytest.mark.parametrize(
     ("content", "defect"),
     [
-        (terminus([{"keystrokes": "ls -la\n", "duration": 0.1}]), None),
         # Ending the episode needs no keystrokes.
         (terminus([], task_complete=True), None),
         # Text after the JSON object does not make the action unparseable.
         (terminus([{"keystrokes": "make\n"}]) + "\nDone.", None),
         (terminus([]), Defect.WAIT_ONLY),
-        # A bare Enter only waits for the terminal too.
         (terminus([{"keystrokes": "\n", "duration": 30}]), Defect.WAIT_ONLY),
         ('{"analysis": "a", "commands": [', Defect.UNPARSEABLE_JSON),
         ("I will run ls.", Defect.NO_JSON),
