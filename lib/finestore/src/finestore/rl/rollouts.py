@@ -6,16 +6,19 @@
 import json
 import math
 import re
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+import threading
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import groupby
 from operator import itemgetter
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
+from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel, Field, FiniteFloat, ValidationError
+import pyarrow as pa
+from pydantic import BaseModel, Field, FiniteFloat, ValidationError, field_validator
 from pydantic_core import PydanticSerializationError, to_json
-from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
     ChatMessage as RolloutChatMessage,
 )
@@ -27,18 +30,157 @@ from rltypes.rollouts import (
     TokenUsage,
     ToolCall,
 )
-from rltypes.task_errors import ErrorCategory, RetryDisposition
+from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 
-from finestore.layout import OnConflict
+from finestore.layout import OnConflict, TableMetadata
+from finestore.migrations import LegacyReadView
 from finestore.reader import ReadView
+from finestore.rl.strata import TaskEvaluationIdentity
 from finestore.schema import arrow_schema
-from finestore.store import DataStore
+from finestore.store import DataStore, Transaction
 
 ROLLOUT_ATTEMPTS_TABLE = "rollout_attempts"
 ROLLOUT_CONVERSATIONS_TABLE = "rollout_conversations"
 ROLLOUT_ATTEMPT_KEY = ("attempt_id", "rollout_id")
 ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
+ROLLOUT_ARTIFACTS_PREFIX = "rollout-artifacts"
+LEGACY_ROLLOUT_TABLES = frozenset(
+    {"evaluations", "evaluation_attempts", "samples", "steps", "rollouts_v1", "evaluation_traces"}
+)
+_EVALUATION_RUN_OBJECT = "evaluation/run.json"
 RolloutPhase = Literal["train", "eval"]
+
+
+class RolloutView(Protocol):
+    """Read-only archive surface satisfied by ReadView, LegacyReadView, and LegacyRolloutView."""
+
+    root: str
+
+    def table_names(self) -> tuple[str, ...]: ...
+
+    def list_shards(self, table: str) -> Sequence[Any]: ...
+
+    def scan(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str] | None = None,
+        where: list[tuple[str, str, object]] | None = None,
+    ) -> pa.Table | None: ...
+
+    def iter_rows(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str] | None = None,
+        where: list[tuple[str, str, object]] | None = None,
+    ) -> Generator[dict, None, None]: ...
+
+    def point(self, table: str, **keys: Any) -> dict | None: ...
+
+    def read_blob(self, name: str) -> bytes | None: ...
+
+    def read_blobs(self, names: Sequence[str]) -> dict[str, bytes]: ...
+
+    def blob_metadata(self, name: str) -> dict[str, object] | None: ...
+
+    def resolve(self, uri: str) -> bytes | None: ...
+
+    def is_sealed(self) -> bool: ...
+
+
+class UnmigratedRolloutStorageError(ValueError):
+    """Raised when a FineStore archive holds unmigrated legacy evaluation or RL rollout tables."""
+
+
+def require_rollout_storage(view: RolloutView) -> None:
+    """Reject unmigrated legacy evaluation or RL roots instead of silently returning empty or v1 rows."""
+    cmd = f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {view.root}"
+    if not isinstance(view, ReadView):
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated legacy rollout view ({type(view).__name__}) for {view.root}; run `{cmd}` first."
+        )
+    tables = set(view.table_names())
+    if legacy := sorted(tables & LEGACY_ROLLOUT_TABLES):
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated legacy storage tables {legacy} found in {view.root}; run `{cmd}` first."
+        )
+    if ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(_EVALUATION_RUN_OBJECT) is not None:
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated evaluation archive {view.root} (missing {ROLLOUT_ATTEMPTS_TABLE}); run `{cmd}` first."
+        )
+
+
+def _legacy_read():
+    # Local import breaks the circular dependency with legacy_read, which imports RolloutAttempt/RolloutConversation.
+    from finestore.rl import legacy_read  # noqa: PLC0415
+
+    return legacy_read
+
+
+_LEGACY_VIEW_CACHE: WeakKeyDictionary[ReadView | LegacyReadView, RolloutView] = WeakKeyDictionary()
+_LEGACY_VIEW_CACHE_LOCK = threading.Lock()
+
+
+def _canonical_view(view: RolloutView) -> RolloutView:
+    """Return a canonical RolloutView, memoizing a read-only adapter for legacy ReadView/LegacyReadView inputs."""
+    if not isinstance(view, ReadView | LegacyReadView):
+        return view
+    tables = set(view.table_names())
+    is_legacy = bool(tables & LEGACY_ROLLOUT_TABLES) or (
+        ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(_EVALUATION_RUN_OBJECT) is not None
+    )
+    if not is_legacy:
+        return view
+    with _LEGACY_VIEW_CACHE_LOCK:
+        cached = _LEGACY_VIEW_CACHE.get(view)
+        if cached is None:
+            cached = _legacy_read().LegacyRolloutView.from_view(view, weak=True)
+            _LEGACY_VIEW_CACHE[view] = cached
+        return cached
+
+
+def open_rollout_view(root: str) -> RolloutView:
+    """Open a read-only rollout view supporting canonical v2, format-v1, and legacy loose-parquet roots."""
+    return _legacy_read().open_legacy_compatible_view(root)
+
+
+def has_rollout_storage(view: RolloutView) -> bool:
+    """Return True if ``view`` contains canonical or legacy-convertible rollout storage."""
+    canonical = _canonical_view(view)
+    return ROLLOUT_ATTEMPTS_TABLE in canonical.table_names()
+
+
+def rollout_evaluations(view: RolloutView) -> tuple[int, tuple[str, ...]]:
+    """Return ``(shard_count, sorted_unique_evaluations)`` for one rollout view."""
+    canonical = _canonical_view(view)
+    if ROLLOUT_ATTEMPTS_TABLE not in canonical.table_names():
+        return 0, ()
+    shard_count = len(canonical.list_shards(ROLLOUT_ATTEMPTS_TABLE))
+    if not shard_count:
+        return 0, ()
+    table = canonical.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
+    if table is None or not table.num_rows:
+        return shard_count, ()
+    tasks = tuple(sorted({value for value in table.column("evaluation").to_pylist() if value is not None}))
+    return shard_count, tasks
+
+
+def _coerce_arrow_map(value: Any) -> Any:
+    if isinstance(value, list):
+        return {k: v for k, v in value if v is not None}
+    return value
+
+
+class ScoredChoice(BaseModel):
+    """One scored candidate option in a likelihood or multiple-choice rollout."""
+
+    label: str
+    text: str
+    loglikelihood: float | None = None
+    is_greedy: bool | None = None
+    is_target: bool = False
+    is_selected: bool = False
 
 
 class RolloutGrade(BaseModel):
@@ -52,10 +194,21 @@ class RolloutGrade(BaseModel):
     score_max: float | None = None
     failure: GradingFailure | None = None
     reason: str | None = None
+    method: str | None = None
+    metric: str | None = None
+    filter: str | None = None
+    extracted: str | None = None
+    metric_weights: dict[str, float] | None = None
+    """Per-metric weights for ``SummaryKind.WEIGHTED_MEAN`` reductions."""
     detail_json: str | None = None
     diagnostics_json: str | None = None
     duration_seconds: float | None = None
     process: GraderProcess | None = None
+
+    @field_validator("metric_weights", mode="before")
+    @classmethod
+    def _coerce_metric_weights(cls, value: Any) -> Any:
+        return _coerce_arrow_map(value)
 
 
 class RolloutTokenUsage(BaseModel):
@@ -66,19 +219,22 @@ class RolloutTokenUsage(BaseModel):
 class ModelGeneration(BaseModel):
     """Token and request evidence for a model response."""
 
-    prompt_token_ids: list[int]
-    response_token_ids: list[int]
-    request_options_json: str
+    prompt_token_ids: list[int] | None = None
+    response_token_ids: list[int] | None = None
+    request_options_json: str | None = None
     logprobs: list[float] | None = None
     response_policy_steps: list[int | None] | None = None
     """Policy step for each response token when stamped by the engine."""
-    stop_reason: str
+    stop_reason: str | None = None
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
     reasoning: str | None = None
     """Provider-reported reasoning text kept outside the wire message."""
     refusal: str | None = None
     """Provider-reported refusal text, if any."""
+    model: str | None = None
+    """Served model identifier when it varies across turns."""
+    cost_usd: float | None = None
     usage: RolloutTokenUsage | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
 
@@ -151,10 +307,10 @@ class RolloutArtifact(BaseModel):
 
 
 class TaskInputRow(BaseModel):
-    """The input artifact and its zero-based row position before filtering."""
+    """The input corpus/artifact and the row that produced this rollout."""
 
     uri: str
-    index: int
+    index: int | None = None
     identity: str | None = None
 
 
@@ -174,7 +330,7 @@ class RolloutMetric(BaseModel):
 class RolloutAttempt(BaseModel):
     """Task, grading, and execution data shared by one rollout's conversations."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     attempt_id: str
     rollout_id: str
     run_id: str | None = None
@@ -187,19 +343,37 @@ class RolloutAttempt(BaseModel):
     group_id: str
     repetition_index: int
     retry_index: int
-    finished_at_ms: int
+    seed: int | None = None
+    finished_at_ms: int | None = None
+    duration_seconds: float | None = None
     task_id: str
     native_uid: str
+    data_source: str | None = None
+    task_identity: TaskEvaluationIdentity | None = None
+    groups: dict[str, str] | None = None
     harness: str
     input_row: TaskInputRow | None = None
-    sampling_json: str
-    stop_reason: str
+    sampling_json: str | None = None
+    stop_reason: str | None = None
+    usage: RolloutTokenUsage | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
     outcome: RolloutOutcome
+    """Settled rollout status and primary scalar score (``outcome.reward``) written by every producer."""
+    passed: bool | None = None
+    """Settled binary pass verdict for binary primary metrics; ``None`` for continuous or ungraded rollouts."""
+    target_text: str | None = None
+    choices: list[ScoredChoice] | None = None
     failure: RolloutFailure | None = None
+    error_treatment: str | None = None
+    reused_from: str | None = None
     artifacts: list[RolloutArtifact] = Field(default_factory=list)
     metrics: list[RolloutMetric] = Field(default_factory=list)
+
+    @field_validator("groups", mode="before")
+    @classmethod
+    def _coerce_groups(cls, value: Any) -> Any:
+        return _coerce_arrow_map(value)
 
 
 @dataclass(frozen=True)
@@ -235,6 +409,69 @@ def rollout_json(value: object) -> str:
         return to_json(value, inf_nan_mode="null", fallback=None).decode("utf-8")
     except PydanticSerializationError:
         return to_json(_sanitize_json_value(value), inf_nan_mode="null", fallback=None).decode("utf-8")
+
+
+def rollout_grade(
+    grade: GradeResult,
+    source: GraderSource,
+    *,
+    method: str | None = None,
+    metric: str | None = None,
+    filter_name: str | None = None,
+    extracted: str | None = None,
+    metric_weights: dict[str, float] | None = None,
+    extra_diagnostics: Mapping[str, Any] | None = None,
+    encode_json: Callable[[object], str] = rollout_json,
+) -> RolloutGrade:
+    """Convert an in-memory ``GradeResult`` into a FineStore ``RolloutGrade``."""
+    verdict = (
+        GradeVerdict.NOT_REPORTED if grade.passed is None else (GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL)
+    )
+    diagnostics = dict(grade.diagnostics)
+    if extra_diagnostics:
+        diagnostics.update(extra_diagnostics)
+    return RolloutGrade(
+        source=source,
+        status=grade.status,
+        score=grade.reward,
+        verdict=verdict,
+        score_min=None if grade.reward is None else grade.score_min,
+        score_max=None if grade.reward is None else grade.score_max,
+        failure=grade.failure,
+        reason=grade.error,
+        method=method,
+        metric=metric,
+        filter=filter_name,
+        extracted=extracted,
+        metric_weights=metric_weights,
+        detail_json=None if grade.detail is None else encode_json(grade.detail),
+        diagnostics_json=encode_json(diagnostics) if diagnostics else None,
+        duration_seconds=grade.duration_seconds,
+        process=grade.process,
+    )
+
+
+def rollout_failure(
+    failure: ErrorIdentity | None,
+    *,
+    extra_diagnostics: Mapping[str, Any] | None = None,
+    encode_json: Callable[[object], str] = rollout_json,
+) -> RolloutFailure | None:
+    """Convert an in-memory ``ErrorIdentity`` into a FineStore ``RolloutFailure``."""
+    if failure is None:
+        return None
+    diagnostics = dict(failure.diagnostics)
+    if extra_diagnostics:
+        diagnostics.update(extra_diagnostics)
+    return RolloutFailure(
+        exception_type=failure.exception_type,
+        category=failure.category,
+        cause_type=failure.cause_type,
+        operation=failure.operation,
+        provider_status_code=failure.provider_status_code,
+        retry_disposition=failure.retry_disposition,
+        diagnostics_json=encode_json(diagnostics) if diagnostics else None,
+    )
 
 
 def _rollout_tool_call(call: ToolCall) -> RolloutToolCall:
@@ -431,10 +668,10 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     )
     return ModelTurn(
         message=message,
-        prompt_token_ids=tuple(generation.prompt_token_ids),
-        response_token_ids=tuple(generation.response_token_ids),
+        prompt_token_ids=tuple(generation.prompt_token_ids or ()),
+        response_token_ids=tuple(generation.response_token_ids or ()),
         logprobs=tuple(generation.logprobs) if generation.logprobs is not None else None,
-        stop_reason=generation.stop_reason,
+        stop_reason=generation.stop_reason or "",
         text=text,
         reasoning=generation.reasoning,
         refusal=generation.refusal,
@@ -442,47 +679,38 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     )
 
 
-def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
-    """Decode either a RolloutConversation or a legacy ConversationRecord evidence dict."""
-    if "steps" not in raw:
-        return RolloutConversation.model_validate(raw)
-    turns: dict[int, ModelGeneration] = {}
-    for step in raw.get("steps") or ():
-        index = step["message_index"] if "message_index" in step else len(step["messages"]) - 1
-        turn = step.get("turn") or {}
-        raw_usage = turn.get("usage")
-        usage = (
-            RolloutTokenUsage(
-                prompt_tokens=raw_usage.get("prompt_tokens") or 0,
-                completion_tokens=raw_usage.get("completion_tokens") or 0,
-            )
-            if raw_usage
-            else None
-        )
-        metadata = turn.get("metadata") or {}
-        raw_message = turn.get("message") or {}
-        raw_text = turn.get("text")
-        response_text = None if raw_text is None or raw_text == raw_message.get("content") else raw_text
-        raw_logprobs = turn.get("logprobs")
-        turns[index] = ModelGeneration(
-            prompt_token_ids=list(turn.get("prompt_token_ids") or ()),
-            response_token_ids=list(turn.get("response_token_ids") or ()),
-            request_options_json=rollout_json(step.get("request_options") or {}),
-            logprobs=None if raw_logprobs is None else list(raw_logprobs),
-            stop_reason=turn.get("stop_reason") or "",
-            response_text=response_text,
-            reasoning=turn.get("reasoning") if turn.get("reasoning") is not None else metadata.get("reasoning"),
-            refusal=turn.get("refusal") if turn.get("refusal") is not None else metadata.get("refusal"),
-            usage=usage,
-        )
-    messages = [
-        rollout_message_from_dict(message, turns.get(index)) for index, message in enumerate(raw.get("messages") or ())
-    ]
-    return RolloutConversation(attempt_id="", rollout_id="", conversation_index=0, messages=messages)
-
-
 _ATTEMPT_SCHEMA = arrow_schema(RolloutAttempt)
 _CONVERSATION_SCHEMA = arrow_schema(RolloutConversation)
+
+
+def register_rollout_tables(store: DataStore) -> None:
+    """Register canonical rollout_attempts and rollout_conversations tables on an open FineStore."""
+    store.table(
+        ROLLOUT_ATTEMPTS_TABLE,
+        primary_key=ROLLOUT_ATTEMPT_KEY,
+        schema=_ATTEMPT_SCHEMA,
+        on_conflict=OnConflict.SUPERSEDE,
+    )
+    store.table(
+        ROLLOUT_CONVERSATIONS_TABLE,
+        primary_key=ROLLOUT_CONVERSATION_KEY,
+        schema=_CONVERSATION_SCHEMA,
+        on_conflict=OnConflict.SUPERSEDE,
+    )
+
+
+def create_rollout_tables(transaction: Transaction) -> None:
+    """Create empty canonical rollout tables in ``transaction`` so they appear in the manifest immediately."""
+    transaction.create_table(
+        ROLLOUT_ATTEMPTS_TABLE,
+        metadata=TableMetadata(primary_key=ROLLOUT_ATTEMPT_KEY, on_conflict=OnConflict.SUPERSEDE),
+        schema=_ATTEMPT_SCHEMA,
+    )
+    transaction.create_table(
+        ROLLOUT_CONVERSATIONS_TABLE,
+        metadata=TableMetadata(primary_key=ROLLOUT_CONVERSATION_KEY, on_conflict=OnConflict.SUPERSEDE),
+        schema=_CONVERSATION_SCHEMA,
+    )
 
 
 class RolloutLog:
@@ -490,18 +718,7 @@ class RolloutLog:
 
     def __init__(self, records_uri: str):
         self._store = DataStore.open(records_uri)
-        self._store.table(
-            ROLLOUT_ATTEMPTS_TABLE,
-            primary_key=ROLLOUT_ATTEMPT_KEY,
-            schema=_ATTEMPT_SCHEMA,
-            on_conflict=OnConflict.SUPERSEDE,
-        )
-        self._store.table(
-            ROLLOUT_CONVERSATIONS_TABLE,
-            primary_key=ROLLOUT_CONVERSATION_KEY,
-            schema=_CONVERSATION_SCHEMA,
-            on_conflict=OnConflict.SUPERSEDE,
-        )
+        register_rollout_tables(self._store)
 
     def write(self, records: Sequence[RolloutRecord], artifacts: Mapping[str, bytes]) -> None:
         if not records:
@@ -518,26 +735,163 @@ class RolloutLog:
         self._store.close()
 
 
-def _conversation_rows(view: ReadView, attempt_id: str, rollout_id: str | None = None) -> Generator[dict]:
+def _attempt_filters(
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> list[tuple[str, str, object]] | None:
+    where: list[tuple[str, str, object]] = []
+    for column, value in (
+        ("attempt_id", attempt_id),
+        ("group_id", group_id),
+        ("phase", phase),
+        ("evaluation", evaluation),
+        ("evaluation_step", evaluation_step),
+        ("policy_step", policy_step),
+        ("task_id", task_id),
+    ):
+        if value is not None:
+            where.append((column, "==", value))
+    return where or None
+
+
+def _conversation_rows(view: RolloutView, attempt_id: str, rollout_id: str | None = None) -> Generator[dict]:
     where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
     if rollout_id is not None:
         where.append(("rollout_id", "==", rollout_id))
     return view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where)
 
 
+def read_rollout_attempt(view: RolloutView, *, attempt_id: str, rollout_id: str) -> RolloutAttempt | None:
+    """Look up one rollout attempt by primary key from one pinned view."""
+    canonical = _canonical_view(view)
+    row = canonical.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+    return None if row is None else RolloutAttempt.model_validate(row)
+
+
+def read_rollout_attempts(
+    view: RolloutView,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> Iterator[RolloutAttempt]:
+    """Scan rollout attempt metadata from one pinned FineStore view without loading conversations."""
+    canonical = _canonical_view(view)
+    where = _attempt_filters(
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
+    for row in canonical.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where):
+        yield RolloutAttempt.model_validate(row)
+
+
+def rollout_trial_key(attempt: RolloutAttempt) -> tuple[str, int, str, int]:
+    """Return ``(evaluation or "", evaluation_step or -1, group_id, repetition_index)``."""
+    return (
+        attempt.evaluation or "",
+        attempt.evaluation_step if attempt.evaluation_step is not None else -1,
+        attempt.group_id,
+        attempt.repetition_index,
+    )
+
+
+def select_latest_attempts(attempts: Iterable[RolloutAttempt]) -> list[RolloutAttempt]:
+    """Keep the highest ``retry_index`` row for each logical trial key."""
+    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
+    for attempt in attempts:
+        key = rollout_trial_key(attempt)
+        if key not in latest or attempt.retry_index > latest[key].retry_index:
+            latest[key] = attempt
+    return list(latest.values())
+
+
+def latest_rollout_attempts(
+    view: RolloutView,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> list[RolloutAttempt]:
+    """Return the latest retry per logical trial from ``rollout_attempts``."""
+    return select_latest_attempts(
+        read_rollout_attempts(
+            view,
+            attempt_id=attempt_id,
+            group_id=group_id,
+            phase=phase,
+            evaluation=evaluation,
+            evaluation_step=evaluation_step,
+            policy_step=policy_step,
+            task_id=task_id,
+        )
+    )
+
+
+def iter_rollout_attempts(
+    records_uri: str,
+    *,
+    attempt_id: str | None = None,
+    group_id: str | None = None,
+    phase: RolloutPhase | None = None,
+    evaluation: str | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
+    task_id: str | None = None,
+) -> Iterator[RolloutAttempt]:
+    """Scan rollout attempt metadata without loading conversation transcripts."""
+    yield from read_rollout_attempts(
+        open_rollout_view(records_uri),
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
+
+
+def read_rollout_conversations(
+    view: RolloutView, *, attempt_id: str, rollout_id: str | None = None
+) -> Iterator[RolloutConversation]:
+    """Read conversation rows from one pinned FineStore view in rollout and conversation order."""
+    canonical = _canonical_view(view)
+    for row in _conversation_rows(canonical, attempt_id, rollout_id):
+        yield RolloutConversation.model_validate(row)
+
+
 def iter_rollout_conversations(
     records_uri: str, *, attempt_id: str, rollout_id: str | None = None
 ) -> Iterator[RolloutConversation]:
     """Read conversation rows in rollout and conversation order."""
-    for row in _conversation_rows(ReadView(records_uri), attempt_id, rollout_id):
-        yield RolloutConversation.model_validate(row)
+    yield from read_rollout_conversations(open_rollout_view(records_uri), attempt_id=attempt_id, rollout_id=rollout_id)
 
 
 def read_rollout_conversation(
     records_uri: str, *, attempt_id: str, rollout_id: str, conversation_index: int
 ) -> RolloutConversation | None:
     """Look up one conversation without loading its siblings."""
-    row = ReadView(records_uri).point(
+    view = open_rollout_view(records_uri)
+    row = view.point(
         ROLLOUT_CONVERSATIONS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=conversation_index
     )
     return None if row is None else RolloutConversation.model_validate(row)
@@ -546,27 +900,27 @@ def read_rollout_conversation(
 def iter_rollouts(
     records_uri: str,
     *,
-    attempt_id: str,
+    attempt_id: str | None = None,
     group_id: str | None = None,
     phase: RolloutPhase | None = None,
     evaluation: str | None = None,
     evaluation_step: int | None = None,
     policy_step: int | None = None,
+    task_id: str | None = None,
 ) -> Iterator[RolloutRecord]:
     """Scan rollout records from one pinned FineStore view."""
-    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
-    for column, value in (
-        ("group_id", group_id),
-        ("phase", phase),
-        ("evaluation", evaluation),
-        ("evaluation_step", evaluation_step),
-        ("policy_step", policy_step),
-    ):
-        if value is not None:
-            where.append((column, "==", value))
-    view = ReadView(records_uri)
+    view = open_rollout_view(records_uri)
+    where = _attempt_filters(
+        attempt_id=attempt_id,
+        group_id=group_id,
+        phase=phase,
+        evaluation=evaluation,
+        evaluation_step=evaluation_step,
+        policy_step=policy_step,
+        task_id=task_id,
+    )
     with closing(view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where)) as attempts:
-        if len(where) > 1:
+        if attempt_id is None or (where is not None and len(where) > 1):
             for row in attempts:
                 yield _assemble_rollout(view, RolloutAttempt.model_validate(row))
             return
@@ -588,25 +942,21 @@ def iter_rollouts(
 
 def read_rollout(records_uri: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
     """Read one physical rollout within a run attempt, or return None if absent."""
-    view = ReadView(records_uri)
-    row = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
-    return None if row is None else _assemble_rollout(view, RolloutAttempt.model_validate(row))
+    view = open_rollout_view(records_uri)
+    attempt = read_rollout_attempt(view, attempt_id=attempt_id, rollout_id=rollout_id)
+    return None if attempt is None else _assemble_rollout(view, attempt)
 
 
 def read_rollout_group(records_uri: str, *, attempt_id: str, group_id: str) -> list[RolloutRecord]:
     """Read a group's physical attempts in sample and retry order."""
-    view = ReadView(records_uri)
-    where = [("attempt_id", "==", attempt_id), ("group_id", "==", group_id)]
-    attempts = (RolloutAttempt.model_validate(row) for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where))
+    view = open_rollout_view(records_uri)
+    attempts = read_rollout_attempts(view, attempt_id=attempt_id, group_id=group_id)
     return [
         _assemble_rollout(view, attempt)
         for attempt in sorted(attempts, key=lambda row: (row.repetition_index, row.retry_index))
     ]
 
 
-def _assemble_rollout(view: ReadView, attempt: RolloutAttempt) -> RolloutRecord:
-    conversations = tuple(
-        RolloutConversation.model_validate(row)
-        for row in _conversation_rows(view, attempt.attempt_id, attempt.rollout_id)
-    )
+def _assemble_rollout(view: RolloutView, attempt: RolloutAttempt) -> RolloutRecord:
+    conversations = tuple(read_rollout_conversations(view, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id))
     return RolloutRecord(attempt, conversations)

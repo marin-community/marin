@@ -25,7 +25,8 @@ from taskcompendium.evaluation.spec import (
     ResponseSelection,
     TextGeneration,
 )
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import TaskSpec, is_text_message
 
 MANIFEST_FILENAME = "evaluation_manifest.json"
 PROTOCOL_FILENAME = "protocol.json"
@@ -188,12 +189,8 @@ def validate_item(item: EvaluationItem, protocol: EvaluationProtocol) -> None:
     if item.operation.kind != protocol.operation:
         raise ValueError(f"Evaluation operation differs from its protocol: {item.task_id}")
     source_order(item.source_row)
-    if isinstance(item.operation, AgentEpisode) != (item.episode is not None):
-        raise ValueError(f"Episode inputs belong to agent episodes, which require them: {item.task_id}")
-    if isinstance(item.operation, AgentEpisode):
-        assert item.episode is not None
-        # Rejects a task timeout that leaves no attempt backstop.
-        item.operation.limits_for(item.episode)
+    if isinstance(item.operation, AgentEpisode) and item.operation != protocol.agent:
+        raise ValueError(f"Item {item.task_id} does not run its corpus's declared agent operation")
     policy = protocol.context_policy
     if policy is not None and policy.output_budget is not None and item.reference_text is None:
         raise ValueError(f"Evaluation output budget requires reference text: {item.task_id}")
@@ -203,24 +200,28 @@ def validate_item(item: EvaluationItem, protocol: EvaluationProtocol) -> None:
 
 def text_prompt(task: TaskSpec) -> str:
     """Return the canonical raw prompt, requiring exactly one user text message."""
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    messages = task.context
+    if len(messages) != 1 or not is_text_message(messages[0]) or messages[0].role != "user":
         raise ValueError(f"Raw evaluation requires one canonical user text message: {task.id}")
-    return events[0].content
+    assert isinstance(messages[0].content, str)
+    return messages[0].content
 
 
 def validate_task_item(task: TaskSpec, item: EvaluationItem) -> None:
-    if not isinstance(item.operation, TextGeneration):
-        return
-    text_prompt(task)
+    if isinstance(item.operation, TextGeneration):
+        text_prompt(task)
+    elif isinstance(item.operation, AgentEpisode):
+        # Rejects task timeouts that leave no attempt backstop when agent, verifier, and attempt timeouts are set.
+        item.operation.limits_for(task.default_limits)
 
 
 def evaluation_protocol(root: str) -> tuple[EvaluationProtocol, EvaluationManifest]:
     """Read the protocol bound to a completed immutable corpus."""
     path = StoragePath(root)
-    protocol = EvaluationProtocol.model_validate_json((path / PROTOCOL_FILENAME).read_text())
+    raw_protocol = (path / PROTOCOL_FILENAME).read_text()
+    protocol = EvaluationProtocol.model_validate_json(raw_protocol)
     manifest = EvaluationManifest.model_validate_json((path / MANIFEST_FILENAME).read_text())
-    if protocol.fingerprint != manifest.protocol_hash:
+    if manifest.protocol_hash not in (protocol.fingerprint, canonical_sha256(json.loads(raw_protocol))):
         raise ValueError("Evaluation manifest does not match its protocol")
     conversion_bytes = (path / "manifest.json").read_bytes()
     if hashlib.sha256(conversion_bytes).hexdigest() != manifest.conversion_manifest_sha256:

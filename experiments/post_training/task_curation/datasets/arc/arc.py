@@ -17,18 +17,17 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.nemotron_ultra import blend_task, text_request
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
@@ -176,7 +175,7 @@ def _tasktrove_task(
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
+        context=(ChatMessage(role="user", content=instruction),),
         environment_requirements=required_grader_environment(context).model_copy(
             update={"capabilities": ("shell", "filesystem"), "working_directory": "/app"}
         ),

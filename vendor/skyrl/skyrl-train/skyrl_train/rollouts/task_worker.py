@@ -111,7 +111,7 @@ from skyrl_train.rollouts.training_record import (
     training_rollout,
 )
 from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure, failure_treatment
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
     TASK_MACHINE_ERROR,
@@ -399,6 +399,12 @@ class RemoteJudgeSettings:
         return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
+def _error_treatment(result: TrainingRollout, error_handling: ErrorHandlingConfig) -> str | None:
+    if result.rollout.failure is None:
+        return None
+    return failure_treatment(result.rollout.failure, error_handling).value
+
+
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
     grade = GradeResult(Outcome.UNAVAILABLE, None)
@@ -631,6 +637,7 @@ class TaskRolloutWorker:
                             group_ids[trajectory.instance_id],
                             retry_index,
                             time.time_ns() // 1_000_000,
+                            error_treatment=_error_treatment(result, self.error_handling),
                         )
                 return result
 
@@ -700,6 +707,7 @@ class TaskRolloutWorker:
                 completed[index] = replace(
                     original,
                     rollout=result,
+                    error_treatment=_error_treatment(result, self.error_handling),
                 )
         return rollouts
 

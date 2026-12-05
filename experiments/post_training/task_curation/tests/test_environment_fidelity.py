@@ -7,15 +7,14 @@ import os
 import subprocess
 
 import pytest
+from rltypes.rollouts import ChatMessage
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 
 from experiments.post_training.task_curation.environment_fidelity import (
@@ -37,7 +36,7 @@ def spec(requirements: dict) -> TaskSpec:
         requirements = {"command_semantics": "linux_process", **requirements}
     return TaskSpec(
         id="fixture",
-        context=ConversationInput(events=(TextMessage(role="user", content="do the task"),)),
+        context=(ChatMessage(role="user", content="do the task"),),
         environment_requirements=EnvironmentRequirements.model_validate(requirements),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),

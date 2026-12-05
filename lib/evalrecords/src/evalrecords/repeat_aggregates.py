@@ -6,7 +6,7 @@
 import logging
 import math
 
-from evalrecords.lm_eval_samples import is_scratch_artifact
+from evalrecords.evalchemy_artifacts import is_scratch_artifact
 from evalrecords.records import EvalRunRecord, RepeatAggregate, RepeatCoverageBasis, TaskCoverage
 
 ITEM_BERNOULLI_STDERR = "item_bernoulli_n_minus_1"

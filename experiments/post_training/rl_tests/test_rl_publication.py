@@ -16,22 +16,29 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
+from finestore.reader import ReadView
 from finestore.rl.rl_progress import AttemptSummary, Verdict
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutOutcome,
+    RolloutTokenUsage,
+    read_rollout_attempts,
+)
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
-    EvaluationAnswerRow,
-    EvaluationTaskRow,
     LaunchReceipt,
     RunIndexIdentity,
     read_attempts,
-    read_evaluations,
     run_records_root,
     update_attempt,
     write_attempt,
-    write_evaluations,
 )
-from finestore.rl.strata import TaskStrata
+from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from marin.execution.artifact import RECORD_FILENAME, Artifact
@@ -39,7 +46,7 @@ from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
 from rigging.filesystem.storage_path import StoragePath
-from rltypes.grading import Outcome
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
 from experiments.post_training import rl as runner
 from experiments.post_training import rl_compose as recipe
@@ -51,14 +58,22 @@ from experiments.post_training import rl_publication as publication
 from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
-from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, lineage_gpu_hours, run_inputs
-from experiments.post_training.rl_scoring import answer_table
+from experiments.post_training.rl_measurements import (
+    RUN_INPUTS_FILENAME,
+    RunInputs,
+    lineage_gpu_hours,
+    read_answers,
+    run_inputs,
+)
+from experiments.post_training.rl_scoring import answer_table_from_rollouts
 from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
     cohort_from_fixtures,
     copy_evaluations,
     edit_receipt,
+    read_eval_rollouts,
     replace_evaluations,
+    write_eval_rollouts,
     write_json,
     write_metrics,
     write_receipt,
@@ -294,17 +309,24 @@ def test_stored_evaluation_keeps_its_original_selection_and_comparability(preset
         return digest
 
     assert family_identity(row) == family_identity(baseline)
-    outputs = read_evaluations(native.export_root, attempt_id=attempt.attempt_id, evaluation="eval/")
-    index, item = next((i, item) for i, item in enumerate(outputs) if item.step == preset.updates)
-    unanswered = item.answers[0].model_copy(update={"verification_status": "unavailable", "verifier_score": None})
-    rewritten = item.model_copy(update={"answers": [unanswered, *item.answers[1:]]})
+    outputs = read_eval_rollouts(native.export_root, attempt_id=attempt.attempt_id, evaluation="eval/")
+    index, item = next((i, item) for i, item in enumerate(outputs) if item.evaluation_step == preset.updates)
+    rewritten = item.model_copy(
+        update={"outcome": RolloutOutcome(status=Outcome.UNAVAILABLE, reward=None), "grades": []}
+    )
     replace_evaluations(source, [*outputs[:index], rewritten, *outputs[index + 1 :]])
     fewer_answers = publication.build_record(str(source), preset, table=table, attempt=attempt)
     assert family_identity(fewer_answers) != family_identity(baseline)
 
     changed = [
         (
-            item.model_copy(update={"strata": item.strata.model_copy(update={"family": "alternate-family"})})
+            item.model_copy(
+                update={
+                    "task_identity": item.task_identity.model_copy(
+                        update={"strata": item.task_identity.strata.model_copy(update={"family": "alternate-family"})}
+                    )
+                }
+            )
             if item.task_id == outputs[0].task_id
             else item
         )
@@ -680,21 +702,23 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
     for root in sources:
         current_id, _ = read_stored_skyrl_attempts(str(root))
         export_root = str(root / "exports")
-        rows = read_evaluations(export_root, attempt_id=current_id, evaluation="eval/")
+        rows = read_eval_rollouts(export_root, attempt_id=current_id, evaluation="eval/")
         saved_evaluations[export_root] = rows
-        write_evaluations(
+        write_eval_rollouts(
             export_root,
             [
                 (
                     row.model_copy(
                         update={
-                            "answers": [
-                                answer.model_copy(update={"verifier_score": 0.0, "passed": False})
-                                for answer in row.answers
-                            ]
+                            "grades": [
+                                grade.model_copy(update={"score": 0.0, "verdict": GradeVerdict.FAIL})
+                                for grade in row.grades
+                            ],
+                            "outcome": row.outcome.model_copy(update={"reward": 0.0}),
+                            "passed": False,
                         }
                     )
-                    if row.step == preset.updates
+                    if row.evaluation_step == preset.updates
                     else row
                 )
                 for row in rows
@@ -714,7 +738,7 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
         for row in guard_rows
     )
     for export_root, rows in saved_evaluations.items():
-        write_evaluations(export_root, rows)
+        write_eval_rollouts(export_root, rows)
     second_receipt = json.loads((sources[1] / "terminal.json").read_text())
     failed_second = deepcopy(second_receipt)
     failed_second["result"]["state"] = "failed"
@@ -833,51 +857,216 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
     assert {member.attempt_id for member in selected.attempts} == {row["attempt_id"] for row in served_controls}
 
 
-def test_rl_scoring_includes_submission_failure_and_legacy_verified_answers():
-    task = EvaluationTaskRow(
-        attempt_id="a",
-        step=0,
-        evaluation="eval/",
-        panel_name=None,
-        panel_version=None,
-        task_id="t1",
-        data_source="fixture",
-        strata=TaskStrata(),
-        score=0.5,
-        outcome=Outcome.GRADED,
-        error_type=None,
-        answers=[
-            EvaluationAnswerRow(
-                ordinal=0,
-                native_uid="0",
-                optimization_reward=1.0,
-                verifier_score=1.0,
-                raw_verifier_score=1.0,
-                score_min=0.0,
-                score_max=1.0,
-                verification_status="verified",
-                passed=True,
-                outcome=Outcome.GRADED,
-                error_type=None,
-                error_treatment=None,
-                response_token_count=10,
-            ),
-            EvaluationAnswerRow(
-                ordinal=1,
-                native_uid="1",
-                optimization_reward=0.0,
-                verifier_score=0.0,
-                raw_verifier_score=0.0,
-                score_min=0.0,
-                score_max=1.0,
-                verification_status=Outcome.SUBMISSION_FAILURE,
-                passed=False,
-                outcome=Outcome.SUBMISSION_FAILURE,
-                error_type=None,
-                error_treatment=None,
-                response_token_count=5,
-            ),
-        ],
+def test_rl_scoring_reads_canonical_rollout_attempts():
+    identity = TaskEvaluationIdentity(
+        panel_name="core",
+        panel_version="v1",
+        strata=TaskStrata(family="math", aai_category="general", agentic=False),
     )
-    rows = answer_table("eval/", [task]).to_pylist()
-    assert [(row["score"], row["scored"]) for row in rows] == [(1.0, True), (0.0, True)]
+    attempts = [
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r0",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=0,
+            retry_index=0,
+            task_id="t1",
+            native_uid="0",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=10),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.INFRA_ERROR,
+                    score=None,
+                    verdict=GradeVerdict.NOT_REPORTED,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.INFRA_ERROR, reward=None),
+        ),
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r1",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=0,
+            retry_index=1,
+            task_id="t1",
+            native_uid="0",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=12),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.GRADED,
+                    score=1.5,
+                    verdict=GradeVerdict.PASS,
+                    score_min=0.0,
+                    score_max=1.0,
+                ),
+                RolloutGrade(
+                    source=GraderSource.GROUP_GRADER,
+                    status=Outcome.GRADED,
+                    score=-0.5,
+                    verdict=GradeVerdict.FAIL,
+                ),
+            ],
+            outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+            passed=True,
+        ),
+        RolloutAttempt(
+            attempt_id="a",
+            rollout_id="r2",
+            phase="eval",
+            evaluation="eval/",
+            evaluation_step=0,
+            group_id="t1",
+            repetition_index=1,
+            retry_index=0,
+            task_id="t1",
+            native_uid="1",
+            task_identity=identity,
+            harness="exact_chat",
+            usage=RolloutTokenUsage(prompt_tokens=4, completion_tokens=5),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.SUBMISSION_FAILURE,
+                    score=0.0,
+                    verdict=GradeVerdict.FAIL,
+                    score_min=0.0,
+                    score_max=1.0,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.SUBMISSION_FAILURE, reward=0.0),
+            passed=False,
+        ),
+    ]
+    rows = answer_table_from_rollouts("eval/", attempts).to_pylist()
+    assert [(row["score"], row["scored"], row["response_token_count"], row["family"]) for row in rows] == [
+        (1.0, True, 12, "math"),
+        (0.0, True, 5, "math"),
+    ]
+
+
+def test_read_answers_reads_unmigrated_rl_root_with_parity(preset_table, recorded_runs):
+    preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=2, measured=range(1, 3))
+    table = preset_table(preset)
+    source = recorded_runs(preset.name, "tests/legacy-rl-parity", attempt_id="legacy-attempt", table=table)
+    canonical_answers = read_answers(preset.evaluations[0], str(source))
+
+    records_root = run_records_root(str(source / "exports"))
+    canonical_rollouts = list(read_rollout_attempts(ReadView(records_root), attempt_id="legacy-attempt", phase="eval"))
+    assert canonical_rollouts
+
+    # Group canonical eval rollouts back into legacy `evaluations` rows and drop canonical rollout tables.
+    grouped: dict[tuple[str, int, str, str], list[RolloutAttempt]] = {}
+    for rollout in canonical_rollouts:
+        assert rollout.evaluation is not None and rollout.evaluation_step is not None
+        grouped.setdefault(
+            (rollout.attempt_id, rollout.evaluation_step, rollout.evaluation, rollout.task_id), []
+        ).append(rollout)
+
+    eval_schema = pa.schema(
+        [
+            ("attempt_id", pa.string()),
+            ("step", pa.int64()),
+            ("evaluation", pa.string()),
+            ("panel_name", pa.string()),
+            ("panel_version", pa.string()),
+            ("task_id", pa.string()),
+            ("data_source", pa.string()),
+            ("strata", pa.struct(list(arrow_schema(TaskStrata)))),
+            ("task_digest", pa.string()),
+            ("score", pa.float64()),
+            ("outcome", pa.string()),
+            ("error_type", pa.string()),
+            (
+                "answers",
+                pa.list_(
+                    pa.struct(
+                        [
+                            ("ordinal", pa.int64()),
+                            ("native_uid", pa.string()),
+                            ("optimization_reward", pa.float64()),
+                            ("verifier_score", pa.float64()),
+                            ("raw_verifier_score", pa.float64()),
+                            ("score_min", pa.float64()),
+                            ("score_max", pa.float64()),
+                            ("verification_status", pa.string()),
+                            ("passed", pa.bool_()),
+                            ("outcome", pa.string()),
+                            ("error_type", pa.string()),
+                            ("error_treatment", pa.string()),
+                            ("response_token_count", pa.int64()),
+                            ("rollout_id", pa.string()),
+                        ]
+                    )
+                ),
+            ),
+        ]
+    )
+    legacy_rows = []
+    for (aid, step, ev, tid), group in grouped.items():
+        first = group[0]
+        identity = first.task_identity
+        strata = identity.strata if identity is not None else TaskStrata()
+        legacy_rows.append(
+            {
+                "attempt_id": aid,
+                "step": step,
+                "evaluation": ev,
+                "panel_name": identity.panel_name if identity is not None else None,
+                "panel_version": identity.panel_version if identity is not None else None,
+                "task_id": tid,
+                "data_source": first.data_source,
+                "strata": strata.model_dump(),
+                "task_digest": identity.task_digest if identity is not None else None,
+                "score": first.outcome.reward,
+                "outcome": first.outcome.status.value,
+                "error_type": None,
+                "answers": [
+                    {
+                        "ordinal": r.repetition_index,
+                        "native_uid": r.native_uid,
+                        "optimization_reward": r.outcome.reward,
+                        "verifier_score": r.outcome.reward,
+                        "raw_verifier_score": r.grades[0].score if r.grades else r.outcome.reward,
+                        "score_min": r.grades[0].score_min if r.grades else None,
+                        "score_max": r.grades[0].score_max if r.grades else None,
+                        "verification_status": r.outcome.status.value,
+                        "passed": r.passed,
+                        "outcome": r.outcome.status.value,
+                        "error_type": r.failure.exception_type if r.failure is not None else None,
+                        "error_treatment": r.error_treatment,
+                        "response_token_count": r.usage.completion_tokens if r.usage is not None else None,
+                        "rollout_id": r.rollout_id,
+                    }
+                    for r in sorted(group, key=lambda item: item.repetition_index)
+                ],
+            }
+        )
+    with DataStore.open(records_root) as store:
+        with store.unbounded_transaction() as tx:
+            tx.drop_table(ROLLOUT_ATTEMPTS_TABLE)
+            if ROLLOUT_CONVERSATIONS_TABLE in set(ReadView(records_root).table_names()):
+                tx.drop_table(ROLLOUT_CONVERSATIONS_TABLE)
+        legacy = store.table(
+            "evaluations", primary_key=("attempt_id", "evaluation", "step", "task_id"), schema=eval_schema
+        )
+        legacy.extend(legacy_rows)
+
+    before_files = sorted(str(p.relative_to(records_root)) for p in Path(records_root).rglob("*"))
+    legacy_answers = read_answers(preset.evaluations[0], str(source))
+    after_files = sorted(str(p.relative_to(records_root)) for p in Path(records_root).rglob("*"))
+
+    assert after_files == before_files
+    sort_key = lambda r: (r["step"], r["task_id"], r["answer"])  # noqa: E731
+    assert sorted(legacy_answers.to_pylist(), key=sort_key) == sorted(canonical_answers.to_pylist(), key=sort_key)

@@ -12,11 +12,13 @@ its defaults. A row is multiple choice when its metrics include ``multiple_choic
 import json
 import re
 
+from rltypes.rollouts import ChatMessage
+
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -96,7 +98,7 @@ def convert_chembench(row: RawRow, context: ConversionContext) -> TaskSpec:
         config = {"kind": "numeric", "target": float(example["target"])}
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=prompt),),
+        events=(ChatMessage(role="user", content=prompt),),
         package=source_package("chembench", config, environment=required_grader_environment(context)),
         evidence=dict(row.data),
     )

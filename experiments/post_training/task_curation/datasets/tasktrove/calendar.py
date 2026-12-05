@@ -16,15 +16,14 @@ from dataclasses import replace
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     PlainText,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -138,7 +137,7 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | Norm
     task = TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=instruction.replace(*DELIVERY)),)),
+        context=(ChatMessage(role="user", content=instruction.replace(*DELIVERY)),),
         environment_requirements=EnvironmentRequirements(),
         resources=archive_resources(row.data),
         answer_type=AnswerType.TEXT,

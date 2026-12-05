@@ -14,17 +14,19 @@ control replays.
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, THREAD_ENVIRONMENT, python_reply
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -90,11 +92,11 @@ Identify missing public context separately from implementation difficulty.
 """
 
 
-def _with_instruction(events: Sequence[TextMessage], instruction: str) -> tuple[TextMessage, ...]:
+def _with_instruction(events: Sequence[ChatMessage], instruction: str) -> tuple[ChatMessage, ...]:
     """Append the answer instruction to the last user message."""
     last_user = max(index for index, event in enumerate(events) if event.role == "user")
     return tuple(
-        event.model_copy(update={"content": event.content + instruction}) if index == last_user else event
+        replace(event, content=str(event.content) + instruction) if index == last_user else event
         for index, event in enumerate(events)
     )
 
@@ -103,7 +105,7 @@ def scored_task(
     row: RawRow,
     context: ConversionContext,
     *,
-    events: Sequence[TextMessage],
+    events: Sequence[ChatMessage],
     instruction: str,
     grade: tuple[TaskResource, ...],
     config: Mapping[str, Any],
@@ -152,7 +154,7 @@ def convert_apps(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRe
     return scored_task(
         row,
         context,
-        events=(TextMessage(role="user", content=prompt),),
+        events=(ChatMessage(role="user", content=prompt),),
         instruction=CODE_INSTRUCTION,
         grade=APPS_GRADE,
         config={
@@ -184,7 +186,7 @@ def lcb_test_cases(source_cases: Any) -> list[dict[str, Any]]:
 def _lcb_task(
     row: RawRow,
     context: ConversionContext,
-    events: Sequence[TextMessage],
+    events: Sequence[ChatMessage],
     source_cases: Any,
     reference: str | None,
     evidence: Mapping[str, Any],
@@ -215,8 +217,8 @@ def convert_eurus2_code(row: RawRow, context: ConversionContext) -> TaskSpec | I
     ground_truth = reward.get("ground_truth") if isinstance(reward, dict) else None
     if not isinstance(messages, list) or not messages or not isinstance(ground_truth, str) or not ground_truth:
         return source_defect("missing_prompt_or_tests", "prompt and reward_model ground_truth are required")
-    events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
-    statement = " ".join(" ".join(event.content for event in events).lower().split())
+    events = tuple(ChatMessage(role=message["role"], content=message["content"]) for message in messages)
+    statement = " ".join(" ".join(str(event.content) for event in events).lower().split())
     if any(phrase in statement for phrase in CHECKER_PHRASES):
         return source_defect("needs_checker", "The statement accepts more than one output, but the row stores one")
     evidence = {key: row.data[key] for key in ("extra_info", "data_source", "ability") if key in row.data}
@@ -246,7 +248,7 @@ def convert_verifiable_code(row: RawRow, context: ConversionContext) -> TaskSpec
         if key in row.data
     }
     return _lcb_task(
-        row, context, (TextMessage(role="user", content=problem),), verification, python_reply(solution), evidence
+        row, context, (ChatMessage(role="user", content=problem),), verification, python_reply(solution), evidence
     )
 
 
@@ -291,7 +293,7 @@ def convert_gretel_text_to_sql(row: RawRow, context: ConversionContext) -> TaskS
     return scored_task(
         row,
         context,
-        events=(TextMessage(role="user", content=f"{question}\n\nDatabase context:\n{sql_context}"),),
+        events=(ChatMessage(role="user", content=f"{question}\n\nDatabase context:\n{sql_context}"),),
         instruction=SQL_INSTRUCTION,
         grade=SQL_GRADE,
         config={"ground_truth": ground_truth, "reference_reply": f"<solution>{reference}</solution>"},

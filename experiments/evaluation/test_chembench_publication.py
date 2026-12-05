@@ -90,7 +90,7 @@ def test_publication_renders_both_question_kinds_with_topic_groups(tmp_path):
     cases = sorted(evaluation_cases(str(output)), key=lambda case: case.item.groups["topic"])
     assert [case.item.groups for case in cases] == [{"topic": "general_chemistry"}, {"topic": "physical_chemistry"}]
     assert all(case.item.operation.response_selection == "final_only" for case in cases)
-    choice_prompt, number_prompt = (case.task.context.events[0].content for case in cases)
+    choice_prompt, number_prompt = (case.task.context[0].content for case in cases)
     assert "Options:\nA. He\nB. Na\nC. Ne\n" in choice_prompt
     assert "Question: How many protons does C have?\n" in number_prompt
     configs = [

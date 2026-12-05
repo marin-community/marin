@@ -14,7 +14,6 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from finestore.rl.run_records import normalize_verification_status
 from marina.applets import AppletServices
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.paged_listing import is_child
@@ -27,6 +26,7 @@ RECORD_SUFFIXES = (".json", ".json.gz", ".jsonl", ".jsonl.gz")
 ZIP_SUFFIX = ".zip"
 ROLLOUT_SUFFIXES = (*RECORD_SUFFIXES, ZIP_SUFFIX)
 INVALID_URL = "Enter an s3://bucket/path or gs://bucket/path URL."
+_LEGACY_VERIFICATION_STATUS = {"verified": Outcome.GRADED.value, "error": Outcome.INFRA_ERROR.value}
 
 
 @dataclass(frozen=True)
@@ -153,7 +153,9 @@ def rollout_summary(archive: ArchiveIndex) -> RolloutSummary:
             for message in map(as_object, messages)
         )
     raw_status = verification.get("status")
-    verification_status = normalize_verification_status(raw_status) if isinstance(raw_status, str) else None
+    verification_status = (
+        _LEGACY_VERIFICATION_STATUS.get(raw_status, raw_status) if isinstance(raw_status, str) else None
+    )
     if record and ("response" in record or "output_response" in record) and not has_response:
         outcome = "no_response"
     elif verification_status == Outcome.INFRA_ERROR:

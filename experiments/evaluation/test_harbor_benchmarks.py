@@ -14,10 +14,11 @@ from pathlib import Path
 import pytest
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.execution import ExecutionLimits
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, PiAgent, TerminusAgent
+from taskcompendium.evaluation.spec import AgentEpisode, PiAgent, TerminusAgent
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import AgentMachine, GraderMachine, ScriptGrader, Source, TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -206,7 +207,7 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     [case] = evaluation_cases(artifact.path)
     assert isinstance(case.item.operation, AgentEpisode)
     assert case.item.operation.harness == TerminusAgent()
-    assert case.item.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=120)
+    assert case.task.default_limits == ExecutionLimits(total_turn_timeout=900, verifier_timeout=120)
     requirements = case.task.environment_requirements
     assert requirements.docker_image == f"{IMAGE}@{DIGEST}"
     assert (requirements.cpus, requirements.memory_mb, requirements.network) == (2, 4096, NetworkPolicy.DENY)
@@ -417,8 +418,8 @@ def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_
     protocol, _ = evaluation_protocol(artifact.path)
     assert protocol.trials.count == 3
     [case] = evaluation_cases(artifact.path)
-    assert isinstance(case.item.operation, AgentEpisode) and case.item.episode is not None
-    limits = case.item.operation.limits_for(case.item.episode)
+    assert isinstance(case.item.operation, AgentEpisode)
+    limits = case.item.operation.limits_for(case.task.default_limits)
     assert (limits.total_turn_timeout, limits.verifier_timeout) == (1800, 300)
     build = case.task.environment_requirements.docker_build
     assert build is not None

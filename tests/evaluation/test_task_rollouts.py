@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import openai
+import pyarrow as pa
 import pytest
 from evalrecords.records import (
     CuratedRef,
@@ -30,18 +31,26 @@ from evalrecords.records import (
     RunStatus,
     TaskEvidence,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
-from evalrecords.rollout_results import score_curated_record, terminal_attempts
-from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
-from finestore.layout import RESERVED_COLUMNS
+from evalrecords.rollout_results import RUN_OBJECT, score_curated_record, terminal_rollout_attempts
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
+    RolloutAttempt,
+    RolloutRecord,
+    UnmigratedRolloutStorageError,
+    iter_rollout_attempts,
+    iter_rollouts,
+    read_rollout_conversations,
+    register_rollout_tables,
+    rollout_message_to_chat,
+)
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
 from marin.evaluation import task_worker
 from marin.rollouts import evaluation
 from marin.rollouts.evaluation import (
     RESPONSE_SOURCES,
-    REUSED_FROM_RUN,
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     ModelIdentity,
@@ -52,6 +61,8 @@ from marin.rollouts.evaluation import (
     grading_limits,
     run_identity,
 )
+from rltypes.execution import ExecutionLimits
+from rltypes.grading import Outcome
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
@@ -62,7 +73,7 @@ from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from rolloutengine.models import Prompt, RolloutLimits
+from rolloutengine.models import Prompt
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -82,6 +93,7 @@ from shellbox.machine import (
 )
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
+from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
@@ -89,8 +101,6 @@ from taskcompendium.evaluation.spec import (
     ChatPromptVariant,
     ChoiceLikelihood,
     ContinuationLikelihood,
-    EpisodeInputs,
-    EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
     LikelihoodMetric,
@@ -109,7 +119,6 @@ from taskcompendium.evaluation.spec import (
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -119,7 +128,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -256,9 +264,8 @@ def run_config():
         max_tokens=16,
         concurrency=2,
         source_limit=2,
-        limits=RolloutLimits(
+        limits=ExecutionLimits(
             max_turns=1,
-            max_total_tokens=None,
             model_turn_timeout=10,
             tool_turn_timeout=10,
             total_turn_timeout=20,
@@ -279,15 +286,14 @@ async def test_unexpected_model_error_is_saved_and_propagates(tmp_path, publishe
         await run_evaluation(published_corpora, output, run_config, model)
     assert failure.value.subgroup(RuntimeError) is not None
     assert failure.value.subgroup(EvaluationInfrastructureError) is None
-    reader = ReadView(output)
-    failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    failed = list(iter_rollout_attempts(output))
     assert failed
-    assert all((row["retry"], row["outcome"]) == (0, "infra_error") for row in failed)
-    failures = [json.loads(reader.read_blob(row["result_blob"]))["failure"] for row in failed]
-    assert all(record["exception_type"] == "RuntimeError" for record in failures)
-    assert all(record["cause_type"] == "ConnectionError" for record in failures)
-    assert all(record["operation"] == "model" for record in failures)
-    assert all(record["retry_disposition"] == "transient" for record in failures)
+    assert all((attempt.retry_index, attempt.outcome.status) == (0, Outcome.INFRA_ERROR) for attempt in failed)
+    failures = [attempt.failure for attempt in failed]
+    assert all(record is not None and record.exception_type == "RuntimeError" for record in failures)
+    assert all(record is not None and record.cause_type == "ConnectionError" for record in failures)
+    assert all(record is not None and record.operation == "model" for record in failures)
+    assert all(record is not None and record.retry_disposition == "transient" for record in failures)
 
 
 @pytest.mark.asyncio
@@ -311,17 +317,18 @@ async def test_malformed_model_tool_arguments_score_zero_without_cancelling_othe
     output = str(tmp_path / "results")
     await run_evaluation((published_corpora[0],), output, run_config, model)
 
-    reader = ReadView(output)
-    finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert Counter(row["outcome"] for row in finished) == {"submission_failure": 1, "graded": 3}
-    failed = next(row for row in finished if row["outcome"] == "submission_failure")
-    assert failed["retry"] == 0
-    raw = json.loads(reader.read_blob(failed["result_blob"]))
-    assert raw["grade"]["reward"] == 0
-    samples = list(reader.iter_rows(ARCHIVE_SAMPLES_TABLE))
-    assert Counter(row["grading"]["score"] for row in samples) == {0.0: 1, 1.0: 3}
-    generated = first_generated_message(raw)
-    assert json.loads(generated["message"]["tool_calls"][0]["arguments_json"]) == malformed_arguments
+    records = list(iter_rollouts(output))
+    assert Counter(record.attempt.outcome.status for record in records) == {
+        Outcome.SUBMISSION_FAILURE: 1,
+        Outcome.GRADED: 3,
+    }
+    failed = next(record for record in records if record.attempt.outcome.status is Outcome.SUBMISSION_FAILURE)
+    assert failed.attempt.retry_index == 0
+    assert failed.attempt.grades[0].score == 0
+    assert Counter(record.attempt.grades[0].score for record in records) == {0.0: 1, 1.0: 3}
+    generated = failed.conversations[0].generated_messages()[0]
+    assert generated.message is not None and generated.message.tool_calls is not None
+    assert json.loads(generated.message.tool_calls[0].arguments_json) == malformed_arguments
 
 
 @pytest.mark.asyncio
@@ -337,11 +344,12 @@ async def test_attempts_larger_than_the_store_s_batch_limit_are_saved(
 
     output = str(tmp_path / "results")
     await run_evaluation(published_corpora, output, run_config, model)
-    reader = ReadView(output)
-    finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert finished
-    assert all(row["outcome"] == "graded" for row in finished)
-    assert all(reply in reader.read_blob(row["result_blob"]).decode() for row in finished)
+    records = list(iter_rollouts(output))
+    assert records
+    assert all(record.attempt.outcome.status is Outcome.GRADED for record in records)
+    assert all(
+        rollout_message_to_chat(record.conversations[0].generated_messages()[0]).content == reply for record in records
+    )
 
 
 @pytest.mark.asyncio
@@ -384,8 +392,8 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
     output = str(tmp_path / "results")
     with pytest.raises(EvaluationInfrastructureError):
         await run_evaluation(published_corpora, output, run_config.model_copy(update={"concurrency": 1}), model)
-    saved = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
-    successful = [row for row in saved if row["grading"]["score"] == 1]
+    saved = list(iter_rollout_attempts(output))
+    successful = [attempt for attempt in saved if attempt.outcome.reward == 1]
     assert len(successful) == 1
     completed = successful[0]
     recovered = True
@@ -403,9 +411,9 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
         ),
         model,
     )
-    samples = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
-    assert sum(row["grading"]["score"] == 1 for row in samples) == 8
-    assert sum((row["doc_id"], row["trial_id"]) == (completed["doc_id"], completed["trial_id"]) for row in samples) == 1
+    attempts = list(iter_rollout_attempts(output))
+    assert sum(attempt.outcome.reward == 1 for attempt in attempts) == 8
+    assert sum(attempt.rollout_id == completed.rollout_id for attempt in attempts) == 1
     assert calls == 15
 
 
@@ -464,12 +472,10 @@ def convert_mixed_row(row: RawRow, _context: ConversionContext):
     if row.data.get("history"):
         task = task.model_copy(
             update={
-                "context": ConversationInput(
-                    events=(
-                        TextMessage(role="user", content="A historical question"),
-                        TextMessage(role="assistant", content="blue"),
-                        *task.context.events,
-                    )
+                "context": (
+                    ChatMessage(role="user", content="A historical question"),
+                    ChatMessage(role="assistant", content="blue"),
+                    *task.context,
                 )
             }
         )
@@ -621,7 +627,7 @@ def policy_item(task):
             response_selection="final_only",
             variants=(
                 ChatPromptVariant(
-                    context=ConversationInput(events=(TextMessage(role="user", content=source["zero_shot"]),)),
+                    context=(ChatMessage(role="user", content=source["zero_shot"]),),
                     fewshot=0,
                 ),
                 ChatPromptVariant(context=task.context, fewshot=1),
@@ -713,9 +719,12 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
         ("selected", None),
         ("selected", None),
     ]
-    samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
-    assert len(samples) == 3
-    assert all(sample.metrics == {"exact_match,strict_answer": 0, "exact_match,extract_answer": 1} for sample in samples)
+    attempts = list(iter_rollout_attempts(output))
+    assert len(attempts) == 3
+    assert all(
+        {m.name: m.value for m in attempt.metrics} == {"exact_match,strict_answer": 0, "exact_match,extract_answer": 1}
+        for attempt in attempts
+    )
 
 
 @pytest.mark.asyncio
@@ -739,25 +748,27 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     config = run_config.model_copy(update={"verifier_machine": machine_runtime(), "task_evidence": task_evidence})
     factory = ShellSimMachineFactory()
     await run_evaluation((corpus,), output, config, model, factory=factory)
-    reader = ReadView(output)
-    terminal = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert len(terminal) == 1
-    assert terminal[0]["outcome"] == "submission_failure"
-    raw = json.loads(reader.read_blob(terminal[0]["result_blob"]))
-    assert raw["evaluation_raw_message"] == raw_message.to_wire()
-    # Evidence always names its task in the immutable corpus; only embedded evidence copies it.
-    (case,) = evaluation_cases(corpus, source_rows={raw["item"]["source_row"]})
-    assert case.task.id == raw["item"]["task_id"]
+    records = list(iter_rollouts(output))
+    assert len(records) == 1
+    attempt = records[0].attempt
+    assert attempt.outcome.status is Outcome.SUBMISSION_FAILURE
+    diagnostics = json.loads(attempt.grades[0].diagnostics_json)
+    assert diagnostics["evaluation_raw_message"] == raw_message.to_wire()
+    assert attempt.input_row is not None and attempt.input_row.identity is not None
+    (case,) = evaluation_cases(corpus, source_rows={attempt.input_row.identity})
+    assert case.task.id == attempt.task_id
+    assert attempt.grades[0].status is Outcome.SUBMISSION_FAILURE
+    assert attempt.metrics == []
+    assert attempt.grades[0].score == 0
+    assert rollout_message_to_chat(records[0].conversations[0].generated_messages()[0]).content == "Paris"
+    task_artifacts = [artifact for artifact in attempt.artifacts if artifact.path == "task.json"]
     if task_evidence is TaskEvidence.EMBEDDED:
-        assert TaskSpec.model_validate(raw["task"]) == case.task
+        assert len(task_artifacts) == 1
+        embedded = ReadView(output).resolve(task_artifacts[0].uri)
+        assert embedded is not None
+        assert TaskSpec.model_validate_json(embedded) == case.task
     else:
-        assert "task" not in raw
-    assert raw["grade"]["status"] == "submission_failure"
-    samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
-    assert len(samples) == 1
-    assert samples[0].metrics == {}
-    assert samples[0].grading.score == 0
-    assert samples[0].output == "Paris"
+        assert task_artifacts == []
     await run_evaluation((corpus,), output, config, model, factory=factory)
     assert len(requests) == 1
 
@@ -884,19 +895,17 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     assert model_requests == judge_requests == []
     with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
         await run_evaluation((corpus,), output, config, model, judge_connection=connection)
-    reader = ReadView(output)
-    failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
+    failed = [attempt for attempt in iter_rollout_attempts(output) if attempt.outcome.status is Outcome.INFRA_ERROR]
     assert len(failed) == 1
-    failed_raw = json.loads(reader.read_blob(failed[0]["result_blob"]))
-    assert failed_raw["grade"]["reward"] is None
-    detail = failed_raw["grade"]["detail"]
+    assert failed[0].grades[0].score is None
+    detail = json.loads(failed[0].grades[0].detail_json)
     if failure_kind == "empty-choices":
         assert detail["judge_response"]["id"] == "judge-response"
         assert detail["judge_response"]["choices"] == []
         assert detail["judge_request"] == judge_requests[0]
     else:
         assert "fixture unavailable" in json.dumps(detail)
-    assert connection.api_key not in json.dumps(failed_raw)
+    assert connection.api_key not in failed[0].model_dump_json()
     assert [request["model"] for request in judge_requests] == ["source-judge", "run-default"]
     await run_evaluation((corpus,), output, config, model, judge_connection=connection)
     assert [request["model"] for request in judge_requests] == [
@@ -906,13 +915,14 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     ]
     assert len(model_requests) == 2
     final_reader = ReadView(output)
-    graded = [row for row in final_reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "graded"]
+    graded = [attempt for attempt in iter_rollout_attempts(output) if attempt.outcome.status is Outcome.GRADED]
     assert len(graded) == 2
-    retry = next(row for row in graded if row["retry"] == 1)
+    retry = next(attempt for attempt in graded if attempt.retry_index == 1)
     # The retry grades the response its first attempt saved, so it records that response's usage and stop reason.
-    assert (retry["prompt_tokens"], retry["completion_tokens"], retry["stop_reason"]) == (10, 1, "stop")
-    assert json.loads(final_reader.read_blob(retry["result_blob"]))["reused_response_from_retry"] == 0
-    grade_details = [json.loads(final_reader.read_blob(row["result_blob"]))["grade"]["detail"] for row in graded]
+    assert retry.usage is not None
+    assert (retry.usage.prompt_tokens, retry.usage.completion_tokens, retry.stop_reason) == (10, 1, "stop")
+    assert json.loads(retry.grades[0].diagnostics_json)["reused_response_from_retry"] == 0
+    grade_details = [json.loads(attempt.grades[0].detail_json) for attempt in graded]
     assert {detail["requested_model"] for detail in grade_details} == {"source-judge", "run-default"}
     assert {detail["response_model"] for detail in grade_details} == {"judge-served-revision"}
     descriptor = final_reader.read_blob(RUN_OBJECT).decode()
@@ -1121,28 +1131,24 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         model = ChatModel(client, "fixture", 16, extra_body={"skip_special_tokens": True})
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
             await run_evaluation(mixed_corpora, output, config, model, **arguments)
-        first = ReadView(output)
-        failed = [
-            row
-            for row in first.iter_rows(ATTEMPTS_TABLE)
-            if row["phase"] == "finished" and row["outcome"] == "infra_error"
-        ]
+        first_attempts = list(iter_rollout_attempts(output))
+        failed = [attempt for attempt in first_attempts if attempt.outcome.status is Outcome.INFRA_ERROR]
         assert len(failed) == 1
-        failed_raw = json.loads(first.read_blob(failed[0]["result_blob"]))
-        assert len(failed_raw["scores"]) == 1
-        assert failed_raw["scores"][0]["usage"] == {"prompt_tokens": 7, "completion_tokens": 1}
-        evidence = failed_raw["failure_evidence"]
+        scores = json.loads(failed[0].grades[0].detail_json)
+        assert len(scores) == 1
+        assert scores[0]["usage"] == {"prompt_tokens": 7, "completion_tokens": 1}
+        assert failed[0].failure is not None and failed[0].failure.diagnostics_json is not None
+        evidence = json.loads(failed[0].failure.diagnostics_json)
         assert evidence["response"]["choices"][0]["logprobs"]["token_logprobs"][5] is None
         assert evidence["request"]["prompt"] == list(map(ord, " café BBBB"))
         assert evidence["prepared"]["context_tokens"] == 5
-        partial_samples = [
-            sample_from_archive_row(row) for row in first.iter_rows(ARCHIVE_SAMPLES_TABLE) if row["task"] == "choice"
-        ]
-        assert len(partial_samples) == 1
-        assert partial_samples[0].metrics == {}
-        assert partial_samples[0].model_choice is None
-        assert partial_samples[0].choices[0].loglikelihood == -0.3
-        assert partial_samples[0].choices[1].loglikelihood is None
+        partial_choices = [attempt for attempt in first_attempts if attempt.evaluation == "choice"]
+        assert len(partial_choices) == 1
+        assert partial_choices[0].metrics == []
+        assert partial_choices[0].choices is not None
+        assert not any(c.is_selected for c in partial_choices[0].choices)
+        assert partial_choices[0].choices[0].loglikelihood == -0.3
+        assert partial_choices[0].choices[1].loglikelihood is None
         before = len(endpoint.requests)
         await run_evaluation(mixed_corpora, output, config, model, **arguments)
         assert len(endpoint.requests) == before + 2
@@ -1161,43 +1167,65 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         )
     reader = ReadView(output)
     assert json.loads(reader.read_blob(RUN_OBJECT))["config"]["generation_extra_body"] == {"skip_special_tokens": False}
-    samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
-    assert len([row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "graded"]) == 13
+    records = list(iter_rollouts(output))
+    attempts = [record.attempt for record in records]
     # Both trials of chat/truncated end at the output limit; likelihood scoring has no stop reason.
-    assert Counter(
-        (row["outcome"], row["stop_reason"]) for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"
-    ) == {
+    assert Counter((attempt.outcome.status.value, attempt.stop_reason) for attempt in attempts) == {
         ("graded", "stop"): 9,
         ("graded", "length"): 2,
         ("graded", None): 2,
         ("infra_error", None): 1,
         ("invalid_task", None): 1,
     }
-    invalid = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "invalid_task"]
-    assert len(invalid) == 1
-    assert invalid[0]["retry"] == 0
-    assert next(sample for sample in samples if sample.task == "sandbox").metrics == {"accuracy": 1}
+    [invalid] = [attempt for attempt in attempts if attempt.outcome.status is Outcome.INVALID_TASK]
+    assert invalid.retry_index == 0
+    assert {m.name: m.value for m in next(a for a in attempts if a.evaluation == "sandbox").metrics} == {"accuracy": 1}
     sandbox_wire = next(
         body for _, body in endpoint.requests if body.get("messages", [{}])[-1].get("content") == "chat/sandbox"
     )
     assert "temperature" not in sandbox_wire
     assert "seed" not in sandbox_wire
     assert "top_p" not in sandbox_wire
-    chat = [sample for sample in samples if sample.task == "chat"]
-    assert len(chat) == 8
-    assert sorted(sample.metrics["accuracy"] for sample in chat) == [0, 0, 1, 1, 1, 1, 1, 1]
-    assert any(sample.output == "wrong\n\nred" and sample.metrics["accuracy"] == 1 for sample in chat)
-    assert any(sample.output == "red" and sample.metrics["accuracy"] == 0 for sample in chat)
+    chat = [record for record in records if record.attempt.evaluation == "chat"]
+    assert sorted({m.name: m.value for m in r.attempt.metrics}["accuracy"] for r in chat) == [0, 0, 1, 1, 1, 1, 1, 1]
+    assert any(
+        completion_text(_attempt_diagnostics(r.attempt)["evaluation_raw_message"], r.attempt.stop_reason, "combine")
+        == "wrong\n\nred"
+        and {m.name: m.value for m in r.attempt.metrics}["accuracy"] == 1
+        for r in chat
+    )
+    assert any(
+        completion_text(_attempt_diagnostics(r.attempt)["evaluation_raw_message"], r.attempt.stop_reason, "combine")
+        == "red"
+        and {m.name: m.value for m in r.attempt.metrics}["accuracy"] == 0
+        for r in chat
+    )
     assert [seed for prompt, seed in endpoint.completed if prompt == "chat/final"] == [8, 7]
-    raw_samples = {sample.prompt_text: sample for sample in samples if sample.task == "raw"}
-    assert set(raw_samples) == {"raw/contract", "raw/bare"}
-    assert raw_samples["raw/bare"].metrics == {"exact_match,strict_answer": 0, "exact_match,extract_answer": 1}
-    assert json.loads(raw_samples["raw/bare"].extracted) == {"strict_answer": "[invalid]", "extract_answer": "Paris"}
-    assert raw_samples["raw/contract"].metrics == {"exact_match,strict_answer": 1, "exact_match,extract_answer": 1}
-    successful_choice = next(sample for sample in samples if sample.task == "choice" and sample.metrics)
-    assert successful_choice.metrics == {"acc,none": 0, "acc_norm,none": 1}
+    raw_records = {
+        rollout_message_to_chat(record.conversations[0].messages[0]).content: record
+        for record in records
+        if record.attempt.evaluation == "raw"
+    }
+    assert set(raw_records) == {"raw/contract", "raw/bare"}
+    assert {m.name: m.value for m in raw_records["raw/bare"].attempt.metrics} == {
+        "exact_match,strict_answer": 0,
+        "exact_match,extract_answer": 1,
+    }
+    assert json.loads(raw_records["raw/bare"].attempt.grades[0].extracted) == {
+        "strict_answer": "[invalid]",
+        "extract_answer": "Paris",
+    }
+    assert {m.name: m.value for m in raw_records["raw/contract"].attempt.metrics} == {
+        "exact_match,strict_answer": 1,
+        "exact_match,extract_answer": 1,
+    }
+    successful_choice = next(a for a in attempts if a.evaluation == "choice" and a.metrics)
+    assert {m.name: m.value for m in successful_choice.metrics} == {"acc,none": 0, "acc_norm,none": 1}
+    assert successful_choice.choices is not None
     assert [choice.text for choice in successful_choice.choices] == ["A", "BBBB"]
-    assert next(sample for sample in samples if sample.task == "continuation" and sample.metrics).metrics == {
+    assert {
+        m.name: m.value for m in next(a for a in attempts if a.evaluation == "continuation" and a.metrics).metrics
+    } == {
         "acc,none": 1,
         "perplexity,none": -0.5,
     }
@@ -1285,11 +1313,10 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
         model = ChatModel(client, "fixture", 16)
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
             await run_evaluation(published_corpora, output, run_config, model)
-        reader = ReadView(output)
-        failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
+        failed = [attempt for attempt in iter_rollout_attempts(output) if attempt.outcome.status is Outcome.INFRA_ERROR]
         assert len(failed) == 1
-        raw = json.loads(reader.read_blob(failed[0]["result_blob"]))
-        evidence = raw["failure_evidence"]
+        assert failed[0].failure is not None and failed[0].failure.diagnostics_json is not None
+        evidence = json.loads(failed[0].failure.diagnostics_json)
         if failure_kind == "http-503":
             assert evidence["provider_error"] == provider_error["error"]
         else:
@@ -1308,26 +1335,16 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
 
 
 def save_before_stop_reasons(source: str, output: str) -> None:
-    """Copy the run descriptor, attempts and evidence of a result root as they were saved before stop reasons."""
+    """Copy the run descriptor, attempts and conversations as if saved with null stop reasons."""
     reader = ReadView(source)
-    attempts = reader.scan(ATTEMPTS_TABLE)
-    assert attempts is not None
-    attempts = attempts.select(
-        [name for name in attempts.column_names if name not in RESERVED_COLUMNS and name != "stop_reason"]
-    )
     with DataStore.open(output) as store:
-        store.table(
-            ATTEMPTS_TABLE,
-            schema=attempts.schema,
-            primary_key=("dataset", "source_row", "trial", "retry", "phase"),
-            schema_version=1,
-        )
-        with store.transaction() as transaction:
+        register_rollout_tables(store)
+        with store.unbounded_transaction() as transaction:
             transaction.write_object(RUN_OBJECT, reader.read_blob(RUN_OBJECT))
-            for row in attempts.to_pylist():
-                transaction.table(ATTEMPTS_TABLE).add(row)
-                if row["result_blob"] is not None:
-                    transaction.write_object(row["result_blob"], reader.read_blob(row["result_blob"]))
+            for record in iter_rollouts(source):
+                attempt = record.attempt.model_copy(update={"stop_reason": None})
+                transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
+                transaction.table(ROLLOUT_CONVERSATIONS_TABLE).extend(c.model_dump() for c in record.conversations)
 
 
 @pytest.mark.asyncio
@@ -1348,8 +1365,8 @@ async def test_resume_retries_attempts_saved_before_stop_reasons_were_recorded(t
     await run_evaluation(published_corpora, earlier, run_config, model)
     assert len(prompts) == 9
     assert prompts[-1] == prompts[0]
-    finished = [row for row in ReadView(earlier).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert Counter((row["retry"], row["outcome"], row["stop_reason"]) for row in finished) == {
+    finished = list(iter_rollout_attempts(earlier))
+    assert Counter((attempt.retry_index, attempt.outcome.status.value, attempt.stop_reason) for attempt in finished) == {
         (0, "graded", None): 7,
         (0, "infra_error", None): 1,
         (1, "graded", "stop"): 1,
@@ -1436,32 +1453,43 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
 STALL = "episode/stall"
 
 
-def convert_episode_row(row: RawRow, _context: ConversionContext):
+def convert_episode_row(row: RawRow, _context: ConversionContext, *, verifier_timeout: float | None = None):
     task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
-    environment = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell",))
-    return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.SHELL_SIMULATOR,
+        capabilities=("shell",),
+        memory_mb=512,
+        network=NetworkPolicy.DENY,
+    )
+    stalls = row.data["question"] == STALL
+    return task.model_copy(
+        update={
+            "tags": ("eval",),
+            "environment_requirements": environment,
+            "default_limits": ExecutionLimits(
+                total_turn_timeout=0.5 if stalls else None,
+                verifier_timeout=verifier_timeout,
+            ),
+        }
+    )
 
 
-def episode_item(task, agent=ShellAgent(), verifier_timeout=None):
-    limits = EpisodeLimits(
+def episode_operation(agent=ShellAgent()) -> AgentEpisode:
+    limits = ExecutionLimits(
         max_turns=4,
-        max_total_tokens=None,
         model_turn_timeout=20,
         total_turn_timeout=20,
         verifier_timeout=10,
         attempt_timeout=60,
     )
-    stalls = task.context.events[0].content == STALL
+    return AgentEpisode(harness=agent, limits=limits)
+
+
+def episode_item(task, agent=ShellAgent()):
     return EvaluationItem(
         task_id=task.id,
         source_row=task.source.row,
-        operation=AgentEpisode(harness=agent, limits=limits),
-        episode=EpisodeInputs(
-            agent_timeout=0.5 if stalls else None,
-            verifier_timeout=verifier_timeout,
-            memory_mb=512,
-            network=NetworkPolicy.DENY,
-        ),
+        operation=episode_operation(agent),
     )
 
 
@@ -1477,19 +1505,22 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, ve
     source = tmp_path / "episodes"
     source.mkdir()
     (source / "rows.jsonl").write_text("".join(json.dumps({"question": question}) + "\n" for question in questions))
+    row_convert = partial(convert, verifier_timeout=verifier_timeout) if verifier_timeout is not None else convert
     recipe = SourceRecipe(
         name="episodes",
         version="1",
         source=SourceFiles("episodes", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
-        convert=convert,
+        convert=row_convert,
         rubric=None,
         controls=None,
         intended_use=IntendedUse.EVAL,
     )
+    operation = episode_operation(agent)
     protocol = EvaluationProtocol(
         benchmark="episodes",
         version="1",
         operation="agent_episode",
+        agent=operation,
         sampling=Sampling(temperature=0.7, top_p=None, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=3),
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
@@ -1500,7 +1531,7 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, ve
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            item = partial(episode_item, agent=agent, verifier_timeout=verifier_timeout)
+            item = partial(episode_item, agent=agent)
             publish_evaluation_corpus(recipe, protocol, item, context, str(source), str(output))
     finally:
         client.shutdown()
@@ -1532,11 +1563,10 @@ async def test_reused_model_tool_call_id_scores_zero_without_cancelling_other_at
         harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     )
 
-    reader = ReadView(output)
-    finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert Counter(row["outcome"] for row in finished) == {"submission_failure": 1, "graded": 1}
-    failed = next(row for row in finished if row["outcome"] == "submission_failure")
-    assert json.loads(reader.read_blob(failed["result_blob"]))["grade"]["reward"] == 0.0
+    finished = list(iter_rollout_attempts(output))
+    assert Counter(attempt.outcome.status.value for attempt in finished) == {"submission_failure": 1, "graded": 1}
+    failed = next(attempt for attempt in finished if attempt.outcome.status is Outcome.SUBMISSION_FAILURE)
+    assert failed.grades[0].score == 0.0
 
 
 @pytest.fixture
@@ -1597,24 +1627,23 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         await run_evaluation((episode_corpus,), output, config, model, **arguments)
     await run_evaluation((episode_corpus,), output, config, model, **arguments)
 
-    reader = ReadView(output)
-    finished = {
-        (row["source_row"], row["retry"]): (row["outcome"], json.loads(reader.read_blob(row["result_blob"])))
-        for row in reader.iter_rows(ATTEMPTS_TABLE)
-        if row["phase"] == "finished"
-    }
+    finished = {(attempt.native_uid, attempt.retry_index): attempt for attempt in iter_rollout_attempts(output)}
     # The stalled episode ends at its task's agent deadline and is scored on its last, unanswered command.
-    assert {key: outcome for key, (outcome, _) in finished.items()} == {
+    assert {key: attempt.outcome.status.value for key, attempt in finished.items()} == {
         ("rows.jsonl:0", 0): "infra_error",
         ("rows.jsonl:0", 1): "graded",
         ("rows.jsonl:1", 0): "submission_failure",
         ("rows.jsonl:2", 0): "graded",
     }
-    assert finished["rows.jsonl:0", 0][1]["failure"]["operation"] == "start"
-    stalled = finished["rows.jsonl:1", 0][1]
-    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == ("total_turn_timeout", 0.5)
-    samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
-    assert sorted(sample.grading.score for sample in samples if sample.grading.score is not None) == [0, 1, 1]
+    assert finished["rows.jsonl:0", 0].failure is not None
+    assert finished["rows.jsonl:0", 0].failure.operation == "start"
+    stalled = finished["rows.jsonl:1", 0]
+    assert stalled.stop_reason == "total_turn_timeout"
+    assert sorted(a.grades[0].score for a in finished.values() if a.grades and a.grades[0].score is not None) == [
+        0,
+        1,
+        1,
+    ]
     assert {(spec.memory_mb, spec.network) for spec in factory.created} == {(512, NetworkPolicy.DENY)}
     assert all(request.options["temperature"] == 0.7 and request.options["tools"] for request in requests)
     # The model's agent request body replaces the protocol's chat template arguments, as under Harbor.
@@ -1710,7 +1739,7 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
         await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
 
-    outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    outcomes = [attempt.outcome.status.value for attempt in iter_rollout_attempts(output)]
     assert outcomes == ["infra_error", "graded"]
 
 
@@ -1727,7 +1756,7 @@ def pi_run(run_pi):
 
 
 def finished_outcomes(output):
-    return sorted(row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished")
+    return sorted(attempt.outcome.status.value for attempt in iter_rollout_attempts(output))
 
 
 @pytest.mark.asyncio
@@ -1912,7 +1941,7 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
         await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
 
-    outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    outcomes = [attempt.outcome.status.value for attempt in iter_rollout_attempts(output)]
     assert outcomes == ["infra_error", "graded"]
 
 
@@ -1928,9 +1957,9 @@ async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(
     config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
     output = str(tmp_path / "subset")
     await run_evaluation((colors, paints), output, config, model)
-    rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert {row["source_row"] for row in rows} == {"rows.jsonl:1"}
-    assert len({row["dataset"] for row in rows}) == 2
+    rows = list(iter_rollout_attempts(output))
+    assert {attempt.native_uid for attempt in rows} == {"rows.jsonl:1"}
+    assert len({attempt.input_row.uri for attempt in rows if attempt.input_row is not None}) == 2
 
     # A listed row that no corpus holds stops the run before any of the listed rows that exist is sent.
     requests.clear()
@@ -1995,8 +2024,8 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
         harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     )
 
-    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [row["outcome"] for row in finished] == ["graded"]
+    finished = list(iter_rollout_attempts(output))
+    assert [attempt.outcome.status.value for attempt in finished] == ["graded"]
     # The episode sets 512 MB; the agent's machine denies network as the task does, the grader as the run does.
     assert [(spec.memory_mb, spec.network) for spec in factory.created] == [
         (512, NetworkPolicy.DENY),
@@ -2052,8 +2081,8 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
             await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
 
-    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [row["outcome"] for row in finished] == outcomes
+    finished = list(iter_rollout_attempts(output))
+    assert [attempt.outcome.status.value for attempt in finished] == outcomes
 
 
 def rejecting_model(rejected_request, status, command="echo", calls=None):
@@ -2099,11 +2128,10 @@ async def test_an_episode_whose_later_request_is_rejected_ends_and_is_graded(tmp
     await run_evaluation((corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS)
 
     assert calls == [0, 1]
-    reader = ReadView(output)
-    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    result = json.loads(reader.read_blob(finished["result_blob"]))
-    assert (finished["outcome"], result["grade"]["reward"]) == ("graded", score)
-    assert result["failure_evidence"] == {"provider_error": provider_error}
+    (finished,) = list(iter_rollout_attempts(output))
+    assert (finished.outcome.status.value, finished.grades[0].score) == ("graded", score)
+    assert finished.failure is not None and finished.failure.diagnostics_json is not None
+    assert json.loads(finished.failure.diagnostics_json)["provider_error"] == provider_error
 
 
 @pytest.mark.asyncio
@@ -2129,15 +2157,17 @@ async def test_a_rejected_first_request_or_a_provider_error_stops_the_run(
             **SHELL_EPISODE_ARGUMENTS,
         )
     assert stopped.value.subgroup(openai.APIStatusError) is not None
-    terminal = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    terminal = [attempt.outcome.status.value for attempt in iter_rollout_attempts(output)]
     assert terminal == ["infra_error"]
 
 
 GRADER_ARGV = ("sh", "-c", "echo 1")
 
 
-def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
-    task = convert_episode_row(row, context)
+def convert_machine_graded_episode_row(
+    row: RawRow, context: ConversionContext, *, verifier_timeout: float | None = None
+):
+    task = convert_episode_row(row, context, verifier_timeout=verifier_timeout)
     grader = ScriptGrader(argv=GRADER_ARGV, cwd=None, placement=AgentMachine(), answer_path=None)
     return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
 
@@ -2201,12 +2231,11 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
             await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
 
-    reader = ReadView(output)
-    finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [row["outcome"] for row in finished] == outcomes
-    grades = [json.loads(reader.read_blob(row["result_blob"]))["grade"] for row in finished]
-    assert grades[-1]["reward"] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
-    assert [grade["failure"] for grade in grades] == grading_failures
+    finished = list(iter_rollout_attempts(output))
+    assert [attempt.outcome.status.value for attempt in finished] == outcomes
+    grades = [attempt.grades[0] for attempt in finished]
+    assert grades[-1].score == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
+    assert [grade.failure.value if grade.failure is not None else None for grade in grades] == grading_failures
 
 
 @pytest.mark.asyncio
@@ -2297,11 +2326,15 @@ async def no_model(_request):
     raise ConnectionError("no endpoint")
 
 
-def terminal_evidence(root):
-    """The latest finished attempt row and raw evidence of each dataset, source row and trial."""
+def terminal_evidence(root: str) -> dict[tuple[str, str, int], RolloutRecord]:
+    """The latest finished RolloutRecord of each dataset, source row and trial."""
     reader = ReadView(root)
     return {
-        key: (row, json.loads(reader.read_blob(row["result_blob"]))) for key, row in terminal_attempts(reader).items()
+        key: RolloutRecord(
+            attempt,
+            tuple(read_rollout_conversations(reader, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id)),
+        )
+        for key, attempt in terminal_rollout_attempts(reader).items()
     }
 
 
@@ -2309,12 +2342,17 @@ def stored_run_identity(root):
     return run_identity(json.loads(ReadView(root).read_blob(RUN_OBJECT)))
 
 
-def first_generated_message(raw):
-    return next(entry for entry in raw["conversations"][0]["messages"] if entry["generation"] is not None)
+def _attempt_diagnostics(attempt: RolloutAttempt) -> dict:
+    if attempt.grades and attempt.grades[0].diagnostics_json:
+        return json.loads(attempt.grades[0].diagnostics_json)
+    return {}
 
 
-def stored_text(raw):
-    return raw["evaluation_raw_message"]["content"]
+def stored_text(record: RolloutRecord) -> str:
+    diag = _attempt_diagnostics(record.attempt)
+    if "evaluation_raw_message" in diag:
+        return diag["evaluation_raw_message"]["content"]
+    return rollout_message_to_chat(record.conversations[0].generated_messages()[0]).content
 
 
 @pytest.mark.asyncio
@@ -2330,20 +2368,30 @@ async def test_reuse_answers_identical_requests_with_each_trial_s_own_stored_res
     await run_evaluation((lenient,), output, config, refusing, reuse_from=source)
 
     assert not refusing.asked
-    stored = {(row, trial): evidence for (_, row, trial), evidence in terminal_evidence(source).items()}
-    assert Counter(stored_text(raw) for _, raw in stored.values()) == {"red": 3, "Red": 3, "blue": 3}
-    for (_, source_row, trial), (attempt, raw) in terminal_evidence(output).items():
-        stored_attempt, stored_raw = stored[source_row, trial]
-        assert raw[REUSED_FROM_RUN] == {
+    stored = {(row, trial): record for (_, row, trial), record in terminal_evidence(source).items()}
+    assert Counter(stored_text(record) for record in stored.values()) == {"red": 3, "Red": 3, "blue": 3}
+    for (_, source_row, trial), record in terminal_evidence(output).items():
+        stored_record = stored[source_row, trial]
+        attempt, stored_attempt = record.attempt, stored_record.attempt
+        assert attempt.reused_from is not None
+        assert json.loads(attempt.reused_from) == {
             "root": source,
             "run": stored_run_identity(source),
-            "result_blob": stored_attempt["result_blob"],
+            "rollout_id": stored_attempt.rollout_id,
         }
-        assert stored_text(raw) == stored_text(stored_raw)
-        assert raw["grade"]["reward"] == float(stored_text(raw).lower() == "red")
-        assert attempt["outcome"] == "graded"
-        recorded = ("prompt_tokens", "completion_tokens", "stop_reason")
-        assert [attempt[name] for name in recorded] == [stored_attempt[name] for name in recorded] == [3, 1, "stop"]
+        assert stored_text(record) == stored_text(stored_record)
+        assert attempt.grades[0].score == float(stored_text(record).lower() == "red")
+        assert attempt.outcome.status is Outcome.GRADED
+        assert attempt.usage is not None and stored_attempt.usage is not None
+        assert (
+            (attempt.usage.prompt_tokens, attempt.usage.completion_tokens, attempt.stop_reason)
+            == (
+                stored_attempt.usage.prompt_tokens,
+                stored_attempt.usage.completion_tokens,
+                stored_attempt.stop_reason,
+            )
+            == (3, 1, "stop")
+        )
 
 
 @pytest.mark.asyncio
@@ -2361,8 +2409,8 @@ async def test_reuse_asks_the_model_for_a_row_whose_prompt_changed(tmp_path, run
 
     assert model.asked == {"colors/1?": 3}
     evidence = terminal_evidence(output).values()
-    assert {attempt["outcome"] for attempt, _ in evidence} == {"graded"}
-    assert Counter(raw[REUSED_FROM_RUN] is not None for _, raw in evidence) == {True: 6, False: 3}
+    assert {record.attempt.outcome.status for record in evidence} == {Outcome.GRADED}
+    assert Counter(record.attempt.reused_from is not None for record in evidence) == {True: 6, False: 3}
 
 
 @pytest.mark.asyncio
@@ -2383,25 +2431,30 @@ async def test_reuse_reads_source_responses_concurrently_and_asks_the_model_wher
     with pytest.raises(EvaluationInfrastructureError):
         await run_evaluation((strict,), source, config, unreachable_for_one_row)
     model = ScriptedModel({"colors/1": "Red"})
-    # Each of the 9 attempts reads one source result blob, and a read returns only once 3 reads are in flight.
+    # Each of the 9 attempts reads its source conversation, and a read returns only once 3 reads are in flight.
     # Reads made one at a time, as on the event loop, break the barrier at its timeout and fail the run.
     barrier = threading.Barrier(config.concurrency, timeout=10)
-    read_blob = ReadView.read_blob
+    iter_rows = ReadView.iter_rows
 
-    def read_blob_with_source_latency(view, name):
-        if view.root == source and name != RUN_OBJECT:
+    def iter_rows_with_source_latency(view, table, **kwargs):
+        if view.root == source and table == ROLLOUT_CONVERSATIONS_TABLE:
             barrier.wait()
-        return read_blob(view, name)
+        return iter_rows(view, table, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(ReadView, "read_blob", read_blob_with_source_latency)
+        patch.setattr(ReadView, "iter_rows", iter_rows_with_source_latency)
         await run_evaluation((lenient,), output, config, model, reuse_from=source)
 
     assert model.asked == {"colors/1": 3}
     evidence = terminal_evidence(output).values()
-    assert {attempt["outcome"] for attempt, _ in evidence} == {"graded"}
+    assert {record.attempt.outcome.status for record in evidence} == {Outcome.GRADED}
     assert Counter(
-        (stored_text(raw), raw[REUSED_FROM_RUN] is not None, attempt["completion_tokens"]) for attempt, raw in evidence
+        (
+            stored_text(record),
+            record.attempt.reused_from is not None,
+            record.attempt.usage.completion_tokens if record.attempt.usage else None,
+        )
+        for record in evidence
     ) == {("red", True, 1): 6, ("Red", False, 1): 3}
 
 
@@ -2418,9 +2471,11 @@ async def test_reuse_asks_the_model_when_a_sampling_option_changed(tmp_path, run
     await run_evaluation((lenient,), output, seeded, model, reuse_from=source)
 
     assert model.asked == dict.fromkeys(COLORS, 3)
-    for attempt, raw in terminal_evidence(output).values():
-        assert raw[REUSED_FROM_RUN] is None
-        assert (stored_text(raw), raw["grade"]["reward"], attempt["completion_tokens"]) == ("Red", 1, 1)
+    for record in terminal_evidence(output).values():
+        attempt = record.attempt
+        assert attempt.reused_from is None
+        assert attempt.usage is not None
+        assert (stored_text(record), attempt.grades[0].score, attempt.usage.completion_tokens) == ("Red", 1, 1)
 
 
 @pytest.mark.asyncio
@@ -2488,8 +2543,8 @@ async def test_reuse_selects_the_graded_text_with_the_new_corpus_response_policy
 
     await run_evaluation((final,), output, run_config, no_model, reuse_from=source)
 
-    assert {raw["grade"]["reward"] for _, raw in terminal_evidence(source).values()} == {0}
-    assert {raw["grade"]["reward"] for _, raw in terminal_evidence(output).values()} == {1}
+    assert {record.attempt.grades[0].score for record in terminal_evidence(source).values()} == {0}
+    assert {record.attempt.grades[0].score for record in terminal_evidence(output).values()} == {1}
 
 
 @pytest.mark.asyncio
@@ -2524,18 +2579,20 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
         assert all(isinstance(body.get("prompt"), list) for _, body in endpoint.requests[before:])
     stored, regraded = terminal_evidence(source), terminal_evidence(output)
     assert regraded.keys() == stored.keys()
-    for key, (attempt, raw) in regraded.items():
-        stored_attempt, stored_raw = stored[key]
-        assert attempt["outcome"] == stored_attempt["outcome"]
-        if "conversations" in raw:
-            assert raw[REUSED_FROM_RUN]["result_blob"] == stored_attempt["result_blob"]
-            assert (raw["grade"]["status"], raw["grade"]["reward"]) == (
-                stored_raw["grade"]["status"],
-                stored_raw["grade"]["reward"],
+    for key, record in regraded.items():
+        stored_record = stored[key]
+        attempt, stored_attempt = record.attempt, stored_record.attempt
+        assert attempt.outcome.status == stored_attempt.outcome.status
+        if attempt.harness != "likelihood":
+            assert attempt.reused_from is not None
+            assert json.loads(attempt.reused_from)["rollout_id"] == stored_attempt.rollout_id
+            assert (attempt.grades[0].status, attempt.grades[0].score) == (
+                stored_attempt.grades[0].status,
+                stored_attempt.grades[0].score,
             )
-            assert attempt["completion_tokens"] == stored_attempt["completion_tokens"]
+            assert attempt.usage == stored_attempt.usage
         else:
-            assert raw.get(REUSED_FROM_RUN) is None
+            assert attempt.reused_from is None
 
 
 @pytest.mark.asyncio
@@ -2575,11 +2632,14 @@ async def test_judged_reuse_keeps_retried_responses_in_the_source_and_the_regrad
 
     assert len(model_requests) == 2
     stored = terminal_evidence(source)
-    assert sorted(attempt["retry"] for attempt, _ in stored.values()) == [0, 1]
-    for key, (attempt, raw) in terminal_evidence(output).items():
-        assert (attempt["outcome"], attempt["retry"], attempt["completion_tokens"]) == ("graded", 1, 1)
-        assert raw["reused_response_from_retry"] == 0
-        assert raw[REUSED_FROM_RUN]["result_blob"] == stored[key][0]["result_blob"]
+    assert sorted(record.attempt.retry_index for record in stored.values()) == [0, 1]
+    for key, record in terminal_evidence(output).items():
+        attempt = record.attempt
+        assert attempt.usage is not None
+        assert (attempt.outcome.status.value, attempt.retry_index, attempt.usage.completion_tokens) == ("graded", 1, 1)
+        assert _attempt_diagnostics(attempt)["reused_response_from_retry"] == 0
+        assert attempt.reused_from is not None
+        assert json.loads(attempt.reused_from)["rollout_id"] == stored[key].attempt.rollout_id
 
 
 def commit_count(root):
@@ -2597,8 +2657,8 @@ async def test_concurrent_attempts_share_commits(tmp_path, run_config):
 
     evidence = terminal_evidence(output)
     assert len(evidence) == 3 * len(questions)
-    assert {attempt["outcome"] for attempt, _ in evidence.values()} == {"graded"}
-    # Committed one by one, the selections, started rows and terminal evidence would take three commits per attempt.
+    assert {record.attempt.outcome.status for record in evidence.values()} == {Outcome.GRADED}
+    # Committed one by one, the selections and terminal rollouts would take multiple commits per attempt.
     assert commit_count(output) < len(evidence)
 
 
@@ -2680,6 +2740,117 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
 
     assert not refusing.asked
     evidence = terminal_evidence(output).values()
-    assert {(attempt["outcome"], attempt["stop_reason"], raw["grade"]["reward"]) for attempt, raw in evidence} == {
-        ("graded", "stop", 1)
-    }
+    assert {
+        (record.attempt.outcome.status.value, record.attempt.stop_reason, record.attempt.grades[0].score)
+        for record in evidence
+    } == {("graded", "stop", 1)}
+
+
+@pytest.mark.asyncio
+async def test_resume_rejects_unmigrated_legacy_output_root(tmp_path, run_config):
+    corpus = publish_colors_corpus(tmp_path, "strict")
+    legacy_output = str(tmp_path / "legacy-output")
+    with DataStore.open(legacy_output) as store:
+        store.write_object(RUN_OBJECT, b'{"datasets": []}')
+        store.table("evaluation_attempts", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
+            [{"id": "0"}]
+        )
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts") as exc_info:
+        await run_evaluation((corpus,), legacy_output, run_config, ScriptedModel({}))
+    assert (
+        f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {legacy_output}"
+        in str(exc_info.value)
+    )
+
+
+@pytest.mark.asyncio
+async def test_reuse_from_reads_unmigrated_legacy_curated_source_in_memory(tmp_path, run_config):
+    config = run_config.model_copy(update={"source_limit": None})
+    strict = publish_colors_corpus(tmp_path, "strict")
+    lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
+    canonical_src, legacy_src, output = (str(tmp_path / name) for name in ("canonical", "legacy-source", "regraded"))
+    await run_evaluation((strict,), canonical_src, config, ScriptedModel(dict.fromkeys(COLORS, "Red")))
+
+    # Repackage the completed curated run as an unmigrated legacy `evaluation_attempts` + blob archive.
+    canonical_view = ReadView(canonical_src)
+    attempts_schema = pa.schema(
+        [
+            ("dataset", pa.string()),
+            ("task_id", pa.string()),
+            ("source_row", pa.string()),
+            ("trial", pa.int64()),
+            ("retry", pa.int64()),
+            ("phase", pa.string()),
+            ("seed", pa.int64()),
+            ("outcome", pa.string()),
+            ("error", pa.string()),
+            ("result_blob", pa.string()),
+            ("prompt_tokens", pa.int64()),
+            ("completion_tokens", pa.int64()),
+            ("stop_reason", pa.string()),
+        ]
+    )
+    with DataStore.open(legacy_src) as store:
+        store.table(
+            "evaluation_attempts",
+            primary_key=("dataset", "source_row", "trial", "retry"),
+            schema=attempts_schema,
+        )
+        with store.unbounded_transaction() as tx:
+            run_bytes = canonical_view.read_blob(RUN_OBJECT)
+            assert run_bytes is not None
+            tx.write_object(RUN_OBJECT, run_bytes)
+            for record in iter_rollouts(canonical_src):
+                att = record.attempt
+                assert att.input_row is not None and att.input_row.identity is not None
+                blob_name = (
+                    f"evaluation/attempts/{att.input_row.uri}/{att.input_row.identity}/"
+                    f"{att.repetition_index}/{att.retry_index}.json"
+                )
+                diag = (
+                    json.loads(att.grades[0].diagnostics_json) if att.grades and att.grades[0].diagnostics_json else {}
+                )
+                blob_doc = {
+                    "outcome": att.outcome.status.value,
+                    "stop_reason": att.stop_reason,
+                    "conversations": [conv.model_dump(mode="json") for conv in record.conversations],
+                    "grade": {
+                        "status": att.grades[0].status.value,
+                        "reward": att.grades[0].score,
+                        "passed": att.passed,
+                        "detail": json.loads(att.grades[0].detail_json) if att.grades[0].detail_json else None,
+                    },
+                    "evaluation_raw_message": diag.get("evaluation_raw_message"),
+                    "evaluation_request_sha256": diag.get("evaluation_request_sha256"),
+                }
+                tx.write_object(blob_name, json.dumps(blob_doc).encode())
+                tx.table("evaluation_attempts").add(
+                    {
+                        "dataset": att.input_row.uri,
+                        "task_id": att.task_id,
+                        "source_row": att.input_row.identity,
+                        "trial": att.repetition_index,
+                        "retry": att.retry_index,
+                        "phase": "finished",
+                        "seed": att.seed,
+                        "outcome": att.outcome.status.value,
+                        "error": None,
+                        "result_blob": blob_name,
+                        "prompt_tokens": att.usage.prompt_tokens if att.usage is not None else None,
+                        "completion_tokens": att.usage.completion_tokens if att.usage is not None else None,
+                        "stop_reason": att.stop_reason,
+                    }
+                )
+
+    before_files = sorted(str(p.relative_to(legacy_src)) for p in Path(legacy_src).rglob("*"))
+    refusing = ScriptedModel({})
+    await run_evaluation((lenient,), output, config, refusing, reuse_from=legacy_src)
+    after_files = sorted(str(p.relative_to(legacy_src)) for p in Path(legacy_src).rglob("*"))
+
+    assert after_files == before_files
+    assert not refusing.asked
+    evidence = terminal_evidence(output).values()
+    assert {
+        (record.attempt.outcome.status.value, record.attempt.stop_reason, record.attempt.grades[0].score)
+        for record in evidence
+    } == {("graded", "stop", 1)}

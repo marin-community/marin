@@ -25,7 +25,6 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from evalrecords.lm_eval_samples import summarize_native_eval_samples
 from finestore.reader import ReadView
 from rigging.filesystem.buckets import filesystem_for
 from scipy.stats import rankdata, studentized_range
@@ -82,18 +81,7 @@ def scored_count(cell: Cell) -> tuple[int, str]:
     record_url = cell.results_path.removesuffix("/results") + "/record.json"
     fs, path = filesystem_for(record_url)
     if not fs.exists(path):
-        if cell.benchmark != "NUPA" or not ReadView(cell.results_path).is_sealed():
-            raise ValueError(f"no canonical record or sealed Evalchemy archive for {cell.model} / {cell.benchmark}")
-        summary = summarize_native_eval_samples(cell.results_path)
-        if len(summary.coverage) != 1 or len(summary.canonical_metrics) != 1:
-            raise ValueError(f"ambiguous native Evalchemy summary for {cell.model} / {cell.benchmark}")
-        coverage = next(iter(summary.coverage.values()))
-        metric = next(iter(summary.canonical_metrics.values()))["accuracy"]
-        benchmark = int(coverage.n_benchmark or 0)
-        infrastructure = int(coverage.errors.get("EVALCHEMY_INFRASTRUCTURE_ERROR", 0))
-        if benchmark < 2 or infrastructure / benchmark > 0.1 or abs(metric - cell.score) > 0.002:
-            raise ValueError(f"unreportable native Evalchemy summary for {cell.model} / {cell.benchmark}")
-        return coverage.n_scored, "sealed_evalchemy_native_coverage"
+        raise ValueError(f"no canonical record for {cell.model} / {cell.benchmark}")
     record = read_json(record_url)
     coverage = record.get("coverage") or {}
     if record.get("status") not in {"succeeded", "infra_failed"} or len(coverage) != 1:

@@ -68,7 +68,7 @@ def test_publication_renders_reference_prompt_with_discipline_and_difficulty_gro
         {"discipline": "Science", "difficulty": "easy"},
         {"discipline": "Engineering", "difficulty": "hard"},
     ]
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert event.role == "user"
     assert event.content.endswith("\n\nWhich number is prime?\nA) 4\nB) 6\nC) 7\nD) 9\n")
     reference = McqExtraction.SUPERGPQA_REFERENCE

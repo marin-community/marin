@@ -11,10 +11,10 @@ import pyarrow.parquet as pq
 import pytest
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import run
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
@@ -25,7 +25,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
@@ -55,7 +54,7 @@ def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, .
     )
     spec = TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content="Do the task."),)),
+        context=(ChatMessage(role="user", content="Do the task."),),
         environment_requirements=requirements,
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),

@@ -14,17 +14,16 @@ from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, TERMINAL_RECEIPT_FILENAME
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.grading import GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     ResourceGroups,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
@@ -57,7 +56,7 @@ def harbor_task(identifier: str, image: str | None = None, setup: str = SETUP) -
     return TaskSpec(
         id=identifier,
         source=Source(dataset="fixture-swe", revision="release", row=identifier, importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Fix {identifier}."),)),
+        context=(ChatMessage(role="user", content=f"Fix {identifier}."),),
         environment_requirements=EnvironmentRequirements(setup_commands=(setup,)),
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),

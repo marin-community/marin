@@ -8,7 +8,8 @@ import dataclasses
 import json
 import logging
 import threading
-from collections.abc import Callable, Collection, Mapping
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import MappingProxyType
@@ -21,26 +22,45 @@ from evalrecords.records import (
     TaskEvidenceSetting,
     scoring_settings,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
-from finestore.eval import (
-    ARCHIVE_ROLLOUTS_TABLE,
-    ARCHIVE_SAMPLES_TABLE,
-    Choice,
-    EvalSample,
-    EvaluationStore,
-    Grading,
-    Message,
-    SampleKind,
-    sample_to_archive_row,
-)
-from finestore.eval_rollouts import rollout_records_from_sample
+from evalrecords.rollout_results import RUN_OBJECT, terminal_rollout_attempts
+from finestore.layout import BlobTables, build_uri
 from finestore.reader import ReadView
-from finestore.rl.rollouts import conversation_from_evidence, model_turn_from_message, rollout_conversation
+from finestore.rl.rollouts import (
+    ROLLOUT_ARTIFACTS_PREFIX,
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
+    RolloutArtifact,
+    RolloutAttempt,
+    RolloutConversation,
+    RolloutFailure,
+    RolloutGrade,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutTokenUsage,
+    RolloutView,
+    ScoredChoice,
+    TaskInputRow,
+    create_rollout_tables,
+    has_rollout_storage,
+    model_turn_from_message,
+    open_rollout_view,
+    read_rollout_attempts,
+    read_rollout_conversations,
+    register_rollout_tables,
+    require_rollout_storage,
+    rollout_conversation,
+    rollout_failure,
+    rollout_grade,
+    rollout_json,
+    rollout_message,
+)
+from finestore.rl.run_records import EVAL_ONLY_STEP
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from rltypes.grading import GradeResult, GradingFailure, Outcome
+from pydantic import BaseModel, ConfigDict, Field
+from rltypes.execution import ExecutionLimits
+from rltypes.grading import GradeResult, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
     ChatMessage,
     ModelRequest,
@@ -62,7 +82,6 @@ from rolloutengine.models import (
     GradedRolloutInterrupted,
     Model,
     ModelResponseError,
-    RolloutLimits,
     TaskRolloutSpec,
     TraceMode,
 )
@@ -78,7 +97,7 @@ from shellbox.machine import (
     NetworkPolicy,
 )
 from shellbox.requirements import MachineRuntimeSpec
-from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
+from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import (
@@ -95,7 +114,6 @@ from taskcompendium.evaluation.spec import (
     ChoiceLikelihood,
     ContinuationLikelihood,
     EpisodeAgent,
-    EpisodeInputs,
     EvaluationProtocol,
     MetricKind,
     MiniSweAgent,
@@ -113,7 +131,6 @@ from taskcompendium.models import (
     judge_spec,
 )
 from taskcompendium.runtime.environment import host_variables
-from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
 
 logger = logging.getLogger(__name__)
@@ -124,13 +141,15 @@ REUSED_FROM_RUN = "reused_response_from_run"
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
 EVALUATION_EXECUTION_REVISION = "2026.12.02"
+# Artifact path under which the serialized TaskSpec is stored when TaskEvidence.EMBEDDED is active.
+TASK_EVIDENCE_ARTIFACT_PATH = "task.json"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
 JUDGE_GRADING_MARGIN = 30.0
 
 
-def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
+def grading_limits(limits: ExecutionLimits, task: TaskSpec) -> ExecutionLimits:
     """Extend the run's grading deadline, and the attempt deadline with it, to cover the task judge's budget."""
     judge = judge_spec(task.grader)
     if judge is None or limits.verifier_timeout is None:
@@ -280,7 +299,7 @@ class EvaluationRunConfig(RunModel):
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
-    limits: RolloutLimits
+    limits: ExecutionLimits
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
@@ -302,11 +321,6 @@ class EvaluationRunConfig(RunModel):
     task_secrets: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Worker variables that task machines may read through ``${NAME}`` templates; the run supplies their values."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
-
-
-def saved_task_fields(task: TaskSpec, mode: TaskEvidence) -> dict[str, Any]:
-    """The task fields saved with an attempt; the item always names the task in its corpus."""
-    return {"task": task.model_dump(mode="json")} if mode is TaskEvidence.EMBEDDED else {}
 
 
 def run_identity(run: Mapping[str, Any]) -> str:
@@ -369,113 +383,121 @@ def effective_protocol(protocol: EvaluationProtocol, config: EvaluationRunConfig
     return protocol.model_copy(update={"sampling": sampling.model_copy(update={"chat_template_kwargs": kwargs})})
 
 
-_GRADE_RESULT_ADAPTER = TypeAdapter(GradeResult)
+def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, int]:
+    return dataset, source_row, trial
 
 
-def _sample(
-    case: EvaluationCase, protocol: EvaluationProtocol, task: TaskSpec, rollout: Rollout, grade: GradeResult
-) -> EvalSample:
-    output = ""
-    if rollout.conversations and rollout.conversations[-1].steps:
-        turn = rollout.conversations[-1].steps[-1].turn
-        raw_message = turn.metadata.get("evaluation_raw_message")
-        output = completion_text(
-            raw_message if raw_message is not None else turn.message.to_wire(), turn.stop_reason, "combine"
-        )
+def _rollout_id(dataset: str, source_row: str, trial: int, retry: int) -> str:
+    return f"{dataset}/{source_row}/{trial}/{retry}"
+
+
+def _eval_metrics(protocol: EvaluationProtocol, grade: GradeResult) -> dict[str, float]:
     detail = grade.detail or {}
-    extracted = detail.get("extracted")
     metrics = detail.get("metrics", {})
     if not metrics and grade.reward is not None and grade.status in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE):
         if len(protocol.metrics) == 1:
             metrics = {protocol.primary_metric: grade.reward}
         elif grade.status is Outcome.GRADED:
             raise ValueError(f"Multi-metric grader must return its named metrics: {protocol.benchmark}")
-        # Submission extraction can fail before source component metrics exist.
-        # Keep its terminal grade and evidence without inventing those scores.
-    return EvalSample(
-        task=protocol.benchmark,
-        doc_id=task.id,
-        kind=SampleKind.GENERATION,
-        prompt_text=text_prompt(task) if isinstance(case.item.operation, TextGeneration) else None,
-        prompt_messages=(
-            None
-            if isinstance(case.item.operation, TextGeneration)
-            else [Message(**message.to_wire()) for message in conversation_messages(task.context.events)]
-        ),
-        output=output,
-        extracted=(
-            extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)
-        ),
-        grading=Grading(
-            method="taskcompendium:" + task.grader.kind,
-            metric=protocol.primary_metric,
-            score=grade.reward,
-            passed=grade.passed,
-            detail=json.dumps(_GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"), allow_nan=False),
-        ),
-        metrics=metrics,
-        correct=(
-            grade.reward == 1
-            if grade.reward is not None
-            and next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
-            == MetricKind.BINARY
-            else None
-        ),
-        doc=json.dumps({"source": case.item.source_row, "groups": case.item.groups}),
+    return dict(metrics)
+
+
+def primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
+    """Use the binary primary score when present, otherwise use the grader's verdict."""
+    primary_kind = next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
+    if primary_kind is MetricKind.BINARY and score is not None:
+        return score == 1
+    return grade_passed
+
+
+def _embed_task_artifact(
+    task: TaskSpec,
+    task_evidence: TaskEvidenceSetting,
+    *,
+    attempt_id: str,
+    rollout_id: str,
+    artifacts: list[RolloutArtifact],
+    blobs: dict[str, bytes],
+) -> None:
+    """Attach the serialized TaskSpec as a FineStore blob artifact when EMBEDDED."""
+    if task_evidence is not TaskEvidence.EMBEDDED:
+        return
+    raw = task.model_dump_json().encode()
+    name = f"rollout-artifacts/{attempt_id}/{rollout_id}/{TASK_EVIDENCE_ARTIFACT_PATH}"
+    blobs[name] = raw
+    artifacts.append(
+        RolloutArtifact(
+            path=TASK_EVIDENCE_ARTIFACT_PATH,
+            uri=build_uri(BlobTables.DESCRIPTORS, name),
+            size_bytes=len(raw),
+        )
     )
 
 
-def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, int]:
-    return dataset, source_row, trial
+def _rollout_grade(
+    task: TaskSpec,
+    protocol: EvaluationProtocol,
+    grade: GradeResult,
+    *,
+    reuse_diagnostics: Mapping[str, Any] | None = None,
+) -> RolloutGrade:
+    detail = grade.detail or {}
+    extracted = detail.get("extracted")
+    raw_weights = detail.get("metric_weights")
+    metric_weights = (
+        {str(key): float(value) for key, value in raw_weights.items()} if isinstance(raw_weights, Mapping) else None
+    )
+    return rollout_grade(
+        grade,
+        GraderSource.TASK_GRADING,
+        method="taskcompendium:" + task.grader.kind,
+        metric=protocol.primary_metric,
+        extracted=(
+            extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)
+        ),
+        metric_weights=metric_weights,
+        extra_diagnostics=reuse_diagnostics,
+    )
 
 
-def _legacy_evaluation_metadata(conversation: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Read evaluation_raw_message/evaluation_request from legacy steps-format evidence metadata."""
-    steps = conversation.get("steps") or ()
-    if len(steps) == 1:
-        return (steps[0].get("turn") or {}).get("metadata") or {}
-    return {}
+def _rollout_failure(failure: ErrorIdentity | None, evidence: Mapping[str, Any] | None = None) -> RolloutFailure | None:
+    return rollout_failure(failure, extra_diagnostics=evidence)
 
 
-def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
-    """The model turn of a single-turn generation attempt that failed, if at all, only while grading."""
-    failure = None if raw["failure"] is None else ErrorIdentity.model_validate(raw["failure"])
-    if failure is not None and failure.operation != RolloutOperation.GRADE:
+def _completed_turn_from_rollout(reader: RolloutView, attempt: RolloutAttempt) -> ModelTurn | None:
+    """The model turn of a stored single-turn RolloutAttempt that failed, if at all, only while grading."""
+    if attempt.failure is not None and attempt.failure.operation != RolloutOperation.GRADE:
         return None
-    conversations = raw["conversations"]
+    conversations = list(
+        read_rollout_conversations(reader, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id)
+    )
     if len(conversations) != 1:
         return None
-    generated = conversation_from_evidence(conversations[0]).generated_messages()
+    generated = conversations[0].generated_messages()
     if len(generated) != 1:
         return None
     turn = model_turn_from_message(generated[0])
-    raw_message = raw.get("evaluation_raw_message")
-    recorded_request = raw.get("evaluation_request")
-    if raw_message is None or recorded_request is None:
-        legacy = _legacy_evaluation_metadata(conversations[0])
-        raw_message = raw_message if raw_message is not None else legacy.get("evaluation_raw_message")
-        recorded_request = recorded_request if recorded_request is not None else legacy.get("evaluation_request")
+    diagnostics: Mapping[str, Any] = {}
+    if attempt.grades and attempt.grades[0].diagnostics_json:
+        diagnostics = json.loads(attempt.grades[0].diagnostics_json)
     metadata = dict(turn.metadata)
-    if raw_message is not None:
-        metadata["evaluation_raw_message"] = raw_message
-    if recorded_request is not None:
-        metadata["evaluation_request"] = recorded_request
-    if (reused_from := raw.get(REUSED_FROM_RUN)) is not None:
-        metadata[REUSED_FROM_RUN] = reused_from
+    for key in ("evaluation_raw_message", "evaluation_request_sha256"):
+        if key in diagnostics:
+            metadata[key] = diagnostics[key]
+    if attempt.reused_from is not None:
+        metadata[REUSED_FROM_RUN] = json.loads(attempt.reused_from)
     return dataclasses.replace(turn, metadata=metadata) if metadata != turn.metadata else turn
 
 
-def _grading_retry_turn(reader: ReadView, old: Attempt | None) -> ModelTurn | None:
+def _grading_retry_turn(reader: ReadView, old: RolloutAttempt | None) -> ModelTurn | None:
     """Reuse one completed generation when its verifier, rather than the model, failed."""
-    if old is None or old.phase is not AttemptPhase.FINISHED or old.outcome is not Outcome.INFRA_ERROR:
+    if old is None or old.outcome.status is not Outcome.INFRA_ERROR:
         return None
-    assert old.result_blob is not None
-    saved = reader.read_blob(old.result_blob)
-    assert saved is not None
-    raw = json.loads(saved)
-    if raw["failure"] is None and raw["grade"]["status"] not in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
+    if old.failure is None and (
+        not old.grades or old.grades[0].status not in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE)
+    ):
         return None
-    return _completed_turn(raw)
+    return _completed_turn_from_rollout(reader, old)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -491,7 +513,7 @@ class _StoredResponses:
     """Completed model responses that another run of the same model stored, by benchmark, source row and trial."""
 
     def __init__(self, root: str, benchmarks: Collection[str], model: ModelIdentity):
-        self._reader = ReadView(root)
+        self._reader = open_rollout_view(root)
         saved = self._reader.read_blob(RUN_OBJECT)
         if saved is None:
             raise ValueError(f"No evaluation run is stored in {root}")
@@ -513,23 +535,22 @@ class _StoredResponses:
                 datasets[entry["dataset"]] = benchmark
         for benchmark in sorted(set(benchmarks) - set(datasets.values())):
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
-        self._attempts: dict[tuple[str, str, int], list[Attempt]] = {}
-        for row in self._reader.iter_rows(ATTEMPTS_TABLE):
-            attempt = attempt_from_row(row)
-            if attempt.phase is AttemptPhase.FINISHED and attempt.dataset in datasets:
-                key = (datasets[attempt.dataset], attempt.source_row, attempt.trial)
-                self._attempts.setdefault(key, []).append(attempt)
+        self._rollout_attempts: dict[tuple[str, str, int], list[RolloutAttempt]] = {}
+        if has_rollout_storage(self._reader):
+            for attempt in read_rollout_attempts(self._reader):
+                if attempt.input_row is None or attempt.input_row.identity is None:
+                    continue
+                if attempt.input_row.uri in datasets:
+                    key = (datasets[attempt.input_row.uri], attempt.input_row.identity, attempt.repetition_index)
+                    self._rollout_attempts.setdefault(key, []).append(attempt)
 
     def response(self, benchmark: str, source_row: str, trial: int) -> tuple[dict[str, str], ModelTurn] | None:
-        """The latest completed model response of that attempt, with the run and evidence blob it came from."""
-        for attempt in sorted(self._attempts.get((benchmark, source_row, trial), ()), key=lambda old: -old.retry):
-            assert attempt.result_blob is not None
-            saved = self._reader.read_blob(attempt.result_blob)
-            assert saved is not None
-            raw = json.loads(saved)
-            turn = _completed_turn(raw) if "conversations" in raw else None
+        """The latest completed model response of that attempt, with provenance."""
+        key = (benchmark, source_row, trial)
+        for attempt in sorted(self._rollout_attempts.get(key, ()), key=lambda old: -old.retry_index):
+            turn = _completed_turn_from_rollout(self._reader, attempt)
             if turn is not None:
-                provenance = {"root": self.source.root, "run": self.source.run, "result_blob": attempt.result_blob}
+                provenance = {"root": self.source.root, "run": self.source.run, "rollout_id": attempt.rollout_id}
                 return provenance, turn
         return None
 
@@ -558,10 +579,10 @@ async def _stored_or_model_turn(
     """Return the stored model response if this attempt sends the request that produced it, else ask the model."""
     metadata = dict(stored.metadata)
     raw_message = metadata.pop("evaluation_raw_message", None)
-    recorded = metadata.pop("evaluation_request", None)
-    if raw_message is None or recorded is None:
+    recorded_sha = metadata.pop("evaluation_request_sha256", None)
+    if raw_message is None or recorded_sha is None:
         return await model(request)
-    if canonical_sha256(recorded) != canonical_sha256(_serialized_request(request)):
+    if recorded_sha != canonical_sha256(_serialized_request(request)):
         return await model(request)
     if stored.reasoning:
         # Restore the transport's message: generation_turn copied stored.reasoning into the raw message.
@@ -614,7 +635,7 @@ async def generation_turn(
         metadata={
             **turn.metadata,
             "evaluation_raw_message": raw_message,
-            "evaluation_request": _serialized_request(request),
+            "evaluation_request_sha256": canonical_sha256(_serialized_request(request)),
         },
     )
 
@@ -631,23 +652,16 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_runtime(
-    runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
-) -> MachineRuntimeSpec:
-    """Apply episode network and resource defaults to the task runtime."""
-    return runtime.model_copy(
-        update={
-            "network": requirements.network or inputs.network or runtime.network,
-            "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
-            "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
-            "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
-            "gpus": inputs.gpus,
-        }
-    )
+def episode_runtime(runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
+    """Allow a task that declares a network policy to widen the run's default."""
+    return runtime if requirements.network is None else runtime.model_copy(update={"network": requirements.network})
 
 
 def grader_runtime(
-    runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
+    runtime: MachineRuntimeSpec | None,
+    environment: EnvironmentRequirements,
+    task_machine: MachineRuntimeSpec | None,
+    task_environment: EnvironmentRequirements | None = None,
 ) -> MachineRuntimeSpec | None:
     """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
@@ -658,12 +672,24 @@ def grader_runtime(
     update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
+        if task_environment is not None:
+            update |= task_environment.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+def episode_limits(
+    run: ExecutionLimits, operation: AgentEpisode, task_limits: ExecutionLimits | None
+) -> ExecutionLimits:
     """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+    resolved = operation.limits_for(task_limits)
+    return resolved.model_copy(
+        update={
+            "tool_turn_timeout": (
+                run.tool_turn_timeout if resolved.tool_turn_timeout is None else resolved.tool_turn_timeout
+            ),
+            "cleanup_timeout": run.cleanup_timeout if resolved.cleanup_timeout is None else resolved.cleanup_timeout,
+        }
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -744,37 +770,19 @@ async def _await_durable(pending: asyncio.Future[object]) -> None:
         raise
 
 
-async def _save_attempt(
+async def _save_rollout(
     writer: _EvaluationWriter,
-    attempt: Attempt,
-    sample: EvalSample,
-    raw: dict,
-    outcome: Outcome,
-    error: str | None,
-    prompt_tokens: int | None,
-    completion_tokens: int | None,
-    stop_reason: str | None,
+    attempt: RolloutAttempt,
+    conversations: Sequence[RolloutConversation],
+    artifacts: Mapping[str, bytes] = MappingProxyType({}),
 ) -> None:
-    trial_id = f"{attempt.dataset}/{attempt.trial}/{attempt.retry}"
-    blob = f"evaluation/attempts/{canonical_sha256(attempt.model_dump(mode='json'))}.json"
-    terminal = attempt.model_copy(
-        update={
-            "phase": AttemptPhase.FINISHED,
-            "outcome": outcome,
-            "error": error,
-            "result_blob": blob,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "stop_reason": stop_reason,
-        }
-    )
-
     def write(transaction: Transaction) -> None:
-        transaction.table(ATTEMPTS_TABLE).add(terminal.model_dump(mode="json"))
-        transaction.table(ARCHIVE_SAMPLES_TABLE).add(sample_to_archive_row(sample, trial_id=trial_id))
-        for record in rollout_records_from_sample(sample, trial_id=trial_id):
-            transaction.table(ARCHIVE_ROLLOUTS_TABLE).add(record.model_dump(mode="json"))
-        transaction.write_object(blob, json.dumps(raw, allow_nan=False).encode())
+        for name, content in artifacts.items():
+            transaction.write_object(name, content)
+        transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
+        transaction.table(ROLLOUT_CONVERSATIONS_TABLE).extend(
+            conversation.model_dump() for conversation in conversations
+        )
 
     await writer.commit(write)
 
@@ -784,15 +792,21 @@ async def _score_likelihood(
     protocol: EvaluationProtocol,
     scorer: LikelihoodScorer,
     writer: _EvaluationWriter,
-    attempt: Attempt,
+    *,
+    attempt_id: str,
+    dataset_id: str,
+    trial: int,
+    retry: int,
+    seed: int | None,
     timeout: float | None,
-    evidence: TaskEvidence,
+    task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED,
 ) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
     requests = operation.requests if isinstance(operation, ChoiceLikelihood) else (operation.request,)
     results = []
     failure_evidence = None
+    failure_identity: ErrorIdentity | None = None
     permanent_error = None
     outcome = Outcome.GRADED
     error = None
@@ -800,7 +814,7 @@ async def _score_likelihood(
     try:
         async with asyncio.timeout(timeout):
             for request in requests:
-                results.append(await scorer(request.context, request.continuation, seed=attempt.seed))
+                results.append(await scorer(request.context, request.continuation, seed=seed))
     except InvalidLikelihoodRequest as failure:
         outcome = Outcome.INVALID_TASK
         error = str(failure)
@@ -808,7 +822,8 @@ async def _score_likelihood(
         # Preserve partial endpoint evidence and retry the same logical attempt on resume.
         outcome = Outcome.INFRA_ERROR
         error = f"{type(failure).__name__}: {failure}"
-        transient = exception_identity(failure).retry_disposition is RetryDisposition.TRANSIENT
+        failure_identity = exception_identity(failure)
+        transient = failure_identity.retry_disposition is RetryDisposition.TRANSIENT
         if isinstance(failure, LikelihoodTransportError):
             failure_evidence = failure.evidence
         elif isinstance(failure, APIError):
@@ -826,61 +841,94 @@ async def _score_likelihood(
         else {}
     )
     primary = metrics.get(protocol.primary_metric)
-    raw = {
-        **saved_task_fields(case.task, evidence),
-        "item": case.item.model_dump(mode="json"),
-        "scores": [dataclasses.asdict(result) for result in results],
-        "outcome": outcome,
-        "error": error,
-        "failure_evidence": failure_evidence,
-    }
-    sample = EvalSample(
-        task=protocol.benchmark,
-        doc_id=case.task.id,
-        kind=SampleKind.MULTIPLE_CHOICE if isinstance(operation, ChoiceLikelihood) else SampleKind.GENERATION,
-        prompt_text=requests[0].context,
-        choices=(
-            [
-                Choice(
-                    label=str(index),
-                    text=choice,
-                    loglikelihood=results[index].loglikelihood if index < len(results) else None,
-                    is_greedy=results[index].is_greedy if index < len(results) else None,
-                )
-                for index, choice in enumerate(operation.choices)
-            ]
-            if isinstance(operation, ChoiceLikelihood)
-            else None
-        ),
-        model_choice=(
-            max(range(len(results)), key=lambda index: results[index].loglikelihood)
-            if outcome is Outcome.GRADED and results and isinstance(operation, ChoiceLikelihood)
-            else None
-        ),
-        target_choice=operation.gold[0] if isinstance(operation, ChoiceLikelihood) else None,
+    model_choice = (
+        max(range(len(results)), key=lambda index: results[index].loglikelihood)
+        if outcome is Outcome.GRADED and results and isinstance(operation, ChoiceLikelihood)
+        else None
+    )
+    target_choices = set(operation.gold) if isinstance(operation, ChoiceLikelihood) else set()
+    choices = (
+        [
+            ScoredChoice(
+                label=str(index),
+                text=choice,
+                loglikelihood=results[index].loglikelihood if index < len(results) else None,
+                is_greedy=results[index].is_greedy if index < len(results) else None,
+                is_target=index in target_choices,
+                is_selected=model_choice == index,
+            )
+            for index, choice in enumerate(operation.choices)
+        ]
+        if isinstance(operation, ChoiceLikelihood)
+        else None
+    )
+    usage_values = [result.usage for result in results]
+    known_usage = outcome is Outcome.GRADED and all(value is not None for value in usage_values)
+    token_usage = (
+        RolloutTokenUsage(
+            prompt_tokens=sum(value.prompt_tokens for value in usage_values if value is not None),
+            completion_tokens=sum(value.completion_tokens for value in usage_values if value is not None),
+        )
+        if known_usage
+        else None
+    )
+    rid = _rollout_id(dataset_id, case.item.source_row, trial, retry)
+    passed = primary_passed(protocol, primary)
+    verdict = GradeVerdict.NOT_REPORTED if passed is None else (GradeVerdict.PASS if passed else GradeVerdict.FAIL)
+    artifacts: list[RolloutArtifact] = []
+    blobs: dict[str, bytes] = {}
+    _embed_task_artifact(
+        case.task,
+        task_evidence,
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        artifacts=artifacts,
+        blobs=blobs,
+    )
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        phase="eval",
+        evaluation=protocol.benchmark,
+        evaluation_step=EVAL_ONLY_STEP,
+        group_id=f"{dataset_id}:{case.item.source_row}",
+        repetition_index=trial,
+        retry_index=retry,
+        seed=seed,
+        finished_at_ms=int(time.time() * 1000),
+        task_id=case.task.id,
+        native_uid=case.item.source_row,
+        groups=dict(case.item.groups) or None,
+        harness="likelihood",
+        input_row=TaskInputRow(uri=dataset_id, index=case.item.source_ordinal, identity=case.item.source_row),
+        usage=token_usage,
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=outcome,
+                score=primary,
+                verdict=verdict,
+                reason=error,
+                method="taskcompendium:likelihood",
+                metric=protocol.primary_metric,
+                detail_json=rollout_json([dataclasses.asdict(result) for result in results]),
+            )
+        ],
+        outcome=RolloutOutcome(status=outcome, reward=primary, reason=error),
+        passed=passed,
         target_text=operation.request.continuation if isinstance(operation, ContinuationLikelihood) else None,
-        grading=Grading(
-            method="taskcompendium:likelihood",
-            metric=protocol.primary_metric,
-            score=primary,
-            detail=json.dumps(raw["scores"], allow_nan=False),
-        ),
-        metrics=metrics,
-        doc=json.dumps({"source": case.item.source_row, "groups": case.item.groups}),
+        choices=choices,
+        failure=_rollout_failure(failure_identity, failure_evidence),
+        artifacts=artifacts,
+        metrics=[RolloutMetric(name=name, value=value) for name, value in metrics.items()],
     )
-    usage = [result.usage for result in results]
-    known_usage = outcome is Outcome.GRADED and all(value is not None for value in usage)
-    await _save_attempt(
-        writer,
-        attempt,
-        sample,
-        raw,
-        outcome,
-        error,
-        sum(value.prompt_tokens for value in usage if value is not None) if known_usage else None,
-        sum(value.completion_tokens for value in usage if value is not None) if known_usage else None,
-        stop_reason=None,
+    conversation = RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        conversation_index=0,
+        messages=[rollout_message(ChatMessage(role="user", content=requests[0].context))],
     )
+    await _save_rollout(writer, attempt, (conversation,), blobs)
     if permanent_error is not None:
         raise permanent_error
     return _Scored(outcome, transient)
@@ -892,9 +940,13 @@ async def _score_rollout(
     config: EvaluationRunConfig,
     model: Model,
     writer: _EvaluationWriter,
-    attempt: Attempt,
-    max_tokens: int,
     *,
+    attempt_id: str,
+    dataset_id: str,
+    trial: int,
+    retry: int,
+    seed: int | None,
+    max_tokens: int,
     machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
     judge_connection: JudgeConnection | None,
@@ -902,17 +954,17 @@ async def _score_rollout(
     stored: tuple[dict[str, str], ModelTurn] | None,
 ) -> _Scored:
     task = case.task
-    options = generation_options(protocol, config, attempt.trial)
+    options = generation_options(protocol, config, trial)
     options["max_tokens"] = max_tokens
     operation = case.item.operation
     if isinstance(operation, AgentEpisode):
-        assert case.item.episode is not None and config.task_machine is not None
+        assert config.task_machine is not None
         harness = operation.harness.kind
         engine = RolloutEngine(
             machines, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
         )
-        task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        task_machine = episode_runtime(config.task_machine, task.environment_requirements)
+        limits = episode_limits(config.limits, operation, task.default_limits)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
@@ -942,7 +994,11 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
+    verifier = (
+        None
+        if grader_build is None
+        else grader_runtime(config.verifier_machine, grader_build, task_machine, task.environment_requirements)
+    )
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -1020,56 +1076,83 @@ async def _score_rollout(
         outcome = Outcome.INFRA_ERROR
     else:
         outcome = grade.status
-    sample = _sample(case, protocol, task, rollout, grade)
+    metrics = _eval_metrics(protocol, grade)
     turns = [step.turn for conversation in rollout.conversations for step in conversation.steps]
     reused_from_run = next((turn.metadata[REUSED_FROM_RUN] for turn in turns if REUSED_FROM_RUN in turn.metadata), None)
     single_turn = turns[0] if len(rollout.conversations) == 1 and len(turns) == 1 else None
-    raw = {
-        **saved_task_fields(task, config.task_evidence),
-        "item": case.item.model_dump(mode="json"),
-        "grade": _GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"),
-        "conversations": [
-            rollout_conversation(
-                conversation,
-                attempt_id=rollout.rollout_id,
-                rollout_id=rollout.rollout_id,
-                conversation_index=index,
-            ).model_dump(mode="json")
-            for index, conversation in enumerate(rollout.conversations)
-        ],
-        "rollout_metrics": rollout.metrics,
-        "stop_reason": rollout.stop_reason,
-        "failure": rollout.failure.model_dump(mode="json") if rollout.failure else None,
-        "failure_evidence": failure_evidence,
-        "options": options,
-        "limits": limits.model_dump(mode="json"),
-        "reused_response_from_retry": attempt.retry - 1 if retry_turn is not None else None,
-        REUSED_FROM_RUN: reused_from_run,
-    }
+    reuse_diagnostics: dict[str, Any] = {}
     if single_turn is not None:
         if "evaluation_raw_message" in single_turn.metadata:
-            raw["evaluation_raw_message"] = single_turn.metadata["evaluation_raw_message"]
-        if "evaluation_request" in single_turn.metadata:
-            raw["evaluation_request"] = single_turn.metadata["evaluation_request"]
-    prompt_tokens = (
-        sum(turn.usage.prompt_tokens if turn.usage else len(turn.prompt_token_ids) for turn in turns) if turns else None
+            reuse_diagnostics["evaluation_raw_message"] = single_turn.metadata["evaluation_raw_message"]
+        if "evaluation_request_sha256" in single_turn.metadata:
+            reuse_diagnostics["evaluation_request_sha256"] = single_turn.metadata["evaluation_request_sha256"]
+    if retry_turn is not None:
+        reuse_diagnostics["reused_response_from_retry"] = retry - 1
+    rid = _rollout_id(dataset_id, case.item.source_row, trial, retry)
+    conversations = [
+        rollout_conversation(
+            conversation,
+            attempt_id=attempt_id,
+            rollout_id=rid,
+            conversation_index=index,
+        )
+        for index, conversation in enumerate(rollout.conversations)
+    ]
+    artifacts: list[RolloutArtifact] = []
+    blobs: dict[str, bytes] = {}
+    _embed_task_artifact(
+        task,
+        config.task_evidence,
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        artifacts=artifacts,
+        blobs=blobs,
     )
-    completion_tokens = (
-        sum(turn.usage.completion_tokens if turn.usage else len(turn.response_token_ids) for turn in turns)
+    for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
+        name = f"{ROLLOUT_ARTIFACTS_PREFIX}/{attempt_id}/{rid}/{index}"
+        blobs[name] = content
+        artifacts.append(
+            RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
+        )
+    token_usage = (
+        RolloutTokenUsage(
+            prompt_tokens=sum(turn.usage.prompt_tokens if turn.usage else len(turn.prompt_token_ids) for turn in turns),
+            completion_tokens=sum(
+                turn.usage.completion_tokens if turn.usage else len(turn.response_token_ids) for turn in turns
+            ),
+        )
         if turns
         else None
     )
-    await _save_attempt(
-        writer,
-        attempt,
-        sample,
-        raw,
-        outcome,
-        grade.error,
-        prompt_tokens,
-        completion_tokens,
+    primary = metrics.get(protocol.primary_metric, grade.reward)
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rid,
+        phase="eval",
+        evaluation=protocol.benchmark,
+        evaluation_step=EVAL_ONLY_STEP,
+        group_id=f"{dataset_id}:{case.item.source_row}",
+        repetition_index=trial,
+        retry_index=retry,
+        seed=seed,
+        finished_at_ms=int(time.time() * 1000),
+        task_id=task.id,
+        native_uid=case.item.source_row,
+        groups=dict(case.item.groups) or None,
+        harness=harness,
+        input_row=TaskInputRow(uri=dataset_id, index=case.item.source_ordinal, identity=case.item.source_row),
+        sampling_json=rollout_json(options),
         stop_reason=rollout.stop_reason,
+        usage=token_usage,
+        grades=[_rollout_grade(task, protocol, grade, reuse_diagnostics=reuse_diagnostics)],
+        outcome=RolloutOutcome(status=outcome, reward=primary, reason=grade.error),
+        passed=primary_passed(protocol, primary, grade.passed),
+        failure=_rollout_failure(rollout.failure, failure_evidence),
+        reused_from=rollout_json(reused_from_run) if reused_from_run is not None else None,
+        artifacts=artifacts,
+        metrics=[RolloutMetric(name=name, value=value) for name, value in metrics.items()],
     )
+    await _save_rollout(writer, attempt, conversations, blobs)
     if permanent_error is not None:
         raise permanent_error
     if outcome is not Outcome.INFRA_ERROR:
@@ -1098,18 +1181,8 @@ def _grading_outage(grade: GradeResult) -> bool:
     return status == 429 or (status is not None and status >= 500)
 
 
-def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
-    latest: dict[tuple[str, str, int], Attempt] = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
-        attempt = attempt_from_row(row)
-        key = _attempt_key(attempt.dataset, attempt.source_row, attempt.trial)
-        old = latest.get(key)
-        if old is None or (attempt.retry, attempt.phase == AttemptPhase.FINISHED) > (
-            old.retry,
-            old.phase == AttemptPhase.FINISHED,
-        ):
-            latest[key] = attempt
-    return latest
+def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
+    return terminal_rollout_attempts(reader)
 
 
 def _episode_harness(
@@ -1202,7 +1275,9 @@ async def run_evaluation(
         ],
     }
     identity = run_identity(run)
-    previous = ReadView(output).read_blob(RUN_OBJECT)
+    previous_view = ReadView(output)
+    require_rollout_storage(previous_view)
+    previous = previous_view.read_blob(RUN_OBJECT)
     previous_run = json.loads(previous) if previous is not None else None
     if previous_run is not None and run_identity(previous_run) != identity:
         raise ValueError("Resume requires the identical model, corpora, protocol, selection and run settings")
@@ -1214,23 +1289,22 @@ async def run_evaluation(
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation-writer") as executor,
     ):
         writer = _EvaluationWriter(store, executor)
-        EvaluationStore(store)
-        store.table(
-            ATTEMPTS_TABLE,
-            schema=arrow_schema(Attempt),
-            primary_key=("dataset", "source_row", "trial", "retry", "phase"),
-            schema_version=1,
-        )
+        reader = store.read_view()
+        latest = _latest_attempts(reader)
+        existing_tables = set(reader.table_names())
+
+        def init_run(transaction: Transaction) -> None:
+            transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
+            if ROLLOUT_ATTEMPTS_TABLE not in existing_tables and ROLLOUT_CONVERSATIONS_TABLE not in existing_tables:
+                create_rollout_tables(transaction)
+
+        await writer.commit(init_run)
+        register_rollout_tables(store)
         store.table(
             SELECTIONS_TABLE,
             schema=arrow_schema(Selection),
             primary_key=("dataset", "source_row"),
             schema_version=1,
-        )
-        reader = store.read_view()
-        latest = _latest_attempts(reader)
-        await writer.commit(
-            lambda transaction: transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
         )
 
         queue: asyncio.Queue[tuple[EvaluationCase, EvaluationProtocol, Selection, int, int, ModelTurn | None] | None] = (
@@ -1251,10 +1325,10 @@ async def run_evaluation(
             for case, selection in cases:
                 for trial in range(protocol.trials.count):
                     old = latest.get(_attempt_key(dataset_id, case.item.source_row, trial))
-                    if (
-                        old is not None
-                        and old.phase == AttemptPhase.FINISHED
-                        and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
+                    if old is not None and old.outcome.status in (
+                        Outcome.GRADED,
+                        Outcome.SUBMISSION_FAILURE,
+                        Outcome.INVALID_TASK,
                     ):
                         continue
                     await queue.put(
@@ -1263,7 +1337,7 @@ async def run_evaluation(
                             protocol,
                             selection,
                             trial,
-                            0 if old is None else old.retry + 1,
+                            0 if old is None else old.retry_index + 1,
                             (
                                 _grading_retry_turn(reader, old)
                                 if isinstance(case.item.operation, ChatGeneration | TextGeneration)
@@ -1333,7 +1407,6 @@ async def run_evaluation(
         async def consume() -> None:
             while (work := await queue.get()) is not None:
                 case, protocol, selection, trial, retry, retry_turn = work
-                task = case.task
                 # Each lookup reads a source result blob; a worker thread lets the reads of concurrent attempts overlap.
                 stored = (
                     await asyncio.to_thread(responses.response, protocol.benchmark, case.item.source_row, trial)
@@ -1343,21 +1416,6 @@ async def run_evaluation(
                     else None
                 )
                 seed = protocol.trials.seed_for(trial) if config.seed is None else config.seed + trial
-                attempt = Attempt(
-                    dataset=selection.dataset,
-                    task_id=task.id,
-                    source_row=case.item.source_row,
-                    trial=trial,
-                    retry=retry,
-                    phase=AttemptPhase.STARTED,
-                    seed=seed,
-                    outcome=None,
-                    error=None,
-                    result_blob=None,
-                    prompt_tokens=None,
-                    completion_tokens=None,
-                )
-                await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
                 if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
                     assert likelihood is not None
                     tally.add(
@@ -1366,9 +1424,13 @@ async def run_evaluation(
                             protocol,
                             likelihood,
                             writer,
-                            attempt,
-                            config.limits.attempt_timeout,
-                            config.task_evidence,
+                            attempt_id=identity,
+                            dataset_id=selection.dataset,
+                            trial=trial,
+                            retry=retry,
+                            seed=seed,
+                            timeout=config.limits.attempt_timeout,
+                            task_evidence=config.task_evidence,
                         )
                     )
                     continue
@@ -1380,8 +1442,12 @@ async def run_evaluation(
                     config,
                     transport,
                     writer,
-                    attempt,
-                    selection.max_tokens,
+                    attempt_id=identity,
+                    dataset_id=selection.dataset,
+                    trial=trial,
+                    retry=retry,
+                    seed=seed,
+                    max_tokens=selection.max_tokens,
                     machines=machines,
                     harnesses=harnesses,
                     judge_connection=judge_connection,

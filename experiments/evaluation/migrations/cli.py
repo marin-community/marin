@@ -4,10 +4,8 @@
 """Administrative sweeps over the eval archive fleet.
 
 ``upgrade-format`` moves sealed FineStore v1 archives onto transactional manifests;
-``backfill-samples`` brings archives up to the current contract from each run's kept
-``samples_*.jsonl``; ``rebuild-samples`` re-derives them from the sources preserved inside the
-archive, for a run whose results tree is gone. These are operator tools, not part of launching an
-evaluation.
+``smoke-upgrade`` and ``smoke-upgrade-fleet`` rehearse format upgrades on temporary copies.
+These are operator tools, not part of launching an evaluation.
 """
 
 from __future__ import annotations
@@ -21,22 +19,14 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 
 import click
-from evalrecords.lm_eval_samples import (
-    export_lm_eval_samples,
-    preserved_sample_sources,
-    rebuild_lm_eval_samples,
-)
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
     DEFAULT_SCAN_PREFIXES,
     LEGACY_CW_RECORDS_PREFIX,
     EvalRunRecord,
-    EvalTaskRef,
     list_records,
 )
-from finestore.eval import ARCHIVE_SAMPLES_TABLE, SCHEMA_VERSION
 from finestore.migrations import migrate
-from finestore.reader import ReadView
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.evaluation.migrations.format_smoke import (
@@ -285,48 +275,11 @@ def smoke_upgrade_fleet_command(
     )
 
 
-@cli.command("backfill-samples")
-@click.argument("results_paths", nargs=-1)
-@click.option(
-    "--prefix",
-    "prefixes",
-    multiple=True,
-    help=f"Object-store prefix(es) to scan for records; repeatable. Defaults to {DEFAULT_SCAN_PREFIXES}.",
-)
-@click.option(
-    "--workers",
-    default=_DEFAULT_SWEEP_WORKERS,
-    show_default=True,
-    help="Archives to export concurrently. Each holds one run's sample file in memory.",
-)
-def backfill_samples(results_paths: tuple[str, ...], prefixes: tuple[str, ...], workers: int) -> None:
-    """Bring the named RESULTS_PATHS, or every recorded run, up to the current contract.
-
-    Reads each run's kept ``samples_*.jsonl`` and rewrites its ``samples`` table. An archive a
-    completed export already brought to the current version is skipped, so an interrupted sweep
-    resumes where it stopped; use ``rebuild-samples`` to force one that is already current.
-    """
-    configure_coreweave_s3()
-    _sweep_archives(selected_archives(_resolve_prefixes(prefixes, results_paths), results_paths), workers, _backfill_one)
-
-
 def _resolve_prefixes(prefixes: tuple[str, ...], _results_paths: tuple[str, ...]) -> tuple[str, ...]:
     """Use the default record fleet when the caller did not name record prefixes."""
     if prefixes:
         return prefixes
     return tuple(DEFAULT_SCAN_PREFIXES)
-
-
-def _backfill_one(results_path: str, records: list[EvalRunRecord]) -> SweepOutcome:
-    """Export one archive unless a completed export already brought it to the current contract."""
-    reader = ReadView(results_path)
-    # The version alone is stamped as soon as the new table is created, so an export that died
-    # partway would read as current and never be retried. The seal is what says it finished.
-    if reader.schema_version(ARCHIVE_SAMPLES_TABLE) == SCHEMA_VERSION and reader.is_sealed():
-        return SweepOutcome("already_current", "current")
-    tasks, max_eval_instances = _archive_eval_config(records)
-    written = export_lm_eval_samples(results_path, tasks=tasks, max_eval_instances=max_eval_instances).samples
-    return SweepOutcome("exported", f"{written} sample(s)")
 
 
 def selected_archives(prefixes: tuple[str, ...], results_paths: tuple[str, ...]) -> dict[str, ArchiveSweep]:
@@ -380,52 +333,6 @@ def _sweep_archives(
     click.echo(json.dumps(tally, sort_keys=True))
     if tally["failed"]:
         raise SystemExit(1)
-
-
-@cli.command("rebuild-samples")
-@click.argument("results_paths", nargs=-1)
-@click.option(
-    "--prefix",
-    "prefixes",
-    multiple=True,
-    help=f"Object-store prefix(es) to scan for records; repeatable. Defaults to {DEFAULT_SCAN_PREFIXES}.",
-)
-@click.option(
-    "--workers",
-    default=_DEFAULT_SWEEP_WORKERS,
-    show_default=True,
-    help="Archives to rebuild concurrently. Each holds one run's sample file in memory.",
-)
-def rebuild_samples(results_paths: tuple[str, ...], prefixes: tuple[str, ...], workers: int) -> None:
-    """Rebuild sample archives from the sources preserved inside them, ignoring the results tree.
-
-    Use this after a contract change when a run's evaluator-native
-    files are no longer beside it, or to force a re-export of an archive ``backfill-samples`` would
-    consider current. Runs whose archive predates source preservation are reported and skipped.
-    """
-    configure_coreweave_s3()
-    _sweep_archives(selected_archives(_resolve_prefixes(prefixes, results_paths), results_paths), workers, _rebuild_one)
-
-
-def _archive_eval_config(records: list[EvalRunRecord]) -> tuple[tuple[EvalTaskRef, ...], int | None]:
-    """Task declarations and cap from the newest Evalchemy record for an archive."""
-    evalchemy_records = [record for record in records if record.evaluation.evalchemy is not None]
-    if not evalchemy_records:
-        return (), None
-    record = max(evalchemy_records, key=lambda candidate: candidate.created_at or "")
-    evalchemy = record.evaluation.evalchemy
-    if evalchemy is None:
-        raise ValueError(f"record {record.run_id} has no Evalchemy configuration")
-    return record.evaluation.tasks, evalchemy.max_eval_instances
-
-
-def _rebuild_one(results_path: str, records: list[EvalRunRecord]) -> SweepOutcome:
-    """Rebuild one archive from its preserved sources, or report that it has none."""
-    if not preserved_sample_sources(results_path):
-        return SweepOutcome("no_sources", "no preserved sources")
-    tasks, _max_eval_instances = _archive_eval_config(records)
-    written = rebuild_lm_eval_samples(results_path, tasks=tasks)
-    return SweepOutcome("rebuilt", f"{written} sample(s)")
 
 
 def main() -> None:

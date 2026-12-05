@@ -10,7 +10,7 @@ audit retains the source's original wording.
 
 from collections.abc import Sequence
 
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, is_text_message
 from taskcompendium.pipeline.models import NormalizationChange, NormalizedTask
 
 
@@ -26,8 +26,8 @@ def rewritten_task(task: TaskSpec, *, original: str, reason: str) -> TaskSpec | 
 
     Stripping outer whitespace alone is not recorded as a change.
     """
-    prompt = task.context.events[0]
-    assert isinstance(prompt, TextMessage)
+    prompt = task.context[0]
+    assert is_text_message(prompt) and isinstance(prompt.content, str)
     if prompt.content.strip() == original.strip():
         return task
     change = NormalizationChange(field="instruction", reason=reason, original=original, replacement=prompt.content)

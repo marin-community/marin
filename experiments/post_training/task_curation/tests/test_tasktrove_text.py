@@ -12,15 +12,15 @@ from typing import cast
 
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.models import (
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
+    is_text_message,
     verifyit_spec,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
@@ -267,13 +267,13 @@ def rejection_of(name: str, row: dict) -> ImportRejection:
 
 
 def prompt_of(task: TaskSpec) -> str:
-    event = task.context.events[0]
-    assert isinstance(event, TextMessage)
-    return event.content
+    message = task.context[0]
+    assert is_text_message(message)
+    return cast(str, message.content)
 
 
 def grade_reply(task: TaskSpec, reply: Reply) -> float | None:
-    result = grade_task(task, GradingAttempt(ConversationTrace(events=(*task.context.events, reply.event))))
+    result = grade_task(task, GradingAttempt((*task.context, reply.event)))
     assert result.status == Outcome.GRADED, result
     return result.reward
 
@@ -315,7 +315,7 @@ def test_math_uses_verifyit_in_the_sandbox_and_keeps_source_evidence_and_oracle(
     control = math_sources.math_golden(task)
     if golden is None:
         expected = json.loads(files["tests/verifier_data.json"])["expected_answer"]
-        assert isinstance(control, Reply) and isinstance(control.event, TextMessage)
+        assert isinstance(control, Reply) and is_text_message(control.event)
         assert control.event.content == rf"\boxed{{{expected}}}"
     else:
         assert control == golden
@@ -611,7 +611,7 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
     assert verifier_files(task)["verifier.py"] == b"print('scored')\n"
     assert "return your final calendar as a JSON list in the assistant response" in prompt_of(task)
     golden = calendar_sources.calendar_golden(task)
-    assert golden is not None and isinstance(golden.event, TextMessage)
+    assert golden is not None and is_text_message(golden.event)
     assert json.loads(golden.event.content) == CALENDAR_EVENTS
 
 
@@ -657,8 +657,8 @@ def test_structured_output_rejects_a_required_property_its_schema_forbids():
 def test_structured_output_grades_schema_validity():
     task = task_of("tasktrove-structured", ROWS["tasktrove-structured"])
     assert "Return your final JSON in the assistant response." in prompt_of(task)
-    assert grade_reply(task, Reply(TextMessage(role="assistant", content='{"file": "part.gcode"}'))) == 1.0
-    assert grade_reply(task, Reply(TextMessage(role="assistant", content="[}"))) == 0.0
+    assert grade_reply(task, Reply(ChatMessage(role="assistant", content='{"file": "part.gcode"}'))) == 1.0
+    assert grade_reply(task, Reply(ChatMessage(role="assistant", content="[}"))) == 0.0
 
 
 def test_structured_output_excludes_a_content_free_closed_object():

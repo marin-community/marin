@@ -6,10 +6,11 @@ from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
+from rltypes.execution import ExecutionLimits
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness, ToolProvider
+from rolloutengine.models import TaskRolloutSpec, TraceMode
 from shellbox.requirements import MachineRuntimeSpec
-from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -44,12 +45,15 @@ def rollout_spec(
             shell_tool=ShellToolConfig.model_validate(shell_tool),
         )
         harness += ":" + json.dumps(shell_settings.model_dump(), sort_keys=True, separators=(",", ":"))
+    missing = set(ExecutionLimits.model_fields) - set(settings)
+    if missing:
+        raise ValueError(f"Missing required rollout limit settings: {sorted(missing)}")
     return TaskRolloutSpec(
         task=task,
         harness=harness,
         task_machine=task_machine,
         verifier_machine=verifier_machine,
-        limits=RolloutLimits.model_validate(settings),
+        limits=ExecutionLimits.model_validate(settings),
         trace=trace,
     )
 

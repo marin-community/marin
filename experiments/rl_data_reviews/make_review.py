@@ -67,7 +67,6 @@ The script will supply provenance, identities, coverage, and evidence and valida
 
 class Route(StrEnum):
     GYM = "skyrl_gym"
-    HARBOR = "harbor"
 
 
 @dataclass(frozen=True)
@@ -107,29 +106,8 @@ def read_rows(path: Path) -> Iterable[dict]:
 
 def candidates(source: dict, base: Path) -> Iterable[Task]:
     path = local_path(source["tasks_path"], base)
-    if source["format"] == "harbor_directory":
-        directories = (
-            [path] if (path / "instruction.md").is_file() else sorted(p.parent for p in path.glob("*/instruction.md"))
-        )
-        for index, directory in enumerate(directories):
-            if not (directory / "tests/test.sh").is_file() or not (directory / "task.toml").is_file():
-                raise ValueError(f"Incomplete Harbor task: {directory}")
-            yield Task(
-                directory.name,
-                Route.HARBOR,
-                source["repository"],
-                source["revision"],
-                source["source_id"],
-                directory.name,
-                index,
-                [],
-                {},
-                None,
-                str(directory),
-            )
-        return
     if source["format"] not in {"skyrl_prepared", "task_manifest"}:
-        raise ValueError("format must be skyrl_prepared, harbor_directory, or task_manifest")
+        raise ValueError("format must be skyrl_prepared or task_manifest")
     for index, row in enumerate(read_rows(path)):
         if source["format"] == "task_manifest":
             values = {**row, "route": Route(row["route"])}
@@ -143,17 +121,16 @@ def candidates(source: dict, base: Path) -> Iterable[Task]:
             continue
         extras = {key: value for key, value in row.items() if key not in {"prompt", "env_class", "task_dir"}}
         ultra = (extras.get("extra_info") or {}).get("nemotron_ultra") or {}
-        route = Route.HARBOR if ultra.get("route") == "terminal_bench" else Route.GYM
-        task_dir = row.get("task_dir")
-        if route == Route.HARBOR and not task_dir:
+        if ultra.get("route") == "terminal_bench":
             raise ValueError(
-                f"Prepared SWE row {index} needs its actual Harbor task_dir; "
-                "use a task_manifest for packed_task references"
+                "nemotron_ultra terminal_bench rows require the removed Harbor worker; "
+                "use TaskSpec/rolloutengine instead"
             )
+        task_dir = row.get("task_dir")
         identifier = str(ultra.get("uuid") or (extras.get("extra_info") or {}).get("index", index))
         yield Task(
             identifier,
-            route,
+            Route.GYM,
             source["repository"],
             source["revision"],
             source["source_id"],
@@ -577,17 +554,15 @@ def attempt(task: Task, config: dict, directory: Path, root: Path) -> dict:
         snapshot = execution / "task"
         shutil.copytree(task.task_dir, snapshot, symlinks=False)
         task_values["task_dir"] = str(snapshot)
-    worker = "gym_worker.py" if task.route == Route.GYM else "harbor_worker.py"
+    worker = "gym_worker.py"
     model = config["model"]
     native = config["runtime"]
     write_json(execution / "input.json", {"task": task_values, "model": model, "config": native})
     environment = dict(os.environ)
     skyrl = Path(native["marinskyrl_checkout"])
     import_paths = [str(skyrl / "skyrl-gym"), str(skyrl / "skyrl-train"), str(skyrl)]
-    if task.route == Route.HARBOR:
-        import_paths.insert(0, str(Path(native["harbor_checkout"]) / "src"))
     environment["PYTHONPATH"] = os.pathsep.join(import_paths)
-    executable = native["gym_python"] if task.route == Route.GYM else native["harbor_python"]
+    executable = native["gym_python"]
     with (execution / "worker.stdout").open("w") as stdout, (execution / "worker.stderr").open("w") as stderr:
         with subprocess.Popen(
             [executable, str(HERE / "review_runtime" / worker), str(execution / "input.json"), str(execution)],
@@ -632,7 +607,7 @@ def review_config(config_path: Path) -> dict:
     config = json.loads(config_path.read_text())
     base = config_path.parent
     native = config["runtime"]
-    for key in ["marinskyrl_checkout", "gym_python", "harbor_checkout", "harbor_python"]:
+    for key in ["marinskyrl_checkout", "gym_python"]:
         if key in native:
             native[key] = str(local_path(native[key], base))
     for required in ["max_turns", "agent_timeout", "worker_timeout"]:
@@ -646,8 +621,6 @@ def review_config(config_path: Path) -> dict:
         for task_key in ["model", "messages", "api_key", "stream", "n"]
     ):
         raise ValueError("Model parameters must not override identity, conversation, or credentials")
-    if native.get("harbor_agent", {}).get("name", "terminus-2") != "terminus-2":
-        raise ValueError("Harbor reviews currently use terminus-2 so solver and judges share the configured model")
     if not model["name"] or not model["base_url"] or model["timeout"] <= 0:
         raise ValueError("Provide an explicit model name, base_url, and positive timeout")
     if model.get("api_key_env"):

@@ -15,7 +15,6 @@ from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
     read_attempt,
-    read_evaluations,
     write_attempt,
 )
 from iris.client.client import IrisContext, iris_ctx_scope
@@ -44,6 +43,7 @@ from experiments.post_training.rl_tests.fixtures import (
     fake_publication,
     fake_s3,
     printed_status,
+    read_eval_rollouts,
     replace_evaluations,
     write_receipt,
     write_skyrl_run_record,
@@ -157,9 +157,13 @@ def test_submission_exit_codes_and_publication_retries(
             task["id"] = "candidate-" + task["id"]
             row["task_spec"] = json.dumps(task)
         pq.write_table(pa.Table.from_pylist(rows), data_path)
-        evaluations = read_evaluations(str(source / "exports"), attempt_id="native-0", evaluation="eval/")
+        evaluations = read_eval_rollouts(str(source / "exports"), attempt_id="native-0", evaluation="eval/")
         replace_evaluations(
-            source, [row.model_copy(update={"task_id": "candidate-" + row.task_id}) for row in evaluations]
+            source,
+            [
+                row.model_copy(update={"task_id": "candidate-" + row.task_id, "group_id": "candidate-" + row.group_id})
+                for row in evaluations
+            ],
         )
     mutation = {
         "native-failed": (source, "result.state", "failed"),

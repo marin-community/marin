@@ -8,7 +8,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from evalrecords.lm_eval_samples import (
+from evalrecords.evalchemy_artifacts import (
     is_scratch_artifact,
     read_evalchemy_results,
 )

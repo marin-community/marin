@@ -11,12 +11,11 @@ from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from huggingface_hub import HfApi
+from rltypes.execution import ExecutionLimits
 from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
-    EpisodeInputs,
-    EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
     Metric,
@@ -42,9 +41,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 AGENT = AgentEpisode(
     harness=TerminusAgent(),
-    limits=EpisodeLimits(
-        max_turns=None,
-        max_total_tokens=None,
+    limits=ExecutionLimits(
         model_turn_timeout=600,
         total_turn_timeout=900,
         verifier_timeout=300,
@@ -83,13 +80,12 @@ def coreweave_credentials(monkeypatch):
 
 def convert_answer(row: RawRow, _context: ConversionContext) -> TaskSpec:
     task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)))
-    return task.model_copy(update={"tags": ("eval",)})
+    environment = task.environment_requirements.model_copy(update={"network": NetworkPolicy.DENY})
+    return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
 
 
 def episode_item(task: TaskSpec, *, agent: AgentEpisode = AGENT) -> EvaluationItem:
-    return EvaluationItem(
-        task_id=task.id, source_row=task.source.row, operation=agent, episode=EpisodeInputs(network=NetworkPolicy.DENY)
-    )
+    return EvaluationItem(task_id=task.id, source_row=task.source.row, operation=agent)
 
 
 @pytest.fixture
@@ -117,6 +113,7 @@ def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
                 benchmark="terminal-agent",
                 version="1",
                 operation=OperationKind.AGENT_EPISODE,
+                agent=AGENT,
                 sampling=Sampling(
                     temperature=None, top_p=None, top_k=None, max_tokens=4096, stop=(), chat_template_kwargs={}
                 ),
@@ -130,7 +127,6 @@ def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
             ),
             episode_item,
             protocol_name="terminus-2",
-            agent=AGENT,
         ),
         pipeline=prepare_evaluation,
     )

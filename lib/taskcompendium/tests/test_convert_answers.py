@@ -19,7 +19,7 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.convert.code import python_reply
-from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec
+from taskcompendium.models import GradingAttempt, Source, TaskSpec
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.pipeline.verification import answer_event
 from taskcompendium.runtime.resources import resource_bytes
@@ -32,9 +32,7 @@ COUNT_SCHEMA = json.dumps({"type": "object", "required": ["count"], "properties"
 
 def reward(task: TaskSpec | ImportRejection, answer: str) -> float | None:
     assert isinstance(task, TaskSpec)
-    result = grade_task(
-        task, GradingAttempt(ConversationTrace(events=(*task.context.events, answer_event(task, answer))))
-    )
+    result = grade_task(task, GradingAttempt((*task.context, answer_event(task, answer))))
     assert result.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}, result.error
     return result.reward
 

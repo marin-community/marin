@@ -16,13 +16,10 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import Machine
 from shellbox.requirements import machine_spec
 from shellbox.users import without_user
-from taskcompendium.chat import assistant_message, conversation_event
+from taskcompendium.chat import assistant_message, conversation_message
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     AgentMachine,
-    AssistantToolCalls,
-    ConversationEvent,
-    ConversationTrace,
     GraderMachine,
     GradingAttempt,
     NoGrader,
@@ -73,34 +70,32 @@ def _grading_attempt(
     stop_reason: str,
 ) -> GradingAttempt | GradeResult:
     """Validate transcript evidence and attribute malformed model turns to failed submissions."""
-    events: list[ConversationEvent | None] = [None] * len(messages)
+    normalized: list[ChatMessage | None] = [None] * len(messages)
     model_indices = set(model_message_indices)
     for index, message in enumerate(messages):
         if index not in model_indices:
-            events[index] = conversation_event(message)
+            normalized[index] = conversation_message(message)
     invalid_model_message: str | None = None
     for index in model_message_indices:
         try:
-            events[index] = assistant_message(messages[index])
+            normalized[index] = assistant_message(messages[index])
         except (ValidationError, ValueError) as error:
             invalid_model_message = str(error)
     seen_call_ids: set[str] = set()
-    # ConversationTrace checks uniqueness too, but this pass identifies which side introduced a duplicate.
-    for index, event in enumerate(events):
-        if isinstance(event, AssistantToolCalls):
-            for call in event.calls:
-                if call.call_id in seen_call_ids:
+    # GradingAttempt checks uniqueness too, but this pass identifies which side introduced a duplicate.
+    for index, message in enumerate(normalized):
+        if message is not None and message.tool_calls:
+            for call in message.tool_calls:
+                if call.id in seen_call_ids:
                     if index in model_indices:
-                        return GradeResult(
-                            Outcome.SUBMISSION_FAILURE, 0.0, f"Duplicate model tool-call ID: {call.call_id}"
-                        )
-                    raise ValueError(f"Duplicate tool-call ID in harness prompt: {call.call_id}")
-                seen_call_ids.add(call.call_id)
+                        return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Duplicate model tool-call ID: {call.id}")
+                    raise ValueError(f"Duplicate tool-call ID in harness prompt: {call.id}")
+                seen_call_ids.add(call.id)
     if invalid_model_message is not None:
         return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Invalid model message: {invalid_model_message}")
-    parsed_events = tuple(event for event in events if event is not None)
-    assert len(parsed_events) == len(messages)
-    return GradingAttempt(ConversationTrace(events=parsed_events), outputs, stop_reason=stop_reason)
+    parsed_messages = tuple(message for message in normalized if message is not None)
+    assert len(parsed_messages) == len(messages)
+    return GradingAttempt(parsed_messages, outputs, stop_reason=stop_reason)
 
 
 async def _grade_rollout(

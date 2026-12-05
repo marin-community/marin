@@ -101,20 +101,10 @@ workloads.
 
 ## Pi HTTP idle timeout
 
-Pi's HTTP idle timeout is separate from Harbor task and agent deadlines and
-provider execution deadlines. For a prepared policy that already selects Pi,
-pass the optional `http_idle_timeout` agent kwarg in seconds:
-
-```bash
-uv run --isolated --project vendor/harbor --frozen --extra runtime \
-  harbor run --config prepared-policy.yaml \
-  --agent-kwarg http_idle_timeout=360
-```
-
-Harbor writes Pi's existing `httpIdleTimeoutMs` setting in milliseconds and
-preserves other settings, including compaction. Omit the kwarg to keep the
-image's setting; the pinned Pi 0.87.0 defaults to five minutes. This override
-does not extend Harbor or provider execution deadlines.
+Pi's HTTP idle timeout (`httpIdleTimeoutMs`) is separate from task/agent deadlines and
+provider execution deadlines. The pinned Pi 0.87.0 defaults to five minutes. Configure
+any Pi agent timeout through the `rolloutengine` Pi agent options; overriding the HTTP
+idle timeout does not extend task or provider execution deadlines.
 
 ## Snapshot preflight and reclamation
 
@@ -229,24 +219,12 @@ or enforce creation-rate limits. Snapshot quota is separate.
    overcome a quota limit.
 2. Determine the snapshots required by the dataset and pinned backend. Count
    distinct environment contents, including fixtures, rather than assuming one
-   snapshot per task or counting Dockerfiles alone. Emit the effective inputs
-   from the job config that launches the trials:
-
-   ```bash
-   PYTHONPATH=lib/marin/src uv run --isolated --project vendor/harbor --frozen \
-     --extra runtime python lib/marin/src/marin/evaluation/harbor/trial_driver.py \
-     snapshot-specs experiments/evaluation/configs/harbor/ot-tblite.yaml \
-     > /tmp/required-snapshots.json
-   ```
-
-   `snapshot-specs` applies the job's `environment.override_*` values and resource
-   enforcement policy as a trial does, resolves each dataset task, and emits the
-   Shellbox spec JSON. Do not hand-write task-level CPU or memory values: the
-   snapshot name follows the effective request. For example, `ot-tblite` launches
-   at 2 CPU, 8192 MB memory and 8192 MB storage regardless of task-level values.
-   For SkyRL, use the selected TaskRolloutSpecs and the deployment's
-   `environment.task_sessions.task_spec` bindings to determine the effective
-   image and resource requests. Use `--specs -` on the next commands to read stdin.
+   snapshot per task or counting Dockerfiles alone. For curated evaluations and
+   SkyRL, use the selected `TaskRolloutSpec`s and the deployment's
+   `environment.task_sessions.task_spec` / `ShellboxConfig` bindings to determine
+   the effective image and resource requests (do not hand-write task-level CPU or
+   memory values, since the snapshot name follows the effective request). Use
+   `--specs -` on the next commands to read stdin.
    When the launch overrides the dataset through a runtime overlay file, pass it
    as a second argument (`snapshot-specs <policy> <overlay>`); otherwise the
    stable policy's own task set is emitted.

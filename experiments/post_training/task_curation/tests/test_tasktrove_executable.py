@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from rltypes.rollouts import ChatMessage
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -26,12 +27,10 @@ from shellbox.machine import (
 )
 from shellbox.machine import Machine as ShellboxMachine
 from taskcompendium.models import (
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -245,7 +244,7 @@ async def test_captured_submission_cannot_supply_its_own_reward(executable_task,
         "/tests/cases/output_1.txt": b"0\n",
     }
     attempt = GradingAttempt(
-        ConversationTrace(events=(*executable_task.context.events, TextMessage(role="assistant", content="done"))),
+        (*executable_task.context, ChatMessage(role="assistant", content="done")),
         files,
     )
     grade = await grade_in_sandbox(

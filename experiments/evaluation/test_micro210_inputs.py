@@ -9,16 +9,15 @@ import tomllib
 
 import httpx
 import pytest
+from rltypes.rollouts import ChatMessage
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     ResourceGroups,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
@@ -31,7 +30,7 @@ def task():
     source = b"from eval.execution.judge import JudgeBackend\nbackend = JudgeBackend(judge, session)\n"
     task = TaskSpec(
         id="fixture/equivalence",
-        context=ConversationInput(events=(TextMessage(role="user", content="What is 2+2?"),)),
+        context=(ChatMessage(role="user", content="What is 2+2?"),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),

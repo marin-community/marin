@@ -14,18 +14,17 @@ import json
 from dataclasses import dataclass, field
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -181,7 +180,7 @@ class MathConverter:
         task = TaskSpec(
             id=row.id,
             source=row.source,
-            context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+            context=(ChatMessage(role="user", content=prompt),),
             environment_requirements=EnvironmentRequirements(),
             resources=ResourceGroups(
                 verifier=package.resources,

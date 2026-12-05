@@ -10,7 +10,7 @@ asks it to confirm. Near the context limit, or when the model rejects a request 
 subagents to summarize its work and continues from their handoff.
 
 The harness records every request, including the summarization subagents', so each counts toward
-``RolloutLimits.max_turns``. A launch can also cap main-loop turns independently of model requests.
+``ExecutionLimits.max_turns``. A launch can also cap main-loop turns independently of model requests.
 """
 
 import asyncio
@@ -22,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from taskcompendium.models import TextMessage
+from taskcompendium.models import is_text_message
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.terminus.llm import (
@@ -142,8 +142,8 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
         UnsupportedTask: The task is not one user instruction.
         ValueError: The attempt has no task machine.
     """
-    events = context.task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    messages = context.task.context
+    if len(messages) != 1 or not is_text_message(messages[0]) or messages[0].role != "user":
         raise UnsupportedTask("Terminus requires one user instruction as the task context")
     if context.machine is None:
         raise ValueError("Terminus requires a task machine")
@@ -161,7 +161,7 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     # ends after grading, as in Harbor.
     context.cleanup.push_after_grading("terminus_tmux", session.close)
     try:
-        await Terminus2(options, complete, session).run(events[0].content)
+        await Terminus2(options, complete, session).run(messages[0].content)
     except ContextLengthExceededError as error:
         # As in Harbor, an agent out of context ends its attempt, and the engine grades the work it left.
         logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.rollout_id, error)

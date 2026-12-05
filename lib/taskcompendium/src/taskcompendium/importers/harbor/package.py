@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Lower one Harbor task package to a TaskSpec and its per-task episode inputs.
+"""Lower one Harbor task package to a TaskSpec.
 
 A package directory holds ``instruction.md``, ``task.toml``, ``environment/``, ``tests/``, and
 optionally ``solution/`` and ``setup_files/``. The instruction becomes the user message;
@@ -17,11 +17,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
+from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from shellbox.requirements import ReadinessRequirement
 
-from taskcompendium.evaluation.spec import EpisodeInputs
 from taskcompendium.importers.harbor.compose import (
     ComposeGroup,
     lower_sidecars,
@@ -56,7 +57,6 @@ from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     Grader,
@@ -70,7 +70,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
     VerifyitGrader,
@@ -166,12 +165,6 @@ def _job_config(config: HarborTaskConfig, job: JobSettings) -> HarborTaskConfig:
     if job.storage_mb is not None:
         environment = environment.model_copy(update={"storage_mb": job.storage_mb})
     return config.model_copy(update={"agent": agent, "verifier": verifier, "environment": environment})
-
-
-@dataclass(frozen=True)
-class HarborTask:
-    task: TaskSpec
-    episode: EpisodeInputs
 
 
 @dataclass(frozen=True)
@@ -385,7 +378,7 @@ def lower_package(
     rule: GradingRule,
     image_digests: Mapping[str, str],
     job: JobSettings,
-) -> HarborTask:
+) -> TaskSpec:
     """Lower a package as ``job`` runs it; ``image_digests`` maps each :func:`image_references` entry to a digest.
 
     Raises ``UnsupportedHarborFeature`` for packages the TaskSpec cannot represent faithfully, and
@@ -399,9 +392,9 @@ def lower_package(
         main = extend_source(main, job.agent_install)
     agent = _agent_environment(config, main, sources, pin)
     grader = package_grader(config, rule, agent, _verifier_environment(config, directory, pin))
-    task = TaskSpec(
+    return TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=(directory / INSTRUCTION).read_text()),)),
+        context=(ChatMessage(role="user", content=(directory / INSTRUCTION).read_text()),),
         environment_requirements=agent,
         output_paths=(rule.path,) if isinstance(rule, AnswerFile) else (),
         answer_type=AnswerType.FILE if isinstance(rule, AnswerFile) else AnswerType.WORKSPACE_STATE,
@@ -416,10 +409,9 @@ def lower_package(
             oracle=directory_resources(directory / SOLUTION_DIR, f"{SOLUTION_DIR}/"),
             verifier=directory_resources(directory / TESTS_DIR),
         ),
+        default_limits=ExecutionLimits(
+            total_turn_timeout=config.agent.timeout_sec,
+            verifier_timeout=config.verifier.timeout_sec,
+        ),
         labels=_labels(config, directory),
     )
-    episode = EpisodeInputs(
-        agent_timeout=config.agent.timeout_sec,
-        verifier_timeout=config.verifier.timeout_sec,
-    )
-    return HarborTask(task, episode)

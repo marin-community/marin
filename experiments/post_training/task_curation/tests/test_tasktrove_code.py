@@ -226,7 +226,7 @@ def test_python_source_preserves_prompt():
             ),
         ),
     )
-    assert result.task.context.events[0].content == instruction
+    assert result.task.context[0].content == instruction
     assert not result.changes
 
 
@@ -338,7 +338,7 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
         RECIPES["tasktrove-structured_outputs"], structured_row(NAME_SCHEMA, "json", STRUCTURED_PROMPT + footer)
     )
     assert isinstance(result, NormalizedTask)
-    prompt = cast(str, result.task.context.events[-1].content)
+    prompt = cast(str, result.task.context[-1].content)
     assert "Return your final JSON in the assistant response." in prompt
     assert "Missing data convention" in prompt
     assert "/app/answer.txt" not in prompt

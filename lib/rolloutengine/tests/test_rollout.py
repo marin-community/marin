@@ -54,7 +54,6 @@ from taskcompendium.models import (
     AnswerCall,
     AnswerType,
     ArtifactKind,
-    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -70,7 +69,6 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
 )
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
@@ -335,6 +333,9 @@ def test_frozen_rollout_loads_a_verifier_user_from_before_grader_placement():
     payload = spec.model_dump(mode="json")
     legacy_task = payload["task"]
     legacy_task["schema_version"] = "0.30"
+    legacy_task["context"] = {
+        "events": [{"type": "message", "role": m["role"], "content": m["content"]} for m in legacy_task["context"]]
+    }
     grader = legacy_task["grader"]
     placement = grader.pop("placement")
     grader.update({key: placement[key] for key in ("environment", "collect", "artifacts")})
@@ -1343,9 +1344,7 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
             },
         )
         task = file_task(
-            context=ConversationInput(
-                events=(TextMessage(role="user", content="Use Bash to write 12 to /workspace/answer."),)
-            ),
+            context=(ChatMessage(role="user", content="Use Bash to write 12 to /workspace/answer."),),
             interaction_tools=(definition,),
             tool_bindings={name: ShellToolBinding(command_parameter=parameter)},
         )

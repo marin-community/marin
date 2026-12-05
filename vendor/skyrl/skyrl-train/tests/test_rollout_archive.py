@@ -15,7 +15,7 @@ from finestore.rl.rollouts import (
     read_rollout_conversation,
     read_rollout_group,
 )
-from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
+from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from omegaconf import OmegaConf
 from rltypes.task_errors import RetrySettings
 from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
@@ -36,7 +36,7 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import PackageSpec
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
+from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
@@ -127,28 +127,19 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
             eval_config = get_default_config()
             OmegaConf.update(eval_config, "runtime.attempt_id", "attempt", force_add=True)
             eval_config.trainer.export_path = str(tmp_path)
-            eval_config.trainer.dump_eval_results = True
             eval_config.generator.eval_n_samples_per_prompt = 2
             loader = StatefulDataLoader([{"input": task_row}], collate_fn=list)
             async with EvaluationPool(2) as pool:
                 rollouts = await _collect_evaluation_rollouts(
                     loader, worker, eval_config, None, None, _WholeTrajectoryAccumulator([], []), pool
                 )
-            _persist_evaluation(eval_config, None, None, rollouts, val_set_name=None)
-            [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=EVAL_ONLY_STEP)
-            assert len(task_result.answers) == 2
-            record = read_rollout(records_uri, attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
-            assert record is not None
+            archived = list(iter_rollouts(records_uri, attempt_id="attempt", evaluation_step=EVAL_ONLY_STEP))
+            assert len(archived) == 2
+            record = archived[0]
             group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id)
             assert [member.attempt.repetition_index for member in group] == [0, 1]
-            assert {member.attempt.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
-            assert {
-                row.attempt.rollout_id
-                for row in iter_rollouts(records_uri, attempt_id="attempt", evaluation_step=task_result.step)
-            } == {
-                answer.rollout_id for answer in task_result.answers
-            }
-            assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
+            assert {member.attempt.rollout_id for member in group} == set(rollouts.batch["rollout_ids"])
+            assert {row.attempt.rollout_id for row in archived} == set(rollouts.batch["rollout_ids"])
     finally:
         await worker.shutdown()
 
@@ -276,6 +267,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
     assert (record.attempt.failure.exception_type, record.attempt.failure.provider_status_code) == (
         ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
     )
+    assert record.attempt.error_treatment == "mask"
     [chat] = record.conversations
     assert chat.unanswered_request.prompt_token_ids == [11, 12, 13]
 
@@ -349,6 +341,9 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
     assert batch["error_treatments"] == ["mask"]
     assert batch["exclude_from_baseline"] == [True]
     assert batch["loss_masks"] == [[0]]
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+    assert record.attempt.failure is not None and record.attempt.failure.exception_type == "AgentTimeoutError"
+    assert record.attempt.error_treatment == "mask"
 
 
 @pytest.mark.asyncio

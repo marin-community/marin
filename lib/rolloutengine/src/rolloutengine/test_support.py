@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import openai
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, ToolCall
 from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
@@ -20,12 +21,10 @@ from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from verifyit.spec import NumericSpec
 
@@ -33,7 +32,7 @@ from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.models import Model, RolloutLimits, TaskRolloutSpec, TraceMode
+from rolloutengine.models import Model, TaskRolloutSpec, TraceMode
 from rolloutengine.recorder import harness_rollout
 
 TWELVE = NumericSpec("12", tolerance_abs=0, tolerance_rel=0)
@@ -59,7 +58,7 @@ def arithmetic_task(**update) -> TaskSpec:
     return TaskSpec.model_validate(
         {
             "id": "arithmetic",
-            "context": ConversationInput(events=(TextMessage(role="user", content="What is six plus six?"),)),
+            "context": (ChatMessage(role="user", content="What is six plus six?"),),
             "environment_requirements": EnvironmentRequirements(),
             "answer_type": AnswerType.NUMBER,
             "answer_format": PlainText(),
@@ -85,8 +84,8 @@ def machine_runtime(**overrides) -> MachineRuntimeSpec:
     )
 
 
-def rollout_limits(**overrides) -> RolloutLimits:
-    return RolloutLimits.model_validate(
+def rollout_limits(**overrides) -> ExecutionLimits:
+    return ExecutionLimits.model_validate(
         {
             "max_turns": 3,
             "max_total_tokens": None,
@@ -285,7 +284,7 @@ async def replay_rollout(
 
     ``harness`` builds the harness from the endpoint's client, for a harness that also calls the server directly.
     """
-    task = arithmetic_task(context=ConversationInput(events=(TextMessage(role="user", content=instruction),)))
+    task = arithmetic_task(context=(ChatMessage(role="user", content=instruction),))
     async with model.client() as client:
         return await harness_rollout(
             harness(client),

@@ -18,7 +18,6 @@ from shellbox.transfer import DownloadRejected
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.grading import Verifier
 from taskcompendium.runtime.output_capture import captured_output_files
-from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
@@ -133,12 +132,14 @@ class RolloutEngine:
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
         events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)
+        cleanup_timeout = spec.limits.cleanup_timeout
+        assert cleanup_timeout is not None
         attempt = _Attempt(
             spec,
             harness,
             rollout_id,
             _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
-            _Cleanup(spec.limits.cleanup_timeout),
+            _Cleanup(cleanup_timeout),
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
@@ -154,7 +155,7 @@ class RolloutEngine:
                 events.emit(AttemptEnded(attempt.recorder.stop_reason, None, None, duration, turns, total_tokens))
             else:
                 events.emit(AttemptEnded(None, failure[0], repr(failure[1]), duration, turns, total_tokens))
-            delivery = await events.close(spec.limits.cleanup_timeout)
+            delivery = await events.close(cleanup_timeout)
         finally:
             events.cancel()
         rollout = attempt.recorder.rollout(rollout_id, attempt.outputs)
@@ -256,7 +257,7 @@ class RolloutEngine:
         if conversation is None:
             # The attempt ended before the first response, so the grader sees an empty reply to the task.
             messages = (
-                *conversation_messages(spec.task.context.events),
+                *spec.task.context,
                 ChatMessage(role="assistant", content=""),
             )
             model_message_indices = ()

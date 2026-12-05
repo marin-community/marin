@@ -7,6 +7,7 @@ The solver writes the final assistant turn of a fixed user/assistant history. Th
 that reply and the row's target question, as in the reference evaluator.
 """
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -14,7 +15,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -69,7 +70,7 @@ def multichallenge_spec(target_question: str, pass_criteria: str) -> JudgeSpec:
 def convert_multichallenge(row: RawRow, _context: ConversionContext) -> TaskSpec:
     conversation = row.data["conversation"]
     events = tuple(
-        TextMessage(role=role, content=content)
+        ChatMessage(role=role, content=content)
         for role, content in zip(conversation["role"], conversation["content"], strict=True)
     )
     if events[-1].role != "user":

@@ -36,9 +36,9 @@ from taskcompendium.models import (
     ScriptGrader,
     StdoutReward,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
+    is_text_message,
     verifyit_answer_file,
     verifyit_spec,
 )
@@ -249,7 +249,7 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
         environment.docker_build is not None or (grader_build is not None and grader_build.docker_build is not None)
     ):
         raise UnsupportedHarborTask("Docker build contexts require a supported shared execution contract")
-    if len(task.context.events) != 1 or not isinstance(task.context.events[0], TextMessage):
+    if len(task.context) != 1 or not is_text_message(task.context[0]):
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
@@ -417,7 +417,7 @@ def harbor_payload(
     files = verifier.files
     modes: dict[str, str] = {}
     answer_path = verifier.answer_path
-    prompt = cast(TextMessage, task.context.events[0]).content
+    prompt = cast(str, task.context[0].content)
     if task.answer_type == AnswerType.TEXT:
         if answer_path is None:
             raise UnsupportedHarborTask("Text grader has no answer-file destination")

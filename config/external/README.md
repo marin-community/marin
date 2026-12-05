@@ -4,9 +4,7 @@ This directory records promoted vLLM GPU releases and paired vLLM/TPU source
 revisions. Runtime code reads the generated
 `lib/marin/src/marin/external_dependencies.py` module.
 
-Harbor lives in `vendor/harbor` with its own lock and local FineStore and Rigging
-sources. It is excluded from workspace membership and default installs. Standard
-evaluations use curated TaskSpec corpora and the Marin driver. Historical Evalchemy
+Standard evaluations use curated TaskSpec corpora and the Marin rollout driver. Historical Evalchemy
 commit metadata validates saved cohort records; reproducing those runs requires
 their recorded Marin checkout.
 

@@ -36,7 +36,7 @@ Use `submit` with `notes` when ready; it submits the current `task.json` and `co
 
 ## Live JSON schemas
 
-The `TaskSpec` and `Control` entries below are generated from the installed models. Each schema's `$ref` paths resolve within that schema's own `$defs`. Always include tagged-union discriminator fields, including context event `type`, even when the schema lists a default. `controls.json` is an array of objects matching the `Control` schema, not an object wrapping that array.
+The `TaskSpec` and `Control` entries below are generated from the installed models. Each schema's `$ref` paths resolve within that schema's own `$defs`. Always include tagged-union discriminator fields even when the schema lists a default. `controls.json` is an array of objects matching the `Control` schema, not an object wrapping that array.
 
 ```json
 {reference}

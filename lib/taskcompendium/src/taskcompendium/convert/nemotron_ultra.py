@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import JsonValue, ValidationError
+from rltypes.rollouts import ChatMessage, ToolCall
 
 from taskcompendium.chat import message_text
 from taskcompendium.convert.answers import source_defect, unsupported
@@ -22,10 +23,6 @@ from taskcompendium.grader import GraderPackage
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
-    AssistantToolCalls,
-    ConversationEvent,
-    ConversationInput,
-    ConversationToolCall,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -33,8 +30,7 @@ from taskcompendium.models import (
     ReasoningMarkupPolicy,
     ResourceGroups,
     TaskSpec,
-    TextMessage,
-    ToolResult,
+    validate_task_prefix,
 )
 from taskcompendium.pipeline.models import ImportRejection, NormalizationChange, NormalizedTask, RawRow
 
@@ -52,11 +48,11 @@ def blend_component(data: Mapping[str, Any]) -> str:
 
 def conversation_events(
     items: list[dict[str, Any]],
-) -> tuple[tuple[ConversationEvent, ...], tuple[NormalizationChange, ...]]:
+) -> tuple[tuple[ChatMessage, ...], tuple[NormalizationChange, ...]]:
     """Keep role order and tool call IDs; provider reasoning stays in the grading contract."""
-    events: list[ConversationEvent] = []
+    events: list[ChatMessage] = []
     changes = []
-    calls = []
+    calls: list[ToolCall] = []
     for index, item in enumerate(items):
         kind = item.get("type", "message")
         if kind == "reasoning":
@@ -71,22 +67,24 @@ def conversation_events(
             continue
         if kind == "function_call":
             arguments = item["arguments"]
+            parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
             calls.append(
-                ConversationToolCall(
-                    call_id=item["call_id"],
+                ToolCall(
+                    id=item["call_id"],
                     name=item["name"],
-                    arguments=json.loads(arguments) if isinstance(arguments, str) else arguments,
+                    arguments=json.dumps(parsed, separators=(",", ":"), ensure_ascii=False, allow_nan=False),
                 )
             )
             continue
         if calls:
-            events.append(AssistantToolCalls(calls=tuple(calls)))
+            events.append(ChatMessage(role="assistant", tool_calls=tuple(calls)))
             calls = []
         if kind == "function_call_output":
             output = item["output"]
             events.append(
-                ToolResult(
-                    call_id=item["call_id"],
+                ChatMessage(
+                    role="tool",
+                    tool_call_id=item["call_id"],
                     content=output if isinstance(output, str) else json.dumps(output, ensure_ascii=False),
                 )
             )
@@ -102,11 +100,11 @@ def conversation_events(
                     )
                 )
                 continue
-            events.append(TextMessage(role=item["role"], content=text))
+            events.append(ChatMessage(role=item["role"], content=text))
         else:
             raise ValueError(f"Unsupported source event: {kind}")
     if calls:
-        events.append(AssistantToolCalls(calls=tuple(calls)))
+        events.append(ChatMessage(role="assistant", tool_calls=tuple(calls)))
     return tuple(events), tuple(changes)
 
 
@@ -137,7 +135,7 @@ class BlendRequest:
     """
 
     agent: str
-    context: ConversationInput
+    context: tuple[ChatMessage, ...]
     tools: tuple[FunctionDefinition, ...]
     contract: dict[str, JsonValue]
     state: dict[str, JsonValue]
@@ -151,7 +149,7 @@ def blend_request(data: Mapping[str, Any]) -> BlendRequest | ImportRejection:
     request = data[REQUEST_FIELD]
     try:
         events, event_changes = conversation_events(request["input"])
-        context = ConversationInput(events=events)
+        context = validate_task_prefix(events)
         tools = functions(request.get("tools", []))
     except (ValueError, KeyError, TypeError, ValidationError) as error:
         return unsupported("unsupported_request", str(error))

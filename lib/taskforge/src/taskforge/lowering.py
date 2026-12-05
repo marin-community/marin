@@ -8,9 +8,10 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from rltypes.execution import ExecutionLimits
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
-from rolloutengine.models import RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import TaskRolloutSpec
 from rolloutengine.validation import task_machine_reason
 from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkPolicy, PackageSpec
@@ -158,7 +159,7 @@ class LoweringSettings:
     """
 
     runtime: MachineRuntimeSpec
-    limits: RolloutLimits
+    limits: ExecutionLimits
     judge_model: str = ""
     source_images: frozenset[str] = frozenset()
     source_identity: tuple[str, str] | None = None
@@ -166,14 +167,10 @@ class LoweringSettings:
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
     """Share machine selection and attempt budgets between author grading and validation."""
-    limits = RolloutLimits(
-        max_turns=None,
-        max_total_tokens=None,
+    limits = ExecutionLimits(
         model_turn_timeout=policy.setting("solver.turn_timeout", float),
         tool_turn_timeout=policy.setting("solver.tool_timeout", float),
-        total_turn_timeout=None,
         attempt_timeout=policy.setting("solver.attempt_timeout", float),
-        verifier_timeout=None,
         cleanup_timeout=policy.setting("solver.cleanup_timeout", float),
     )
     memory_mb = policy.setting("sandbox.memory_mb", int)

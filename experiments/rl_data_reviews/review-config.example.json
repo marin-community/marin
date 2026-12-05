@@ -13,28 +13,10 @@
   "runtime": {
     "marinskyrl_checkout": "/path/to/MarinSkyRL",
     "gym_python": "/path/to/MarinSkyRL/skyrl-gym/.venv/bin/python",
-    "harbor_checkout": "/path/to/marin/vendor/harbor",
-    "harbor_python": "/path/to/marin/vendor/harbor/.venv/bin/python",
     "gym_config": {},
     "max_turns": 50,
     "agent_timeout": 1800,
-    "worker_timeout": 2400,
-    "harbor_agent": {
-      "name": "terminus-2",
-      "kwargs": {
-        "model_info": {
-          "max_input_tokens": 65536,
-          "max_output_tokens": 8192,
-          "input_cost_per_token": 0.0,
-          "output_cost_per_token": 0.0
-        }
-      }
-    },
-    "harbor_environment": {
-      "type": "daytona",
-      "delete": true
-    },
-    "harbor_verifier": {}
+    "worker_timeout": 2400
   },
   "source": {
     "repository": "HuggingFaceH4/MATH-500",

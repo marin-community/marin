@@ -81,6 +81,13 @@ def classify_failure(failure: ErrorIdentity, config: ErrorHandlingConfig) -> Err
     return config.default_error_treatment
 
 
+def failure_treatment(failure: ErrorIdentity, config: ErrorHandlingConfig) -> ErrorTreatment:
+    """Resolve the active error treatment for a failure, honoring enable_error_classification."""
+    if not config.enable_error_classification:
+        return ErrorTreatment.MASK
+    return classify_failure(failure, config)
+
+
 def treatment_excludes_from_baseline(treatment: ErrorTreatment, *, verifier_available: bool) -> bool:
     """Exclude masked rollouts and unverified passthrough rollouts from the baseline."""
     return treatment is ErrorTreatment.MASK or (treatment is ErrorTreatment.PASSTHROUGH and not verifier_available)

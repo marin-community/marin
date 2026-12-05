@@ -18,9 +18,10 @@ from pathlib import Path
 
 import pytest
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.importers.harbor.package import AnswerFile, JobSettings, image_references, lower_package
-from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage
+from taskcompendium.models import GradingAttempt, Source, TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
@@ -85,12 +86,12 @@ def lowered_task(directory: Path, rule: AnswerFile) -> TaskSpec:
     source = Source(dataset="fixture", revision="fixture", row=directory.name, importer_revision="1")
     return lower_package(
         directory, task_id=directory.name, source=source, rule=rule, image_digests=digests, job=JobSettings()
-    ).task
+    )
 
 
 def grade(directory: Path, rule: AnswerFile, files: dict[str, bytes], server: ResponsesServer) -> GradeResult:
     task = lowered_task(directory, rule)
-    conversation = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="Done.")))
+    conversation = (*task.context, ChatMessage(role="assistant", content="Done."))
     connection = JudgeConnection(f"http://127.0.0.1:{server.server_port}/v1", "fixture-key")
     return grade_remote_judge_answer(task, GradingAttempt(conversation, files=files), connection)
 

@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Attempt receipts, metrics, evaluation scores and traces shared by RL writers and readers.
+"""Attempt receipts and metrics shared by RL writers and readers.
 
 Metrics are keyed by attempt, step and name. A resumed history contains only its
 recorded checkpoint ancestors, bounded by each continuation's starting step.
@@ -11,19 +11,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt
 from rigging.filesystem.storage_path import prefix_join
-from rltypes.grading import Outcome
-from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
-from finestore.rl.strata import TaskStrata
+from finestore.rl.rollouts import has_rollout_storage, open_rollout_view, read_rollout_attempts
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, DataTable
 
@@ -33,8 +31,6 @@ RL_WANDB_PROJECT = "marin-rl"
 RUN_RECORDS_SUBDIRECTORY = "run-records"
 METRICS_TABLE = "metrics"
 ATTEMPTS_TABLE = "attempts"
-EVALUATIONS_TABLE = "evaluations"
-EVALUATION_TRACES_TABLE = "evaluation_traces"
 EVAL_ONLY_STEP = -1
 METRIC_ATTEMPT_IDS = "metric_attempt_ids"
 METRIC_METADATA_KEYS = frozenset(("step", "attempt_id", METRIC_ATTEMPT_IDS))
@@ -177,139 +173,9 @@ class AttemptRow(BaseModel):
     value_json: str
 
 
-_LEGACY_VERIFICATION_STATUS = {
-    "verified": Outcome.GRADED.value,
-    "error": Outcome.INFRA_ERROR.value,
-}
-
-
-def normalize_verification_status(value: str) -> str:
-    """Normalize legacy persisted verification status strings to canonical Outcome values."""
-    return _LEGACY_VERIFICATION_STATUS.get(value, value)
-
-
-def normalize_verification_record(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize both canonical GradeResult and legacy verification dicts on ingestion."""
-    status = raw.get("status")
-    return {
-        **raw,
-        "status": normalize_verification_status(status) if isinstance(status, str) else status,
-        "reason": raw.get("reason") if "reason" in raw else raw.get("error"),
-        "score": raw.get("score") if "score" in raw else raw.get("reward"),
-    }
-
-
-class EvaluationAnswerRow(BaseModel):
-    ordinal: int
-    native_uid: str
-    optimization_reward: float
-    verifier_score: float | None
-    raw_verifier_score: float | None
-    score_min: float | None
-    score_max: float | None
-    verification_status: str | None
-    passed: bool
-    outcome: str
-    error_type: str | None
-    error_treatment: str | None
-    response_token_count: int | None = None
-    rollout_id: str | None = None
-
-    @field_validator("verification_status", mode="before")
-    @classmethod
-    def _normalize_legacy_status(cls, value: Any) -> Any:
-        return normalize_verification_status(value) if isinstance(value, str) else value
-
-
-class EvaluationTaskRow(BaseModel):
-    attempt_id: str
-    step: int
-    evaluation: str
-    panel_name: str | None
-    panel_version: str | None
-    task_id: str
-    data_source: str | None
-    strata: TaskStrata
-    task_digest: str | None = None
-    score: float | None
-    outcome: str
-    error_type: str | None
-    answers: list[EvaluationAnswerRow]
-    model: str | None = None
-    model_source_identity: str | None = None
-    starting_checkpoint_identity: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def read_legacy_agentic(cls, value: Any) -> Any:
-        if isinstance(value, dict) and isinstance(value.get("agentic"), bool):
-            strata = value.get("strata", {})
-            if isinstance(strata, dict) and strata.get("agentic") is None:
-                return {**value, "strata": {**strata, "agentic": value["agentic"]}}
-        return value
-
-
-class EvaluationTraceVerification(BaseModel):
-    """The verifier verdict before score normalization."""
-
-    status: str
-    reason: str | None
-    score: float | None
-    passed: bool | None
-    score_min: float
-    score_max: float
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_legacy_verification(cls, value: Any) -> Any:
-        return normalize_verification_record(value) if isinstance(value, Mapping) else value
-
-
-class EvaluationTraceFailure(BaseModel):
-    """Task failure identity with only the structured retry fields."""
-
-    exception_type: str
-    category: ErrorCategory
-    cause_type: str | None
-    operation: str | None
-    provider_status_code: int | None
-    retry_disposition: RetryDisposition
-
-
-class EvaluationTraceRow(BaseModel):
-    """One evaluation answer or intermediate turn with optional transcript and verdict."""
-
-    attempt_id: str
-    step: int
-    evaluation: str
-    trace_index: int
-    ordinal: int
-    native_uid: str
-    task_id: str | None
-    data_source: str | None
-    is_last_step: bool
-    prompt_token_ids: list[int] | None
-    response_token_ids: list[int] | None
-    input_prompt: str | None
-    output_response: str | None
-    score: float
-    token_rewards: list[float] | None
-    stop_reason: str | None
-    exception_type: str | None
-    error_treatment: str | None
-    failure: EvaluationTraceFailure | None = None
-    env_class: str
-    subset_id: str | None
-    verification: EvaluationTraceVerification | None
-    # Harness messages may contain tool calls, multimodal content, and provider-specific fields.
-    messages_json: str | None
-
-
 _TABLES: dict[str, tuple[type[BaseModel], tuple[str, ...]]] = {
     METRICS_TABLE: (MetricRow, ("attempt_id", "step", "name")),
     ATTEMPTS_TABLE: (AttemptRow, ("attempt_id", "field")),
-    EVALUATIONS_TABLE: (EvaluationTaskRow, ("attempt_id", "step", "evaluation", "task_id")),
-    EVALUATION_TRACES_TABLE: (EvaluationTraceRow, ("attempt_id", "step", "evaluation", "trace_index")),
 }
 
 
@@ -434,54 +300,20 @@ def read_attempt_metrics(export_root: str, attempt_id: str) -> dict[int, dict[st
     return dict(sorted(metrics.items()))
 
 
-def write_evaluations(
-    export_root: str, rows: Sequence[EvaluationTaskRow], *, traces: Iterable[EvaluationTraceRow] | None = None
-) -> None:
-    """Commit one evaluation's scores and optional full traces together."""
-    if not rows and traces is None:
-        return
-    with DataStore.open(run_records_root(export_root)) as store:
-        register_run_tables(store)
-        with store.unbounded_transaction() as transaction:
-            transaction.table(EVALUATIONS_TABLE).extend(row.model_dump() for row in rows)
-            if traces is not None:
-                transaction.table(EVALUATION_TRACES_TABLE).extend(row.model_dump() for row in traces)
-
-
-def _evaluation_filters(attempt_id: str, evaluation: str | None, step: int | None) -> list[tuple[str, str, object]]:
-    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
-    if evaluation is not None:
-        where.append(("evaluation", "==", evaluation))
-    if step is not None:
-        where.append(("step", "==", step))
-    return where
-
-
-def read_evaluations(
-    export_root: str, *, attempt_id: str, evaluation: str | None = None, step: int | None = None
-) -> list[EvaluationTaskRow]:
-    """Read one attempt's scores, optionally limited to a profile or step."""
-    view = ReadView(run_records_root(export_root))
-    where = _evaluation_filters(attempt_id, evaluation, step)
-    return [EvaluationTaskRow.model_validate(row) for row in view.iter_rows(EVALUATIONS_TABLE, where=where)]
-
-
-def iter_evaluation_traces(
-    export_root: str, *, attempt_id: str, evaluation: str | None = None, step: int | None = None
-) -> Iterator[EvaluationTraceRow]:
-    """Yield evaluation traces ordered by step, profile and trace index."""
-    view = ReadView(run_records_root(export_root))
-    where = _evaluation_filters(attempt_id, evaluation, step)
-    for row in view.iter_rows(EVALUATION_TRACES_TABLE, where=where):
-        yield EvaluationTraceRow.model_validate(row)
-
-
 def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     """Hash the metrics and evaluations consumed for this attempt, including bounded ancestors."""
     metrics = read_attempt_metrics(export_root, attempt_id)
-    evaluations = sorted(
-        read_evaluations(export_root, attempt_id=attempt_id),
-        key=lambda row: (row.evaluation, row.step, row.task_id),
+    view = open_rollout_view(run_records_root(export_root))
+    eval_records = (
+        [
+            row.model_dump(mode="json")
+            for row in sorted(
+                read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
+                key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
+            )
+        ]
+        if has_rollout_storage(view)
+        else []
     )
-    evidence = (metrics, [row.model_dump(mode="json") for row in evaluations])
+    evidence = (metrics, eval_records)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

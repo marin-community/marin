@@ -15,8 +15,9 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
@@ -147,11 +148,13 @@ def _message_math_task(
     row: RawRow, messages: list[Mapping[str, Any]], answer: str, evidence: Mapping[str, Any]
 ) -> TaskSpec | ImportRejection:
     """Grade a math answer to every source message, not only the final one."""
-    events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
-    task = math_answer_task(row, prompt="\n\n".join(event.content for event in events), answer=answer, evidence=evidence)
+    events = tuple(ChatMessage(role=message["role"], content=message["content"]) for message in messages)
+    task = math_answer_task(
+        row, prompt="\n\n".join(str(event.content) for event in events), answer=answer, evidence=evidence
+    )
     if isinstance(task, ImportRejection):
         return task
-    return task.model_copy(update={"context": ConversationInput(events=events)})
+    return task.model_copy(update={"context": events})
 
 
 def convert_aime24(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

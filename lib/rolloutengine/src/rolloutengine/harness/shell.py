@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from pydantic import JsonValue
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
@@ -24,17 +25,16 @@ from taskcompendium.models import (
     TOOL_ARGUMENTS_OBJECT_ERROR,
     AnswerCall,
     AnswerType,
-    AssistantToolCalls,
     FinalAction,
     FunctionCall,
     FunctionDefinition,
     ProviderRequirement,
     TaskSpec,
+    tool_call_arguments,
 )
 from taskcompendium.runtime.shell import BoundShellTool, ShellToolConfig, resolve_shell_tool, run_shell_call
 from taskcompendium.submission import (
     answer_call_tool,
-    conversation_messages,
     require_submission_compatibility,
     submission_instruction,
 )
@@ -45,7 +45,6 @@ from rolloutengine.models import (
     ContextRecovery,
     EventSink,
     Prompt,
-    RolloutLimits,
     ToolCallCompleted,
 )
 
@@ -104,7 +103,7 @@ def task_prompt(
     Provider tools that the task already declares as interaction tools are advertised once.
     """
     answer_format = task.answer_format
-    messages = list(conversation_messages(task.context.events))
+    messages = list(task.context)
     options: dict[str, Any] = {}
     tools: list[dict[str, Any]] = [
         {"type": "function", "function": function.model_dump(exclude_none=True)}
@@ -198,7 +197,7 @@ class ShellHarness(Harness):
         if self.output_limit_bytes <= 0:
             raise ValueError(f"The output limit must be a positive number of bytes: {self.output_limit_bytes!r}")
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         shell_tool = resolve_shell_tool(task, self.shell_tool)
         turn_limit = limits.tool_turn_timeout
         if self.command_timeout is not None and turn_limit is not None and self.command_timeout >= turn_limit:
@@ -272,34 +271,29 @@ async def _call_tools(
         message = assistant_message(turn.message)
     except (TypeError, ValueError):
         return Transition(done=True, metrics={"invalid_assistant_message": 1.0})
-    if (
-        (machine is None and not tools)
-        or not isinstance(message, AssistantToolCalls)
-        or turn.stop_reason == LENGTH_STOP_REASON
-    ):
+    if (machine is None and not tools) or not message.tool_calls or turn.stop_reason == LENGTH_STOP_REASON:
         return Transition(done=True)
     observations = []
     final_tools = {function.name for function in task.final_tools}
-    for call in message.calls:
+    for call in message.tool_calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
         if call.name in final_tools or answer_call:
             return Transition(done=True, observations=tuple(observations))
         started = time.monotonic()
-        if not isinstance(call.arguments, dict):
+        arguments = tool_call_arguments(call)
+        if not isinstance(arguments, dict):
             result = ToolCallResult(json.dumps({"error": TOOL_ARGUMENTS_OBJECT_ERROR}))
         elif call.name not in tools:
             result = ToolCallResult(json.dumps({"error": f"{UNKNOWN_TOOL_ERROR}: {call.name}"}))
         else:
-            result = await tools[call.name].call(call.name, call.arguments)
+            result = await tools[call.name].call(call.name, arguments)
         events.emit(
-            ToolCallCompleted(
-                call.call_id, call.name, len(result.content.encode()), result.done, time.monotonic() - started
-            ),
+            ToolCallCompleted(call.id, call.name, len(result.content.encode()), result.done, time.monotonic() - started),
         )
         observations.append(
             ChatMessage(
                 role="tool",
-                tool_call_id=call.call_id,
+                tool_call_id=call.id,
                 content=result.content,
             )
         )

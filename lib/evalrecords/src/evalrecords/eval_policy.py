@@ -3,15 +3,10 @@
 
 """Admission rules for the two published Marin evaluation cohorts."""
 
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from types import MappingProxyType
-
-import yaml
 
 from evalrecords.eval_policy_sources import POLICY_SOURCE_DIGESTS, SEPTEMBER_16_VERSION, SEPTEMBER_24_VERSION
 from evalrecords.model_identity import model_config_digest
@@ -22,12 +17,6 @@ NUPA_SEED = 20222943
 DEFAULT_SEED = 42
 AIME24_REPEATS = 10
 SEPTEMBER_16_IFBENCH_MAX_TOKENS = 1024
-
-
-def source_config_digest(path: Path) -> str:
-    """Identify a policy YAML by its parsed content, independent of comments and key order."""
-    payload = json.dumps(yaml.safe_load(path.read_text()), sort_keys=True, separators=(",", ":"))
-    return f"sha256:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
 
 
 FIXED_MAX_TOKENS: Mapping[str, int] = MappingProxyType(

@@ -1,21 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A curated evaluation attempt's recorded conversation as an ATIF trajectory.
-
-Curated runs keep each attempt's full exchange in an evidence blob, with the model's reasoning and
-token usage on the turn that produced each reply. The sample viewer reads trajectories, so this
-puts that evidence into the same shape as an agent run's.
-"""
+"""Render rollout conversations as ATIF trajectories."""
 
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_chat
+from finestore.rl.rollouts import RolloutConversation, rollout_message_to_chat
 from rltypes.rollouts import ChatMessage, ToolCall
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
@@ -165,8 +160,10 @@ def _digests(messages: Sequence[ChatMessage]) -> tuple[list[bytes], list[bytes]]
     return each, leading
 
 
-def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the trajectory of an attempt's conversations from its evidence blob.
+def conversations_trajectory(
+    conversations: Sequence[RolloutConversation], *, harness: str | None = None
+) -> dict[str, Any]:
+    """Build an ATIF trajectory from canonical FineStore RolloutConversation rows.
 
     Each assistant message becomes an agent step, carrying its turn's reasoning, token usage and stop
     reason when the model produced it. A tool message joins the agent step that called it; every
@@ -176,13 +173,11 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     step names that point. A compaction summary lists the earlier steps the harness sent after it.
     """
     steps: list[dict[str, Any]] = []
-    harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
     # The step that shows the last message of each leading run of messages seen so far.
     shown: dict[bytes, int] = {}
     # The step that last showed each message.
     said: dict[bytes, int] = {}
-    for raw_conversation in evidence.get("conversations") or ():
-        conversation = conversation_from_evidence(raw_conversation)
+    for conversation in conversations:
         entries = conversation.messages
         messages = [rollout_message_to_chat(entry) for entry in entries]
         each, digests = _digests(messages)

@@ -17,10 +17,9 @@ import pytest
 from finestore.rl.rl_progress import (
     ComparisonRole,
 )
+from finestore.rl.rollouts import RolloutTokenUsage
 from finestore.rl.run_records import (
     read_attempt,
-    read_evaluations,
-    write_evaluations,
 )
 from finestore.rl.strata import (
     MembershipState,
@@ -55,7 +54,9 @@ from experiments.post_training.rl_tests.fixtures import (
     controls,
     edit_metrics,
     edit_receipt,
-    evaluation_task_rows,
+    evaluation_rollouts,
+    read_eval_rollouts,
+    write_eval_rollouts,
     write_metrics,
     write_receipt,
 )
@@ -257,30 +258,24 @@ def test_current_generation_counters_compare_with_stored_controls(recorded_runs,
                     callback["additional_evaluations"]["eval_lite"]["data_files"] = [
                         str(Path(source["local_path"]) / source["relative_path"])
                     ]
-        evaluations = read_evaluations(
+        evaluations = read_eval_rollouts(
             str(root / "exports"), attempt_id="recorded-attempt", evaluation="eval/eval_lite/"
         )
-        damaged = evaluations[0].model_copy(
-            update={
-                "answers": [
-                    answer.model_copy(update={"error_treatment": "passthrough"}) for answer in evaluations[0].answers
-                ]
-            }
-        )
-        write_evaluations(str(root / "exports"), [damaged])
+        damaged = evaluations[0].model_copy(update={"error_treatment": "passthrough"})
+        write_eval_rollouts(str(root / "exports"), [damaged])
         facts = {
             fact.name: fact
             for fact in measurements.read_measurements(str(root), snowball_model.SNOWBALL.by_name[preset]).invariants
         }
         assert not facts["eval_lite/task_coverage"].holds and facts["eval_lite/grader_error_fraction"].holds
-        write_evaluations(str(root / "exports"), evaluations)
+        write_eval_rollouts(str(root / "exports"), evaluations)
         export = str(root / "exports")
         profile = snowball_model.SNOWBALL.by_name[preset]
-        primary = read_evaluations(export, attempt_id="recorded-attempt", evaluation="eval/")
+        primary = read_eval_rollouts(export, attempt_id="recorded-attempt", evaluation="eval/")
 
         def counts(row, value):
             return row.model_copy(
-                update={"answers": [answer.model_copy(update={"response_token_count": value}) for answer in row.answers]}
+                update={"usage": None if value is None else RolloutTokenUsage(prompt_tokens=1, completion_tokens=value)}
             )
 
         def fixed_reply_holds():
@@ -290,18 +285,18 @@ def test_current_generation_counters_compare_with_stored_controls(recorded_runs,
                 if fact.name == "fixed_reply_tokens"
             )
 
-        write_evaluations(export, [counts(primary[0], 4095)])
+        write_eval_rollouts(export, [counts(primary[0], 4095)])
         assert not fixed_reply_holds()
-        write_evaluations(export, [counts(row, None) for row in primary])
+        write_eval_rollouts(export, [counts(row, None) for row in primary])
         legacy_metrics = read_skyrl_metrics(str(root))
-        tokens = 4096 * sum(len(row.answers) for row in primary)
+        tokens = 4096 * len(primary)
         legacy_metrics[0].update({"eval/all/response_tokens_max": 4096, "eval/all/response_tokens": tokens - 1})
         write_metrics(root, legacy_metrics)
         assert not fixed_reply_holds()
         legacy_metrics[0]["eval/all/response_tokens"] = tokens
         write_metrics(root, legacy_metrics)
         assert fixed_reply_holds()
-        write_evaluations(export, primary)
+        write_eval_rollouts(export, primary)
     metrics = read_skyrl_metrics(str(root))
     step = snowball_model.SNOWBALL.by_name[preset].updates
     report = compare(preset, "--candidate", "users/test/current-generation")
@@ -312,19 +307,10 @@ def test_current_generation_counters_compare_with_stored_controls(recorded_runs,
         assert not (Path(export) / "best_checkpoint.json").exists()
         with edit_receipt(unscored) as attempt:
             attempt["result"]["model"] = None
-        evaluations = read_evaluations(export, attempt_id="recorded-attempt", evaluation="eval/")
-        write_evaluations(
+        evaluations = read_eval_rollouts(export, attempt_id="recorded-attempt", evaluation="eval/")
+        write_eval_rollouts(
             export,
-            [
-                task.model_copy(
-                    update={
-                        "answers": [
-                            answer.model_copy(update={"error_treatment": "passthrough"}) for answer in task.answers
-                        ]
-                    }
-                )
-                for task in evaluations
-            ],
+            [row.model_copy(update={"error_treatment": "passthrough"}) for row in evaluations],
         )
         report = compare(preset, "--candidate", "users/test/no-eligible-evaluation")
         assert report["verdict"] == "fail", report
@@ -391,7 +377,6 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
         _answer("agents", 1),
         _answer("agents", 1),
     ]
-    normalized = [0.25, None, 0, 1, 0, 0.8, 1, None, 0.8, 0.4, 1, 1]
     families = {
         "mixed": ("structural", "format", "hard"),
         "bounded": ("structural", "format", "learnable"),
@@ -444,24 +429,23 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     write_receipt(tmp_path, native)
     evaluation = snowball_model.EVALUATIONS["eval_lite_100"]
     export, attempt_id = launch["artifacts"]["export_root"], launch["run"]["attempt_id"]
-    task_rows = [
+    rollout_rows = [
         row
         for step in (-1, 25)
-        for row in evaluation_task_rows(
-            answers, attempt_id=attempt_id, step=step, evaluation="eval/", selection=parent, normalized=normalized
-        )
+        for row in evaluation_rollouts(answers, attempt_id=attempt_id, step=step, evaluation="eval/", selection=parent)
     ]
-    write_evaluations(export, task_rows)
-    write_evaluations(
+    write_eval_rollouts(export, rollout_rows)
+    write_eval_rollouts(
         export,
         [
             row.model_copy(
                 update={
                     "attempt_id": "other-attempt",
-                    "answers": [answer.model_copy(update={"verifier_score": 0.0}) for answer in row.answers],
+                    "grades": [grade.model_copy(update={"score": 0.0}) for grade in row.grades],
+                    "outcome": row.outcome.model_copy(update={"reward": 0.0}),
                 }
             )
-            for row in task_rows
+            for row in rollout_rows
         ],
     )
     current = measurements.read_answers(evaluation, str(tmp_path))
@@ -495,7 +479,7 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     specs["addition"] = {
         **base,
         "id": "addition",
-        "context": {**base["context"], "events": [{**base["context"]["events"][0], "content": "Return a new answer."}]},
+        "context": [{**base["context"][0], "content": "Return a new answer."}],
     }
     changed = {"bounded": {"state": MembershipState.RETIRED}, "mixed": {"difficulty": "easy"}}
     child_rows = [
@@ -517,9 +501,9 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     )
     assert child.tasks["mixed"].strata.difficulty == "easy"
     version_answers = [_answer(item, float(item != "bounded")) for item in specs for _ in range(2)]
-    complete = evaluation_task_rows(version_answers, attempt_id=attempt_id, step=25, evaluation="eval/", selection=child)
-    write_evaluations(export, complete)
-    stored = read_evaluations(export, attempt_id=attempt_id, evaluation="eval/", step=25)
+    complete = evaluation_rollouts(version_answers, attempt_id=attempt_id, step=25, evaluation="eval/", selection=child)
+    write_eval_rollouts(export, complete)
+    stored = read_eval_rollouts(export, attempt_id=attempt_id, evaluation="eval/", step=25)
     old_launch = RecordedLaunch.from_document(launch, attempt=attempt_id)
     old_receipt = read_attempt(export, attempt_id)
     previous = measurements.read_answers(evaluation, str(tmp_path), launch=old_launch, attempt=old_receipt)
@@ -527,7 +511,7 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     launch["run"]["attempt_id"] = native["result"]["attempt_id"] = active_attempt
     source["uri"] = str(child_root)
     write_receipt(tmp_path, native)
-    write_evaluations(
+    write_eval_rollouts(
         export,
         [
             row.model_copy(update={"attempt_id": active_attempt})
@@ -674,7 +658,7 @@ def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
         path = copied / descriptor["relative_path"]
         rows = pq.read_table(path).to_pylist()
         task = json.loads(rows[0]["task_spec"])
-        task["context"]["events"][0]["content"] = "Return dog."
+        task["context"][0]["content"] = "Return dog."
         rows[0]["task_spec"] = json.dumps(task)
         pq.write_table(pa.Table.from_pylist(rows), path)
         annotations = pq.read_table(copied / TASK_MANIFEST_FILENAME).to_pylist()

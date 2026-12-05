@@ -44,31 +44,32 @@ from evalrecords.records import (
     TaskCoverage,
     write_record,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
-from finestore.eval import (
-    SAMPLES_PREFIX,
-    SAMPLES_SUFFIX,
-    Choice,
-    EvalSample,
-    EvaluationStore,
-    Grading,
-    Message,
-    SampleKind,
-    sample_to_archive_row,
-    write_sample_parquet,
-)
+from evalrecords.rollout_results import RUN_OBJECT
+from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
-    ChatMessage,
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
     ModelGeneration,
+    RolloutArtifact,
+    RolloutAttempt,
     RolloutConversation,
-    RolloutMessage,
+    RolloutGrade,
+    RolloutLog,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutRecord,
     RolloutTokenUsage,
+    ScoredChoice,
+    TaskInputRow,
+    register_rollout_tables,
+    rollout_message,
 )
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from rigging.filesystem.storage_path import prefix_join
-from rltypes.grading import Outcome
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
 
@@ -264,62 +265,116 @@ def _record(
 _MCQ_CHOICES = ("A", "B", "C", "D")
 
 
-def _mcq_sample(task: str, doc_id: str, *, model_choice: int, target_choice: int, ungraded: bool = False) -> EvalSample:
-    """A loglikelihood multiple-choice sample; ``ungraded`` leaves it unscored (correct is None)."""
+def _mcq_choices(task: str, doc_id: str, *, model_choice: int, target_choice: int) -> list[ScoredChoice]:
     logls = [-3.1, -2.2, -1.4, -0.9]
     # Put the model's argmax at model_choice by making that the highest loglikelihood.
     logls[model_choice] = -0.4
-    choices = [
-        Choice(label=label, text=f"Option {label} for {task} {doc_id}", loglikelihood=ll, is_greedy=(i == model_choice))
+    return [
+        ScoredChoice(
+            label=label,
+            text=f"Option {label} for {task} {doc_id}",
+            loglikelihood=ll,
+            is_greedy=(i == model_choice),
+            is_selected=(i == model_choice),
+            is_target=(i == target_choice),
+        )
         for i, (label, ll) in enumerate(zip(_MCQ_CHOICES, logls, strict=True))
     ]
-    if ungraded:
-        return EvalSample(
-            task=task,
-            doc_id=doc_id,
-            kind=SampleKind.MULTIPLE_CHOICE,
-            prompt_text=f"[{task}] Which option is correct for question {doc_id}?",
-            choices=choices,
-            model_choice=model_choice,
-            target_choice=target_choice,
-            grading=Grading(method="lm-eval:acc", metric=None, score=None, passed=None),
-            metrics={},
-            correct=None,
-            doc=json.dumps({"question": f"q{doc_id}", "answer": _MCQ_CHOICES[target_choice]}),
-        )
-    correct = model_choice == target_choice
-    score = 1.0 if correct else 0.0
-    return EvalSample(
-        task=task,
-        doc_id=doc_id,
-        kind=SampleKind.MULTIPLE_CHOICE,
-        prompt_text=f"[{task}] Which option is correct for question {doc_id}?",
-        choices=choices,
-        model_choice=model_choice,
-        target_choice=target_choice,
-        grading=Grading(method="lm-eval:acc", metric="acc,none", filter=None, score=score, passed=correct),
-        metrics={"acc,none": score},
-        correct=correct,
-        doc=json.dumps({"question": f"q{doc_id}", "answer": _MCQ_CHOICES[target_choice]}),
-    )
 
 
-def _attempt_evidence(index: int, score: float) -> dict:
-    """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
-    answer = f"The answer is {42 if score else 0}."
+def _mcq_rollout(
+    attempt_id: str, task: str, doc_id: str, *, model_choice: int, target_choice: int, ungraded: bool = False
+) -> RolloutRecord:
+    """A loglikelihood multiple-choice rollout; ``ungraded`` leaves it unscored (passed is None)."""
+    rollout_id = f"{task}/{doc_id}/0"
+    choices = _mcq_choices(task, doc_id, model_choice=model_choice, target_choice=target_choice)
     conversation = RolloutConversation(
-        attempt_id=f"fixture-{index}",
-        rollout_id=f"fixture-{index}",
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
         conversation_index=0,
         messages=[
-            RolloutMessage(message=ChatMessage(role="user", content=f"Solve problem {index}. Give the final answer.")),
-            RolloutMessage(
-                message=ChatMessage(
+            rollout_message(ChatMessage(role="user", content=f"[{task}] Which option is correct for question {doc_id}?"))
+        ],
+    )
+    if ungraded:
+        attempt = RolloutAttempt(
+            attempt_id=attempt_id,
+            rollout_id=rollout_id,
+            phase="eval",
+            evaluation=task,
+            evaluation_step=-1,
+            group_id=f"{task}:{doc_id}",
+            repetition_index=0,
+            retry_index=0,
+            task_id=doc_id,
+            native_uid=doc_id,
+            harness="likelihood",
+            input_row=TaskInputRow(uri=task, identity=doc_id),
+            grades=[
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=Outcome.UNAVAILABLE,
+                    score=None,
+                    verdict=GradeVerdict.NOT_REPORTED,
+                    method="lm-eval:acc",
+                    metric=None,
+                )
+            ],
+            outcome=RolloutOutcome(status=Outcome.UNAVAILABLE, reward=None),
+            passed=None,
+            choices=choices,
+            metrics=[],
+        )
+        return RolloutRecord(attempt, (conversation,))
+    correct = model_choice == target_choice
+    score = 1.0 if correct else 0.0
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        phase="eval",
+        evaluation=task,
+        evaluation_step=-1,
+        group_id=f"{task}:{doc_id}",
+        repetition_index=0,
+        retry_index=0,
+        task_id=doc_id,
+        native_uid=doc_id,
+        harness="likelihood",
+        input_row=TaskInputRow(uri=task, identity=doc_id),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=score,
+                verdict=GradeVerdict.PASS if correct else GradeVerdict.FAIL,
+                method="lm-eval:acc",
+                metric="acc,none",
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=score),
+        passed=correct,
+        choices=choices,
+        metrics=[RolloutMetric(name="acc,none", value=score)],
+    )
+    return RolloutRecord(attempt, (conversation,))
+
+
+def _curated_conversation(attempt_id: str, rollout_id: str, index: int, score: float) -> RolloutConversation:
+    """A curated attempt's conversation, with reasoning and usage on the model's turn."""
+    answer = f"The answer is {42 if score else 0}."
+    return RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        conversation_index=0,
+        messages=[
+            rollout_message(ChatMessage(role="user", content=f"Solve problem {index}. Give the final answer.")),
+            rollout_message(
+                ChatMessage(
                     role="assistant",
                     content=answer,
                     reasoning_content=f"Problem {index} asks for a sum; adding the terms.",
                 ),
-                generation=ModelGeneration(
+                ModelGeneration(
                     prompt_token_ids=[],
                     response_token_ids=[],
                     request_options_json="{}",
@@ -329,142 +384,183 @@ def _attempt_evidence(index: int, score: float) -> dict:
             ),
         ],
     )
-    return {"conversations": [conversation.model_dump(mode="json")]}
 
 
-def _generation_sample(task: str, doc_id: str, *, extracted: str, target: str) -> EvalSample:
+def _generation_rollout(attempt_id: str, task: str, doc_id: str, *, extracted: str, target: str) -> RolloutRecord:
     correct = extracted.strip() == target.strip()
     score = 1.0 if correct else 0.0
     metric = _HEADLINE[task][0]
-    return EvalSample(
-        task=task,
-        doc_id=doc_id,
-        kind=SampleKind.GENERATION,
-        prompt_messages=[
-            Message(role="user", content=f"[{task}] Solve problem {doc_id}. Show your work and give the final answer."),
+    rollout_id = f"{task}/{doc_id}/0"
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        phase="eval",
+        evaluation=task,
+        evaluation_step=-1,
+        group_id=f"{task}:{doc_id}",
+        repetition_index=0,
+        retry_index=0,
+        task_id=doc_id,
+        native_uid=doc_id,
+        harness="lm-eval",
+        input_row=TaskInputRow(uri=task, identity=doc_id),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=score,
+                verdict=GradeVerdict.PASS if correct else GradeVerdict.FAIL,
+                method=f"lm-eval:{metric.split(',', 1)[0]}",
+                metric=metric,
+                filter=metric.split(",", 1)[1] if "," in metric else None,
+                extracted=extracted,
+            )
         ],
-        output=f"Let me work through problem {doc_id}.\n\nThe answer is {extracted}.",
-        extracted=extracted,
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=score),
+        passed=correct,
         target_text=target,
-        grading=Grading(
-            method=f"lm-eval:{metric.split(',', 1)[0]}",
-            metric=metric,
-            filter=metric.split(",", 1)[1] if "," in metric else None,
-            score=score,
-            passed=correct,
-        ),
-        metrics={metric: score},
-        correct=correct,
-        doc=json.dumps({"problem": f"problem {doc_id}", "answer": target}),
+        metrics=[RolloutMetric(name=metric, value=score)],
     )
-
-
-def _write_trajectory(fs, results_path: str, task: str, doc_id: str, *, reward: float, errored: bool) -> str:
-    """Write an ATIF trajectory JSON sibling and return its URI (under results_path)."""
-    steps = [
-        {
-            "step_id": 0,
-            "timestamp": "2026-07-20T12:00:00Z",
-            "source": "user",
-            "message": f"[{task}] Task {doc_id}: compute the requested value in the sandbox.",
-        },
-        {
-            "step_id": 1,
-            "source": "agent",
-            "timestamp": "2026-07-20T12:00:42Z",
-            "model_name": "snowball",
-            "reasoning_content": "The task needs one multiplication; record the result before checking it.",
-            "message": "I'll compute it step by step and run the check.",
-            "tool_calls": [
-                {"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}},
-                {
-                    "tool_call_id": "c1b",
-                    "function_name": "edit_file",
-                    "arguments": {"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
-                },
-            ],
-            "observation": {
-                "results": [
-                    {"source_call_id": "c1", "content": "42\n"},
-                    {"source_call_id": "c1b", "content": "edited answer.txt"},
-                ]
-            },
-            "metrics": {"prompt_tokens": 120.0, "completion_tokens": 44.0},
-        },
-        {
-            "step_id": 2,
-            "source": "agent",
-            "model_name": "snowball",
-            "message": "The final answer is 42." if not errored else "",
-            "observation": {
-                "results": [{"source_call_id": "c2", "content": "sandbox error: tool crashed" if errored else "ok"}]
-            },
-            "metrics": {"prompt_tokens": 60.0, "completion_tokens": 12.0},
-        },
-    ]
-    trajectory = {
-        "schema_version": "1.0",
-        "session_id": f"{task}-{doc_id}",
-        "agent": {"name": task, "version": "1.0", "model_name": "snowball"},
-        "steps": steps,
-        "final_metrics": {"reward": reward},
-    }
-    uri = f"{results_path}/trajectories/{task}_{doc_id}.json"
-    fs.makedirs(f"{results_path}/trajectories", exist_ok=True)
-    with fs.open(uri, "w") as handle:
-        handle.write(json.dumps(trajectory, indent=2))
-    return uri
-
-
-def _agentic_sample(
-    fs, results_path: str, task: str, doc_id: str, *, reward: float, error: str | None = None
-) -> EvalSample:
-    solved = error is None and reward >= 0.99
-    uri = _write_trajectory(fs, results_path, task, doc_id, reward=reward, errored=error is not None)
-    return EvalSample(
-        task=task,
-        doc_id=doc_id,
-        kind=SampleKind.AGENTIC,
-        trajectory_uri=uri,
-        target_text="42",
-        grading=Grading(
-            method="harbor:verifier",
-            metric="reward",
-            score=reward,
-            passed=solved,
-            detail=json.dumps({"reward": reward, "error": error}),
-        ),
-        metrics={"reward": reward},
-        correct=solved,
-        doc=json.dumps({"task_id": doc_id, "dataset": task}),
-    )
-
-
-def _write_samples(fs, results_path: str, task: str, samples: list[EvalSample]) -> None:
-    fs.makedirs(results_path, exist_ok=True)
-    dest = f"{results_path}/{SAMPLES_PREFIX}{task}_20260720{SAMPLES_SUFFIX}"
-    write_sample_parquet(fs, dest, samples)
-
-
-def _write_harbor_trials(fs, results_path: str, samples: list[EvalSample]) -> None:
-    """Archive agentic samples as Harbor trials, each with the verifier output of its selected attempt."""
-    with EvaluationStore.open(results_path, writer_id="harbor") as store:
-        for sample in samples:
-            trial_id = f"{sample.task}-{sample.doc_id}__fixture"
-            store.add_sample(sample, trial_id=trial_id)
-            trial_dir = f"{results_path}/harbor_jobs/harbor_{sample.task}_fixture/{trial_id}"
-            verifier_dir = f"{trial_dir}/attempts/000/verifier"
-            fs.makedirs(verifier_dir, exist_ok=True)
-            with fs.open(f"{trial_dir}/result.json", "w") as handle:
-                handle.write(json.dumps({"trial_relpath": f"{trial_id}/attempts/000"}))
-            outcome = "PASSED" if sample.correct else "FAILED"
-            with fs.open(f"{verifier_dir}/test-stdout.txt", "w") as handle:
-                handle.write(
-                    "tests/test_outputs.py::test_answer_file_exists PASSED\n"
-                    f"tests/test_outputs.py::test_answer_matches {outcome}\n"
-                    f"reward: {sample.metrics['reward']}\n"
+    conversation = RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        conversation_index=0,
+        messages=[
+            rollout_message(
+                ChatMessage(
+                    role="user",
+                    content=f"[{task}] Solve problem {doc_id}. Show your work and give the final answer.",
                 )
-        store.seal()
+            ),
+            rollout_message(
+                ChatMessage(
+                    role="assistant",
+                    content=f"Let me work through problem {doc_id}.\n\nThe answer is {extracted}.",
+                ),
+                ModelGeneration(stop_reason="stop"),
+            ),
+        ],
+    )
+    return RolloutRecord(attempt, (conversation,))
+
+
+def _agentic_rollout(
+    attempt_id: str,
+    task: str,
+    doc_id: str,
+    *,
+    reward: float,
+    error: str | None = None,
+    include_verifier: bool = False,
+) -> tuple[RolloutRecord, dict[str, bytes]]:
+    solved = error is None and reward >= 0.99
+    rollout_id = f"{task}-{doc_id}__fixture"
+    blobs: dict[str, bytes] = {}
+    artifacts: list[RolloutArtifact] = []
+    if include_verifier:
+        outcome = "PASSED" if solved else "FAILED"
+        stdout = (
+            "tests/test_outputs.py::test_answer_file_exists PASSED\n"
+            f"tests/test_outputs.py::test_answer_matches {outcome}\n"
+            f"reward: {reward}\n"
+        ).encode()
+        blob_name = f"rollout-artifacts/{attempt_id}/{rollout_id}/verifier/test-stdout.txt"
+        blobs[blob_name] = stdout
+        artifacts.append(
+            RolloutArtifact(
+                path="verifier/test-stdout.txt",
+                uri=build_uri(BlobTables.DESCRIPTORS, blob_name),
+                size_bytes=len(stdout),
+            )
+        )
+    conversation = RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        conversation_index=0,
+        messages=[
+            rollout_message(
+                ChatMessage(role="user", content=f"[{task}] Task {doc_id}: compute the requested value in the sandbox.")
+            ),
+            rollout_message(
+                ChatMessage(
+                    role="assistant",
+                    content="I'll compute it step by step and run the check.",
+                    reasoning_content="The task needs one multiplication; record the result before checking it.",
+                    tool_calls=(
+                        ToolCall(id="c1", name="python", arguments={"code": "print(6*7)"}),
+                        ToolCall(
+                            id="c1b",
+                            name="edit_file",
+                            arguments={"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
+                        ),
+                    ),
+                ),
+                ModelGeneration(
+                    model="snowball",
+                    stop_reason="tool_calls",
+                    usage=RolloutTokenUsage(prompt_tokens=120, completion_tokens=44),
+                ),
+            ),
+            rollout_message(ChatMessage(role="tool", tool_call_id="c1", content="42\n")),
+            rollout_message(ChatMessage(role="tool", tool_call_id="c1b", content="edited answer.txt")),
+            rollout_message(
+                ChatMessage(role="assistant", content="The final answer is 42." if error is None else ""),
+                ModelGeneration(
+                    model="snowball",
+                    stop_reason="stop",
+                    usage=RolloutTokenUsage(prompt_tokens=60, completion_tokens=12),
+                ),
+            ),
+        ],
+    )
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        phase="eval",
+        evaluation=task,
+        evaluation_step=-1,
+        group_id=f"{task}:{doc_id}",
+        repetition_index=0,
+        retry_index=0,
+        task_id=doc_id,
+        native_uid=doc_id,
+        harness="harbor",
+        input_row=TaskInputRow(uri=task, identity=doc_id),
+        usage=RolloutTokenUsage(prompt_tokens=180, completion_tokens=56),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=reward,
+                verdict=GradeVerdict.PASS if solved else GradeVerdict.FAIL,
+                method="harbor:verifier",
+                metric="reward",
+                detail_json=json.dumps({"reward": reward, "error": error}),
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=reward),
+        passed=solved,
+        target_text="42",
+        artifacts=artifacts,
+        metrics=[RolloutMetric(name="reward", value=reward)],
+    )
+    return RolloutRecord(attempt, (conversation,)), blobs
+
+
+def _write_rollouts(results_path: str, records: list[RolloutRecord], blobs: dict[str, bytes] | None = None) -> None:
+    log = RolloutLog(results_path)
+    try:
+        log.write(records, blobs or {})
+    finally:
+        log.close()
+
+
+def _write_agentic_rollouts(results_path: str, items: list[tuple[RolloutRecord, dict[str, bytes]]]) -> None:
+    records = [record for record, _ in items]
+    blobs: dict[str, bytes] = {}
+    for _, item_blobs in items:
+        blobs.update(item_blobs)
+    _write_rollouts(results_path, records, blobs)
 
 
 def _write_broken_record(fs, dest: str) -> str:
@@ -572,16 +668,14 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "mmlu",
         [
-            _mcq_sample("mmlu", "0", model_choice=2, target_choice=2),
-            _mcq_sample("mmlu", "1", model_choice=0, target_choice=1),
-            _mcq_sample("mmlu", "2", model_choice=3, target_choice=3),
-            _mcq_sample("mmlu", "3", model_choice=1, target_choice=1),
-            _mcq_sample("mmlu", "4", model_choice=0, target_choice=2, ungraded=True),
+            _mcq_rollout(r, "mmlu", "0", model_choice=2, target_choice=2),
+            _mcq_rollout(r, "mmlu", "1", model_choice=0, target_choice=1),
+            _mcq_rollout(r, "mmlu", "2", model_choice=3, target_choice=3),
+            _mcq_rollout(r, "mmlu", "3", model_choice=1, target_choice=1),
+            _mcq_rollout(r, "mmlu", "4", model_choice=0, target_choice=2, ungraded=True),
         ],
     )
     r = f"{grp}-arc-challenge"
@@ -599,11 +693,9 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "arc-challenge",
-        [_mcq_sample("arc-challenge", str(i), model_choice=i % 4, target_choice=(i * 3) % 4) for i in range(6)],
+        [_mcq_rollout(r, "arc-challenge", str(i), model_choice=i % 4, target_choice=(i * 3) % 4) for i in range(6)],
     )
     r = f"{grp}-gsm8k-0shot"
     emit(
@@ -620,14 +712,12 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "gsm8k-0shot",
         [
-            _generation_sample("gsm8k-0shot", "0", extracted="42", target="42"),
-            _generation_sample("gsm8k-0shot", "1", extracted="17", target="18"),
-            _generation_sample("gsm8k-0shot", "2", extracted="120", target="120"),
+            _generation_rollout(r, "gsm8k-0shot", "0", extracted="42", target="42"),
+            _generation_rollout(r, "gsm8k-0shot", "1", extracted="17", target="18"),
+            _generation_rollout(r, "gsm8k-0shot", "2", extracted="120", target="120"),
         ],
     )
     r = f"{grp}-gsm8k"
@@ -645,14 +735,12 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "gsm8k",
         [
-            _generation_sample("gsm8k", "0", extracted="42", target="42"),
-            _generation_sample("gsm8k", "1", extracted="18", target="18"),
-            _generation_sample("gsm8k", "2", extracted="96", target="120"),
+            _generation_rollout(r, "gsm8k", "0", extracted="42", target="42"),
+            _generation_rollout(r, "gsm8k", "1", extracted="18", target="18"),
+            _generation_rollout(r, "gsm8k", "2", extracted="96", target="120"),
         ],
     )
     r = f"{grp}-humaneval"
@@ -679,13 +767,11 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "humaneval",
         [
-            _generation_sample("humaneval", "0", extracted="return a + b", target="return a + b"),
-            _generation_sample("humaneval", "1", extracted="", target="return len(s)"),
+            _generation_rollout(r, "humaneval", "0", extracted="return a + b", target="return a + b"),
+            _generation_rollout(r, "humaneval", "1", extracted="", target="return len(s)"),
         ],
     )
     r = f"{grp}-aime"
@@ -714,13 +800,12 @@ def build_fixtures(dest: str) -> list[str]:
             ),
         )
     )
-    _write_harbor_trials(
-        fs,
+    _write_agentic_rollouts(
         results_of(r),
         [
-            _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
-            _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),
-            _agentic_sample(fs, results_of(r), "aime", "3", reward=0.0, error="sandbox timed out"),
+            _agentic_rollout(r, "aime", "1", reward=1.0, include_verifier=True),
+            _agentic_rollout(r, "aime", "2", reward=0.0, include_verifier=True),
+            _agentic_rollout(r, "aime", "3", reward=0.0, error="sandbox timed out", include_verifier=True),
         ],
     )
 
@@ -740,13 +825,11 @@ def build_fixtures(dest: str) -> list[str]:
             runtime_minutes=25.0,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "aime24",
         [
-            _generation_sample("aime24", "0", extracted="204", target="204"),
-            _generation_sample("aime24", "1", extracted="25", target="113"),
+            _generation_rollout(r, "aime24", "0", extracted="204", target="204"),
+            _generation_rollout(r, "aime24", "1", extracted="25", target="113"),
         ],
     )
 
@@ -768,11 +851,9 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "mmlu",
-        [_mcq_sample("mmlu", str(i), model_choice=i % 4, target_choice=(i + 1) % 4) for i in range(6)],
+        [_mcq_rollout(r, "mmlu", str(i), model_choice=i % 4, target_choice=(i + 1) % 4) for i in range(6)],
     )
     r = f"{grp}-gsm8k-0shot"
     emit(
@@ -789,12 +870,10 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "gsm8k-0shot",
         [
-            _generation_sample("gsm8k-0shot", str(i), extracted=str(i), target=str(i if i % 2 else i + 1))
+            _generation_rollout(r, "gsm8k-0shot", str(i), extracted=str(i), target=str(i if i % 2 else i + 1))
             for i in range(4)
         ],
     )
@@ -813,11 +892,12 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "gsm8k",
-        [_generation_sample("gsm8k", str(i), extracted=str(i + 1), target=str(i + 1 if i % 2 else i)) for i in range(4)],
+        [
+            _generation_rollout(r, "gsm8k", str(i), extracted=str(i + 1), target=str(i + 1 if i % 2 else i))
+            for i in range(4)
+        ],
     )
     r = f"{grp}-humaneval"
     emit(
@@ -845,11 +925,9 @@ def build_fixtures(dest: str) -> list[str]:
             description=desc,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "humaneval",
-        [_generation_sample("humaneval", str(i), extracted="", target=str(i)) for i in range(3)],
+        [_generation_rollout(r, "humaneval", str(i), extracted="", target=str(i)) for i in range(3)],
     )
     r = f"{grp}-math500"
     emit(
@@ -885,13 +963,11 @@ def build_fixtures(dest: str) -> list[str]:
             runtime_minutes=25.0,
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "aime24",
         [
-            _generation_sample("aime24", "0", extracted="204", target="204"),
-            _generation_sample("aime24", "1", extracted="", target="113"),
+            _generation_rollout(r, "aime24", "0", extracted="204", target="204"),
+            _generation_rollout(r, "aime24", "1", extracted="", target="113"),
         ],
     )
     r = f"{grp}-aime"
@@ -934,13 +1010,11 @@ def build_fixtures(dest: str) -> list[str]:
                 description="Qwen3 8B reference",
             )
         )
-        _write_samples(
-            fs,
+        _write_rollouts(
             results_of(r),
-            "mmlu",
             [
-                _mcq_sample(
-                    "mmlu", str(i), model_choice=(i * 2) % 4, target_choice=(i * 2) % 4 if i % 3 else (i + 1) % 4
+                _mcq_rollout(
+                    r, "mmlu", str(i), model_choice=(i * 2) % 4, target_choice=(i * 2) % 4 if i % 3 else (i + 1) % 4
                 )
                 for i in range(6)
             ],
@@ -960,11 +1034,9 @@ def build_fixtures(dest: str) -> list[str]:
                 description="Qwen3 8B reference",
             )
         )
-        _write_samples(
-            fs,
+        _write_rollouts(
             results_of(r),
-            "arc-challenge",
-            [_mcq_sample("arc-challenge", str(i), model_choice=i % 4, target_choice=(i + 2) % 4) for i in range(5)],
+            [_mcq_rollout(r, "arc-challenge", str(i), model_choice=i % 4, target_choice=(i + 2) % 4) for i in range(5)],
         )
 
     # --- aime across three models: the score order (llama, snowball, qwen) is not the lower-bound order
@@ -990,14 +1062,12 @@ def build_fixtures(dest: str) -> list[str]:
             runtime_minutes=95.0,
         )
     )
-    _write_samples(
-        fs,
+    _write_agentic_rollouts(
         results_of(r),
-        "aime",
         [
-            _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
-            _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),
-            _agentic_sample(fs, results_of(r), "aime", "3", reward=0.0),
+            _agentic_rollout(r, "aime", "1", reward=1.0),
+            _agentic_rollout(r, "aime", "2", reward=0.0),
+            _agentic_rollout(r, "aime", "3", reward=0.0),
         ],
     )
 
@@ -1019,12 +1089,10 @@ def build_fixtures(dest: str) -> list[str]:
             serving=None,  # a run whose launcher predates serving-param capture
         )
     )
-    _write_samples(
-        fs,
+    _write_rollouts(
         results_of(r),
-        "mmlu",
         [
-            _mcq_sample("mmlu", str(i), model_choice=i % 4, target_choice=i % 4 if i % 2 else (i + 1) % 4)
+            _mcq_rollout(r, "mmlu", str(i), model_choice=i % 4, target_choice=i % 4 if i % 2 else (i + 1) % 4)
             for i in range(5)
         ],
     )
@@ -1048,14 +1116,12 @@ def build_fixtures(dest: str) -> list[str]:
             serving=None,
         )
     )
-    _write_samples(
-        fs,
+    _write_agentic_rollouts(
         results_of(r),
-        "aime",
         [
-            _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
-            _agentic_sample(fs, results_of(r), "aime", "2", reward=1.0),
-            _agentic_sample(fs, results_of(r), "aime", "3", reward=0.0, error="sandbox timed out"),
+            _agentic_rollout(r, "aime", "1", reward=1.0),
+            _agentic_rollout(r, "aime", "2", reward=1.0),
+            _agentic_rollout(r, "aime", "3", reward=0.0, error="sandbox timed out"),
         ],
     )
 
@@ -1095,13 +1161,7 @@ def build_native_fixtures(dest: str) -> list[str]:
             likelihood_metrics=(LikelihoodMetric(name=metric, normalization="raw"),) if likelihood else (),
         )
         with DataStore.open(root) as store:
-            EvaluationStore(store)
-            store.table(
-                ATTEMPTS_TABLE,
-                schema=arrow_schema(Attempt),
-                primary_key=("dataset", "source_row", "trial", "retry", "phase"),
-                schema_version=1,
-            )
+            register_rollout_tables(store)
             store.table(
                 SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
             )
@@ -1137,60 +1197,85 @@ def build_native_fixtures(dest: str) -> list[str]:
                             reference_tokens=None,
                         ).model_dump(mode="json")
                     )
-                    result_blob = None
-                    if not likelihood:
-                        result_blob = f"evaluation/attempts/{dataset}-{index}.json"
-                        # The last attempt recorded no conversation, as a continuation-likelihood attempt does.
-                        evidence = _attempt_evidence(index, score) if index < 2 else {"scores": []}
-                        transaction.write_object(result_blob, json.dumps(evidence).encode())
-                    attempt = Attempt(
-                        dataset=dataset,
-                        task_id=str(index),
-                        source_row=source_row,
-                        trial=0,
-                        retry=1 if index == 0 else 0,
-                        phase="finished",
-                        seed=0,
-                        outcome="graded",
-                        error=None,
-                        result_blob=result_blob,
-                        prompt_tokens=16,
-                        completion_tokens=8,
-                    )
+                    retry = 1 if index == 0 else 0
+                    rollout_id = f"{dataset}/{source_row}/0/{retry}"
                     if index == 0:
-                        transaction.table(ATTEMPTS_TABLE).add(
-                            attempt.model_copy(
-                                update={
-                                    "retry": 0,
-                                    "outcome": Outcome.INFRA_ERROR,
-                                    "error": "fixture transport interruption",
-                                }
-                            ).model_dump(mode="json")
+                        failed_attempt = RolloutAttempt(
+                            attempt_id=run_id,
+                            rollout_id=f"{dataset}/{source_row}/0/0",
+                            phase="eval",
+                            evaluation=name,
+                            evaluation_step=-1,
+                            group_id=f"{dataset}:{source_row}",
+                            repetition_index=0,
+                            retry_index=0,
+                            seed=0,
+                            task_id=str(index),
+                            native_uid=source_row,
+                            harness="likelihood" if likelihood else "exact_chat",
+                            input_row=TaskInputRow(uri=dataset, index=index, identity=source_row),
+                            outcome=RolloutOutcome(
+                                status=Outcome.INFRA_ERROR, reward=None, reason="fixture transport interruption"
+                            ),
                         )
-                        transaction.table(ATTEMPTS_TABLE).add(
-                            attempt.model_copy(
-                                update={
-                                    "retry": 2,
-                                    "phase": AttemptPhase.STARTED,
-                                    "outcome": None,
-                                }
-                            ).model_dump(mode="json")
+                        transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(failed_attempt.model_dump())
+
+                    attempt = RolloutAttempt(
+                        attempt_id=run_id,
+                        rollout_id=rollout_id,
+                        phase="eval",
+                        evaluation=name,
+                        evaluation_step=-1,
+                        group_id=f"{dataset}:{source_row}",
+                        repetition_index=0,
+                        retry_index=retry,
+                        seed=0,
+                        task_id=str(index),
+                        native_uid=source_row,
+                        harness="likelihood" if likelihood else "exact_chat",
+                        input_row=TaskInputRow(uri=dataset, index=index, identity=source_row),
+                        usage=RolloutTokenUsage(prompt_tokens=16, completion_tokens=8),
+                        grades=[
+                            RolloutGrade(
+                                source=GraderSource.TASK_GRADING,
+                                status=Outcome.GRADED,
+                                score=score,
+                                verdict=GradeVerdict.PASS if score else GradeVerdict.FAIL,
+                                method="fixture",
+                                metric=metric,
+                                extracted=None if likelihood else ("42" if score else "0"),
+                            )
+                        ],
+                        outcome=RolloutOutcome(status=Outcome.GRADED, reward=score),
+                        passed=bool(score),
+                        target_text=None if likelihood else "42",
+                        choices=(
+                            _mcq_choices(name, str(index), model_choice=0, target_choice=0 if score else 1)
+                            if likelihood
+                            else None
+                        ),
+                        metrics=[RolloutMetric(name=metric, value=score)],
+                    )
+                    transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
+                    if likelihood:
+                        conv = RolloutConversation(
+                            attempt_id=run_id,
+                            rollout_id=rollout_id,
+                            conversation_index=0,
+                            messages=[
+                                rollout_message(
+                                    ChatMessage(
+                                        role="user",
+                                        content=f"[{name}] Which option is correct for question {index}?",
+                                    )
+                                )
+                            ],
                         )
-                    transaction.table(ATTEMPTS_TABLE).add(attempt.model_dump(mode="json"))
-                    sample = (
-                        _mcq_sample(name, str(index), model_choice=0, target_choice=0 if score else 1)
-                        if likelihood
-                        else _generation_sample(name, str(index), extracted="42" if score else "0", target="42")
-                    )
-                    sample = sample.model_copy(
-                        update={
-                            "metrics": {metric: score},
-                            "grading": Grading(method="fixture", metric=metric, score=score, passed=bool(score)),
-                        }
-                    )
-                    transaction.table("samples").add(
-                        sample_to_archive_row(sample, trial_id=f"{dataset}/0/{attempt.retry}")
-                    )
+                        transaction.table(ROLLOUT_CONVERSATIONS_TABLE).add(conv.model_dump())
+                    elif index < 2:
+                        # The last attempt records no conversation, as an unrecorded-transcript rollout does.
+                        conv = _curated_conversation(run_id, rollout_id, index, score)
+                        transaction.table(ROLLOUT_CONVERSATIONS_TABLE).add(conv.model_dump())
         record = _record(
             run_id=run_id,
             group_id="native-fixture",

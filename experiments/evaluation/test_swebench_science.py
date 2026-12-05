@@ -69,15 +69,13 @@ def test_corpus_sets_solver_disk_and_keeps_the_verifier_image(swebench_science_p
     )
     assert isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, GraderMachine)
     assert task.grader.placement.environment.docker_build is None
-    episode = source.config.item_builder(task).episode
-    assert episode is not None
-    assert episode.storage_mb == 10240
+    assert task.environment_requirements.storage_mb == 10240
 
 
 def test_native_verifier_entrypoint_and_hidden_tests_remain_image_owned(swebench_science_package):
     task = swebench_science.lower_package(swebench_science_package, ROW)
     config = tomllib.loads((swebench_science_package / "task.toml").read_text())
-    assert task.context.events[0].content == (swebench_science_package / "instruction.md").read_text()
+    assert task.context[0].content == (swebench_science_package / "instruction.md").read_text()
     assert "network" not in task.environment_requirements.capabilities
     assert not task.resources.worker
     assert not task.resources.oracle

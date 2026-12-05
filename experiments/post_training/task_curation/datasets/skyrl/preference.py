@@ -22,9 +22,10 @@ from typing import Any
 import pyarrow.parquet as pq
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.preference import binary_preference_task, pairwise_preference_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -233,13 +234,13 @@ HH_SUBSETS = (
 )
 
 
-def hh_conversation(text: str) -> tuple[TextMessage, ...]:
+def hh_conversation(text: str) -> tuple[ChatMessage, ...]:
     """Split an HH transcript at its Human/Assistant delimiters, keeping every prior turn."""
     segments = HH_TURN.split(text)
     if segments[0].strip() or len(segments) < 3:
         raise ValueError("Expected an HH transcript starting with a Human or Assistant delimiter")
     return tuple(
-        TextMessage(role=HH_ROLES[segments[index]], content=segments[index + 1]) for index in range(1, len(segments), 2)
+        ChatMessage(role=HH_ROLES[segments[index]], content=segments[index + 1]) for index in range(1, len(segments), 2)
     )
 
 

@@ -194,10 +194,10 @@ and admits one larger file.
 
 `ReadView.blob_metadata(name)` reads a named object's metadata from the same pinned
 snapshot as its bytes. It returns `None` for an absent object and a dictionary for
-an existing object. `EvaluationStore.add_source_artifacts` commits one attempt's
-native files and their metadata together, including chunked files that exceed the
-normal transaction buffer limit. A caller can publish completion after this method
-returns; a failed transaction publishes none of its files.
+an existing object. `DataStore.unbounded_transaction()` commits multi-file artifact
+sets and their metadata together, including chunked files that exceed the normal
+transaction buffer limit. A caller can publish completion after the transaction
+commits; a failed transaction publishes none of its files.
 
 Blob descriptor shards use at most 1024 rows per row group; ordinary tables use at most
 16,384 rows and 4 MB of Arrow data. Named-object lookups scan descriptors in 64-row batches
@@ -422,19 +422,17 @@ requires the owner to quiesce and seal its writers first.
 ## Package boundary
 
 `marin-finestore` contains storage, transactions, read views, compaction, generic cache adapters,
-and the versioned `finestore.eval` schema and table API. Harbor and Evalchemy map their own native
-formats into that contract and use the table API to write dashboard-ready `samples` and `steps`
-without depending on `marin-core`. The contract also defines evaluator-neutral `rollouts_vN` rows
-keyed by evaluation identity, turn, and part; Marin converts the evaluator-owned rows into the table
-for the current schema version.
-Evaldash reads the same schemas. Marin separately records each evaluation or RL attempt in Finelog's
-`marin.rollout_runs` discovery table, with a URI pointing back to its rollout store. FineStore
-contains no evaluator conversion policy, Finelog integration, or Marin pipeline dependency.
+and the canonical rollout schema in `finestore.rl.rollouts` (`rollout_attempts`,
+`rollout_conversations`, and `blobs`). Evaluation runners (curated TaskSpec, Harbor, SkyRL)
+and EvalDash share that contract without depending on `marin-core`. Marin separately records
+each evaluation or RL attempt in Finelog's `marin.rollout_runs` discovery table, with a URI
+pointing back to its rollout store. FineStore contains no evaluator conversion policy,
+Finelog integration, or Marin pipeline dependency.
 
 `finestore.rl.mismatch_probe` defines the frozen-response, scorer and manifest tables
 shared by MarinSkyRL producers and Marin's mismatch reports. Tokenizer identity,
 relative updates and absolute trainer steps are typed provenance fields. This
-contract sits next to `finestore.eval` so producers need only `marin-finestore`
+contract sits in `finestore.rl` so producers need only `marin-finestore`
 and CPU report readers need no trainer or inference-engine dependencies.
 
 `finestore.rl.run_records` defines numeric metrics keyed by `(attempt_id, step, name)`

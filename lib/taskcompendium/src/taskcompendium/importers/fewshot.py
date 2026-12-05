@@ -15,11 +15,12 @@ from typing import Any
 
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChoiceLikelihood, LikelihoodRequest
 from taskcompendium.importers.evalchemy.fewshot_grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -205,7 +206,7 @@ def read_generation_file(
 def convert_generation(row: RawRow, context: ConversionContext, *, scorer: str) -> TaskSpec:
     return conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=source_package(
             scorer,
             {"document": row.data["document"]},

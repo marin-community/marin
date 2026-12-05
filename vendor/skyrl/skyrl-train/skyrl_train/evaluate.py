@@ -1,29 +1,16 @@
 import asyncio
-import json
 from contextlib import asynccontextmanager, nullcontext
 import torch
 from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from math import fsum
 from uuid import uuid4
-import numpy as np
 
-from finestore.rl.run_records import (
-    EVAL_ONLY_STEP,
-    EvaluationAnswerRow,
-    EvaluationTaskRow,
-    EvaluationTraceFailure,
-    EvaluationTraceRow,
-    EvaluationTraceVerification,
-    write_evaluations,
-)
 from finestore.rl.strata import TaskEvaluationIdentity
 from skyrl_train.task_inputs import TrajectoryMetadata
-from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TaskRequestBatch
+from skyrl_train.trajectory_runners.types import TaskRequestBatch
 
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_metric_prefix
@@ -33,7 +20,6 @@ from skyrl_train.metric_names import EVAL_OUTCOME_METRIC_PREFIX, GENERATE_OUTCOM
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
     get_metrics_from_trajectory_batch,
-    get_trajectory_passes,
     normalized_verifier_scores,
     prepare_trajectory_request,
     verifier_score_summary,
@@ -246,182 +232,18 @@ def _calculate_eval_metrics(
     return metrics
 
 
-def _evaluation_task_rows(
-    rollouts: _EvaluationRollouts,
-    *,
-    attempt_id: str,
-    step: int,
-    evaluation: str,
-    model: str | None,
-    model_source_identity: str | None,
-    starting_checkpoint_identity: str | None,
-) -> list[EvaluationTaskRow]:
-    batch = rollouts.batch
-    count = len(batch["response_ids"])
-    rollout_ids = batch.get("rollout_ids") or [None] * count
-    normalized = normalized_verifier_scores(batch) or [None] * count
-    passes = get_trajectory_passes(batch)
-    groups: dict[str, list[EvaluationAnswerRow]] = defaultdict(list)
+def _validate_panel_strata(rollouts: _EvaluationRollouts) -> None:
+    task_ids = rollouts.batch.get("task_ids")
+    if not task_ids:
+        return
     identities: dict[str, TaskEvaluationIdentity] = {}
-    sources: dict[str, str | None] = {}
-    for index, (metadata, uid, ordinal) in enumerate(
-        zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
-    ):
-        task_id = (batch.get("task_ids") or [None] * count)[index]
+    for task_id, metadata in zip(task_ids, rollouts.metadata, strict=True):
         if task_id is None:
             continue
         identity = metadata.evaluation_identity or TaskEvaluationIdentity()
         if task_id in identities and identities[task_id] != identity:
             raise ValueError(f"evaluation task has conflicting panel strata: {task_id}")
         identities[task_id] = identity
-        sources[task_id] = metadata.data_source
-        verification = (batch.get("verification_results") or [None] * count)[index]
-        reward = batch["rewards"][index]
-        groups[task_id].append(
-            EvaluationAnswerRow(
-                ordinal=ordinal,
-                native_uid=uid,
-                optimization_reward=fsum(reward) if isinstance(reward, list) else float(reward),
-                verifier_score=normalized[index],
-                raw_verifier_score=verification.reward if verification is not None else None,
-                score_min=verification.score_min if verification is not None else None,
-                score_max=verification.score_max if verification is not None else None,
-                verification_status=verification.status.value if verification is not None else None,
-                passed=passes[index],
-                outcome=batch["task_outcomes"][index].value,
-                error_type=(batch.get("exception_types") or [None] * count)[index],
-                error_treatment=(batch.get("error_treatments") or [None] * count)[index],
-                response_token_count=len(batch["response_ids"][index]),
-                rollout_id=rollout_ids[index],
-            )
-        )
-    rows = []
-    for task_id, answers in groups.items():
-        identity = identities[task_id]
-        scores = [answer.verifier_score for answer in answers if answer.verifier_score is not None]
-        outcomes = {answer.outcome for answer in answers}
-        errors = {answer.error_type for answer in answers}
-        rows.append(
-            EvaluationTaskRow(
-                attempt_id=attempt_id,
-                step=step,
-                evaluation=evaluation,
-                panel_name=identity.panel_name,
-                panel_version=identity.panel_version,
-                task_id=task_id,
-                data_source=sources[task_id],
-                strata=identity.strata,
-                task_digest=identity.task_digest,
-                score=float(np.mean(scores)) if scores else None,
-                outcome=next(iter(outcomes)) if len(outcomes) == 1 else "mixed",
-                error_type=next(iter(errors)) if len(errors) == 1 else "multiple",
-                answers=answers,
-                model=model,
-                model_source_identity=model_source_identity,
-                starting_checkpoint_identity=starting_checkpoint_identity,
-            )
-        )
-    return rows
-
-
-def _iter_evaluation_traces(
-    rollouts: _EvaluationRollouts,
-    tokenizer: AutoTokenizer,
-    *,
-    attempt_id: str,
-    step: int,
-    evaluation: str,
-) -> Iterator[EvaluationTraceRow]:
-    batch = rollouts.batch
-    missing = (None,) * len(rollouts.uids)
-    rollout_ids = batch.get("rollout_ids") or missing
-    task_ids = batch.get("task_ids") or missing
-    last_steps = batch.get("is_last_step")
-    messages = batch.get("evidence_messages") or missing
-    verifications = batch.get("verification_results") or missing
-    stop_reasons = batch.get("stop_reasons") or missing
-    exceptions = batch.get("exception_types") or missing
-    treatments = batch.get("error_treatments") or missing
-    failures = batch.get(ERROR_IDENTITIES_KEY) or missing
-    for index, (metadata, uid, ordinal) in enumerate(
-        zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
-    ):
-        if rollout_ids[index] is not None:
-            continue
-        prompt_ids = batch["prompt_token_ids"][index]
-        response_ids = batch["response_ids"][index]
-        reward = batch["rewards"][index]
-        verification = verifications[index]
-        failure = failures[index]
-        yield EvaluationTraceRow(
-            attempt_id=attempt_id,
-            step=step,
-            evaluation=evaluation,
-            trace_index=index,
-            ordinal=ordinal,
-            native_uid=uid,
-            task_id=task_ids[index],
-            data_source=metadata.data_source,
-            is_last_step=True if last_steps is None else last_steps[index],
-            prompt_token_ids=prompt_ids,
-            response_token_ids=response_ids,
-            input_prompt=tokenizer.decode(prompt_ids),
-            output_response=tokenizer.decode(response_ids),
-            score=fsum(reward) if isinstance(reward, list) else reward,
-            token_rewards=reward if isinstance(reward, list) else None,
-            stop_reason=stop_reasons[index],
-            exception_type=exceptions[index],
-            error_treatment=treatments[index],
-            failure=EvaluationTraceFailure.model_validate(failure, from_attributes=True)
-            if failure is not None
-            else None,
-            env_class=metadata.metric_class,
-            subset_id=metadata.subset_id,
-            verification=EvaluationTraceVerification(
-                status=verification.status.value,
-                reason=verification.error,
-                score=verification.reward,
-                passed=verification.passed,
-                score_min=verification.score_min,
-                score_max=verification.score_max,
-            )
-            if verification is not None
-            else None,
-            messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
-        )
-
-
-def _persist_evaluation(
-    cfg: DictConfig,
-    global_step: int | None,
-    tokenizer: AutoTokenizer,
-    rollouts: _EvaluationRollouts,
-    *,
-    val_set_name: str | None,
-    final_rollouts: _EvaluationRollouts | None = None,
-) -> None:
-    attempt_id = str(cfg.runtime.attempt_id)
-    step = global_step if global_step is not None else EVAL_ONLY_STEP
-    evaluation = evaluation_metric_prefix(val_set_name)
-    rows = _evaluation_task_rows(
-        final_rollouts if final_rollouts is not None else rollouts,
-        attempt_id=attempt_id,
-        step=step,
-        evaluation=evaluation,
-        model=cfg.runtime.get("model"),
-        model_source_identity=cfg.runtime.get("model_source_identity"),
-        starting_checkpoint_identity=cfg.runtime.get("starting_checkpoint_identity"),
-    )
-    traces = None
-    if cfg.trainer.dump_eval_results:
-        traces = _iter_evaluation_traces(
-            rollouts,
-            tokenizer,
-            attempt_id=attempt_id,
-            step=step,
-            evaluation=evaluation,
-        )
-    write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
 
 
 def _write_eval_grader_report(
@@ -489,7 +311,7 @@ async def evaluate(
         rollouts.data_sources,
         cfg.generator.eval_n_samples_per_prompt,
     )
-    _persist_evaluation(cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name)
+    _validate_panel_strata(rollouts)
     _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
     return metrics
 
@@ -556,14 +378,7 @@ async def evaluate_step_wise(
     eval_metrics = _calculate_eval_metrics(
         final_rollouts.batch, final_rollouts.uids, final_rollouts.data_sources, cfg.generator.eval_n_samples_per_prompt
     )
-    _persist_evaluation(
-        cfg,
-        global_step,
-        tokenizer,
-        rollouts,
-        val_set_name=val_set_name,
-        final_rollouts=final_rollouts,
-    )
+    _validate_panel_strata(final_rollouts)
     _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
 
     return eval_metrics

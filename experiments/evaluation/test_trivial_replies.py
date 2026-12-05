@@ -7,12 +7,10 @@ import json
 from functools import partial
 
 import pytest
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE
-from evalrecords.rollout_results import logical_samples
-from finestore.reader import ReadView
+from finestore.rl.rollouts import iter_rollout_attempts, iter_rollouts, rollout_message_to_chat
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
-from rolloutengine.models import RolloutLimits
+from rltypes.execution import ExecutionLimits
 from taskcompendium.convert.answers import answer_task, exact_answer_task, ifeval_task, numeric_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
@@ -114,9 +112,8 @@ def run_floor(tmp_path, monkeypatch, capsys):
             max_tokens=16,
             concurrency=2,
             source_limit=source_limit,
-            limits=RolloutLimits(
+            limits=ExecutionLimits(
                 max_turns=1,
-                max_total_tokens=None,
                 model_turn_timeout=10,
                 tool_turn_timeout=10,
                 total_turn_timeout=20,
@@ -148,11 +145,17 @@ def run_floor(tmp_path, monkeypatch, capsys):
 
 
 def passed_prompts(output: str, reply: str) -> set[str]:
-    return {
-        row["prompt_messages"][-1]["content"]
-        for row in logical_samples(ReadView(f"{output}/{reply}"))
-        if row["grading"]["score"] == 1
-    }
+    prompts: set[str] = set()
+    for record in iter_rollouts(f"{output}/{reply}"):
+        if record.attempt.outcome.reward != 1:
+            continue
+        user_messages = [
+            rollout_message_to_chat(entry).content
+            for entry in record.conversations[0].messages
+            if entry.generation is None
+        ]
+        prompts.add(user_messages[-1])
+    return prompts
 
 
 def test_cli_reports_what_each_plain_reply_scores_through_the_evaluation_driver(run_floor):
@@ -182,7 +185,7 @@ def test_json_replies_answer_json_value_tasks_that_reject_the_plain_replies(run_
     # A JSON-value format parses the whole reply as one JSON value, so the plain word is a malformed submission.
     output, table = run_floor([JSON_WORD], "--reply", "word", "--reply", "json_word")
     outcomes = {
-        reply: [row["outcome"] for row in ReadView(f"{output}/{reply}").iter_rows(ATTEMPTS_TABLE) if row["outcome"]]
+        reply: [attempt.outcome.status.value for attempt in iter_rollout_attempts(f"{output}/{reply}")]
         for reply in ("word", "json_word")
     }
     assert outcomes == {"word": ["submission_failure"], "json_word": ["graded"]}

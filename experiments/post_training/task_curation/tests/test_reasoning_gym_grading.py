@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 import reasoning_gym
 from rltypes.grading import Outcome
-from taskcompendium.models import TaskSpec, TextMessage
+from rltypes.rollouts import ChatMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply
 from taskcompendium.runtime.resources import inline_resource
@@ -34,7 +35,7 @@ TASKTROVE_ARCHIVE = Path(__file__).parent / "fixtures" / "reasoning_gym.tar.gz"
 
 
 def reply(content: str) -> Reply:
-    return Reply(TextMessage(role="assistant", content=content))
+    return Reply(ChatMessage(role="assistant", content=content))
 
 
 def generated_task(task_name: str, index: int, **entry_changes) -> tuple[TaskSpec, str]:

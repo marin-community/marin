@@ -16,12 +16,13 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -83,7 +84,7 @@ def convert_arc_agi_2(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
         events=(
-            TextMessage(
+            ChatMessage(
                 role="user", content=arc_agi_prompt(json.loads(row.data["train"]), json.loads(row.data["test_input"]))
             ),
         ),

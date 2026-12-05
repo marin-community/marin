@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
+    ROLLOUT_ARTIFACTS_PREFIX,
     RolloutArtifact,
     RolloutAttempt,
     RolloutConversation,
@@ -16,13 +17,16 @@ from finestore.rl.rollouts import (
     RolloutMetric,
     RolloutOutcome,
     RolloutRecord,
+    RolloutTokenUsage,
     rollout_conversation,
+    rollout_failure,
+    rollout_grade,
     rollout_json,
     rollout_message,
     unanswered_request_record,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
-from rltypes.grading import GraderSource, GradeResult, GradeVerdict
+from rltypes.grading import GraderSource, GradeResult
 from rltypes.rollouts import ConversationRecord, RolloutStep
 from rltypes.task_errors import ErrorIdentity
 
@@ -41,6 +45,7 @@ class CompletedRollout:
     group_id: str
     retry_index: int
     finished_at_ms: int
+    error_treatment: str | None = None
 
 
 class RolloutArchive:
@@ -65,7 +70,7 @@ class RolloutArchive:
             rollout = finished.rollout.rollout
             artifacts = []
             for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
-                name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
+                name = f"{ROLLOUT_ARTIFACTS_PREFIX}/{self.attempt_id}/{rollout.rollout_id}/{index}"
                 blobs[name] = content
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
@@ -121,10 +126,16 @@ class RolloutArchive:
             finished_at_ms=finished.finished_at_ms,
             task_id=training.task_id,
             native_uid=task.metadata.uid,
+            data_source=task.metadata.data_source,
+            task_identity=task.metadata.evaluation_identity,
             harness=task.spec.harness,
             input_row=task.input_row,
             sampling_json=sampling_json,
             stop_reason=rollout.stop_reason,
+            usage=RolloutTokenUsage(
+                prompt_tokens=len(training.conversation.prompt_token_ids),
+                completion_tokens=len(training.conversation.response_token_ids),
+            ),
             grades=grades,
             group_grader=None if group_grader is None else group_grader.name,
             outcome=RolloutOutcome(
@@ -132,7 +143,9 @@ class RolloutArchive:
                 reward=training.grade.reward,
                 reason=training.grade.error,
             ),
+            passed=training.grade.passed,
             failure=_failure(rollout.failure),
+            error_treatment=finished.error_treatment,
             artifacts=artifacts,
             metrics=_metrics(rollout.metrics),
         )
@@ -154,41 +167,12 @@ def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
     return metrics
 
 
-def _verdict(grade: GradeResult) -> GradeVerdict:
-    if grade.passed is None:
-        return GradeVerdict.NOT_REPORTED
-    return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
-
-
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
-    return RolloutGrade(
-        source=source,
-        status=grade.status,
-        score=grade.reward,
-        verdict=_verdict(grade),
-        score_min=None if grade.reward is None else grade.score_min,
-        score_max=None if grade.reward is None else grade.score_max,
-        failure=grade.failure,
-        reason=grade.error,
-        detail_json=None if grade.detail is None else _json(grade.detail),
-        diagnostics_json=_json(grade.diagnostics) if grade.diagnostics else None,
-        duration_seconds=grade.duration_seconds,
-        process=grade.process,
-    )
+    return rollout_grade(grade, source, encode_json=_json)
 
 
 def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
-    if failure is None:
-        return None
-    return RolloutFailure(
-        exception_type=failure.exception_type,
-        category=failure.category,
-        cause_type=failure.cause_type,
-        operation=failure.operation,
-        provider_status_code=failure.provider_status_code,
-        retry_disposition=failure.retry_disposition,
-        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
-    )
+    return rollout_failure(failure, encode_json=_json)
 
 
 def _turn_grades(step: RolloutStep) -> list[RolloutGrade]:

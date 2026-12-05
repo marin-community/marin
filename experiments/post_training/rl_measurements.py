@@ -19,7 +19,14 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from finestore.rl.rl_progress import Comparison, ComparisonRole, EvaluationScore, Invariant
-from finestore.rl.run_records import AttemptRecord, LineageEntry, attempt_lineage, read_attempt_metrics, read_evaluations
+from finestore.rl.rollouts import open_rollout_view, read_rollout_attempts
+from finestore.rl.run_records import (
+    AttemptRecord,
+    LineageEntry,
+    attempt_lineage,
+    read_attempt_metrics,
+    run_records_root,
+)
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
     RecordedLaunch,
@@ -37,7 +44,7 @@ from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_scoring import (
     ANSWER_SCHEMA,
-    answer_table,
+    answer_table_from_rollouts,
     score_answers,
     score_membership,
     score_slices,
@@ -199,12 +206,12 @@ def read_answers(
 ) -> pa.Table:
     """Read the verified answer evidence for one recorded evaluation."""
     record, launch = _selected_evaluation_record(run_output, launch, attempt)
-    tasks = read_evaluations(
-        launch.export_root, attempt_id=record.attempt_id, evaluation=native_prefix(launch, evaluation.name)
-    )
-    if not tasks:
+    prefix = native_prefix(launch, evaluation.name)
+    view = open_rollout_view(run_records_root(launch.export_root))
+    rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
+    if not rollouts:
         raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
-    return answer_table(evaluation.name, tasks)
+    return answer_table_from_rollouts(evaluation.name, rollouts)
 
 
 RUN_INPUTS_FILENAME = "run_inputs.json"

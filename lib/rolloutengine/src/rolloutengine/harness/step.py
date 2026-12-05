@@ -7,11 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ModelTurn, Transition
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
-from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt
 
 
 class Episode(Protocol):
@@ -38,7 +39,7 @@ class StepHarness(Harness):
     open_episode: Callable[[HarnessContext], Episode]
     """Starts one episode per attempt, for example an episode class."""
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         pass
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:

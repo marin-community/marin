@@ -6,10 +6,13 @@
 See ``local_grader`` for building the image these tests run.
 """
 
+import json
+
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB
-from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply
 from taskcompendium.runtime.resources import inline_resource
@@ -33,12 +36,21 @@ EARLY_SCHEDULE = '[{"event_id": 0, "start_time": "09:00", "duration": 30}]'
 
 
 def reply(content: str) -> Reply:
-    return Reply(TextMessage(role="assistant", content=content))
+    return Reply(ChatMessage(role="assistant", content=content))
 
 
 def report_call(count: object) -> Reply:
     return Reply(
-        AssistantToolCalls(calls=(ConversationToolCall(call_id="1", name="report", arguments={"count": count}),))
+        ChatMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCall(
+                    id="1",
+                    name="report",
+                    arguments=json.dumps({"count": count}, separators=(",", ":"), ensure_ascii=False),
+                ),
+            ),
+        )
     )
 
 

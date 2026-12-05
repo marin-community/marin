@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
 from rltypes.grading import GradeResult, GradingFailure, Outcome
-from rltypes.rollouts import GradedRollout, Rollout, RolloutOperation
+from rltypes.rollouts import ChatMessage, GradedRollout, Rollout, RolloutOperation, ToolCall
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
@@ -27,16 +27,11 @@ from shellbox.machine import (
 )
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
-    AssistantToolCalls,
-    ConversationInput,
-    ConversationToolCall,
-    ConversationTrace,
     GraderMachine,
     ResourceGroups,
     ScriptGrader,
     StdoutReward,
-    TextMessage,
-    ToolResult,
+    validate_submission_trace,
 )
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import NumericSpec
@@ -56,13 +51,13 @@ from taskforge.stages.author import install_env
 
 
 def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None:
-    history = (TextMessage(role="user", content="Solve"),)
+    history: tuple[ChatMessage, ...] = (ChatMessage(role="user", content="Solve"),)
     for call_id in ("file-0", "file-0-", "file-1"):
         history += (
-            AssistantToolCalls(calls=(ConversationToolCall(call_id=call_id, name="shell", arguments={}),)),
-            ToolResult(call_id=call_id, content="done"),
+            ChatMessage(role="assistant", tool_calls=(ToolCall(id=call_id, name="shell", arguments="{}"),)),
+            ChatMessage(role="tool", tool_call_id=call_id, content="done"),
         )
-    task = arithmetic_task(context=ConversationInput(events=history))
+    task = arithmetic_task(context=history)
     candidate = Candidate("12", (inline_resource("a", b"a"), inline_resource("b", b"b")))
     turns = candidate_turns(candidate, rollout_spec(task))
     assert len(turns) == 3
@@ -73,10 +68,10 @@ def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None
         call = calls[0]
         assert call.id not in used_ids
         used_ids.add(call.id)
-        event = AssistantToolCalls(calls=(ConversationToolCall(call_id=call.id, name="shell", arguments={}),))
-        ConversationTrace(events=(*history, event))
-        history += (event, ToolResult(call_id=call.id, content="done"))
-    ConversationTrace(events=(*history, TextMessage(role="assistant", content="12")))
+        event = ChatMessage(role="assistant", tool_calls=(ToolCall(id=call.id, name="shell", arguments="{}"),))
+        validate_submission_trace((*history, event))
+        history += (event, ChatMessage(role="tool", tool_call_id=call.id, content="done"))
+    validate_submission_trace((*history, ChatMessage(role="assistant", content="12")))
 
 
 @pytest.mark.parametrize("operation", tuple(RolloutOperation))

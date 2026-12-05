@@ -6,6 +6,7 @@
 import hashlib
 from pathlib import Path
 
+from rltypes.rollouts import ChatMessage
 from verifyit.grade import VERDICT_JSON
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
@@ -22,7 +23,6 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -77,7 +77,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     )
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=problem),),
+        events=(ChatMessage(role="user", content=problem),),
         package=GraderPackage(grader, _RESEARCH_FILES),
         evidence=row.data,
     )

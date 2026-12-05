@@ -309,7 +309,7 @@ members = [
 #   - lib/dupekit/rust  -> marin-dupekit-native  (module `dupekit_native`)
 #   - lib/iris/rust     -> marin-iris-native     (module `iris_native`)
 # experiments/mlx_export is a Mac-only MLX project with its own lock.
-exclude = ["lib/finelog/rust", "lib/dupekit/rust", "lib/iris/rust", "config/external/*", "experiments/mlx_export", "vendor/skyrl", "vendor/skyrl/**", "vendor/harbor", "vendor/harbor/**"]
+exclude = ["lib/finelog/rust", "lib/dupekit/rust", "lib/iris/rust", "config/external/*", "experiments/mlx_export", "vendor/skyrl", "vendor/skyrl/**"]
 
 [tool.uv.sources]
 marin-iris = { workspace = true }
@@ -364,8 +364,7 @@ url = "https://stable.repo.amd.com/rocm/core/whl-next/"
 explicit = true
 
 [tool.iris.bundle]
-include = ["vendor/harbor/src/**/*", "lib/rigging/src/**/*", "lib/finestore/src/**/*"]
-exclude = ["^vendor/harbor/tests(/|$)"]
+include = ["lib/rigging/src/**/*", "lib/finestore/src/**/*"]
 
 [tool.black]
 line-length = 121
@@ -377,7 +376,6 @@ extend-exclude = """
 (
     scripts/
     | vendor/skyrl/
-    | vendor/harbor/
 )
 """
 
@@ -388,7 +386,7 @@ target-version = "py312"
 # Note :: Grow more strict over time!
 # Most of `scripts/**` is excluded until cleaned up, but `scripts/ci/**` holds
 # scripts invoked directly by `.github/workflows` and stays under ruff.
-extend-exclude = ["scripts/", "vendor/skyrl/", "vendor/harbor/"]
+extend-exclude = ["scripts/", "vendor/skyrl/"]
 extend-include = ["scripts/ci/**/*.py"]
 
 [tool.ruff.lint]
@@ -573,7 +571,6 @@ project-excludes = [
     # Vendored IFBench instruction checkers; wrappers remain checked.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
     "vendor/skyrl/**",
-    "vendor/harbor/**",
     "scripts/debug/**",
     "scripts/ferries/**",
     "scripts/gpu_eval/**",

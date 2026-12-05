@@ -6,12 +6,17 @@
 import json
 import math
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.eval import ARCHIVE_SAMPLES_TABLE
-from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    RolloutAttempt,
+    RolloutView,
+    has_rollout_storage,
+    latest_rollout_attempts,
+    open_rollout_view,
+)
+from rltypes.grading import SCORED_OUTCOMES as _SCORED_OUTCOMES
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
@@ -25,9 +30,9 @@ from evalrecords.records import (
     ResolvedEvaluationSelection,
     TaskCoverage,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
-SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
+RUN_OBJECT = "evaluation/run.json"
+SCORED_OUTCOMES = frozenset(outcome.value for outcome in _SCORED_OUTCOMES)
 # Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
 # Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
@@ -53,36 +58,64 @@ def upgraded_protocol(payload: Any) -> Any:
     return payload
 
 
-def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
-    """Choose the latest finished attempt for each logical trial, including failed grades."""
-    latest = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
-        if row["phase"] != "finished":
-            continue
-        key = (row["dataset"], row["source_row"], row["trial"])
-        if key not in latest or row["retry"] > latest[key]["retry"]:
-            latest[key] = row
-    return latest
-
-
-def logical_samples(reader: ReadView, *, task: str | None = None) -> Iterator[dict]:
-    """Yield the sample from the latest finished attempt of each logical trial."""
-    trials = {
-        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"]) for row in terminal_attempts(reader).values()
+def terminal_rollout_attempts(reader: RolloutView) -> dict[tuple[str, str, int], RolloutAttempt]:
+    """Choose the latest finished RolloutAttempt for each curated logical trial."""
+    if not has_rollout_storage(reader):
+        return {}
+    return {
+        (attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index): attempt
+        for attempt in latest_rollout_attempts(reader)
+        if attempt.input_row is not None and attempt.input_row.identity is not None
     }
-    where = [("task", "==", task)] if task is not None else None
-    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, where=where):
-        if (row["trial_id"], row["doc_id"]) in trials:
-            yield row
 
 
-def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
+@dataclass(frozen=True)
+class _TrialOutcome:
+    dataset: str
+    source_row: str
+    trial: int
+    outcome: str | None
+    stop_reason: str | None
+    metrics: dict[str, float]
+    primary_score: float | None
+    metric_weights: dict[str, float]
+    groups: dict[str, str]
+
+
+def _rollout_metric_weights(attempt: RolloutAttempt) -> dict[str, float]:
+    if not attempt.grades:
+        return {}
+    if attempt.grades[0].metric_weights is not None:
+        return dict(attempt.grades[0].metric_weights)
+    if not attempt.grades[0].detail_json:
+        return {}
+    detail = json.loads(attempt.grades[0].detail_json)
+    return dict(detail.get("metric_weights", {})) if isinstance(detail, dict) else {}
+
+
+def _terminal_trial_outcomes(reader: RolloutView) -> dict[tuple[str, str, int], _TrialOutcome]:
+    return {
+        key: _TrialOutcome(
+            dataset=key[0],
+            source_row=key[1],
+            trial=key[2],
+            outcome=attempt.outcome.status.value,
+            stop_reason=attempt.stop_reason,
+            metrics={metric.name: metric.value for metric in attempt.metrics},
+            primary_score=attempt.outcome.reward,
+            metric_weights=_rollout_metric_weights(attempt),
+            groups=dict(attempt.groups or {}),
+        )
+        for key, attempt in terminal_rollout_attempts(reader).items()
+    }
+
+
+def evaluation_coverage(reader: RolloutView) -> dict[str, TaskCoverage]:
     """Count declared, selected and scored trials without enlarging denominators on retry."""
     payload = reader.read_blob(RUN_OBJECT)
     assert payload is not None
     run = json.loads(payload)
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    trials = _terminal_trial_outcomes(reader)
     selected = defaultdict(set)
     for row in reader.iter_rows(SELECTIONS_TABLE):
         if row["status"] == "selected":
@@ -94,17 +127,15 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     coverage = {}
     for name, entries in groups.items():
         datasets = {entry["dataset"] for entry, _ in entries}
-        rows = [row for row in attempts.values() if row["dataset"] in datasets]
+        rows = [row for row in trials.values() if row.dataset in datasets]
         primary = next(metric for metric in entries[0][1].metrics if metric.name == entries[0][1].primary_metric)
         errors = defaultdict(int)
         scored, correct = 0, 0
-        for attempt in rows:
-            if attempt["outcome"] not in SCORED_OUTCOMES:
-                errors[attempt["outcome"] or "unfinished"] += 1
+        for trial in rows:
+            if trial.outcome not in SCORED_OUTCOMES:
+                errors[trial.outcome or "unfinished"] += 1
                 continue
-            sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
-            observed = dict(sample["metrics"] or {})
-            value = observed.get(primary.name, (sample["grading"] or {}).get("score"))
+            value = trial.metrics.get(primary.name, trial.primary_score)
             if value is None:
                 errors["ungraded"] += 1
                 continue
@@ -160,8 +191,7 @@ def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, floa
 def _benchmark_summary(
     protocol: EvaluationProtocol,
     datasets: list[str],
-    attempts: dict[tuple[str, str, int], dict],
-    samples: dict[tuple[str, str], dict],
+    trials: dict[tuple[str, str, int], _TrialOutcome],
     results_path: str,
 ) -> dict[str, float]:
     """Reduce one benchmark's declared metrics, with standard errors, per-group scores and length stops."""
@@ -180,26 +210,18 @@ def _benchmark_summary(
     group_values = defaultdict(lambda: defaultdict(list))
     stop_reasons: list[str | None] = []
     group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
-    for attempt in attempts.values():
-        if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
+    for trial in trials.values():
+        if trial.dataset not in datasets or trial.outcome not in SCORED_OUTCOMES:
             continue
-        sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
-        observed = dict(sample["metrics"] or {})
+        observed = dict(trial.metrics)
         if protocol.primary_metric not in observed:
-            score = (sample["grading"] or {}).get("score")
-            if score is None:
+            if trial.primary_score is None:
                 continue
-            observed[protocol.primary_metric] = score
-        weights = {}
-        if protocol.summary is SummaryKind.WEIGHTED_MEAN:
-            grade = json.loads(sample["grading"]["detail"])
-            weights = grade["detail"].get("metric_weights", {})
-        sample_groups = json.loads(sample["doc"] or "{}").get("groups", {})
-        # Result roots written before attempts recorded stop reasons have no such column.
-        stop_reason = attempt.get("stop_reason")
-        stop_reasons.append(stop_reason)
-        for group, label in sample_groups.items():
-            group_stop_reasons[f"{group}={label}"].append(stop_reason)
+            observed[protocol.primary_metric] = trial.primary_score
+        weights = trial.metric_weights if protocol.summary is SummaryKind.WEIGHTED_MEAN else {}
+        stop_reasons.append(trial.stop_reason)
+        for group, label in trial.groups.items():
+            group_stop_reasons[f"{group}={label}"].append(trial.stop_reason)
         for metric in protocol.metrics:
             if metric.name not in observed:
                 continue
@@ -209,9 +231,9 @@ def _benchmark_summary(
             weight = weights.get(metric.name, 1) if protocol.summary is SummaryKind.WEIGHTED_MEAN else 1
             if weight <= 0:
                 raise ValueError(f"Non-positive metric weight for {metric.name}")
-            datum = (attempt["dataset"] + ":" + attempt["source_row"], value, weight)
+            datum = (trial.dataset + ":" + trial.source_row, value, weight)
             values[metric.name].append(datum)
-            for group, label in sample_groups.items():
+            for group, label in trial.groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
     for metric in protocol.metrics:
         if metric.trial_aggregation is not TrialAggregation.MAX:
@@ -318,7 +340,7 @@ class BenchmarkScores:
     coverage: TaskCoverage
 
 
-def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
+def benchmark_scores(reader: RolloutView) -> dict[str, BenchmarkScores]:
     """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
 
     Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
@@ -329,8 +351,7 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
         entry["dataset"]: EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
         for entry in json.loads(payload)["datasets"]
     }
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    trials = _terminal_trial_outcomes(reader)
     coverage = evaluation_coverage(reader)
     groups = defaultdict(list)
     for dataset, protocol in protocols.items():
@@ -345,7 +366,7 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
         scores[name] = BenchmarkScores(
             protocol,
             tuple(datasets),
-            _benchmark_summary(protocol, datasets, attempts, samples, reader.root),
+            _benchmark_summary(protocol, datasets, trials, reader.root),
             coverage[name],
         )
     return scores
@@ -359,7 +380,7 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     """
     if record.evaluation.curated is None:
         return record
-    reader = ReadView(record.results_path)
+    reader = open_rollout_view(record.results_path)
     payload = reader.read_blob(RUN_OBJECT)
     if payload is None:
         return record

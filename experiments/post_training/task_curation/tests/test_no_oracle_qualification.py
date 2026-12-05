@@ -7,18 +7,17 @@
 import subprocess
 
 import pytest
+from rltypes.rollouts import ChatMessage
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     ResourceGroups,
     Source,
     TaskSpec,
-    TextMessage,
 )
 
 from experiments.post_training.task_curation.no_oracle_preservation import (
@@ -129,7 +128,7 @@ def test_workspace_expectations_resolve_the_final_native_workdir(workdirs, desti
 def test_lowered_setup_passes_runtime_settings_to_docker(monkeypatch):
     task = TaskSpec(
         id="fixture",
-        context=ConversationInput(events=(TextMessage(role="user", content="Do the task."),)),
+        context=(ChatMessage(role="user", content="Do the task."),),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=NoGrader(reason="setup qualification only"),

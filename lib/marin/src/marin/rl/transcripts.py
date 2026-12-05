@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import fsspec
-from finestore.rl.run_records import normalize_verification_record
 
 from marin.rl.transcript_format import to_html, to_markdown
 
@@ -35,6 +34,7 @@ THINK_END = "<|end_think|>"
 TURN_RECORD_KIND = "turn-v7"
 THINKING_SUMMARY = "Thinking"
 RAW_RESPONSE_HEADING = "assistant — raw response"
+_LEGACY_VERIFICATION_STATUS = {"verified": "graded", "error": "infra_error"}
 
 # Document blocks are tagged tuples: ("heading", level, text), ("paragraph", text),
 # ("fields", entries), ("code", text, language), ("details", summary, inner).
@@ -267,6 +267,16 @@ def normalize(value: Any) -> Turn | None:
     return None
 
 
+def _verification_record(raw: Mapping[str, Any]) -> dict[str, Any]:
+    status = raw.get("status")
+    return {
+        **raw,
+        "status": _LEGACY_VERIFICATION_STATUS.get(status, status) if isinstance(status, str) else status,
+        "reason": raw.get("reason") if "reason" in raw else raw.get("error"),
+        "score": raw.get("score") if "score" in raw else raw.get("reward"),
+    }
+
+
 def _verification_fields(turn: Turn) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     if turn.reward is not None:
@@ -277,7 +287,7 @@ def _verification_fields(turn: Turn) -> list[tuple[str, str]]:
             entries.append(("reward shaped", f"{shaped:g}"))
     if turn.score:
         entries.append(("score list mean", f"{sum(turn.score) / len(turn.score):g}"))
-    verification = normalize_verification_record(turn.verification) if turn.verification else None
+    verification = _verification_record(turn.verification) if turn.verification else None
     if verification:
         for key, label in (("status", "verifier status"), ("score", "verifier score"), ("reason", "verifier reason")):
             value = verification.get(key)

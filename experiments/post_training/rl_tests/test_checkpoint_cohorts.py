@@ -4,9 +4,10 @@
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.machine import NetworkPolicy
-from taskcompendium.models import AgentMachine, ConversationInput, ScriptGrader, TextMessage
+from taskcompendium.models import AgentMachine, ScriptGrader
 
 from experiments.post_training.rl_checkpoint_eval import (
     CHECKPOINT_TASKS_FILENAME,
@@ -43,7 +44,7 @@ def test_checkpoint_task_artifact_preserves_cohort_and_caps_package_verifier_dea
     assert [spec.task.id for spec in specs] == [f"openthoughts_tblite/{package}" for package in cohort.packages]
     assert [spec.limits.verifier_timeout for spec in specs] == [3600, 180] * 15
     for spec, package in zip(specs, cohort.packages, strict=True):
-        assert spec.task.context == ConversationInput(events=(TextMessage(role="user", content=f"Solve {package}."),))
+        assert spec.task.context == (ChatMessage(role="user", content=f"Solve {package}."),)
         assert isinstance(spec.task.grader, ScriptGrader)
         assert isinstance(spec.task.grader.placement, AgentMachine)
         assert not spec.task.resources.worker

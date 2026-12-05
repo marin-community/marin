@@ -7,8 +7,7 @@ changes from the branch point with main. Selected paths share one synced
 workspace environment. When Haliax and other packages are selected together,
 the runner gives Haliax one eight-device worker and runs the remaining workers
 concurrently with the normal one-device topology. Dedicated accelerator and
-browser suites remain delegated to CI. Harbor's offline runtime runs separately
-in its own frozen environment.
+browser suites remain delegated to CI.
 
 Usage:
     uv run --no-project infra/ci/run_tests.py
@@ -28,7 +27,6 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from infra.ci.run_harbor_tests import run_harbor_tests
 from infra.ci.select_tests import BROAD_TRIGGER_REASON, RUST_SETUP_TAG, SelectionResult, select_local_tests
 
 DEFAULT_BASE_REFS: tuple[str, ...] = ("origin/HEAD", "origin/main", "main")
@@ -348,11 +346,7 @@ def _print_plan(
     show_commands: bool,
 ) -> None:
     packages = invocation.packages if invocation is not None else ()
-    if "harbor-unit" in selection.suites:
-        print("Selected Harbor's isolated offline runtime suite.")
-        if show_commands:
-            print(f"  {shlex.join(('uv', 'run', '--no-project', 'infra/ci/run_harbor_tests.py', *extra_args))}")
-    ci_suites = [suite for suite in selection.suites if suite != "harbor-unit"]
+    ci_suites = list(selection.suites)
     if selection.reason == BROAD_TRIGGER_REASON:
         print(
             f"The {len(diff.changed_files)} changed files include shared test-environment configuration "
@@ -418,12 +412,6 @@ def run(argv: list[str] | None = None) -> int:
     _print_plan(diff, selection, invocation, extra_args, repo_root, args.workers, show_commands=True)
     if args.dry_run:
         return 0
-
-    if "harbor-unit" in selection.suites:
-        print("\n==> Harbor (isolated offline runtime)", flush=True)
-        status = run_harbor_tests(repo_root, extra_args)
-        if status:
-            return status
 
     if invocation is None:
         return 0

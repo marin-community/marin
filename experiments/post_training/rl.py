@@ -606,7 +606,6 @@ def _base_preset(module: str, index: RunIndexIdentity) -> tuple[str | None, str 
                 "infra/marina/apps/rl_progress/applet.toml",
                 "infra/pulumi/pyproject.toml",
                 "lib",
-                "vendor/harbor",
                 "vendor/skyrl",
             ],
             cwd=root,

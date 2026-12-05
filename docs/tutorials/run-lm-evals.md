@@ -13,8 +13,7 @@ run inside a privileged Iris CPU worker, isolated with Shellbox bubblewrap.
 
 Keep source corpora, grader environments and result storage near the evaluation
 cluster. The launcher uses that cluster's artifact prefix. See
-[task curation](../references/task-curation.md) for source publication and
-[Harbor integration](../harbor-integration.md) for Harbor policies. Catalog agentic
+[task curation](../references/task-curation.md) for source publication. Catalog agentic
 benchmarks run as curated corpora; see [evaluation tasks](../references/evaluation-tasks.md).
 
 ## Launch registered models and evaluations
@@ -233,11 +232,7 @@ historical evaluator.
 
 ## Daytona and verifier credentials
 
-Configure Daytona and verifier credentials through the secret references declared
-by the selected Harbor policy. `--judge-model` and `--judge-accelerator` configure
-Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
-
-Curated agent benchmarks on Daytona use the same eval-org key as Harbor:
+Curated agent benchmarks on Daytona use the eval-org key:
 `DAYTONA_EVAL_API_KEY` from the launch environment, then the `DAYTONA_EVAL_API_KEY`
 secret in the `hai-gcp-models` GCP project. The evaluation worker receives it as its
 `DAYTONA_EVAL_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on

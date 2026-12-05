@@ -14,11 +14,19 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
-from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
+from finestore.rl.strata import (
+    SELECTION_MANIFEST_FILENAME,
+    DifficultyBands,
+    MembershipState,
+    SelectionParent,
+    TaskStrata,
+    read_selection_manifest,
+)
 from fray.local_backend import LocalClient
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
@@ -28,7 +36,6 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
     Boxed,
-    ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
@@ -37,7 +44,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     grader_environment,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
@@ -94,7 +100,7 @@ def source_task(identifier: str, *, dataset: str = "fixture", image: bool = Fals
     return TaskSpec(
         id=identifier,
         source=Source(dataset=dataset, revision="release", row=identifier, importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {identifier}."),)),
+        context=(ChatMessage(role="user", content=f"Solve {identifier}."),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -118,6 +124,13 @@ def heldout_rows() -> list[dict]:
         for index in range(21):
             identifier = f"heldout-{family}-{index}"
             task: dict[str, Any] = {**source_task(identifier).model_dump(mode="json"), "schema_version": "0.27"}
+            # The pinned heldout specs keep the historical 0.27 context shape.
+            task["context"] = {
+                "events": [
+                    {"type": "message", "role": message["role"], "content": message["content"]}
+                    for message in task["context"]
+                ]
+            }
             if family == STRUCTURAL_FAMILY:
                 task["source"]["dataset"] = "structure-closure"
                 task["grader"] = {"kind": "session"}
@@ -217,9 +230,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
         leaked[0].model_copy(
             update={
                 "id": "changed-wrapper",
-                "context": chat(
-                    ("system", "Another wrapper"), ("user", "  " + leaked[0].context.events[-1].content + "\n")
-                ),
+                "context": chat(("system", "Another wrapper"), ("user", "  " + leaked[0].context[-1].content + "\n")),
             }
         )
     )
@@ -274,7 +285,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert [task.id for task in full] == list(families)
     assert Counter(families[task.id] for task in sample) == dict.fromkeys(FAMILIES, 20)
     structural = next(task for task in full if families[task.id] == STRUCTURAL_FAMILY)
-    assert structural.context.events[-1] == TextMessage(role="assistant", content='{"a":[1')
+    assert structural.context[-1] == ChatMessage(role="assistant", content='{"a":[1')
     assert structural.grader.mode == "structure_closure"
     assert panel.identity(structural.id).strata.source == "OpenAthena:structure-closure/validation"
     assert (
@@ -793,7 +804,7 @@ def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monk
     assert executed.exit_code == 0, executed.output
     tasks = read_tasks(output / TRAIN_FILENAME)
     assert len(tasks) == 1
-    assert tasks[0].context.events[-1].content == "Two plus three?"
+    assert tasks[0].context[-1].content == "Two plus three?"
     summary = json.loads((output / "summary.json").read_text())
     assert summary["source_counts"][source.info.id]["excluded"] == 1
     heldout_ids = {json.loads(row["lowered_task_spec"])["task"]["id"] for row in heldout_rows()}
@@ -824,8 +835,8 @@ class PanelRefused(Exception):
     pass
 
 
-def chat(*turns: tuple[str, str]) -> ConversationInput:
-    return ConversationInput(events=tuple(TextMessage(role=role, content=content) for role, content in turns))
+def chat(*turns: tuple[str, str]) -> tuple[ChatMessage, ...]:
+    return tuple(ChatMessage(role=role, content=content) for role, content in turns)
 
 
 def task_file(path: Path, tasks: list[TaskSpec]) -> HeldoutSource:
@@ -1036,11 +1047,11 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
             continue
         original = originals[task.id]
         assert task.model_dump(exclude={"context"}) == original.model_dump(exclude={"context"})
-        assert len(task.context.events) == 1 and task.context.events[0].role == "user"
-        prompt = task.context.events[0].content
+        assert len(task.context) == 1 and task.context[0].role == "user"
+        prompt = task.context[0].content
         assert "EXAMPLE_SENTINEL" not in prompt
         if benchmark == "mmlu":
-            target = original.context.events[0].content.rsplit("Question:\n", 1)[1]
+            target = original.context[0].content.rsplit("Question:\n", 1)[1]
             assert "Question:\n" + target in prompt
         else:
             evidence = source_evidence(original)
@@ -1091,7 +1102,39 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
     parent_table = pq.read_table(final / FULL_VALIDATION_FILENAME)
     parent_rows = parent_table.to_pylist()
     parent_rows[0]["task_spec"] = json.dumps(json.loads(parent_rows[0]["task_spec"]), indent=2, sort_keys=True)
+    parent_v31 = json.loads(parent_rows[1]["task_spec"])
+    parent_v31["schema_version"] = "0.31"
+    parent_v31["context"] = {
+        "events": [{"type": "message", "role": msg["role"], "content": msg["content"]} for msg in parent_v31["context"]]
+    }
+    parent_v31_json = json.dumps(parent_v31)
+    parent_v31_digest = canonical_sha256(parent_v31)
+    parent_rows[1]["task_spec"] = parent_v31_json
     pq.write_table(pa.Table.from_pylist(parent_rows, schema=parent_table.schema), final / FULL_VALIDATION_FILENAME)
+    active_table = pq.read_table(final / VALIDATION_FILENAME)
+    active_rows = [
+        {**row, "task_spec": parent_v31_json} if json.loads(row["task_spec"])["id"] == parent_v31["id"] else row
+        for row in active_table.to_pylist()
+    ]
+    pq.write_table(pa.Table.from_pylist(active_rows, schema=active_table.schema), final / VALIDATION_FILENAME)
+    manifest_table = pq.read_table(final / SELECTION_MANIFEST_FILENAME)
+    manifest_rows = [
+        (
+            {
+                **row,
+                "task_digest": parent_v31_digest,
+                "references": [{**ref, "task_digest": parent_v31_digest} for ref in row["references"]],
+            }
+            if row["task_id"] == parent_v31["id"]
+            else row
+        )
+        for row in manifest_table.to_pylist()
+    ]
+    pq.write_table(
+        pa.Table.from_pylist(manifest_rows, schema=manifest_table.schema), final / SELECTION_MANIFEST_FILENAME
+    )
+    final_panel = read_selection_manifest(str(final))
+    assert final_panel is not None
     template = next(task for task in full if task.id in originals)
     additions, source_parts, inputs = [], [], {}
     for group, mean in (("a", 0.0), ("b", 1.0), ("c", 0.5)):
@@ -1165,6 +1208,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
     parent_tasks, successor_tasks = retained_tasks(final), retained_tasks(successor_output)
     assert successor_tasks.keys() == parent_tasks.keys() | {task.id for task, _ in additions}
     assert all(successor_tasks[task_id] == value for task_id, value in parent_tasks.items())
+    assert successor_panel.tasks[parent_v31["id"]].task_digest == parent_v31_digest
     assert successor_panel.tasks[saturated.id].state == MembershipState.RETIRED
     assert all(successor_panel.tasks[task_id].references == row.references for task_id, row in final_panel.tasks.items())
     assert all(successor_panel.tasks[task.id].state != MembershipState.RETIRED for task, _ in additions)

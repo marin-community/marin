@@ -3,29 +3,37 @@
 
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
-from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutLog,
+    RolloutOutcome,
+    RolloutRecord,
+    RolloutTokenUsage,
+)
 from finestore.rl.run_records import (
     ATTEMPTS_TABLE,
-    EVALUATIONS_TABLE,
     METRICS_TABLE,
     AttemptRecord,
     AttemptRow,
     CheckpointReference,
-    EvaluationTaskRow,
     LaunchResult,
     LaunchState,
     MetricRow,
+    attempt_evidence_digest,
     read_attempt,
     read_attempt_metrics,
-    read_evaluations,
     register_run_tables,
     run_records_root,
     update_attempt,
-    write_evaluations,
 )
+from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.schema import arrow_schema
 from finestore.store import DataStore
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
 
 def _write(export_root, attempt_id, metrics=None, **fields):
@@ -39,60 +47,6 @@ def _write(export_root, attempt_id, metrics=None, **fields):
                     for name, value in values.items()
                 ]
             )
-
-
-def test_evaluations_read_legacy_strata_alongside_current_rows(tmp_path):
-    export = str(tmp_path)
-    answer = {
-        "ordinal": 0,
-        "native_uid": "answer",
-        "optimization_reward": 0.0,
-        "verifier_score": None,
-        "raw_verifier_score": None,
-        "score_min": None,
-        "score_max": None,
-        "verification_status": None,
-        "passed": False,
-        "outcome": "unavailable",
-        "error_type": None,
-        "error_treatment": None,
-    }
-    legacy = {
-        "attempt_id": "attempt",
-        "step": 1,
-        "evaluation": "eval/",
-        "panel_name": "eval-lite",
-        "panel_version": "old",
-        "task_id": "legacy",
-        "data_source": "fixture",
-        "strata": {"family": "agents"},
-        "agentic": True,
-        "score": None,
-        "outcome": "unavailable",
-        "error_type": None,
-        "answers": [answer],
-    }
-    with DataStore.open(run_records_root(export)) as store:
-        store.table(
-            EVALUATIONS_TABLE,
-            primary_key=("attempt_id", "step", "evaluation", "task_id"),
-            on_conflict=OnConflict.SUPERSEDE,
-        ).extend([legacy, {**legacy, "task_id": "unknown", "agentic": None}])
-    current = EvaluationTaskRow.model_validate(
-        {
-            **legacy,
-            "task_id": "current",
-            "task_digest": "digest",
-            "strata": {"family": "agents", "agentic": False},
-            "answers": [answer | {"response_token_count": 12}],
-        }
-    )
-    write_evaluations(export, [current])
-    rows = {row.task_id: row for row in read_evaluations(export, attempt_id="attempt", evaluation="eval/")}
-    assert rows["legacy"].strata.agentic is True and rows["legacy"].task_digest is None
-    assert rows["legacy"].answers[0].response_token_count is None
-    assert rows["unknown"].strata.agentic is False and rows["unknown"].task_digest is None
-    assert rows["current"] == current and rows["current"].strata.agentic is False
 
 
 def test_metric_history_bounds_checkpoint_ancestors_and_detects_damaged_lineage(tmp_path):
@@ -212,3 +166,189 @@ def test_attempt_updates_preserve_other_writers_and_explicit_null_clears(tmp_pat
         update_attempt(clear, AttemptRecord(run_id="history", attempt_id=attempt_id, vllm_version=None))
     cleared = read_attempt(root, attempt_id)
     assert cleared.vllm_version is None and cleared.parent == parent and cleared.result == stored.result
+
+
+def test_evidence_digest_hashes_metrics_and_eval_rollout_attempts(tmp_path):
+    export = str(tmp_path / "canonical")
+    _write(export, "a1", {1: {"loss": 0.5}})
+    metrics_only = attempt_evidence_digest(export, "a1")
+
+    train_rollout = RolloutAttempt(
+        attempt_id="a1",
+        rollout_id="train-0",
+        phase="train",
+        policy_step=1,
+        group_id="t1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="0",
+        harness="exact_chat",
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+    )
+    eval_rollout = RolloutAttempt(
+        attempt_id="a1",
+        rollout_id="eval-0",
+        phase="eval",
+        evaluation="eval/",
+        evaluation_step=1,
+        group_id="t1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="0",
+        harness="exact_chat",
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+    )
+    log = RolloutLog(run_records_root(export))
+    try:
+        log.write([RolloutRecord(train_rollout, ())], {})
+        assert attempt_evidence_digest(export, "a1") == metrics_only
+        log.write([RolloutRecord(eval_rollout, ())], {})
+        with_eval = attempt_evidence_digest(export, "a1")
+        assert with_eval != metrics_only
+        updated = eval_rollout.model_copy(update={"outcome": RolloutOutcome(status=Outcome.GRADED, reward=0.0)})
+        log.write([RolloutRecord(updated, ())], {})
+        assert attempt_evidence_digest(export, "a1") != with_eval
+    finally:
+        log.close()
+
+
+def test_evidence_digest_reads_unmigrated_legacy_evaluations_in_memory_with_parity(tmp_path):
+    legacy_export = str(tmp_path / "legacy-rl")
+    canonical_export = str(tmp_path / "canonical-rl")
+    _write(legacy_export, "a1", {1: {"loss": 0.5}})
+    _write(canonical_export, "a1", {1: {"loss": 0.5}})
+
+    strata = TaskStrata(family="math", aai_category="math", source="test", topic="alg", difficulty="easy", agentic=False)
+    eval_schema = pa.schema(
+        [
+            ("attempt_id", pa.string()),
+            ("step", pa.int64()),
+            ("evaluation", pa.string()),
+            ("panel_name", pa.string()),
+            ("panel_version", pa.string()),
+            ("task_id", pa.string()),
+            ("data_source", pa.string()),
+            ("strata", pa.struct(list(arrow_schema(TaskStrata)))),
+            ("task_digest", pa.string()),
+            ("score", pa.float64()),
+            ("outcome", pa.string()),
+            ("error_type", pa.string()),
+            (
+                "answers",
+                pa.list_(
+                    pa.struct(
+                        [
+                            ("ordinal", pa.int64()),
+                            ("native_uid", pa.string()),
+                            ("optimization_reward", pa.float64()),
+                            ("verifier_score", pa.float64()),
+                            ("raw_verifier_score", pa.float64()),
+                            ("score_min", pa.float64()),
+                            ("score_max", pa.float64()),
+                            ("verification_status", pa.string()),
+                            ("passed", pa.bool_()),
+                            ("outcome", pa.string()),
+                            ("error_type", pa.string()),
+                            ("error_treatment", pa.string()),
+                            ("response_token_count", pa.int64()),
+                            ("rollout_id", pa.string()),
+                        ]
+                    )
+                ),
+            ),
+        ]
+    )
+    with DataStore.open(run_records_root(legacy_export)) as store:
+        legacy = store.table(
+            "evaluations", primary_key=("attempt_id", "evaluation", "step", "task_id"), schema=eval_schema
+        )
+        legacy.extend(
+            [
+                {
+                    "attempt_id": "a1",
+                    "step": 1,
+                    "evaluation": "eval/",
+                    "panel_name": "panel",
+                    "panel_version": "v1",
+                    "task_id": "t1",
+                    "data_source": "src",
+                    "strata": strata.model_dump(),
+                    "task_digest": "digest-1",
+                    "score": 1.0,
+                    "outcome": "verified",
+                    "error_type": None,
+                    "answers": [
+                        {
+                            "ordinal": 0,
+                            "native_uid": "uid-0",
+                            "optimization_reward": 1.0,
+                            "verifier_score": 1.0,
+                            "raw_verifier_score": 1.0,
+                            "score_min": 0.0,
+                            "score_max": 1.0,
+                            "verification_status": "verified",
+                            "passed": True,
+                            "outcome": "verified",
+                            "error_type": None,
+                            "error_treatment": None,
+                            "response_token_count": 7,
+                            "rollout_id": "eval-0",
+                        }
+                    ],
+                }
+            ]
+        )
+
+    canonical_attempt = RolloutAttempt(
+        schema_version=2,
+        attempt_id="a1",
+        rollout_id="eval-0",
+        phase="eval",
+        evaluation="eval/",
+        evaluation_step=1,
+        group_id="eval/:t1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="uid-0",
+        data_source="src",
+        task_identity=TaskEvaluationIdentity(
+            panel_name="panel", panel_version="v1", strata=strata, task_digest="digest-1"
+        ),
+        harness="rl_eval",
+        usage=RolloutTokenUsage(prompt_tokens=0, completion_tokens=7),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+                score_min=0.0,
+                score_max=1.0,
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        passed=True,
+    )
+    log = RolloutLog(run_records_root(canonical_export))
+    try:
+        log.write([RolloutRecord(canonical_attempt, ())], {})
+    finally:
+        log.close()
+
+    before_files = sorted(str(p.relative_to(legacy_export)) for p in (tmp_path / "legacy-rl").rglob("*"))
+    legacy_digest = attempt_evidence_digest(legacy_export, "a1")
+    after_files = sorted(str(p.relative_to(legacy_export)) for p in (tmp_path / "legacy-rl").rglob("*"))
+
+    assert after_files == before_files
+    assert legacy_digest == attempt_evidence_digest(canonical_export, "a1")
