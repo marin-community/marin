@@ -9,6 +9,10 @@ from pathlib import Path
 
 import click
 
+from experiments.post_training.atlas_v2.adapters.source_specs import (
+    current_git_sha,
+    load_origin_main_sources,
+)
 from experiments.post_training.atlas_v2.clean_room import (
     LIVE_ATLAS_APPLET_ID,
     fetch_live_v49_reference,
@@ -23,6 +27,7 @@ from experiments.post_training.atlas_v2.db import (
     revoke_source,
 )
 from experiments.post_training.atlas_v2.models import StageName
+from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
 
 def _open_db(dsn: str) -> AtlasDb:
@@ -198,6 +203,39 @@ def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> 
     )
     if not report.ok:
         sys.exit(1)
+
+
+@cli.command(name="spec-sync")
+@click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
+@click.option("--source", "source_ids", multiple=True, help="Optional source IDs to sync (defaults to all).")
+@click.option("--on-main/--branch", default=True, show_default=True, help="Whether specs are synced from origin/main.")
+def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
+    """Run Stage 0 spec_sync over real origin/main RLSource declarations."""
+    git_sha = current_git_sha()
+    specs = load_origin_main_sources(
+        spec_commit_sha=git_sha,
+        source_ids=source_ids or None,
+    )
+    db = _open_db(dsn)
+    events = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
+    click.echo(
+        json.dumps(
+            {
+                "git_commit_sha": git_sha,
+                "sources_checked": len(specs),
+                "revocation_events": [
+                    {
+                        "source_id": e.source_id,
+                        "revoked_stages": [s.value for s in e.revoked_stages],
+                        "reasons": e.reasons,
+                        "demoted_from_available": e.demoted_from_available,
+                    }
+                    for e in events
+                ],
+            },
+            sort_keys=True,
+        )
+    )
 
 
 if __name__ == "__main__":
