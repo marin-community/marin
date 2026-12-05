@@ -27,31 +27,14 @@ Run one stack manually from `main` with:
 gh workflow run ops-pulumi-rollout.yaml --ref main -f service=echo
 ```
 
-## Agent prose cleanup
-
-`ops-agent-prose-cleanup.yaml` launches a Loom session for an issue or PR carrying
-the `agent-generated` label whose author has write access or is `marin-ops-agent[bot]`
-or `loom-oa-dev[bot]`; external issues and PRs are not cleaned up. The session
-leaves descriptions alone unless they contain egregious prose or agent
-attribution such as "written by Claude". Short descriptions, minor style issues,
-and harmless formatting do not warrant edits. Changes are local and preserve
-technical facts; the publishing helper does not apply further style rewrites.
-The session applies the archive, validation, and stale-body checks in
-`scripts/ci/github_prose_cleanup.py` before any update. Actions checks out
-only the trusted default-branch launch and access-check actions. The workflow runs on open, reopen, and label
-events, not edits. The launch uses the low-effort `prose-cleanup` Loom profile published as
-`LOOM_PROSE_CLEANUP_PROFILE`, and its idempotency key is the issue or PR number, so later label
-and reopen events return the existing run instead of starting another. A body that already carries
-the `marin-prose-cleanup` marker skips the launch entirely.
-
 ## Pull request reviews
 
 The GitHub App webhook starts Loom sessions for holistic review and agentic
 lint. The rules and rollout steps live in the
 [Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules).
 
-Agentic lint runs when a non-draft PR from this repository
-opens, reopens, or becomes ready for review without the `agentic-lint` label.
+Agentic lint runs when a PR from this repository opens, reopens, or becomes
+ready for review without the `agentic-lint` label. Draft PRs are eligible.
 The author needs write access or must be `marin-ops-agent[bot]`. Removing the
 label requests review at the current head. Loom reuses any existing run for
 that PR number and head SHA. The Loom session reviews the published PR and
@@ -66,8 +49,8 @@ private organization membership, so a regular member with private visibility
 appears as `CONTRIBUTOR` and would be skipped. The action asks GitHub for the
 author's effective repository permission with the workflow token and allows
 `write`, `maintain`, or `admin`. A lookup failure logs the API error and
-denies the launch. Prose cleanup and `ops-loom-github` also pass an
-`allowed-bots` list so the named bots can launch sessions.
+denies the launch. The `deslop` job in `ops-loom-github` also allows the
+`loom-oa-dev[bot]` account to launch sessions.
 
 Canary failure workflows launch an independent triage session and continue to
 send the immediate Slack fallback notification. The Iris smoke test still
@@ -75,26 +58,32 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 ## Holistic review and deslop
 
-The holistic webhook rule launches a whole-change review session for a
-non-draft pull request from this repository whose author has write access or
-is `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Each distinct head gets a run in the PR's Loom
-channel. The session reads the `review-pr` skill from the trusted default
-branch. The reviewer maintains
-one compact overview ending in
+The holistic webhook launches reviews for same-repository PRs from authors with
+write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
+qualify if the owner has write access or a GitHub user ID listed in the rule.
+If the author differs from the fork owner, the author also needs write access.
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
+The session reads the `review-pr` skill from the trusted default branch and
+maintains one overview with a colored
+[risk rating](../../.agents/skills/review-pr/references/holistic.md#risk-rating)
+and a one-sentence rationale near the top. The overview ends in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
 actionable findings; it links to the overview and uses
 `<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
 On push, the session checks the delta and open findings against the current
-head before updating the overview. A rebase gets a full review. A session
-for a superseded head exits before posting. The review is advisory.
+head before updating the overview. A rebase gets a full review. Sessions for
+superseded or already-reviewed heads exit early. The review is advisory and
+runs individual tests only to resolve a suspected finding.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
 session when a holistic packet is posted on a pull request carrying
 `agent-generated`, or when a maintainer review contains `deslop`. The session
-applies only the packet's mechanical items and the `simplify-code` skill, pushes one
-`Deslop` commit after the narrow checks pass, and replies with
+applies only the packet's mechanical items and runs `simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
 `<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
 one automatic deslop session; follow-up findings are advisory.
 Pull requests without `agent-generated` receive
@@ -203,6 +192,10 @@ PR URL and head SHA when present. Keep the full review in the session; keep the
 PR description focused on its resulting behavior.
 
 ## SkyRL runtime checks
+
+General lint checks the vendored lockfiles offline. Local pre-commit checks
+them when a dependency manifest changes, and `--fix` can refresh a stale lock
+with network access.
 
 `Marin - Unit` selects `skyrl-wheel` for SkyRL, its editable Marin
 dependencies, or CI tooling changes. It checks the nested lock and runs the

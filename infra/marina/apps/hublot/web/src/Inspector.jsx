@@ -311,14 +311,18 @@ function PointDetails({ point, series, model, range, origin, group, onClear }) {
         </dd>
       </div>}
       {waitPhases.length > 0 && <div><dt>Phases during wait</dt><dd>{waitPhases.join(' · ')}</dd></div>}
-      {bins.map(([signal, record]) => <div key={signal.id + '/count'}>
-        <dt>{bins.length === 1 ? 'Count in this bin' : signal.label + ' in this bin'}</dt>
-        <dd>{number.format(record.count)}{!promptFlow && ' across ' + record.samples + ' records'}
-          {promptFlow && <small className="record-window">
-            {clock(record.first, true)}{record.first !== record.last && ' to ' + clock(record.last, true)} UTC
-          </small>}
-        </dd>
-      </div>)}
+      {bins.map(([signal, record]) => {
+        const from = record.first ?? record.start;
+        const to = record.last ?? record.end;
+        return <div key={signal.id + '/count'}>
+          <dt>{bins.length === 1 ? 'Count in this bin' : signal.label + ' in this bin'}</dt>
+          <dd>{number.format(record.count)}{!promptFlow && record.samples != null && ' across ' + record.samples + ' records'}
+            {promptFlow && Number.isFinite(from) && Number.isFinite(to) && <small className="record-window">
+              {record.first == null && 'Bucket '}{clock(from, true)}{from !== to && ' to ' + clock(to, true)} UTC
+            </small>}
+          </dd>
+        </div>;
+      })}
       {representative?.engines != null && <div><dt>Engines sampled</dt><dd>{representative.engines}</dd></div>}
       {extraQueue.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       {evaluation?.attempted != null && <div><dt>Attempted across suites</dt><dd>{evaluation.attempted}</dd></div>}
@@ -388,6 +392,14 @@ function cardSummary(definition, model, range, unit, cancellations) {
   return null;
 }
 
+function cancellationsInRange(series, range) {
+  const attempts = canceledAttemptCount(series.attemptTime[0].data, range);
+  if (attempts != null) return attempts;
+  const bins = series.attemptEnds.filter(({ label }) => label !== 'unspecified').flatMap(({ data, label }) =>
+    data.filter((point) => point.count != null).map((point) => ({ ...point, outcome: label })));
+  return canceledAttemptCount(bins, range);
+}
+
 export function InspectorCard({
   id, edge, model, availableCards, range, origin, hover, setHover, cursor, point, onPoint, onInspect,
   onPin, onClose, onMove, onFocusSpan, detail, metricsProgress, onLoadDetail, onRetryMetrics, onSelectUnit,
@@ -417,9 +429,10 @@ export function InspectorCard({
   const unavailable = all.filter((signal) => signal.group === (group || null) && !populated.includes(signal));
   const gapSignal = definition.gapSignal ?? definition.series[0];
   const showGap = definition.gap && !model.series[gapSignal]?.some((s) => hasValues(s, range));
-  const cancellations = definition.cancellationSummary || definition.rejectionSummary
-    ? canceledAttemptCount(model.series.attemptTime[0].data, range) : null;
-  const summary = cardSummary(definition, model, range, unit, cancellations);
+  const exactRollouts = !detail?.cached && !(detail?.rollout && detail.partial);
+  const cancellations = exactRollouts && (definition.cancellationSummary || definition.rejectionSummary)
+    ? cancellationsInRange(model.series, range) : null;
+  const summary = exactRollouts ? cardSummary(definition, model, range, unit, cancellations) : null;
   const waits = definition.batchWaitZoom ? model.phases.filter(({ kind, end, start }) =>
     kind === 'rollout_wait' && start < range.to && end >= range.from) : [];
   const links = (definition.links ?? (showGap && definition.related ? [definition.related] : []))
@@ -427,10 +440,11 @@ export function InspectorCard({
   if (definition.rejectionSummary && cancellations !== null && availableCards.has('workers')) {
     links.push({ id: 'workers', label: 'View canceled attempts in Workers' });
   }
-  const distributions = series.filter((signal) => signal.distribution);
+  const distributions = exactRollouts ? series.filter((signal) => signal.distribution) : [];
   const distribution = distributionOpen ?
     distributions.find((signal) => signal.id === distributionChoice) ?? distributions[0] : null;
-  const grouped = series.find((s) => definition.summaries?.[s.id]);
+  const grouped = exactRollouts
+    ? series.find((s) => definition.summaries?.[s.id] && !(detail?.rollout && detail.bucketMs)) : null;
   const summaryCount = grouped?.data.filter((p) => inRange(p, range)).length;
   let caption = '';
   if (perGpu) caption = model.run.inferenceGpus + ' configured inference GPUs';
@@ -460,8 +474,9 @@ export function InspectorCard({
       {!detail.detailError && <button type="button" className="related-card" onClick={onRetryMetrics}>Retry overview</button>}
     </div>}
     {detail && <div className="metric-resolution">
-      {detail.fine && <span>Detail · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
+      {detail.fine && <span>{detail.rollout && detail.bucketMs ? 'Rollout buckets' : 'Detail'} · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
       {detail.partial && <span>Detail loading · {detail.bucketMs / 1000} s per point</span>}
+      {detail.cached && <span>Cached · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
       {detail.sampled && <span>Sampled overview · up to {SAMPLE_SLICE_MS / 1000} s per slice</span>}
       {!detail.fine && <button type="button" className="related-card" onClick={onLoadDetail}
         title="Move this chart ahead of background reads" disabled={detail.wantsDetail && !detail.detailError}>
@@ -539,7 +554,11 @@ export function InspectorCard({
             <div className="help-popover">
               <p>{definition.helpByUnit?.[unit] ?? definition.help}</p>
               {perGpu && <p>Per GPU divides the fleet rate by the configured inference GPU count.</p>}
-              {detail && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
+              {id === 'dispatch' && <p>Dispatch reads completed waits for the selected range.
+                The read limit can require a shorter selection.</p>}
+              {detail?.rollout && id !== 'dispatch' && <p>Wide ranges show rollout counts and durations in time buckets.
+                Select ten minutes or less for individual attempts and wait distributions when the records fit.</p>}
+              {detail && !detail.rollout && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
                 Load detail moves this chart to the front. Select ten minutes or less for 10-second points and per-engine charts.</p>}
             </div>
           </details>

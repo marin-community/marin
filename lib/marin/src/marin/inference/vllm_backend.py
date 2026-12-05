@@ -9,6 +9,8 @@ import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from rigging.port_lease import lease_tcp_port
+
 from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT, VLLM_GPU_RELEASE
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.config import (
@@ -19,7 +21,6 @@ from marin.inference.config import (
     VllmSource,
 )
 from marin.inference.model_preparation import read_tool_chat_template
-from marin.inference.vllm_router import available_port
 from marin.inference.vllm_server import (
     CompilationCacheReadyHook,
     IsolatedCudaVllm,
@@ -50,6 +51,7 @@ def vllm_launcher(config: VllmEngineConfig) -> VllmLauncher:
     return IsolatedCudaVllm(
         source=source,
         version=version,
+        nightly=config.nightly,
         extra_requirements=config.extra_requirements,
         release=config.release or VLLM_GPU_RELEASE,
     )
@@ -137,15 +139,18 @@ class VllmBackend:
         cache reference even when the restore missed, and ``None`` for a caller-managed cache.
         """
         chat_template_content = _resolved_chat_template(spec)
-        resolved_port = available_port(self.host) if self.port is None or self.config.router is not None else self.port
         model = self._model_config(spec)
         launcher = _with_subprocess_env(
             vllm_launcher(self.config),
             subprocess_env,
             self.config.startup_timeout_seconds,
         )
-        with _chat_template_argument(chat_template_content) as chat_template_args:
-            with VllmEnvironment(
+        worker_port = 0 if self.config.router is not None else self.port or 0
+        excluded = {self.port} if self.port is not None else ()
+        with (
+            lease_tcp_port(worker_port, excluded=excluded) as resolved_port,
+            _chat_template_argument(chat_template_content) as chat_template_args,
+            VllmEnvironment(
                 model=model,
                 host=self.host,
                 port=resolved_port,
@@ -158,8 +163,9 @@ class VllmBackend:
                 router_port=self.port,
                 wait_for_ready=False,
                 on_compilation_cache_ready=on_compilation_cache_ready,
-            ) as environment:
-                yield environment
+            ) as environment,
+        ):
+            yield environment
 
     def _serve_args(
         self,
