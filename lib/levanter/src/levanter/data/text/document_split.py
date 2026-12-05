@@ -4,82 +4,53 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Split cache rows into training and validation by row content."""
+"""Split cache rows into training and validation by their tokens."""
 
 import hashlib
-from collections.abc import Sequence
 
-import jax
 import numpy as np
 
 from levanter.store.cache import TreeCache
+from levanter.store.jagged_array import JaggedArrayStore, read_row_offsets
 
 DOCUMENT_SPLIT_KEY = b"levanter-docsplit-v1"
 """Hash key of the split. Changing it reassigns every document."""
 
 _READ_CHUNK_TOKENS = 1 << 24
 
+_HELDOUT_MASKS: dict[tuple[str, str, float, bytes], np.ndarray] = {}
 
-def heldout_document_mask(cache: TreeCache[dict], fraction: float) -> np.ndarray:
+
+def heldout_document_mask(cache: TreeCache[dict], token_key: str, fraction: float) -> np.ndarray:
     """Return a boolean mask with True for validation rows.
 
-    A row enters validation when the keyed hash of all its fields, scaled to [0, 1), falls below ``fraction``.
-    Each process caches masks by cache directory, row count, and fraction.
+    A row enters validation when the keyed hash of its ``token_key`` field, scaled to [0, 1), falls below
+    ``fraction``. Other fields, such as loss weights or chat masks, do not affect the split. Each process
+    memoizes masks by cache directory, field, fraction, and a digest of the row offsets.
     """
     if not 0 < fraction < 1:
         raise ValueError(f"Held-out document fraction must be in (0, 1), got {fraction}")
-    key = (cache.cache_dir, len(cache), fraction)
+    store = cache.jagged_array_tree()[token_key]
+    offsets = read_row_offsets(store)
+    key = (cache.cache_dir, token_key, fraction, hashlib.blake2b(offsets.tobytes(), digest_size=16).digest())
     if key not in _HELDOUT_MASKS:
-        mask = _compute_heldout_mask(cache, fraction)
+        mask = _hash_rows(store, offsets) < int(fraction * 2**64)
         mask.flags.writeable = False
         _HELDOUT_MASKS[key] = mask
     return _HELDOUT_MASKS[key]
 
 
-_HELDOUT_MASKS: dict[tuple[str, int, float], np.ndarray] = {}
-
-
-def _compute_heldout_mask(cache: TreeCache[dict], fraction: float) -> np.ndarray:
-    stores = _sorted_field_stores(cache.jagged_array_tree())
-    offsets = [_document_offsets(store) for store in stores]
-    num_documents = len(offsets[0]) - 1
-    if any(len(o) - 1 != num_documents for o in offsets):
-        raise ValueError("Cache fields disagree on the number of documents")
-
-    threshold = int(fraction * 2**64)
-    mask = np.zeros(num_documents, dtype=bool)
-    for start, stop in _document_chunks(offsets[0], _READ_CHUNK_TOKENS):
-        chunks = [store.data[o[start] : o[stop]].read().result() for store, o in zip(stores, offsets, strict=True)]
-        for doc in range(start, stop):
-            digest = hashlib.blake2b(digest_size=8, key=DOCUMENT_SPLIT_KEY)
-            for chunk, o in zip(chunks, offsets, strict=True):
-                tokens = np.ascontiguousarray(chunk[o[doc] - o[start] : o[doc + 1] - o[start]])
-                digest.update(len(tokens).to_bytes(8, "little"))
-                digest.update(tokens.tobytes())
-            mask[doc] = int.from_bytes(digest.digest(), "little") < threshold
-    return mask
-
-
-def _sorted_field_stores(tree) -> list:
-    leaves_with_paths = jax.tree_util.tree_flatten_with_path(tree)[0]
-    return [store for _, store in sorted(leaves_with_paths, key=lambda item: jax.tree_util.keystr(item[0]))]
-
-
-def _document_offsets(store) -> np.ndarray:
-    """Cumulative token offsets with a leading 0; a store keeps its row count in slot 0."""
-    offsets = np.array(store.offsets[0 : store.num_rows + 1].read().result(), dtype=np.int64)
-    offsets[0] = 0
-    return offsets
-
-
-def _document_chunks(offsets: np.ndarray, max_tokens: int) -> Sequence[tuple[int, int]]:
-    """Split documents into consecutive ranges of at most ``max_tokens`` tokens, or one document if longer."""
-    chunks = []
+def _hash_rows(store: JaggedArrayStore, offsets: np.ndarray) -> np.ndarray:
+    """Keyed 64-bit hash of each row's tokens, reading at most ``_READ_CHUNK_TOKENS`` tokens per read."""
+    hashes = np.zeros(len(offsets) - 1, dtype=np.uint64)
     start = 0
-    num_documents = len(offsets) - 1
-    while start < num_documents:
-        stop = int(np.searchsorted(offsets, offsets[start] + max_tokens, side="right")) - 1
-        stop = min(max(stop, start + 1), num_documents)
-        chunks.append((start, stop))
+    while start < len(hashes):
+        stop = int(np.searchsorted(offsets, offsets[start] + _READ_CHUNK_TOKENS, side="right")) - 1
+        stop = min(max(stop, start + 1), len(hashes))
+        chunk = store.data[offsets[start] : offsets[stop]].read().result()
+        for row in range(start, stop):
+            tokens = np.ascontiguousarray(chunk[offsets[row] - offsets[start] : offsets[row + 1] - offsets[start]])
+            digest = hashlib.blake2b(tokens.tobytes(), digest_size=8, key=DOCUMENT_SPLIT_KEY).digest()
+            hashes[row] = int.from_bytes(digest, "little")
         start = stop
-    return chunks
+    return hashes

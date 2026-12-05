@@ -26,6 +26,7 @@ from jaxtyping import PyTree
 from levanter.data.dataset import AsyncDataset
 from levanter.layers.attention import AttentionMask
 from levanter.models.lm_model import LmExample
+from levanter.store.jagged_array import read_row_offsets
 from levanter.store.jagged_array import JaggedArrayStore
 from levanter.utils.jax_utils import leaf_key_paths, tree_broadcast_to
 
@@ -472,17 +473,8 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
         self.slice_strategy = slice_strategy
         self.lookahead_window = lookahead_window
 
-        _offsets = jax.tree.map(lambda store: store.offsets[0 : store.num_rows + 1].read(), self.dataset)
-        self._offsets = jax.tree.map(lambda fut: fut.result(), _offsets)
-
-        def diff_offsets(offsets: np.ndarray):
-            # fine to mutate since we have a copy
-            # the array store has the number of rows in the 0th offset
-            offsets[0] = 0
-            return offsets[1:] - offsets[:-1]
-
-        # Convert offsets to lengths
-        self._lengths = jax.tree.map(diff_offsets, self._offsets)
+        self._offsets = jax.tree.map(read_row_offsets, self.dataset)
+        self._lengths = jax.tree.map(np.diff, self._offsets)
 
         lengths = self._lengths
         if documents is not None:

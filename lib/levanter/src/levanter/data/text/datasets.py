@@ -950,10 +950,10 @@ class LmDataConfig:
     )
     """Per-component fraction of training-cache documents to hold out for validation.
 
-    A keyed hash of all fields in a cache row determines its split. Adding, removing, or reordering other rows
-    preserves membership for rows whose fields stay the same. Train and validation pack their documents separately.
-    Use a packed or chat format, or a prebuilt cache with one document per row. Hashing reads the full cache when
-    a process first computes its mask.
+    A keyed hash of a cache row's tokens determines its split. Adding, removing, or reordering other rows, or
+    changing loss weights or chat masks, preserves membership for rows whose tokens stay the same. Train and
+    validation pack their documents separately. Use a packed or chat format, or a prebuilt cache with one document
+    per row. Hashing reads the full token field when a process first computes its mask.
     """
     prior_context_phases: list[ContextPhaseConfig] = field(default_factory=list)
     """Earlier context phases of the run, oldest first, each at a different sequence length than the next. When
@@ -1129,7 +1129,9 @@ class LmDataConfig:
             documents = None
             heldout_fraction = (self.validation_document_fraction or {}).get(name)
             if split == "train" and heldout_fraction is not None:
-                documents = np.flatnonzero(~heldout_document_mask(cache, heldout_fraction))
+                documents = np.flatnonzero(
+                    ~heldout_document_mask(cache, _get_token_key_for_component(component), heldout_fraction)
+                )
             datasets[name] = dataset_for_component(
                 component,
                 Pos,
@@ -1403,7 +1405,9 @@ class LmDataConfig:
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
                 remainder="pad",
-                documents=np.flatnonzero(heldout_document_mask(cache, fraction)),
+                documents=np.flatnonzero(
+                    heldout_document_mask(cache, _get_token_key_for_component(component), fraction)
+                ),
             )
         return datasets
 
