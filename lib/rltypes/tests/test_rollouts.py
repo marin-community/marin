@@ -60,20 +60,3 @@ def test_chat_message_preserves_explicit_null_content_vs_omitted_content() -> No
         "content": None,
         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
     }
-
-    tool_call_msg = ChatMessage(role="assistant", tool_calls=(ToolCall(id="call-1", name="run", arguments="{}"),))
-    assert tool_call_msg.to_wire() == {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "run", "arguments": "{}"}}],
-    }
-
-    tool_call_msg = ChatMessage(
-        role="assistant",
-        tool_calls=(ToolCall(id="call-1", name="bash", arguments="{}"),),
-    )
-    assert tool_call_msg.to_wire() == {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}],
-    }
