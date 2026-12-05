@@ -3,6 +3,7 @@
 
 """Run candidate read-only API projections through Marina's bounded SQL transport."""
 
+import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -363,6 +364,20 @@ def probe_candidate_compatibility(
             problems.append(f"{name}: served no sources")
     if not isinstance(taxonomy, dict) or not taxonomy:
         problems.append("taxonomy: served no tables")
+    for asset_path in (
+        "dist/measurements/oracle-inventory.json",
+        "dist/measurements/content-progress.json",
+    ):
+        raw_asset = package.files.get(asset_path)
+        if raw_asset is None:
+            continue
+        try:
+            parsed = json.loads(raw_asset)
+        except json.JSONDecodeError as error:
+            problems.append(f"{asset_path}: invalid JSON ({error})")
+            continue
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("sources"), list):
+            problems.append(f"{asset_path}: expected object with list 'sources'")
     if problems:
         raise ValueError("candidate package cannot serve the live catalog: " + "; ".join(problems))
     return {

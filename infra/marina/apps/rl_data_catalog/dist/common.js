@@ -137,6 +137,7 @@ function datasetLinks(row) {
 
 // Progress is a frozen observation; only the declaration's completed QA can set FULL or Result.
 function boundProgress(source, measurement) {
+  if (!Array.isArray(measurement?.sources)) return null;
   const progress = measurement.sources.find(item => item.source_id === source.id);
   if (!progress || progress.dataset_id !== source.dataset_id || progress.dataset_revision !== source.dataset_revision ||
       progress.retained_count !== source.within_source_dedup.unique_count) return null;
@@ -409,6 +410,7 @@ function filtrationRows(source) {
 }
 
 function boundOracleInventory(source, measurement) {
+  if (!Array.isArray(measurement?.sources)) return null;
   const record = measurement.sources.find(item => item.source_id === source.id);
   const input = source.actor_census_input;
   if (!record || !input || record.input.measured_tasks !== source.within_source_dedup.unique_count ||
