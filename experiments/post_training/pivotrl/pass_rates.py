@@ -3,8 +3,8 @@
 
 """Per-candidate pass rates from the per-corpus Mochi sampling archives.
 
-Each archive holds the latest finished attempt of every trial. An attempt without a score (an infrastructure
-failure the driver gave up on) is counted as unscored and excluded from the rate, never counted as a failure.
+Each archive holds the latest finished attempt of every trial. Attempts without a score count as unscored
+and are excluded from the pass rate.
 """
 
 import json
@@ -37,7 +37,7 @@ class CandidatePassRate:
 
 
 def archive_pass_rates(archive: str) -> list[CandidatePassRate]:
-    """Pass rates of every candidate sampled in one archive, in document order."""
+    """Return candidate pass rates for one archive, sorted by document ID."""
     rates: dict[str, CandidatePassRate] = {}
     passes: dict[str, defaultdict[str, int]] = {}
     for sample in logical_samples(ReadView(archive)):

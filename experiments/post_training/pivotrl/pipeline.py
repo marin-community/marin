@@ -1,18 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Sample Mochi K times on every PivotRL candidate and keep the graded replies as curated-evaluation archives.
+"""Sample Mochi on PivotRL candidates and store graded replies in curated evaluation archives.
 
-The stages write immutable, versioned roots under ``ARTIFACT_ROOT``:
-
-1. ``prepare`` reads every marin-community/marin-logbooks#116 component, keeps the first copy of each prompt
-   and teacher action, and writes the candidates of one target kind (native actions graded deterministically,
-   or text replies a judge grades) as per-family JSONL parts, with a summary of every exclusion.
+1. ``prepare`` deduplicates the marin-community/marin-logbooks#116 candidates by prompt and teacher action.
+   It writes per-family JSONL parts for deterministically graded actions or, with ``--targets messages``, judged
+   text replies. A summary records the exclusions.
 2. ``publish`` turns each part into a curated evaluation corpus whose protocol sets the sampling and trial count.
-3. ``sample`` submits a CPU orchestrator that serves Mochi from its catalog entry and runs the curated driver on
-   the corpora. Each result root is a FineStore archive that ``marin.rollouts.evaluation`` writes; attempts resume.
-
-Pass rates and pivot selection read the archives and never resample.
+3. ``sample`` serves Mochi and runs the curated evaluation driver. It writes a resumable FineStore archive per corpus.
+4. ``pass-rates`` reads the archives and writes per-candidate pass rates to one Parquet file per family.
 """
 
 import io
@@ -369,10 +365,7 @@ def dataset_family(dataset: str) -> Family:
 
 
 def archive_root(output: str, dataset: str) -> str:
-    """The archive of one corpus: its family and part under ``output``.
-
-    evaldash loads a benchmark's samples table whole, so each corpus keeps its own archive.
-    """
+    """Return the archive path for the corpus's family and part under ``output``."""
     corpus = StoragePath(dataset)
     return str(StoragePath(output) / corpus.parent.name / corpus.name)
 

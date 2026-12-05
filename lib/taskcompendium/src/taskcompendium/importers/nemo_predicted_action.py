@@ -35,7 +35,7 @@ FUNCTION_CALL_TYPE = "function_call"
 ARGUMENTS = TypeAdapter(dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False))
 
 
-def decoded_arguments(value: str) -> dict[str, JsonValue]:
+def _arguments(value: str) -> dict[str, JsonValue]:
     return ARGUMENTS.validate_python(json.loads(value, object_pairs_hook=unique_object))
 
 
@@ -49,7 +49,7 @@ def expected_calls_from_action(value: Any) -> tuple[FunctionCall, ...]:
         and isinstance(value.get("name"), str)
         and isinstance(value.get("arguments"), str)
     ):
-        return (FunctionCall(name=value["name"], arguments=decoded_arguments(value["arguments"])),)
+        return (FunctionCall(name=value["name"], arguments=_arguments(value["arguments"])),)
     if value.get("type") == "function_call_batch" and isinstance(value.get("calls"), list) and value["calls"]:
         calls = value["calls"]
         if all(
@@ -59,9 +59,7 @@ def expected_calls_from_action(value: Any) -> tuple[FunctionCall, ...]:
             and isinstance(call.get("arguments"), str)
             for call in calls
         ):
-            return tuple(
-                FunctionCall(name=call["name"], arguments=decoded_arguments(call["arguments"])) for call in calls
-            )
+            return tuple(FunctionCall(name=call["name"], arguments=_arguments(call["arguments"])) for call in calls)
     raise ValueError("unsupported expected_action")
 
 
@@ -106,9 +104,7 @@ def request_events(request: dict[str, Any]) -> tuple[TextMessage | AssistantTool
             if not all(isinstance(item.get(key), str) and item[key] for key in ("call_id", "name", "arguments")):
                 raise ValueError("source function calls require call_id, name, and arguments")
             pending_calls.append(
-                ConversationToolCall(
-                    call_id=item["call_id"], name=item["name"], arguments=decoded_arguments(item["arguments"])
-                )
+                ConversationToolCall(call_id=item["call_id"], name=item["name"], arguments=_arguments(item["arguments"]))
             )
             reasoning_without_visible_result = False
             continue

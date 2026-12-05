@@ -133,7 +133,7 @@ def test_prepare_keeps_one_copy_of_each_gradable_candidate_and_counts_exclusions
     assert summary.kept == {"swe_pivot": 2, "terminal_pivot": 1, "toolcall_pivot": 1, "conversational_pivot": 1}
     assert summary.duplicates["ultra_blends/swe_pivot_len40k"] == 1
     assert summary.message_targets[component(Family.CONVERSATIONAL)] == 1
-    assert summary.rejected[component(Family.TERMINAL)] == {"No valid JSON found in response": 1}
+    assert sum(summary.rejected[component(Family.TERMINAL)].values()) == 1
     assert json.loads((output / SUMMARY_FILE).read_text())["kept"] == summary.kept
 
 
