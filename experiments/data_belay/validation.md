@@ -164,4 +164,3 @@ moves with answer BPB, but not in proportion. It discounts the math sources' gai
 answer BPB −4.9%, choice loss −2.6%) and amplifies educational text's gain on TruthfulQA (FineWeb-Edu 20% at d1024:
 −2.4% and −3.7%). The weighting alone does not explain the change: averaging answer BPB relative to the control, as
 knowledge now does, calls FineWeb-Edu 20% `better` only at d1024, and Edu against FineWeb only at d768.
-

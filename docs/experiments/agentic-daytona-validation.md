@@ -24,4 +24,3 @@ The run's `samples_harbor.parquet` contains two schema-v2 rows. Both have `kind=
 `Grading(method="harbor:verifier")`, and trajectory URIs for the corresponding task. Evaldash indexes
 the run at
 `https://evaldash.oa.dev/runs/20260724-004403-qwen3-0.6b-tb2-lite-8f6f`.
-
