@@ -195,8 +195,8 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         row, metadata=replace(row.metadata, evaluation_identity=identity, task_id=task.id, subset_id="math")
     )
     loader = StatefulDataLoader([{"input": row}], collate_fn=list)
-    tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
-    projection = WholeTaskProjection(config.generator, tokenizer)
+    tokenizer = SimpleNamespace(decode=lambda _tokens: "answer")
+    projection = WholeTaskProjection(config.generator)
     response = TrainingRollout(
         task_id="validation-task",
         messages=({"role": "assistant", "content": "answer"},),
@@ -247,7 +247,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():
-    projection_args = get_default_config().generator, SimpleNamespace(eos_token_id=2)
+    runner_config = get_default_config().generator
     inputs, rollouts = [], []
     turn = ModelTurn(
         message={"role": "assistant", "content": "answer"},
@@ -295,14 +295,14 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
         )
     ids = tuple(TrajectoryID(str(i), 0) for i in range(len(inputs)))
     request = TaskRequestBatch(rows=tuple(inputs), trajectory_ids=ids)
-    whole = WholeTaskProjection(*projection_args)
+    whole = WholeTaskProjection(runner_config)
     batches = [
         whole.project(rollouts[part], replace(request, rows=request.rows[part], trajectory_ids=ids[part]))
         for part in (slice(0, 1), slice(1, None))
     ]
     combined = concatenate_trajectory_batches(batches)
     combined = concatenate_trajectory_batches([combined])
-    stepped = StepTaskProjection(*projection_args).project(rollouts, request)
+    stepped = StepTaskProjection(runner_config).project(rollouts, request)
     for batch in (combined, stepped):
         for metrics in (batch["rollout_metrics"], evaluation_response_metrics(batch)):
             assert {key: metrics[f"timing/grading/{key}"] for key in ("mean", "p50", "p95", "max")} == pytest.approx(
