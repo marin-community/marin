@@ -3,6 +3,7 @@
 
 """Convert fixture rows through a declaration the way the source pipeline does."""
 
+import hashlib
 import io
 import tarfile
 from collections.abc import Mapping
@@ -14,6 +15,15 @@ from taskcompendium.pipeline.inputs import ConversionContext, StagedInputs
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
+    archive_files,
+    unpack_task_files,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import (
+    REFERENCE_COLUMN,
+    RuntimeReference,
+    nl2bash_oracle,
+)
 from experiments.post_training.task_curation.environment import Environment, Placement, placement
 from experiments.post_training.task_curation.images.build import EnvironmentArtifact
 from experiments.post_training.task_curation.pipeline import (
@@ -81,3 +91,20 @@ def tasktrove_row(files: Mapping[str, bytes], *, path: str = "fixture-task") -> 
             member.mode = 0o644
             archive.addfile(member, io.BytesIO(data))
     return {"path": path, "task_binary": buffer.getvalue()}
+
+
+def nl2bash_reference_row(
+    row: dict[str, str | bytes], expected: str, file_sha256: dict[str, str] | None = None
+) -> dict[str, str | bytes]:
+    """Add a fixture capture tied to this row's archive and current oracle."""
+    source = unpack_task_files(row)
+    oracle = nl2bash_oracle(archive_files(source), source["path"])
+    assert isinstance(oracle, str)
+    reference = RuntimeReference(
+        archive_sha256=source["archive_sha256"],
+        oracle_sha256=hashlib.sha256(oracle.encode()).hexdigest(),
+        image=FIXTURE_GRADER_IMAGE,
+        expected_output=expected,
+        file_sha256=file_sha256 or {},
+    )
+    return {**row, REFERENCE_COLUMN: reference.model_dump_json()}

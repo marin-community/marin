@@ -17,9 +17,9 @@ from verifyit.grade import Status
 from verifyit.modes import grade_pytest
 from verifyit.spec import PytestSpec
 
+from experiments.post_training.task_curation.datasets.tasktrove.code import convert_competitive_coding_task
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import INSTRUCTION, SOLVE_SH
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.code_contests import convert_code_contests
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import convert_nl2bash
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
     convert as convert_python,
 )
@@ -31,7 +31,6 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.struc
     convert_nemotron_structured_outputs,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
-from experiments.post_training.task_curation.datasets.tasktrove.nl2bash import convert_nl2bash_task
 
 DOCKERFILE = b"FROM python:3.12-slim\n"
 SUM_PROMPT = b"Read two integers and print their sum to stdout in /app/solution.py."
@@ -55,8 +54,6 @@ def verifier_data(value: dict) -> dict[str, bytes]:
 @pytest.mark.parametrize(
     "convert, files, kind, reason",
     [
-        (convert_nl2bash, verifier_data({"expected_output": None}), ImportFailureKind.SOURCE_DEFECT, "null_grader"),
-        (convert_nl2bash, {}, ImportFailureKind.CONVERTER_ERROR, "converter_error"),
         (
             convert_nemotron_structured_outputs,
             verifier_data({"schema": {"type": "object"}, "schema_type": "ini"}),
@@ -73,7 +70,7 @@ def verifier_data(value: dict) -> dict[str, bytes]:
             "gold_in_instruction",
         ),
     ],
-    ids=["missing_expected_output", "missing_verifier_data", "unknown_schema_type", "samples_only"],
+    ids=["unknown_schema_type", "samples_only"],
 )
 def test_converter_failures_become_typed_rejections(convert, files, kind, reason):
     rejection = archive_conversion(archive_data(files), convert)
@@ -194,7 +191,7 @@ def test_python_archive_does_not_infer_unstated_module_names():
 
 def test_a_conversion_lowers_the_archive_environment():
     """The task runs in its own archived recipe on a pinned base, not a shared image."""
-    data = archive_data(verifier_data({"expected_output": "7\n"}))
+    data = archive_data(verifier_data({"inputs": ["3 4\n", "1 2\n"], "outputs": ["7\n", "3\n"]}))
     row = RawRow(id="row", source=Source(dataset="d", revision="r", row="row", importer_revision="1"), data=data)
     context = ConversionContext(
         inputs={},
@@ -202,7 +199,7 @@ def test_a_conversion_lowers_the_archive_environment():
             command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="file:///lock"
         ),
     )
-    converted = convert_nl2bash_task(row, context)
+    converted = convert_competitive_coding_task(row, context)
     assert isinstance(converted, NormalizedTask)
     requirements = converted.task.environment_requirements
     assert requirements.docker_image.startswith("python:3.12-slim@sha256:")
