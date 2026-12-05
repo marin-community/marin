@@ -398,6 +398,12 @@ class SessionFinish(BaseModel):
     turns: int | None = None
 
 
+class Withdrawal(BaseModel):
+    """A submitter's withdrawal: the GitHub login that reacted 👎 on its own #9514 comment."""
+
+    author: str
+
+
 class IdeaReport(BaseModel):
     """What a session may set on an idea; anything else (a node grant, say) is refused."""
 
@@ -894,6 +900,59 @@ def decline_idea(conn: Connection, idea_id: int, login: str, note: str) -> dict[
     return {"state": IdeaState.DECLINED.value}
 
 
+# Ideas a submitter's withdrawal closes outright: nothing launched and no session holds them.
+WITHDRAWABLE_STATES = (IdeaState.PENDING, IdeaState.DISMISSED, IdeaState.APPROVED)
+# Closed ideas: a withdrawal of one changes nothing.
+CLOSED_STATES = (IdeaState.DECLINED, IdeaState.RECORDED)
+WITHDRAWAL_REQUEST = f"{ESCALATED} the submitter asked to withdraw this idea"
+WITHDRAWN_BY = "Withdrawn by"
+
+
+def _held_by_session(conn: Connection, idea_id: int) -> bool:
+    """Whether a running session has claimed the idea's approval or work offer."""
+    return bool(
+        _rows(
+            conn,
+            "SELECT 1 FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.kind IN ('approved', 'work_pending') "
+            "AND e.ref = :ref AND s.state = :running LIMIT 1",
+            ref=str(idea_id),
+            running=SessionState.RUNNING.value,
+        )
+    )
+
+
+def withdraw_idea(conn: Connection, idea_id: int, author: str) -> dict[str, str]:
+    """A submitter's withdrawal (their 👎 on their own #9514 comment, relayed by the watch). An idea no session has
+    started is closed like a decline; a planned or running one, whose runs may be live, is escalated to a maintainer
+    instead; a closed or already-escalated one is left as it is, so the relay may repeat the call every pass."""
+    rows = _rows(conn, "SELECT * FROM ideas WHERE id = :id FOR UPDATE", id=idea_id)
+    if not rows:
+        raise HTTPException(404, f"no idea {idea_id}")
+    idea = rows[0]
+    if idea["origin"] != "intake" or idea["author"] != author:
+        raise HTTPException(403, f"idea {idea_id} was not submitted by {author}")
+    if idea["state"] in CLOSED_STATES or (idea["note"] or "").startswith(ESCALATED):
+        return {"state": idea["state"]}
+    if idea["state"] in WITHDRAWABLE_STATES and not _held_by_session(conn, idea_id):
+        conn.execute(
+            text("UPDATE ideas SET state = 'declined', note = :n, updated_at = now() WHERE id = :id"),
+            {"n": f"{WITHDRAWN_BY} {author}", "id": idea_id},
+        )
+        conn.execute(
+            text("DELETE FROM events WHERE kind IN ('approved', 'work_pending') AND ref = :ref AND session_id IS NULL"),
+            {"ref": str(idea_id)},
+        )
+        _activity(conn, ActivityPost(kind="approval", idea_id=idea_id, title=f"{author} withdrew idea #{idea_id}"))
+        return {"state": IdeaState.DECLINED.value}
+    conn.execute(
+        text("UPDATE ideas SET note = :n, updated_at = now() WHERE id = :id"), {"n": WITHDRAWAL_REQUEST, "id": idea_id}
+    )
+    _activity(
+        conn, ActivityPost(kind="escalation", idea_id=idea_id, title=f"{author} asked to withdraw idea #{idea_id}")
+    )
+    return {"state": idea["state"]}
+
+
 def finish_session(conn: Connection, session_id: str, report: SessionFinish) -> dict[str, str]:
     """Record a running session's report and, unless it succeeded, offer its events once more. The caller checked
     the session's secret (``require_session``), which also refuses a session no longer running."""
@@ -1220,7 +1279,8 @@ def _public_activity(ideas: list[dict], runs: list[dict], posts: list[dict]) -> 
         if i["decided_at"] and i["state"] not in UNDECIDED_STATES:
             items.append({"at": i["decided_at"], "kind": "approved", "text": f"Approved: {title}"})
         if i["state"] == IdeaState.DECLINED:
-            items.append({"at": i["updated_at"], "kind": "declined", "text": f"Declined: {title}"})
+            verb = "Withdrawn" if (i["note"] or "").startswith(WITHDRAWN_BY) else "Declined"
+            items.append({"at": i["updated_at"], "kind": "declined", "text": f"{verb}: {title}"})
     for r in runs:
         if r["submitted_at"]:
             items.append({"at": r["submitted_at"], "kind": "started", "text": f"Started {r['name']}"})
@@ -1677,6 +1737,12 @@ def create_api(services: Services) -> RegisteredApi:
         if not updated:
             raise HTTPException(404, f"no idea {idea_id}")
         return {"updated": ", ".join(fields)}
+
+    @agent.post("/ideas/{idea_id}/withdraw")
+    def withdraw(idea_id: int, request: Withdrawal) -> dict[str, str]:
+        """The watch relays a submitter's 👎 on their own #9514 comment."""
+        with engine.begin() as conn:
+            return withdraw_idea(conn, idea_id, request.author)
 
     @pushes.post("/comments")
     def push_comment(comment: IntakeComment) -> dict[str, list[int]]:

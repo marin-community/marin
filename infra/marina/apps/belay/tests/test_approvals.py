@@ -51,6 +51,7 @@ from belay.app import (
     text_label,
     trusted_entries,
     visible_text,
+    withdraw_idea,
     write_thread,
 )
 from fastapi import HTTPException
@@ -713,3 +714,33 @@ def test_only_the_intake_workflow_identity_may_push_comments(api: TestClient, mo
     workflow = _Identity("belay-intake@hai-gcp-models.iam.gserviceaccount.com")
     monkeypatch.setattr(belay.app, "get_verified_identity", lambda: workflow)
     assert api.post("/intake/comments", json=body).json() == {"approved": []}  # not a trusted submitter
+
+
+def test_a_withdrawal_closes_a_waiting_idea_and_drops_its_queued_approval(conn) -> None:
+    record_intake_comment(conn, comment())
+    assert approve_idea(conn, idea_id(conn), "maintainer")
+    before = activity_rows(conn)
+    assert withdraw_idea(conn, idea_id(conn), "someone") == {"state": "declined"}
+    assert conn.execute(text("SELECT note FROM ideas")).scalar_one() == "Withdrawn by someone"
+    assert approved_events(conn) == 0
+    assert withdraw_idea(conn, idea_id(conn), "someone") == {"state": "declined"}  # the watch repeats it every pass
+    assert activity_rows(conn) == before + 1
+
+
+def test_only_the_submitter_can_withdraw(conn) -> None:
+    record_intake_comment(conn, comment())
+    with pytest.raises(HTTPException) as refused:
+        withdraw_idea(conn, idea_id(conn), "someone-else")
+    assert refused.value.status_code == 403
+    assert conn.execute(text("SELECT state FROM ideas")).scalar_one() == "pending"
+
+
+def test_a_withdrawal_of_a_started_idea_goes_to_a_maintainer(conn) -> None:
+    live = running_study(conn, "running")
+    author = conn.execute(text("SELECT author FROM ideas WHERE id = :id"), {"id": live}).scalar_one()
+    assert withdraw_idea(conn, live, author) == {"state": "running"}
+    state, note = conn.execute(text("SELECT state, note FROM ideas WHERE id = :id"), {"id": live}).one()
+    assert (state, note) == ("running", "Escalated: the submitter asked to withdraw this idea")
+    before = activity_rows(conn)
+    assert withdraw_idea(conn, live, author) == {"state": "running"}
+    assert activity_rows(conn) == before
