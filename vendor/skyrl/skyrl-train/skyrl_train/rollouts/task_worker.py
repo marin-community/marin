@@ -66,6 +66,7 @@ from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, Ass
 from marinskyrl.image_preflight import preflight_from_config_async, registry_images
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
+from marinskyrl.daytona_admission import RayDaytonaAdmission, job_daytona_admission
 from marinskyrl.task_machine_factories import task_machine_factories
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
@@ -473,6 +474,7 @@ class TaskRolloutWorker:
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
         preflight: Awaitable | None = None,
+        daytona_admission: RayDaytonaAdmission | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -485,6 +487,7 @@ class TaskRolloutWorker:
         self.agents = agents
         self.task_health_export = task_health_export
         self.preflight = preflight
+        self.daytona_admission = daytona_admission
         self.archive = archive
         self.archive_lock = asyncio.Lock()
         self.trace_memory = TraceMemoryBudget(max_retained_trace_bytes)
@@ -641,7 +644,12 @@ class TaskRolloutWorker:
                 rollout_id = uuid4().hex
                 result = None
                 try:
-                    async with machine_slots, self.task_slots:
+                    capacity = (
+                        self.daytona_admission.reserve_attempt(lowered)
+                        if self.daytona_admission is not None
+                        else nullcontext()
+                    )
+                    async with machine_slots, self.task_slots, capacity:
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
@@ -870,6 +878,7 @@ class TaskRolloutWorkerSpec:
     config: DictConfig
     engines: list[InferenceEngineInterface]
     sessions: dict[str, EpisodeFactory] = field(default_factory=dict)
+    daytona_admission: RayDaytonaAdmission | None = None
 
     @classmethod
     def from_config(
@@ -885,6 +894,7 @@ class TaskRolloutWorkerSpec:
             detached_config(config),
             list(engines),
             {} if sessions is None else dict(sessions),
+            job_daytona_admission(config),
         )
 
     def build(self, tokenizer, shard: WorkerShard) -> TaskRolloutWorker:
@@ -910,7 +920,7 @@ class TaskRolloutWorkerSpec:
                 inference.model_name,
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
-        factories = task_machine_factories(task_sessions)
+        factories = task_machine_factories(task_sessions, daytona_admission=self.daytona_admission)
         preflight = preflight_from_config_async(task_sessions, registry_images(self.config))
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
         runtime = self.config.runtime
@@ -938,4 +948,5 @@ class TaskRolloutWorkerSpec:
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
             preflight=preflight,
+            daytona_admission=self.daytona_admission,
         )

@@ -431,7 +431,7 @@ class LocalDaytona:
             raise DaytonaNotFoundError("Sandbox does not exist", status_code=404)
         return self.sandbox
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, wait=False):
         assert sandbox is self.sandbox
         await sandbox.process.close()
         self.deleted = True
@@ -448,7 +448,7 @@ class FailedDeletion(LocalDaytona):
         super().__init__()
         self.failure = failure
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, wait=False):
         await sandbox.process.close()
         raise self.failure
 
@@ -2456,3 +2456,96 @@ def test_repeatable_daytona_requests_stop_on_nontransient_failures(failure, no_r
         asyncio.run(retry_transient(request))
     assert caught.value is failure
     assert attempts == 1
+
+
+class SandboxAdmission:
+    """A one-slot admission endpoint for provider lifecycle tests."""
+
+    def __init__(self):
+        self.slot = asyncio.Semaphore(1)
+
+    async def acquire(self, spec):
+        await self.slot.acquire()
+        return "lease"
+
+    async def release(self, token):
+        assert token == "lease"
+        self.slot.release()
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+def test_daytona_admission_releases_only_after_confirmed_deletion(lifecycle_client, delete_fails):
+    async def scenario():
+        admission = SandboxAdmission()
+        client = lifecycle_client
+        if delete_fails:
+            client = FailedDeletion(DaytonaValidationError("Deletion refused", status_code=400))
+            client.sandbox.process.exec = lifecycle_client.sandbox.process.exec
+        spec = MachineSpec(source=RegistryImage("fixture:latest"))
+        machine = await DaytonaMachineFactory(lambda: client, admission=admission).create(spec)
+        if delete_fails:
+            with pytest.raises(DaytonaValidationError):
+                await machine.close()
+        else:
+            await machine.close()
+        reservation = asyncio.create_task(admission.acquire(spec))
+        try:
+            if delete_fails:
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(reservation), 0.02)
+            else:
+                assert await asyncio.wait_for(reservation, 1) == "lease"
+        finally:
+            reservation.cancel()
+            await asyncio.gather(reservation, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_daytona_failed_creation_returns_capacity_when_provider_confirms_absence(lifecycle_client):
+    async def scenario():
+        admission = SandboxAdmission()
+
+        async def rejected(params, *, timeout):
+            raise DaytonaValidationError("Bad request")
+
+        lifecycle_client.create = rejected
+        spec = MachineSpec(source=RegistryImage("fixture:latest"))
+        factory = DaytonaMachineFactory(lambda: lifecycle_client, admission=admission)
+        with pytest.raises(DaytonaValidationError):
+            await factory.create(spec)
+        assert await asyncio.wait_for(admission.acquire(spec), 1) == "lease"
+
+    asyncio.run(scenario())
+
+
+def test_daytona_disk_lease_covers_the_deletion_completion_wait(lifecycle_client):
+    async def scenario():
+        admission = SandboxAdmission()
+        requested, destroyed = asyncio.Event(), asyncio.Event()
+        original_delete = lifecycle_client.delete
+
+        async def delete(sandbox, *, wait=False):
+            requested.set()
+            if wait:
+                await destroyed.wait()
+            await original_delete(sandbox)
+
+        lifecycle_client.delete = delete
+        spec = MachineSpec(source=RegistryImage("fixture:latest"))
+        machine = await DaytonaMachineFactory(lambda: lifecycle_client, admission=admission).create(spec)
+        closing = asyncio.create_task(machine.close())
+        await asyncio.wait_for(requested.wait(), 1)
+        queued = asyncio.create_task(admission.acquire(spec))
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(queued), 0.02)
+            destroyed.set()
+            await asyncio.wait_for(closing, 1)
+            assert await asyncio.wait_for(queued, 1) == "lease"
+        finally:
+            destroyed.set()
+            queued.cancel()
+            await asyncio.gather(closing, queued, return_exceptions=True)
+
+    asyncio.run(scenario())

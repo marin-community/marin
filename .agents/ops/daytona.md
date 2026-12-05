@@ -64,6 +64,32 @@ OpenThoughts-Agent Jupiter launcher also uses `DC_AGENT_SECRET_ENV` to identify
 its private secrets file. That is a launcher-specific setting, not an Iris
 requirement. See the source Jupiter runbook below for that workflow.
 
+## Bound each RL job's shared-org disk capacity
+
+Mochi's `environment.task_sessions.daytona.capacity` declares `org_disk_gib`,
+`sandbox_disk_gib`, `concurrent_arms`, and `reserve_fraction`. The job's sandbox
+limit is `floor(org_disk_gib * (1 - reserve_fraction) / concurrent_arms / sandbox_disk_gib)`:
+18,626 GiB, 10 GiB reservations, three arms and a 10% reserve allow 558 slots
+per job. A larger authored disk allocation consumes multiple slots; machine
+resource requests stay unchanged. An unspecified disk reserves the configured
+sandbox shape. This is a disk admission budget; CPU and memory remain separate
+provider quotas.
+
+The driver creates one Ray lease pool and passes it to every rollout worker.
+An attempt reserves its declared task and separate grader machines atomically
+before starting, so agents cannot fill every slot and deadlock waiting for graders.
+Factories using the same Daytona credential, including verifier/evaluation
+factories, share the pool. Queue time stays outside machine startup timeouts
+through `queues_starts`, including `OwnedMachineFactory`. Release follows
+confirmed provider deletion; failed cleanup or a lost worker keeps its lease
+rather than silently admitting replacement sandboxes. A cancelled remote waiter
+returns its eventual grant. The actor does not restart with an empty allowance.
+
+This cap does not reclaim existing sandboxes or reserve capacity against other
+jobs. Confirm org headroom before a relaunch. Configure the quota, arm count and
+reserve for the selected account; do not change lookahead or staleness to manage
+provider capacity.
+
 ## Purge idle sandboxes
 
 `shellbox-daytona-stale` lists every sandbox page in the selected accounts.

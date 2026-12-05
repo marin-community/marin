@@ -126,7 +126,16 @@ _TASK_SESSIONS = RecipePatch(
         task_sessions={
             # ttl must cover the attempt timeout (110min for the SWE-rebench
             # maxima) plus machine startup; 150min leaves collection margin.
-            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 150},
+            "daytona": {
+                "api_key_env": "DAYTONA_RL_API_KEY",
+                "ttl_minutes": 150,
+                "capacity": {
+                    "org_disk_gib": 18626,
+                    "sandbox_disk_gib": 10,
+                    "concurrent_arms": 3,
+                    "reserve_fraction": 0.1,
+                },
+            },
             # math_tir's rows pin a private ghcr.io image; the local backend's
             # skopeo pull needs the read-only GHCR credential as an authfile.
             # image_preflight warms that image into each rollout node's on-disk

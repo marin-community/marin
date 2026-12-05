@@ -9,7 +9,7 @@ from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
+from shellbox.backends.daytona.machine import DaytonaAdmission, DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.cgroup import memory_limit_bytes
 from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR
@@ -56,10 +56,15 @@ def local_admission_limit(task_sessions: DictConfig) -> int:
     return limit
 
 
-def _daytona_factory(api_key: str, ttl_minutes: int, image_build: DaytonaImageBuild) -> DaytonaMachineFactory:
+def _daytona_factory(
+    api_key: str, ttl_minutes: int, image_build: DaytonaImageBuild, admission: DaytonaAdmission | None
+) -> DaytonaMachineFactory:
     connection = DaytonaConnection(api_key=api_key)
     return DaytonaMachineFactory(
-        client_factory=connection.client_factory(), ttl_minutes=ttl_minutes, image_build=image_build
+        client_factory=connection.client_factory(),
+        ttl_minutes=ttl_minutes,
+        image_build=image_build,
+        admission=admission,
     )
 
 
@@ -83,7 +88,9 @@ def registry_authfile(pull_token: str) -> Path:
     return authfile
 
 
-def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactory]:
+def task_machine_factories(
+    task_sessions: DictConfig, *, daytona_admission: DaytonaAdmission | None = None
+) -> dict[str, MachineFactory]:
     """Build the configured task backends, probing host capabilities immediately."""
     factories: dict[str, MachineFactory] = {"shellsim": ShellSimMachineFactory()}
     if task_sessions.get("local") is not None:
@@ -107,19 +114,23 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         )
     daytona = task_sessions.get("daytona")
     if daytona is not None:
+        if daytona.get("capacity") is not None and daytona_admission is None:
+            raise ValueError("Configured Daytona capacity requires the job-wide admission pool")
         api_key = os.environ[daytona.api_key_env]
         image_build = DaytonaImageBuild(daytona.get("image_build", DaytonaImageBuild.SNAPSHOT))
-        factories[Backend.DAYTONA] = _daytona_factory(api_key, int(daytona.ttl_minutes), image_build)
+        factories[Backend.DAYTONA] = _daytona_factory(api_key, int(daytona.ttl_minutes), image_build, daytona_admission)
         evaluation_key_env = daytona.get("eval_api_key_env")
         if (
             evaluation_key_env
             or daytona.get("eval_image_build") is not None
             or daytona.get("eval_ttl_minutes") is not None
         ):
+            evaluation_key = os.environ[evaluation_key_env] if evaluation_key_env else api_key
             factories[DAYTONA_EVAL_BACKEND] = _daytona_factory(
-                os.environ[evaluation_key_env] if evaluation_key_env else api_key,
+                evaluation_key,
                 int(daytona.get("eval_ttl_minutes", daytona.ttl_minutes)),
                 DaytonaImageBuild(daytona.get("eval_image_build", image_build)),
+                daytona_admission if evaluation_key == api_key else None,
             )
     if shutil.which("docker") is not None:
         factories[Backend.DOCKER] = DockerMachineFactory()

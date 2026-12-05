@@ -20,8 +20,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
+from typing import Protocol
 
 from daytona import (
     AsyncDaytona,
@@ -193,11 +195,14 @@ async def _stop_keepalive(task: asyncio.Task[None]) -> None:
         await task
 
 
-async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
+async def _delete_named_sandbox(
+    client: AsyncDaytona, name: str, *, delete: Callable[[AsyncSandbox], Awaitable[None]] | None = None
+) -> None:
     """Delete the sandbox, retrying gateway errors and state changes until the interrupt deadline.
 
     When the deadline expires, raise the last retried provider error rather than a bare timeout.
     """
+    delete_sandbox = client.delete if delete is None else delete
     backoff = ExponentialBackoff(initial=1, maximum=4, factor=2, jitter=0)
     retried: DaytonaError | None = None
     try:
@@ -205,7 +210,7 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
             while True:
                 try:
                     sandbox = await client.get(name)
-                    await client.delete(sandbox)
+                    await delete_sandbox(sandbox)
                     return
                 except DaytonaNotFoundError:
                     return
@@ -830,6 +835,20 @@ async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpe
     return spec
 
 
+class DaytonaAdmission(Protocol):
+    """A job-wide sandbox reservation held until provider deletion is confirmed."""
+
+    async def acquire(self, spec: MachineSpec) -> str: ...
+
+    async def release(self, token: str) -> None: ...
+
+
+async def _delete_reserved_sandbox(client: AsyncDaytona, name: str, capacity: AsyncExitStack) -> None:
+    await _delete_named_sandbox(client, name, delete=partial(client.delete, wait=True))
+    # A failed deletion keeps its reservation: the remote sandbox may still occupy disk.
+    await capacity.aclose()
+
+
 class DaytonaMachineFactory:
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
@@ -846,6 +865,7 @@ class DaytonaMachineFactory:
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
         network_policy: DaytonaNetworkPolicy | None = None,
         image_build: DaytonaImageBuild = DaytonaImageBuild.SNAPSHOT,
+        admission: DaytonaAdmission | None = None,
     ):
         if auto_stop_interval < 0:
             raise ValueError("Daytona auto-stop interval must be nonnegative")
@@ -857,6 +877,11 @@ class DaytonaMachineFactory:
         self.output_collection_timeout = output_collection_timeout
         self.network_policy = network_policy
         self.image_build = image_build
+        self.admission = admission
+
+    @property
+    def queues_starts(self) -> bool:
+        return self.admission is not None
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
         """Resolve the configured client factory for one provider session."""
@@ -913,11 +938,18 @@ class DaytonaMachineFactory:
             if self.network_policy is None
             else self.network_policy.parameters()
         )
-        async with AsyncExitStack() as lifetime:
+        async with AsyncExitStack() as capacity, AsyncExitStack() as lifetime:
+            self._check_spec(spec)
+            if self.admission is not None:
+                token = await self.admission.acquire(spec)
+                capacity.push_async_callback(self.admission.release, token)
+            creation = asyncio.current_task()
+            queue_released = getattr(creation, "queue_released", None)
+            if queue_released is not None and not queue_released.done():
+                queue_released.set_result(None)
             client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
             async with asyncio.timeout(timeout) as startup:
-                self._check_spec(spec)
                 request = snapshot_request_for_spec(spec)
                 name = f"shellbox-{uuid.uuid4().hex}"
                 sandbox_fields = dict(
@@ -938,7 +970,10 @@ class DaytonaMachineFactory:
                     params = CreateSandboxFromImageParams(
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
                     )
-                lifetime.push_async_callback(_delete_named_sandbox, client, name)
+                if self.admission is None:
+                    lifetime.push_async_callback(_delete_named_sandbox, client, name)
+                else:
+                    lifetime.push_async_callback(_delete_reserved_sandbox, client, name, capacity.pop_all())
                 sandbox = await _create_sandbox(client, params, timeout=timeout)
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
