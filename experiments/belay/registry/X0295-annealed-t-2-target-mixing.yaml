@@ -4,7 +4,7 @@ name: Annealed t+2 target mixing
 category: Output head and loss
 summary: 'Track: speedrun'
 source: intake
-status: done
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429650377
@@ -53,6 +53,19 @@ trials:
   steps: 2992
   baseline: belay-X0295-control 3.0460 (same commit, seed 0)
   step_time_change: 0%
+- id: t003
+  variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+  rung: competitive-d512
+  protocol: equal_steps
+  batch: X0295
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0295
+  wandb: []
+  settings:
+    next2_target_alpha: '0.3'
+  commit: 335254b749
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 6
   rationale: -0.0065 at equal data, -0.0052 at equal time (small win, holds); ladder and MFU not run -> 6
