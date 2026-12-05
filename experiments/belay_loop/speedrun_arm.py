@@ -1702,6 +1702,24 @@ def adam_align_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...]
     return (*extra, f"adam_align={mode}"), f"-aa{mode}"
 
 
+RADIAL_NORM_REPLAY_ENV = "RADIAL_NORM_REPLAY"
+"""Operator node nrp (2026-12-04): a ``norm_replay`` table (file name in experiments/grug/fast_track) that sets every
+learned-radius slice's norm per update (``radial_norm_replay``) on the radial carrier. Unset adds nothing."""
+
+
+def norm_replay_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]:
+    """The optimizer override and label suffix of the node-nrp knob."""
+    from experiments.grug.fast_track.norm_replay import table_path
+
+    name = (os.environ if env is None else env).get(RADIAL_NORM_REPLAY_ENV) or ""
+    if not name:
+        return extra, ""
+    if "/" in name or not table_path(name).is_file():
+        raise ValueError(f"{RADIAL_NORM_REPLAY_ENV} names a table file in experiments/grug/fast_track, got {name!r}")
+    stem = name.removesuffix(".json").removeprefix("norm_replay_")
+    return (*extra, f"radial_norm_replay={name}"), f"-nrp{stem}"
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1860,6 +1878,8 @@ def ladder(args) -> None:
     extra, suffix = radial_pin_extras(extra)
     label += suffix
     extra, suffix = adam_align_extras(extra)
+    label += suffix
+    extra, suffix = norm_replay_extras(extra)
     label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)

@@ -655,6 +655,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """belay-wn node psn: the learned-radius leaves take the plain MuonH sphere step (no log-radius), so their size
     stays at r0 (the init, or ``radial_r0_table``'s per-slice norms) and only the direction trains. Same angular LR
     (tl-d-annealed when on) as the radial form's sphere step, so this is radial MuonH with the radius step set to 0."""
+    radial_norm_replay: str = ""
+    """Operator node nrp (2026-12-04): a per-slice norm trajectory table (``norm_replay.py``; JSON, relative to this
+    directory) that sets the radius of every learned-radius slice at every update (and at init) while the direction
+    takes the recipe's MuonH sphere step at the same angular LR. With it ``kda_beta`` also joins the learned-radius
+    set (``kda_beta_radial``, its own LR as plain MuonH). Empty: off. Needs ``radial_muonh``; excludes
+    ``radial_radius_frozen``, ``radial_pin``, ``radial_r0_table`` and ``radial_r0_mult`` != 1."""
     muonw: bool = False
     """MuonW baseline (belay-wn node lad), ported from the KMA d768 code (``muon_mup_tpu.MuonWComparisonConfig`` with
     ``aux_weight_decay``, commit 8e2406d30). Off: the recipe's MuonH. On, with the same groups, LR schedules and
@@ -1254,7 +1260,18 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     _fixed_decoupled_decay(MUONC_ADAMC_DECAY * adam_lr / adam_peak),
                     optax.scale(-adam_lr),
                 )
-            if self.radial_muonh is not None and self.radial_radius_frozen:
+            if self.radial_muonh is not None and self.radial_norm_replay:
+                # node nrp: the plain sphere step at the same angular LR, then each slice's radius from the table.
+                from experiments.grug.fast_track.norm_replay import norm_replay
+
+                transforms["muonh_radial"] = optax.chain(
+                    norm_replay(muonh_at(angle_lr), self.radial_norm_replay), _match_named_update_sharding()
+                )
+                transforms["kda_beta_radial"] = optax.chain(
+                    norm_replay(muonh_at(angle_lr * KDA_BETA_LR_MULT), self.radial_norm_replay),
+                    _match_named_update_sharding(),
+                )
+            elif self.radial_muonh is not None and self.radial_radius_frozen:
                 # node psn: the learned-radius leaves on the plain sphere step at the same angular LR (radius fixed).
                 transforms["muonh_radial"] = muonh_at(angle_lr)
                 if self.radial_muonh == "nonsi":
@@ -1367,6 +1384,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_r0_table / radial_radius_frozen are radial MuonH's (node psn); they need radial_muonh")
         if self.radial_r0_table and self.radial_r0_mult != 1.0:
             raise ValueError("radial_r0_table sets every learned slice's r0; it excludes radial_r0_mult != 1")
+        if self.radial_norm_replay:
+            if self.radial_muonh is None:
+                raise ValueError("radial_norm_replay sets radial MuonH's slice radii; it needs radial_muonh")
+            if self.radial_radius_frozen or self.radial_pin or self.radial_r0_table or self.radial_r0_mult != 1.0:
+                raise ValueError("radial_norm_replay sets every learned radius itself; it excludes "
+                                 "radial_radius_frozen, radial_pin, radial_r0_table and radial_r0_mult != 1")
         if self.muonw_lr_mult <= 0 or self.muonw_matrix_weight_decay < 0 or self.muonw_aux_weight_decay < 0:
             raise ValueError("muonw_lr_mult must be positive and the MuonW decays non-negative")
         if self.muonc and not self.muonw:
@@ -1505,6 +1528,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         leaves times ``muonw_init_mult`` or rescaled per slice to ``muonw_law_r0`` (``muonw_init_law``)."""
         if self.muonw:
             return self.scale_muonw_init(params)
+        if self.radial_norm_replay:
+            # node nrp: every replayed slice starts at the table's step-0 norm.
+            from experiments.grug.fast_track.norm_replay import load_replay_table, norms_at
+            from experiments.grug.fast_track.psn_radius import rescale_to_table
+
+            steps, slices = load_replay_table(self.radial_norm_replay)
+            return rescale_to_table(params, self.create_mask(params), norms_at(slices, steps, 0.0),
+                                    self.RADIAL_LEARNED_LABELS)  # fmt: skip
         if self.radial_r0_table:
             from experiments.grug.fast_track.psn_radius import load_table, rescale_to_table
 
@@ -1564,7 +1595,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             path_lower = (".".join(path) if isinstance(path, (list, tuple)) else str(path)).lower()
             if label == "muonh" and not RADIAL_FROZEN.search(path_lower):
                 return "muonh_radial"
-            if label == "kda_beta" and self.radial_muonh == "nonsi":
+            if label == "kda_beta" and (self.radial_muonh == "nonsi" or self.radial_norm_replay):
                 return "kda_beta_radial"
             return label
 
