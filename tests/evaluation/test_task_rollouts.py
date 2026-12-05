@@ -767,8 +767,8 @@ def convert_judged_row(row, _context):
         references=("2",),
         model=row.data.get("model", ""),
         rubric="labels",
-        transport_attempts=1,
-        parse_attempts=1,
+        transport_attempts=row.data.get("transport_attempts", 1),
+        parse_attempts=row.data.get("parse_attempts", 1),
         exact_gate=False,
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"A": 1, "B": 0},
@@ -779,6 +779,7 @@ def convert_judged_row(row, _context):
         label_scan="whole",
         label_case="upper",
         completion_policy=JudgeCompletionPolicy.CONTENT,
+        request_timeout=row.data.get("request_timeout", 120.0),
         transport_budget=row.data.get("judge_budget", 180.0),
     )
     task = answer_task(row, prompt=row.data["prompt"], spec=judge, evidence=row.data)
@@ -815,9 +816,17 @@ def judge_endpoint(monkeypatch, request):
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "A"}}],
             }
             status = 200
+            reply_headers = {}
             if request.param in ("always-400", "always-408"):
                 body = {"error": {"message": "fixture rejects the request"}}
                 status = int(request.param.removeprefix("always-"))
+            elif request.param == "busy-until-verdict":
+                # Every call is first refused with a Retry-After of 1.3 s, and only the third call's reply has a verdict.
+                if len(requests) % 2:
+                    body = {"error": {"message": "fixture busy"}}
+                    status, reply_headers = 503, {"Retry-After": "1.3"}
+                elif len(requests) < 6:
+                    body["choices"][0]["message"]["content"] = "no verdict"
             elif len(requests) == 1 or request.param == "always-503":
                 if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
@@ -826,6 +835,8 @@ def judge_endpoint(monkeypatch, request):
                     body["choices"] = []
             payload = json.dumps(body).encode()
             self.send_response(status)
+            for name, value in reply_headers.items():
+                self.send_header(name, value)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -968,13 +979,68 @@ async def test_driver_unmapped_judge_model_is_rejected_before_generation(
     assert model_requests == judge_requests == []
 
 
-@pytest.mark.parametrize("judge_budget,deadlines", [(1200.0, (1230.0, 2430.0)), (180.0, (600.0, 1800.0))])
-def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, deadlines):
+# The labels judge has one parse attempt, so a grade may make two calls: the attempt and its strict-format retry.
+@pytest.mark.parametrize(
+    "grader,deadlines",
+    [
+        ({"judge_budget": 1200.0}, (2430.0, 3630.0)),
+        ({"judge_budget": 180.0}, (600.0, 1800.0)),
+        ({"judge_budget": 180.0, "scripted": True}, (630.0, 1830.0)),
+    ],
+    ids=["long-judge", "judge-within-run-deadline", "script-timeout"],
+)
+def test_grading_deadline_covers_the_time_the_grader_declares(run_config, grader, deadlines):
     source = Source(dataset="fixture", revision="a" * 40, row="rows.jsonl:0", importer_revision="1")
-    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", "judge_budget": judge_budget}), None)
+    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", **grader}), None)
     limits = run_config.limits.model_copy(update={"verifier_timeout": 600, "attempt_timeout": 1800})
     extended = grading_limits(limits, task)
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_endpoint", ["busy-until-verdict"], indirect=True)
+async def test_a_judge_that_uses_every_call_its_rubric_allows_is_graded(
+    tmp_path, run_config, judge_endpoint, monkeypatch
+):
+    # Two parse attempts and the strict-format retry make three judge calls with 2 s windows, and each call waits
+    # 1.3 s before its retry is answered. The grade needs about 3.9 s: more than one window plus the 0.5 s margin,
+    # less than three.
+    monkeypatch.setattr(evaluation, "JUDGE_GRADING_MARGIN", 0.5)
+    judge_requests, connection, _ = judge_endpoint
+    corpus = publish_policy_corpus(
+        tmp_path,
+        [
+            {
+                "prompt": "slow judge",
+                "parse_attempts": 2,
+                "transport_attempts": 2,
+                "request_timeout": 2.0,
+                "judge_budget": 2.0,
+            }
+        ],
+        converter=convert_judged_row,
+    )
+    config = run_config.model_copy(
+        update={
+            "limits": run_config.limits.model_copy(update={"verifier_timeout": 1.0}),
+            "judge": JudgeIdentity(
+                deployment="fixture", models={"run-default": "default-revision"}, default_model="run-default"
+            ),
+        }
+    )
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "2"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, config, model, judge_connection=connection)
+
+    reader = ReadView(output)
+    [finished] = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert finished["outcome"] == "graded"
+    assert len(judge_requests) == 6
+    grade = json.loads(reader.read_blob(finished["result_blob"]))["grade"]
+    assert (grade["reward"], grade["detail"]["verdict"], grade["detail"]["parse_attempt"]) == (1.0, "A", 3)
 
 
 @pytest.mark.parametrize(
