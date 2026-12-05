@@ -91,6 +91,13 @@ def test_contract_defects_fail_closed():
     assert rejected({"question": NATIVE["question"]}).reason.startswith("incomplete_acecode_contract")
 
 
+def test_cases_that_only_check_for_none_are_rejected():
+    only_none = ["assert log_event('start') is None", "assert log_event('stop') == None"]
+    assert rejected({**NATIVE, "test_cases": only_none}).reason.startswith("none_only_test_cases")
+    converted({**NATIVE, "test_cases": [*only_none, "assert log_event('count') == 2"]})
+    converted({**NATIVE, "test_cases": ["assert log_event('start') is None and log_count() == 1"]})
+
+
 def test_source_module_binds_the_sealed_population():
     source = acecode_89k.source(tuple(f"data/train-{i:05d}-of-00011.parquet" for i in range(11)))
     assert source.info.id == acecode_89k.SOURCE_ID
