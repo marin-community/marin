@@ -423,6 +423,7 @@ class _CompletedGroup:
     sampling: dict[str, Any]
     group_id: str | None
     rollouts: dict[int, CompletedRollout] = field(default_factory=dict)
+    trace_bytes: dict[int, int] = field(default_factory=dict)
 
     def finished(self) -> tuple[CompletedRollout, ...]:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
@@ -634,7 +635,7 @@ class TaskRolloutWorker:
                     raise
                 finally:
                     try:
-                        if self.archive is not None and result is not None:
+                        if result is not None:
                             finished = CompletedRollout(
                                 result,
                                 request.rows[index],
@@ -643,20 +644,10 @@ class TaskRolloutWorker:
                                 retry_index,
                                 time.time_ns() // 1_000_000,
                             )
-                            # Keep serialization copies bounded to one trajectory per worker.
-                            async with self.archive_lock:
-                                writing = asyncio.create_task(
-                                    asyncio.to_thread(self.archive.write_trajectory, finished, group.metadata, sampling)
-                                )
-                                try:
-                                    artifacts = await asyncio.shield(writing)
-                                except BaseException:
-                                    await finish_owned(writing)
-                                    raise
-                            result = without_archived_evidence(
-                                result, step_wise=isinstance(self.projection, StepTaskProjection)
-                            )
-                            completed[index] = replace(finished, rollout=result, artifacts=artifacts)
+                            result = await self._archive_attempt(group, index, finished)
+                            self.trace_memory.release(retained_trace_bytes)
+                            retained_trace_bytes = 0
+                            group.trace_bytes[index] = self.trace_memory.reserve(result)
                     finally:
                         self.trace_memory.release(retained_trace_bytes)
                         retained_trace_bytes = 0
@@ -686,6 +677,7 @@ class TaskRolloutWorker:
                 if self.archive is not None:
                     # Every attempt was already archived before releasing its trace payload.
                     completed.pop(index)
+                self.trace_memory.release(group.trace_bytes.pop(index))
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -726,6 +718,23 @@ class TaskRolloutWorker:
             async with self._record_group(request, None) as group:
                 return await self._generate(request, group)
 
+    async def _archive_attempt(self, group: _CompletedGroup, index: int, finished: CompletedRollout) -> TrainingRollout:
+        if self.archive is None:
+            return finished.rollout
+        # Keep serialization copies bounded to one trajectory per worker.
+        async with self.archive_lock:
+            writing = asyncio.create_task(
+                asyncio.to_thread(self.archive.write_trajectory, finished, group.metadata, group.sampling)
+            )
+            try:
+                artifacts = await asyncio.shield(writing)
+            except BaseException:
+                await finish_owned(writing)
+                raise
+        rollout = without_archived_evidence(finished.rollout, step_wise=isinstance(self.projection, StepTaskProjection))
+        group.rollouts[index] = replace(finished, rollout=rollout, artifacts=artifacts)
+        return rollout
+
     @asynccontextmanager
     async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
         metadata = request.batch_metadata or BatchMetadata(None, "train")
@@ -735,16 +744,20 @@ class TaskRolloutWorker:
         sampling.update(request.sampling_params or {})
         group = _CompletedGroup(metadata, sampling, group_id or metadata.rollout_group_id)
         try:
-            yield group
-        except BaseException as error:
             try:
+                yield group
+            except BaseException as error:
+                try:
+                    await self._write_group(group)
+                except Exception as archive_error:
+                    logger.exception("Could not archive completed rollouts during failure handling")
+                    error.add_note(f"Archiving completed rollouts failed: {type(archive_error).__name__}")
+                raise
+            else:
                 await self._write_group(group)
-            except Exception as archive_error:
-                logger.exception("Could not archive completed rollouts during failure handling")
-                error.add_note(f"Archiving completed rollouts failed: {type(archive_error).__name__}")
-            raise
-        else:
-            await self._write_group(group)
+
+        finally:
+            self.trace_memory.release(sum(group.trace_bytes.values()))
 
     async def _write_group(self, group: _CompletedGroup) -> None:
         if self.archive is not None:

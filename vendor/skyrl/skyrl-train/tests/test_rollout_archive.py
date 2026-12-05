@@ -255,6 +255,67 @@ def test_archive_compaction_preserves_all_projected_training_fields(projection_t
     assert to_jsonable(after) == to_jsonable(before)
 
 
+@pytest.mark.asyncio
+async def test_completed_training_payloads_remain_budgeted_until_siblings_finish(tmp_path):
+    count = 12
+    gates = [asyncio.Event() for _ in range(count)]
+    gates[0].set()
+    loop = asyncio.get_running_loop()
+    finalizers = []
+
+    class Archive(RolloutArchive):
+        def write_trajectory(self, finished, metadata, sampling):
+            index = finished.trajectory_id.repetition_id
+            if finished.rollout.steps and index + 1 < count:
+                finalizers.append(
+                    weakref.finalize(finished.rollout.conversations[0], loop.call_soon_threadsafe, gates[index + 1].set)
+                )
+            return super().write_trajectory(finished, metadata, sampling)
+
+    class LargeModel(Model):
+        def __init__(self):
+            self.index = 0
+
+        async def generate(self, request):
+            index = self.index
+            self.index += 1
+            await gates[index].wait()
+            output = await super().generate(request)
+            output["response_ids"] = [list(range(2000))]
+            output["response_logprobs"] = [[-0.5] * 2000]
+            return output
+
+    cfg = get_default_config().generator
+    cfg.sampling_params.max_generate_length = 4096
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        LargeModel(),
+        {},
+        RetrySettings(),
+        archive=Archive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=400_000,
+        shutdown_timeout=5,
+    )
+    row = task_input(lowered_task(text_task()))
+    request = TaskRequestBatch(
+        rows=(row,) * count, trajectory_ids=tuple(TrajectoryID("group", index) for index in range(count))
+    )
+    try:
+        with pytest.raises(ExceptionGroup) as caught:
+            await asyncio.wait_for(worker.generate(request), 10)
+        assert any(isinstance(error, TraceMemoryLimitExceeded) for error in caught.value.exceptions)
+        records = list(iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt"))
+        completed = sum(
+            any(message.generation for chat in record.conversations for message in chat.messages) for record in records
+        )
+        assert 2 <= completed < count
+    finally:
+        for finalizer in finalizers:
+            finalizer.detach()
+        await worker.shutdown()
+
+
 class Model:
     async def generate(self, _request):
         return {

@@ -386,7 +386,8 @@ its archived conversations and captured files. Whole-trajectory training also re
 prompt copies; step-wise training keeps the served prompts it optimizes. Final cohort grades
 update the archived attempt without rewriting conversation evidence.
 `trajectory_runner.rollout_workers.max_retained_trace_bytes` bounds each worker's active model
-request and turn evidence. Accounting is conservative across shared prefixes. Exceeding this
+request and turn evidence and its completed training records until their group finishes.
+Accounting is conservative across shared prefixes. Exceeding this
 budget raises `TraceMemoryLimitExceeded` and fails the run; it does not discard samples or
 change rollout admission, lookahead, staleness, or batch geometry.
 
