@@ -156,7 +156,8 @@
  },
  "compare": {
   "to": "aughero",
-  "from": "s7n-muonc"
+  "from": "s7n-muonc",
+  "conservative": "1.5\u00d7\u20132\u00d7"
  },
  "caveat": "* Extrapolation of ~4,000\u00d7 past the largest rung, beyond the ~300\u00d7 expected for a reliable forecast: \u00b10.002 in \u03b1 moves loss \u00b10.009 at the budget. BPB points: byte-weighted for the Belay checkpoints, token-weighted for Aug Hero.",
  "sources": {
