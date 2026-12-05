@@ -28,6 +28,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from huggingface_hub import HfApi
+
 from experiments.post_training.task_curation.claim_retirement import RECORD_DIRECTORY
 from experiments.post_training.task_curation.registry import (
     RegistryReference,
@@ -70,7 +72,6 @@ def reconcile_ledger(
     entries) without landing: the caller archives the updated ledger and lands
     the pointer re-pin through atlas-push.
     """
-    del repo, parent_revision  # the append reads them from the pointer; kept for the CLI surface
     pointer = RegistryReference.model_validate_json((checkout / LEDGER_RELPATH).read_bytes())
     ledger = read_registry_document(pointer)
     admitted = repair_admitted_source_ids(checkout)
@@ -97,7 +98,13 @@ def reconcile_ledger(
         "dropped": dropped,
         "remaining_entries": len(remaining),
     }
-    return {"staged": staged, "remaining": remaining, "pointer": pointer}
+    return {
+        "staged": staged,
+        "remaining": remaining,
+        "pointer": pointer,
+        "parent_revision": parent_revision,
+        "repo": repo,
+    }
 
 
 def land_reconciliation(checkout: Path, who: str) -> None:
@@ -149,16 +156,21 @@ def main() -> None:
     parser.add_argument("--source-id", action="append", required=True)
     parser.add_argument("--who", required=True, help="The submitting session id for the landing record")
     parser.add_argument("--repo", default="open-athena/marin-rl-data-atlas-registry")
-    parser.add_argument("--parent-revision", help="The registry head to append under; defaults to the pointer's")
+    parser.add_argument(
+        "--parent-revision",
+        help="The registry head to append under; defaults to the registry's live main head",
+    )
     parser.add_argument("--checkout", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--dry-run", action="store_true", help="Print the reconciliation without landing")
     args = parser.parse_args()
+    parent_revision = (
+        args.parent_revision or HfApi().repo_info(repo_id=args.repo, repo_type="dataset", revision="main").sha
+    )
     result = reconcile_ledger(
         args.checkout,
         tuple(args.source_id),
         repo=args.repo,
-        parent_revision=args.parent_revision
-        or RegistryReference.model_validate_json((args.checkout / LEDGER_RELPATH).read_bytes()).revision,
+        parent_revision=parent_revision,
     )
     if args.dry_run:
         print(json.dumps(result["staged"], indent=2, default=str))
@@ -173,8 +185,8 @@ def main() -> None:
         commit = archive_registry_documents(
             staged_root,
             references_root,
-            repo=args.repo,
-            parent_revision=result["pointer"].revision,
+            repo=result["repo"],
+            parent_revision=result["parent_revision"],
             commit_message="Drop the repair-admitted rows from the retirement ledger",
         )
         reference = json.loads((references_root / LEDGER_RELPATH).read_text())
