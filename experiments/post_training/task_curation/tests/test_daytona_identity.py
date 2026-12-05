@@ -38,7 +38,7 @@ def lowered(document: dict) -> LoweredSpec:
         grader = {"kind": "none", "reason": "not measured"}
     completed = {
         "id": "fixture",
-        "context": {"events": ({"type": "message", "role": "user", "content": "do the task"},)},
+        "context": [{"role": "user", "content": "do the task"}],
         "answer_type": "text",
         "answer_format": {"kind": "plain_text"},
         "source": {"dataset": "fixture", "revision": "1", "row": "fixture", "importer_revision": "1"},
