@@ -23,25 +23,32 @@ function startFront(RD, SC, SP, TK, RECIPE_TAG) {
   }
 
   // ---------- Stage 2: the 8-minute d512 speedrun, on Paloma macro loss ----------
-  // The accepted staircase comes from speedrun.json. Each successful d512 test is a drop below the Aug Hero Arch line by
-  // its best mean macro-loss Δ (from the registry, ``loss_delta``), in the order the ideas were first tested, marked
-  // by whether the live recipe holds it (its latest event for the recipe's checkpoint tag).
-  // [name, mean Δ loss, in the live recipe, W&B run, batch, id]
+  // The accepted staircase comes from speedrun.json: Aug Hero Arch, then each Belay checkpoint from its date. Each
+  // successful test is a drop below the accepted recipe it was measured against, by its best mean macro-loss Δ (from the
+  // registry, ``loss_delta``): d512 tests against Aug Hero Arch, speedrun-Track tests against the checkpoint current on
+  // their date. Tests sit in their baseline's segment in the order the ideas were first tested, marked by whether the
+  // live recipe holds them (their latest event for the recipe's checkpoint tag).
   const inLive = (idea) => (idea.events || []).filter((e) => e.checkpoint === RECIPE_TAG && ["adopted", "removed"].includes(e.type)).at(-1)?.type === "adopted";
+  const baselineOf = (trial) => {
+    if (trial.rung === "d512") return 0;
+    let seg = 0;
+    // A checkpoint is the baseline from the day after its date: tests on that day still ran against the one before.
+    SP.accepted.forEach((r, i) => { if (r.date && r.date < trial.date) seg = i; });
+    return seg;
+  };
   const WINS = (() => {
     const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
     const wins = [];
     RD.ideas.forEach((idea, order) => {
-      const d512 = idea.trials.filter((t) => t.rung === "d512" && t.loss_delta && t.loss_delta.length && !t.derived);
-      if (!d512.length) return;
-      const best = d512.reduce((a, b) => (avg(b.loss_delta) < avg(a.loss_delta) ? b : a));
-      const m = avg(best.loss_delta);
-      if (m > -LOSS_NOISE) return;
+      const tests = idea.trials.filter((t) => (t.rung === "d512" || t.rung === "speedrun") && t.loss_delta && t.loss_delta.length && !t.derived);
+      if (!tests.length) return;
+      const best = tests.reduce((a, b) => (avg(b.loss_delta) < avg(a.loss_delta) ? b : a));
+      const delta = avg(best.loss_delta);
+      if (delta > -LOSS_NOISE) return;
       const first = idea.trials.map((t) => t.date).filter(Boolean).sort()[0] || "";
-      wins.push({ first, order, row: [idea.name, m, inLive(idea), (best.wandb || [])[0] || null, String(best.batch), idea.xid] });
+      wins.push({ first, order, name: idea.name, delta, live: inLive(idea), run: (best.wandb || [])[0] || null, batch: String(best.batch), xid: idea.xid, seg: baselineOf(best) });
     });
-    wins.sort((a, b) => a.first.localeCompare(b.first) || a.order - b.order);
-    return wins.map((w) => w.row);
+    return wins.sort((a, b) => a.first.localeCompare(b.first) || a.order - b.order);
   })();
   function drawProgress() {
     const svg = $("svg-progress"); svg.innerHTML = "";
@@ -50,40 +57,46 @@ function startFront(RD, SC, SP, TK, RECIPE_TAG) {
     const W = 600, H = Math.max(340, Math.round((W * box.clientHeight) / Math.max(box.clientWidth, 1)));
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const M = { l: 48, r: 14, t: 14, b: 22 };
-    const hero = SP.accepted[0], later = SP.accepted.slice(1);
-    const lows = [...later.map((r) => r.loss), ...WINS.map(([, d]) => hero.loss + d)];
+    const hero = SP.accepted[0], last = SP.accepted.length - 1;
+    const lows = [...SP.accepted.map((r) => r.loss), ...WINS.map((w) => SP.accepted[w.seg].loss + w.delta)];
     const lo = Math.floor((Math.min(...lows) - 0.01) * 50) / 50, hi = Math.ceil((hero.loss + 0.01) * 50) / 50;
     const Y = (l) => M.t + ((hi - l) / (hi - lo)) * (H - M.b - M.t);
-    // x is ordinal: the Aug Hero Arch segment holds the tests evenly spaced, then one segment per later checkpoint.
-    const n = WINS.length, x0 = M.l, x1 = W - M.r, segW = 0.12 * (x1 - x0), xc = x1 - later.length * segW;
-    const xw = (i) => x0 + ((i + 1) / (n + 1)) * (xc - x0);
+    // x is ordinal: one segment per accepted recipe, as wide as the tests it holds (the current recipe at least a sliver).
+    const x0 = M.l, x1 = W - M.r;
+    const counts = SP.accepted.map((_, i) => WINS.filter((w) => w.seg === i).length);
+    const weights = counts.map((c, i) => Math.max(c + 1, i === last ? 6 : 3));
+    const total = weights.reduce((a, b) => a + b, 0);
+    const bounds = []; let at = x0;
+    weights.forEach((w) => { const b = at + (w / total) * (x1 - x0); bounds.push([at, b]); at = b; });
     for (let l = lo; l <= hi + 1e-9; l += 0.02) {
       el("line", { x1: x0, x2: x1, y1: Y(l), y2: Y(l), stroke: css("--line") }, svg);
       txt(svg, x0 - 8, Y(l) + 4, l.toFixed(2), { "text-anchor": "end" });
     }
     el("line", { x1: x0, x2: x1, y1: H - M.b, y2: H - M.b, stroke: css("--faint") }, svg);
-    // Lollipops: from the Aug Hero Arch line down by each test's improvement.
-    const yh = Y(hero.loss);
-    WINS.forEach(([name, delta, inLiveRecipe, run, batch, xid], i) => {
-      const cx = xw(i), cy = Y(hero.loss + delta), col = inLiveRecipe ? css("--rope") : css("--faint");
-      el("line", { x1: cx, x2: cx, y1: yh, y2: cy, stroke: col, "stroke-width": inLiveRecipe ? 1.6 : 1.2, opacity: inLiveRecipe ? 0.8 : 0.7 }, svg);
-      el("circle", { cx, cy, r: inLiveRecipe ? 3.6 : 3, fill: col, opacity: inLiveRecipe ? 0.95 : 0.85 }, svg);
+    // Lollipops: from each test's baseline recipe down by its improvement.
+    const seen = SP.accepted.map(() => 0);
+    WINS.forEach(({ name, delta, live, run, batch, xid, seg }) => {
+      const [a, b] = bounds[seg], j = seen[seg]++;
+      const base = SP.accepted[seg], cx = a + ((j + 1) / (counts[seg] + 1)) * (b - a), yb = Y(base.loss), cy = Y(base.loss + delta);
+      const col = live ? css("--rope") : css("--faint");
+      el("line", { x1: cx, x2: cx, y1: yb, y2: cy, stroke: col, "stroke-width": live ? 1.6 : 1.2, opacity: live ? 0.8 : 0.7 }, svg);
+      el("circle", { cx, cy, r: live ? 3.6 : 3, fill: col, opacity: live ? 0.95 : 0.85 }, svg);
       const link = run ? el("a", { href: WB(run), target: "_blank", rel: "noopener", style: "cursor:pointer" }, svg) : svg;
-      const hit = el("rect", { x: cx - 5, y: yh, width: 10, height: Math.max(cy - yh + 6, 10), fill: "transparent", tabindex: run ? -1 : 0 }, link);
-      hit.dataset.tip = `<b>${SIGN(delta)}</b> · ${esc(name)}${xid ? ` · ${xid}` : ""}<br>${inLiveRecipe ? "In" : "Not in"} the current recipe · best d512 trial, batch ${esc(batch)}<br><span style="opacity:.6">mean Δ Paloma macro loss vs its baseline${run ? ` · ${run} · click to open in W&amp;B` : ""}</span>`;
+      const hit = el("rect", { x: cx - 5, y: yb, width: 10, height: Math.max(cy - yb + 6, 10), fill: "transparent", tabindex: run ? -1 : 0 }, link);
+      hit.dataset.tip = `<b>${SIGN(delta)}</b> · ${esc(name)}${xid ? ` · ${xid}` : ""}<br>${live ? "In" : "Not in"} the current recipe · best d512 trial, batch ${esc(batch)}<br><span style="opacity:.6">mean Δ Paloma macro loss vs ${esc(base.name.replace(" (current)", ""))}${run ? ` · ${run} · click to open in W&amp;B` : ""}</span>`;
     });
-    // The accepted staircase: Aug Hero Arch -> each later checkpoint -> the current recipe.
-    const segs = SP.accepted.map((r, i) => [r, i ? xc + (i - 1) * segW : x0, i ? xc + i * segW : xc]);
+    // The accepted staircase: Aug Hero Arch -> each Belay checkpoint.
+    const segs = SP.accepted.map((r, i) => [r, ...bounds[i]]);
     const steps = segs.slice(1).map(([r, a]) => `H${a}V${Y(r.loss)}`).join("");
     el("path", { d: `M${x0},${Y(hero.loss)}${steps}H${x1}`, fill: "none", stroke: css("--ink"), "stroke-width": 1.4, opacity: 0.35, "stroke-linejoin": "round" }, svg);
     segs.forEach(([r, a, b], i) => {
-      const cur = i === segs.length - 1, col = css(r.color), y = Y(r.loss);
+      const cur = i === last, col = css(r.color), y = Y(r.loss);
       el("line", { x1: a, x2: b, y1: y, y2: y, stroke: col, "stroke-width": cur ? 3.4 : 2.4 }, svg);
       el("circle", { cx: a, cy: y, r: cur ? 7 : 5.5, fill: col, stroke: css("--surface"), "stroke-width": 2 }, svg);
       const label = `${r.name} ${r.loss.toFixed(3)}`;
-      if (cur) txt(svg, a - 12, y + 4, label, { "text-anchor": "end", fill: col, "font-weight": 700, "font-size": 13 });
-      else if (i) txt(svg, a - 10, y - 6, label, { "text-anchor": "end", fill: css("--slate"), "font-weight": 600, "font-size": 11.5 });
-      else txt(svg, a + 8, y - 8, label, { fill: css("--slate"), "font-weight": 600, "font-size": 11.5 });
+      const halo = { stroke: css("--surface"), "stroke-width": 4, "paint-order": "stroke", "stroke-linejoin": "round" };
+      if (cur) txt(svg, x1, y + 22, label, { "text-anchor": "end", fill: col, "font-weight": 700, "font-size": 13, ...halo });
+      else txt(svg, a + 8, y - 8, label, { fill: css("--slate"), "font-weight": 600, "font-size": 11.5, ...halo });
       const link = el("a", { href: WB(r.run), target: "_blank", rel: "noopener", style: "cursor:pointer" }, svg);
       const hit = el("rect", { x: a - 6, y: y - 8, width: b - a + 12, height: 16, fill: "transparent", tabindex: -1 }, link);
       hit.dataset.tip = `<b>${r.loss.toFixed(4)}</b> Paloma macro loss · ${esc(r.name)}<br>d512 · 8 min on 8×H100 (${r.steps.toLocaleString()} steps) · BPB ${r.bpb.toFixed(4)} (${r.bpb_kind})<br><span style="opacity:.6">${r.run} · click to open in W&amp;B</span>`;
