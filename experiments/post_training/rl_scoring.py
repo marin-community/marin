@@ -11,7 +11,7 @@ from collections.abc import Sequence
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from finestore.rl.rollouts import RolloutAttempt, rollout_trial_key
+from finestore.rl.rollouts import RolloutAttempt, select_latest_attempts
 from finestore.rl.strata import TaskStrata
 from rltypes.grading import SCORED_OUTCOMES, GraderSource
 
@@ -45,15 +45,10 @@ def _rollout_score(attempt: RolloutAttempt) -> float | None:
 
 def answer_table_from_rollouts(evaluation_name: str, attempts: Sequence[RolloutAttempt]) -> pa.Table:
     """Arrange recorded RolloutAttempt evaluation rows into a table for scoring."""
-    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
-    for attempt in attempts:
-        key = rollout_trial_key(attempt)
-        if key not in latest or attempt.retry_index > latest[key].retry_index:
-            latest[key] = attempt
     rows = []
     ordinals = Counter()
     for attempt in sorted(
-        latest.values(),
+        select_latest_attempts(attempts),
         key=lambda row: (
             row.evaluation_step if row.evaluation_step is not None else -1,
             row.task_id,

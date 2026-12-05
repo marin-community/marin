@@ -6,7 +6,7 @@
 import json
 import math
 import re
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import groupby
@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError, field_validator
 from pydantic_core import PydanticSerializationError, to_json
-from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import (
     ChatMessage as RolloutChatMessage,
 )
@@ -27,7 +27,7 @@ from rltypes.rollouts import (
     TokenUsage,
     ToolCall,
 )
-from rltypes.task_errors import ErrorCategory, RetryDisposition
+from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
@@ -39,7 +39,14 @@ ROLLOUT_ATTEMPTS_TABLE = "rollout_attempts"
 ROLLOUT_CONVERSATIONS_TABLE = "rollout_conversations"
 ROLLOUT_ATTEMPT_KEY = ("attempt_id", "rollout_id")
 ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
+ROLLOUT_ARTIFACTS_PREFIX = "rollout-artifacts"
 RolloutPhase = Literal["train", "eval"]
+
+
+def _coerce_arrow_map(value: Any) -> Any:
+    if isinstance(value, list):
+        return {k: v for k, v in value if v is not None}
+    return value
 
 
 class ScoredChoice(BaseModel):
@@ -78,9 +85,7 @@ class RolloutGrade(BaseModel):
     @field_validator("metric_weights", mode="before")
     @classmethod
     def _coerce_metric_weights(cls, value: Any) -> Any:
-        if isinstance(value, list):
-            return {k: v for k, v in value if v is not None}
-        return value
+        return _coerce_arrow_map(value)
 
 
 class RolloutTokenUsage(BaseModel):
@@ -244,10 +249,8 @@ class RolloutAttempt(BaseModel):
 
     @field_validator("groups", mode="before")
     @classmethod
-    def _coerce_arrow_map(cls, value: Any) -> Any:
-        if isinstance(value, list):
-            return {k: v for k, v in value if v is not None}
-        return value
+    def _coerce_groups(cls, value: Any) -> Any:
+        return _coerce_arrow_map(value)
 
 
 @dataclass(frozen=True)
@@ -283,6 +286,69 @@ def rollout_json(value: object) -> str:
         return to_json(value, inf_nan_mode="null", fallback=None).decode("utf-8")
     except PydanticSerializationError:
         return to_json(_sanitize_json_value(value), inf_nan_mode="null", fallback=None).decode("utf-8")
+
+
+def rollout_grade(
+    grade: GradeResult,
+    source: GraderSource,
+    *,
+    method: str | None = None,
+    metric: str | None = None,
+    filter_name: str | None = None,
+    extracted: str | None = None,
+    metric_weights: dict[str, float] | None = None,
+    extra_diagnostics: Mapping[str, Any] | None = None,
+    encode_json: Callable[[object], str] = rollout_json,
+) -> RolloutGrade:
+    """Convert an in-memory ``GradeResult`` into a FineStore ``RolloutGrade``."""
+    verdict = (
+        GradeVerdict.NOT_REPORTED if grade.passed is None else (GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL)
+    )
+    diagnostics = dict(grade.diagnostics)
+    if extra_diagnostics:
+        diagnostics.update(extra_diagnostics)
+    return RolloutGrade(
+        source=source,
+        status=grade.status,
+        score=grade.reward,
+        verdict=verdict,
+        score_min=None if grade.reward is None else grade.score_min,
+        score_max=None if grade.reward is None else grade.score_max,
+        failure=grade.failure,
+        reason=grade.error,
+        method=method,
+        metric=metric,
+        filter=filter_name,
+        extracted=extracted,
+        metric_weights=metric_weights,
+        detail_json=None if grade.detail is None else encode_json(grade.detail),
+        diagnostics_json=encode_json(diagnostics) if diagnostics else None,
+        duration_seconds=grade.duration_seconds,
+        process=grade.process,
+    )
+
+
+def rollout_failure(
+    failure: ErrorIdentity | None,
+    *,
+    extra_diagnostics: Mapping[str, Any] | None = None,
+    encode_json: Callable[[object], str] = rollout_json,
+) -> RolloutFailure | None:
+    """Convert an in-memory ``ErrorIdentity`` into a FineStore ``RolloutFailure``."""
+    if failure is None:
+        return None
+    diagnostics = dict(failure.diagnostics)
+    if extra_diagnostics:
+        diagnostics.update(extra_diagnostics)
+    return RolloutFailure(
+        exception_type=failure.exception_type,
+        category=failure.category,
+        cause_type=failure.cause_type,
+        operation=failure.operation,
+        provider_status_code=failure.provider_status_code,
+        retry_disposition=failure.retry_disposition,
+        diagnostics_json=encode_json(diagnostics) if diagnostics else None,
+    )
 
 
 def _rollout_tool_call(call: ToolCall) -> RolloutToolCall:
@@ -590,13 +656,23 @@ def read_rollout_attempts(
 
 
 def rollout_trial_key(attempt: RolloutAttempt) -> tuple[str, int, str, int]:
-    """Canonical logical-trial key shared across curated, Harbor, legacy-eval, and RL readers."""
+    """Return ``(evaluation or "", evaluation_step or -1, group_id, repetition_index)``."""
     return (
         attempt.evaluation or "",
         attempt.evaluation_step if attempt.evaluation_step is not None else -1,
         attempt.group_id,
         attempt.repetition_index,
     )
+
+
+def select_latest_attempts(attempts: Iterable[RolloutAttempt]) -> list[RolloutAttempt]:
+    """Keep the highest ``retry_index`` row for each logical trial key."""
+    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
+    for attempt in attempts:
+        key = rollout_trial_key(attempt)
+        if key not in latest or attempt.retry_index > latest[key].retry_index:
+            latest[key] = attempt
+    return list(latest.values())
 
 
 def latest_rollout_attempts(
@@ -611,21 +687,18 @@ def latest_rollout_attempts(
     task_id: str | None = None,
 ) -> list[RolloutAttempt]:
     """Return the latest retry per logical trial from ``rollout_attempts``."""
-    latest: dict[tuple[str, int, str, int], RolloutAttempt] = {}
-    for attempt in read_rollout_attempts(
-        view,
-        attempt_id=attempt_id,
-        group_id=group_id,
-        phase=phase,
-        evaluation=evaluation,
-        evaluation_step=evaluation_step,
-        policy_step=policy_step,
-        task_id=task_id,
-    ):
-        key = rollout_trial_key(attempt)
-        if key not in latest or attempt.retry_index > latest[key].retry_index:
-            latest[key] = attempt
-    return list(latest.values())
+    return select_latest_attempts(
+        read_rollout_attempts(
+            view,
+            attempt_id=attempt_id,
+            group_id=group_id,
+            phase=phase,
+            evaluation=evaluation,
+            evaluation_step=evaluation_step,
+            policy_step=policy_step,
+            task_id=task_id,
+        )
+    )
 
 
 def iter_rollout_attempts(

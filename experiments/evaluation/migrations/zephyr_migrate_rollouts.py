@@ -289,7 +289,7 @@ def legacy_sample_files(legacy_source: str) -> tuple[LegacySampleFile, ...]:
 def archive_legacy_sample_files(
     results_path: str, archive_prefix: str, *, files: tuple[LegacySampleFile, ...] | None = None
 ) -> int:
-    """Copy, verify, and remove superseded ``samples_*.parquet`` files under ``archive_prefix``."""
+    """Copy ``samples_*.parquet`` files to ``archive_prefix``, verify them, and delete the originals."""
     files = legacy_sample_files(results_path) if files is None else files
     if not files:
         return 0
@@ -633,7 +633,7 @@ def _publish_migrated_root(
     artifacts_written: int = 0,
     parquet_files: tuple[LegacySampleFile, ...] = (),
 ) -> MigrationReport:
-    """Atomically write canonical rollout tables, verify parity, back up superseded tables, and seal."""
+    """Write canonical rollout tables, verify parity, back up superseded tables, and preserve sealing."""
     in_place = source_root == target_root
     if (
         in_place

@@ -119,7 +119,7 @@ for publication, execution, and retry/resume contracts.
 | `grader` | How an attempt is graded. See [What is a grader?](#what-is-a-grader) |
 | `reasoning_markup` | `grade` (default) scores an attempt as usual. `reject` grades an attempt whose model reply has a malformed reasoning span (unclosed, repeated, or a stray closer) as a reward-0 `submission_failure`. Applied by the SkyRL rollout worker before grading results are grouped. |
 | `source` | Upstream dataset, revision, row, and importer revision retained as audit provenance. |
-| `schema_version` | Version of the serialized spec: `0.32`. Readers reject other versions. |
+| `schema_version` | Version of the serialized spec: `0.32`. Readers automatically upgrade `0.30` and `0.31` before validation and reject other versions. |
 | `resources` | Inline files grouped under `all`, `worker`, `oracle`, and `verifier` visibility. |
 | `tags` | Arbitrary descriptive strings, retained in order, including duplicates and empty strings. |
 | `labels` | String-valued annotations for queries and cohort selection. The optional `subset_id` label names a reporting subset for training or evaluation. Tags and labels are also projected into normalized Parquet. |
@@ -553,4 +553,4 @@ uvx --from 'pyrefly>=1.0.0,<1.1.0' pyrefly check
 Schema `0.32` stores `TaskSpec.context` directly as `tuple[ChatMessage, ...]`
 using `rltypes.rollouts.ChatMessage` and `ToolCall` (with JSON-string
 arguments), removing the separate `ConversationInput` wrapper and event union.
-Readers accept only `0.32`; reconvert older TaskSpecs.
+Readers accept `0.32` directly and automatically upgrade `0.30` and `0.31` payloads before validation.

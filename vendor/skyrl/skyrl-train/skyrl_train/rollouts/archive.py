@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
+    ROLLOUT_ARTIFACTS_PREFIX,
     RolloutArtifact,
     RolloutAttempt,
     RolloutConversation,
@@ -18,12 +19,14 @@ from finestore.rl.rollouts import (
     RolloutRecord,
     RolloutTokenUsage,
     rollout_conversation,
+    rollout_failure,
+    rollout_grade,
     rollout_json,
     rollout_message,
     unanswered_request_record,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
-from rltypes.grading import GraderSource, GradeResult, GradeVerdict
+from rltypes.grading import GraderSource, GradeResult
 from rltypes.rollouts import ConversationRecord, RolloutStep
 from rltypes.task_errors import ErrorIdentity
 
@@ -67,7 +70,7 @@ class RolloutArchive:
             rollout = finished.rollout.rollout
             artifacts = []
             for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
-                name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
+                name = f"{ROLLOUT_ARTIFACTS_PREFIX}/{self.attempt_id}/{rollout.rollout_id}/{index}"
                 blobs[name] = content
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
@@ -164,41 +167,12 @@ def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
     return metrics
 
 
-def _verdict(grade: GradeResult) -> GradeVerdict:
-    if grade.passed is None:
-        return GradeVerdict.NOT_REPORTED
-    return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
-
-
 def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
-    return RolloutGrade(
-        source=source,
-        status=grade.status,
-        score=grade.reward,
-        verdict=_verdict(grade),
-        score_min=None if grade.reward is None else grade.score_min,
-        score_max=None if grade.reward is None else grade.score_max,
-        failure=grade.failure,
-        reason=grade.error,
-        detail_json=None if grade.detail is None else _json(grade.detail),
-        diagnostics_json=_json(grade.diagnostics) if grade.diagnostics else None,
-        duration_seconds=grade.duration_seconds,
-        process=grade.process,
-    )
+    return rollout_grade(grade, source, encode_json=_json)
 
 
 def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
-    if failure is None:
-        return None
-    return RolloutFailure(
-        exception_type=failure.exception_type,
-        category=failure.category,
-        cause_type=failure.cause_type,
-        operation=failure.operation,
-        provider_status_code=failure.provider_status_code,
-        retry_disposition=failure.retry_disposition,
-        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
-    )
+    return rollout_failure(failure, encode_json=_json)
 
 
 def _turn_grades(step: RolloutStep) -> list[RolloutGrade]:

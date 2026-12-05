@@ -18,13 +18,7 @@ EVALCHEMY_RESULTS_TABLE = "evalchemy_results"
 
 
 def is_scratch_artifact(relative_path: str) -> bool:
-    """Whether an artifact under a run came from the harness's scratch directory.
-
-    evalchemy runs the harness in a ``tempfile`` working directory and copies the tree into the
-    results path, so a retried evaluation leaves a second complete tree under a ``tmp<random>/``
-    segment. The canonical copy produced the metrics on the run's record. The scratch copy may have
-    different loglikelihoods, so it is excluded from metric reads.
-    """
+    """Return True when ``relative_path`` lies under a harness ``tmp<random>/`` scratch directory."""
     return _SCRATCH_SEGMENT.search(relative_path) is not None
 
 

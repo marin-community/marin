@@ -26,6 +26,7 @@ from evalrecords.rollout_results import RUN_OBJECT, terminal_rollout_attempts
 from finestore.layout import BlobTables, build_uri
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
+    ROLLOUT_ARTIFACTS_PREFIX,
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATIONS_TABLE,
     RolloutArtifact,
@@ -43,6 +44,8 @@ from finestore.rl.rollouts import (
     read_rollout_conversations,
     register_rollout_tables,
     rollout_conversation,
+    rollout_failure,
+    rollout_grade,
     rollout_json,
     rollout_message,
 )
@@ -439,49 +442,21 @@ def _rollout_grade(
     metric_weights = (
         {str(key): float(value) for key, value in raw_weights.items()} if isinstance(raw_weights, Mapping) else None
     )
-    verdict = (
-        GradeVerdict.NOT_REPORTED if grade.passed is None else (GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL)
-    )
-    diagnostics = dict(grade.diagnostics)
-    if reuse_diagnostics:
-        diagnostics.update(reuse_diagnostics)
-    return RolloutGrade(
-        source=GraderSource.TASK_GRADING,
-        status=grade.status,
-        score=grade.reward,
-        verdict=verdict,
-        score_min=None if grade.reward is None else grade.score_min,
-        score_max=None if grade.reward is None else grade.score_max,
-        failure=grade.failure,
-        reason=grade.error,
+    return rollout_grade(
+        grade,
+        GraderSource.TASK_GRADING,
         method="taskcompendium:" + task.grader.kind,
         metric=protocol.primary_metric,
         extracted=(
             extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)
         ),
         metric_weights=metric_weights,
-        detail_json=None if grade.detail is None else rollout_json(grade.detail),
-        diagnostics_json=rollout_json(diagnostics) if diagnostics else None,
-        duration_seconds=grade.duration_seconds,
-        process=grade.process,
+        extra_diagnostics=reuse_diagnostics,
     )
 
 
 def _rollout_failure(failure: ErrorIdentity | None, evidence: Mapping[str, Any] | None = None) -> RolloutFailure | None:
-    if failure is None:
-        return None
-    diagnostics = dict(failure.diagnostics)
-    if evidence:
-        diagnostics.update(evidence)
-    return RolloutFailure(
-        exception_type=failure.exception_type,
-        category=failure.category,
-        cause_type=failure.cause_type,
-        operation=failure.operation,
-        provider_status_code=failure.provider_status_code,
-        retry_disposition=failure.retry_disposition,
-        diagnostics_json=rollout_json(diagnostics) if diagnostics else None,
-    )
+    return rollout_failure(failure, extra_diagnostics=evidence)
 
 
 def _completed_turn_from_rollout(reader: ReadView, attempt: RolloutAttempt) -> ModelTurn | None:
@@ -1129,7 +1104,7 @@ async def _score_rollout(
         blobs=blobs,
     )
     for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
-        name = f"rollout-artifacts/{attempt_id}/{rid}/{index}"
+        name = f"{ROLLOUT_ARTIFACTS_PREFIX}/{attempt_id}/{rid}/{index}"
         blobs[name] = content
         artifacts.append(
             RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))

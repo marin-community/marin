@@ -18,10 +18,8 @@ from rigging.filesystem.cluster_config import (
     marin_temp_bucket,
     use_data_config,
 )
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 
-LEGACY_SAMPLES_KIND = "eval-archive-legacy"
-SUPERSEDED_SAMPLES_KIND = "eval-archive-superseded"
 TEMP_ARCHIVE_TTL_DAYS = 30
 
 
@@ -54,17 +52,3 @@ def run_backup_prefix(results_path: str, kind: str) -> str:
     if StoragePath(destination).scheme != results.scheme:
         raise ValueError(f"could not resolve region-local temp storage for {results_path!r}: got {destination!r}")
     return destination
-
-
-def legacy_archive_prefix(results_path: str) -> str:
-    """Where one run's superseded ``samples_*.parquet`` files go once migrated."""
-    return run_backup_prefix(results_path, LEGACY_SAMPLES_KIND)
-
-
-def superseded_samples_prefix(results_path: str, schema_version: int) -> str:
-    """Where one run's samples table goes before a contract change replaces it.
-
-    Keyed by the version being replaced, so a run carried across two contract changes keeps a
-    snapshot of each rather than overwriting the first.
-    """
-    return prefix_join(run_backup_prefix(results_path, SUPERSEDED_SAMPLES_KIND), f"v{schema_version}")
