@@ -279,12 +279,14 @@ def canonical_machine_selections(
 ) -> tuple[MachineRuntimeSpec | None, MachineRuntimeSpec | None]:
     """The task and verifier machines one canonical TaskSpec row binds, or ``(None, None)``.
 
+    Image and package environments select the existing deployment profile when no explicit route applies.
     The rollout worker validates these selections against the configured task-machine
     factories at generate time (``Unknown Shellbox factory``), so the launch preflight
     runs the same selection here: a backend with no factory fails the plan before
     engines start. ``config`` is the composed ``task_spec`` section of task sessions.
     """
     required = task.environment_requirements.required_backend
+    needs_machine = task_machine_reason(task) is not None
     machine = (
         config["task_machine_by_dataset"].get(task.source.dataset)
         if required is None
@@ -295,11 +297,13 @@ def canonical_machine_selections(
         # no default-config entry, so it appears in a native configuration only when a launch sets it.
         by_semantics = config.get("task_machine_by_command_semantics", {})
         machine = by_semantics.get(task.environment_requirements.command_semantics)
-    task_machine = (
-        MachineRuntimeSpec.model_validate(machine)
-        if machine is not None and task_machine_reason(task) is not None
-        else None
-    )
+    if machine is None and needs_machine:
+        environment = task.environment_requirements
+        if environment.docker_image is not None or environment.docker_build is not None:
+            machine = config["image_verifier"]
+        elif environment.package_spec is not None or environment.packages_lock is not None:
+            machine = config["package_verifier"]
+    task_machine = MachineRuntimeSpec.model_validate(machine) if machine is not None and needs_machine else None
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):

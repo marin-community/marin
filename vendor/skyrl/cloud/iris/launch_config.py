@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from finestore.rl.rl_progress import GRADER_REPORTS_DIR
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
 from pyarrow import parquet
+from rolloutengine.validation import task_machine_reason
 
 from skyrl_train.evaluation_profiles import (
     record_evaluation_profiles,
@@ -423,15 +424,7 @@ def _validate_launch_family_pools(
 
 
 def _validate_launch_task_machines(config: DictConfig) -> None:
-    """Check that every machine route the selection's rows resolve to has a configured factory.
-
-    The rollout worker lowers each row at generate time and dies on a template whose backend no
-    factory serves (``Unknown Shellbox factory``), which cost pair 8 twenty-five minutes into a
-    48-node run. This runs the lowering's own machine selection — ``canonical_machine_selections``
-    — at plan time, so a missing factory fails the plan instead. Judge rows are checked for a
-    configured remote-judge session. Rows are deduplicated by routing key first: the key carries
-    every input the selection reads, so one selection per distinct shape suffices.
-    """
+    """Check every row's required machine, selected factories, and judge session before launch."""
     from taskcompendium.models import TaskSpec, grades_with_judge  # noqa: PLC0415
     from skyrl_train.dataset.tasks import canonical_machine_selections  # noqa: PLC0415
 
@@ -449,8 +442,8 @@ def _validate_launch_task_machines(config: DictConfig) -> None:
         *(name for name in ("local", "daytona", "daytona_eval") if sessions.get(name) is not None),
     }
     missing: Counter[str] = Counter()
+    unbound: Counter[tuple[str, str]] = Counter()
     judge_rows = 0
-    routes: dict[tuple, tuple[str, int]] = {}
     for source in sources:
         uri = join_resource_path(source.uri, source.relative_path)
         filesystem, path = filesystem_and_path(uri)
@@ -460,32 +453,21 @@ def _validate_launch_task_machines(config: DictConfig) -> None:
                 continue
             for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
                 for document in batch.column(0).to_pylist():
-                    task = json.loads(document)
-                    grader = task.get("grader") or {}
-                    placement = grader.get("placement") if isinstance(grader, dict) else None
-                    placement = placement or {}
-                    environment = placement.get("environment") or {}
-                    # The routing key carries every input the machine selection reads: the
-                    # required backend, the dataset binding, the grader's discriminator and
-                    # placement, and the task's machine-relevant requirements. The kind keeps
-                    # judge and non-judge rows of one dataset from collapsing into one route.
-                    key = (
-                        (task.get("environment_requirements") or {}).get("required_backend"),
-                        (task.get("source") or {}).get("dataset") or "",
-                        grader.get("kind") if isinstance(grader, dict) else None,
-                        json.dumps(task.get("environment_requirements") or {}, sort_keys=True),
-                        json.dumps(placement, sort_keys=True),
-                    )
-                    document, count = routes.get(key, (document, 0))
-                    routes[key] = (document, count + 1)
-    for (_required, _dataset, _kind, _requirements, _placement), (document, count) in routes.items():
-        task = TaskSpec.model_validate_json(document)
-        task_machine, verifier = canonical_machine_selections(task, task_spec)
-        for machine in (task_machine, verifier):
-            if machine is not None and machine.backend not in configured:
-                missing[machine.backend] += count
-        if grades_with_judge(task.grader):
-            judge_rows += count
+                    task = TaskSpec.model_validate_json(document)
+                    reason = task_machine_reason(task)
+                    task_machine, verifier = canonical_machine_selections(task, task_spec)
+                    if reason is not None and task_machine is None:
+                        unbound[task.source.dataset, reason] += 1
+                    for machine in (task_machine, verifier):
+                        if machine is not None and machine.backend not in configured:
+                            missing[machine.backend] += 1
+                    if grades_with_judge(task.grader):
+                        judge_rows += 1
+    if unbound:
+        detail = "; ".join(
+            f"{dataset} ({count} rows; {reason})" for (dataset, reason), count in sorted(unbound.items())
+        )
+        raise ValueError(f"training rows require a task machine but none is selected: {detail}")
     if judge_rows and sessions.get("remote_judge") is None:
         raise ValueError(
             f"{judge_rows} training rows grade with a judge but no remote_judge session is configured; "

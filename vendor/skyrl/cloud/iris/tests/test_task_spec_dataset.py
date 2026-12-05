@@ -79,6 +79,18 @@ def test_a_dataset_machine_attaches_only_to_rows_that_need_one(tmp_path: Path):
         validate_spec(spec, {"shellsim": ShellSimMachineFactory()})
 
 
+def test_new_dataset_image_environment_derives_a_task_machine(tmp_path: Path):
+    task = text_task("image-task", source="new-release").model_copy(
+        update={"environment_requirements": NATIVE_ENVIRONMENT}
+    )
+    [loaded] = _load(tmp_path, (task,), task_machine_by_dataset={})
+
+    # A release with its own image must admit without a name-specific machine entry.
+    validate_spec(loaded.spec, FACTORIES)
+    assert loaded.spec.task_machine is not None
+    assert loaded.spec.task.environment_requirements == task.environment_requirements
+
+
 def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path):
     simulated = text_task("simulated-task", source="mixed").model_copy(
         update={"environment_requirements": SHELL_ENVIRONMENT}

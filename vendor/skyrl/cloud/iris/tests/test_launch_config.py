@@ -1230,32 +1230,47 @@ def _verifier_row() -> str:
 
 
 @pytest.mark.parametrize(
-    ("task_sessions", "error"),
+    ("task_sessions", "error", "unbound_output"),
     [
         pytest.param(
             {"task_spec": {}},
             "resolve to machine templates with no configured factory: local",
+            False,
             id="package-verifier-without-local-session",
         ),
         pytest.param(
             {"local": {}, "task_spec": {}},
             None,
+            False,
             id="bare-local-session-serves-the-package-verifier",
         ),
         pytest.param(
             {"local": {}, "task_spec": {}, "remote_judge": None},
             None,
+            False,
             id="no-judge-rows-need-no-remote-judge",
+        ),
+        pytest.param(
+            {"local": {}, "task_spec": {}},
+            "fixture-verifier.*Output paths require a task machine",
+            True,
+            id="later-row-with-same-route-needs-a-task-machine",
         ),
     ],
 )
-def test_launch_preflights_task_machine_factories(tmp_path, task_sessions, error):
+def test_launch_preflights_task_machine_factories(tmp_path, task_sessions, error, unbound_output):
     data_path = tmp_path / "tasks.parquet"
+    tasks = [_verifier_row()] * 18
+    if unbound_output:
+        task = json.loads(tasks[-1])
+        task["id"] = "fixture/missing-task-machine"
+        task["output_paths"] = ["/workspace/answer.txt"]
+        tasks[-1] = json.dumps(task)
     pq.write_table(
         pa.table(
             {
                 "family": ["math"] * 9 + ["code"] * 9,
-                TASK_SPEC_COLUMN: [_verifier_row()] * 18,
+                TASK_SPEC_COLUMN: tasks,
             }
         ),
         data_path,
