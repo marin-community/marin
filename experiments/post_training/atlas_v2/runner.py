@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unified per-source runner (`atlas-run`) and global release runner (`atlas-release`)."""
+"""Python entry points for batch ingest and catalog release."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field

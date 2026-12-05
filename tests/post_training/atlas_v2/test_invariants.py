@@ -155,7 +155,6 @@ def test_spec_sync_targeted_cascade_and_revoke_demotes_available(
     assert StageName.DECONTAMINATE in valid_mid
     assert StageName.RUNTIME_CHECK not in valid_mid
 
-    # Re-running atlas-run executes ONLY runtime_check and commit_db!
     rerun = run_batch_pipeline(
         db=atlas_db,
         deps=deps,

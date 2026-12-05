@@ -156,7 +156,6 @@ def test_runtime_check_infra_triage_holds_pending_and_auto_resumes_without_revok
     # No oracles declared -> run_oracle must be False!
     assert failing_runner.observed_oracle_flags == [False]
 
-    # Once infra is fixed, re-running atlas-run resumes directly at Stage 6 with ZERO manual revoke.
     deps_fixed = make_per_source_deps(
         store=object_store,
         fixtures_by_repo={"demo/infra-hold": fixture_dir},

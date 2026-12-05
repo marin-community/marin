@@ -1,4 +1,4 @@
--- Atlas v2 Postgres DDL (Single Source of Truth)
+-- Atlas v2 Postgres schema
 
 CREATE TABLE IF NOT EXISTS atlas_source_registry (
     source_id TEXT PRIMARY KEY,

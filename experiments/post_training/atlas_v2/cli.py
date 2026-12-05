@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""CLI entrypoints for Atlas v2 (`atlas-run`, `atlas-revoke`, `atlas-release`)."""
+"""Atlas CLI commands for status, receipt revocation, and the live pointer."""
 
 import json
 
