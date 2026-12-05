@@ -93,7 +93,13 @@ from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
-from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
+from rolloutengine.harness.shell import (
+    SHELL_COMPLETION_INSTRUCTION,
+    WORKSPACE_INSTRUCTION,
+    ShellHarness,
+    ToolCallResult,
+    ToolContext,
+)
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
@@ -428,8 +434,10 @@ async def test_shell_rejects_invalid_arguments_and_grades_repaired_file(argument
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
-    assert record.rollout.conversations[-1].messages[1] == rejected
-    assert json.loads(record.rollout.conversations[-1].messages[2].content) == {"error": error}
+    messages = record.rollout.conversations[-1].messages
+    assert rejected in messages
+    observation = next(message for message in messages if message.role == "tool")
+    assert json.loads(observation.content) == {"error": error}
 
 
 async def test_shell_harness_cuts_each_command_output_at_its_limit():
@@ -438,7 +446,9 @@ async def test_shell_harness_cuts_each_command_output_at_its_limit():
     record = await engine(model, {"local": RecordingShellSimFactory()}, harnesses=harnesses).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
-    observation = json.loads(record.rollout.conversations[-1].messages[2].content)
+    observation = json.loads(
+        next(message.content for message in record.rollout.conversations[-1].messages if message.role == "tool")
+    )
     assert (len(observation["stdout"]), observation["stdout_truncated"]) == (100, True)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
@@ -1653,6 +1663,15 @@ async def test_workspace_state_receives_shell_presentation_without_answer_tools(
     assert model.requests[0].messages[:-1] == (ChatMessage("user", "What is six plus six?"),)
     assert model.requests[0].messages[-1] == ChatMessage("user", WORKSPACE_INSTRUCTION.format(tool_name="shell"))
     assert [tool["function"]["name"] for tool in model.requests[0].options["tools"]] == ["shell"]
+
+
+async def test_file_answer_states_how_to_finish_the_episode():
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
+    record = await engine(model, {"local": RecordingShellSimFactory()}).run_task(
+        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
+    )
+    assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
+    assert model.requests[0].messages[-1] == ChatMessage("user", SHELL_COMPLETION_INSTRUCTION)
 
 
 @pytest.mark.parametrize(
