@@ -1,35 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The unified typed closure path: a sealed receipt closes a source.
-
-``atlas-repair close-source`` consumes a reviewed config whose typed block
-carries the closure reason and its sealed evidence, records the validated
-claim in the shared exclusion-claims document (the same data registry the
-retirement workflow reads — no hand edits, no parallel registry), rebinds the
-source's fingerprint entry through the landed refresh machinery's staging
-functions in-process, and lands everything through atlas-push in one
-maintained landing.
-
-Three reasons are implemented: ``duplicate-of-source`` (a canonical keeper plus a
-sealed overlap/census/provenance receipt — an overlap-shaped receipt's
-duplicate verdict must name the canonical keeper as the counterpart, and a
-coordinator-ruled containment satisfies the check in its place: the source's
-content measured into the Available keeper at or above the duplicate threshold,
-the subset reading a family's partial-overlap members close under),
-``license-ban`` (the sealed license assessment; the claim carries the
-receipt-backed preserve-measured-population binding the taxonomy requires) and
-``delivery-contract-missing`` (a sealed census measuring the population's rows
-as carrying no verifier contract of their own — no oracle execution or
-answer-delivery contract — with the same preserved-population binding).
-The closure receipt is sha256-verified before use.
-"""
+"""Close a source with verified typed evidence in one Atlas database transaction."""
 
 import argparse
 import hashlib
 import json
-import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -45,16 +23,9 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.source_fingerprints import DuplicateLabel
 
-from experiments.post_training.task_curation.claim_retirement import CLAIMS_DOCUMENT_RELPATH
-from experiments.post_training.task_curation.fingerprint_refresh import refresh_fingerprints
+from experiments.post_training.task_curation.atlas_db_models import StageReceiptRow
+from experiments.post_training.task_curation.atlas_db_store import AtlasDbStore, configured_atlas_store
 from experiments.post_training.task_curation.task_neighbors import DUPLICATE_THRESHOLD
-
-STATUS_EXTRAS_OUTPUT = "infra/marina/apps/rl_data_catalog/dist/measurements/source-status-extras.json"
-CLOSURE_TEST_COMMAND = (
-    "uv run --no-sync pytest "
-    "experiments/post_training/task_curation/tests/test_source_closure.py "
-    "experiments/post_training/task_curation/tests/test_claim_retirement.py"
-)
 
 
 class SealedReceipt(BaseModel):
@@ -340,113 +311,58 @@ def _closure_claim(config: SourceClosureConfig, receipt_bytes: bytes) -> Exclusi
     )
 
 
-def stage_closure(config: SourceClosureConfig, checkout: Path) -> dict:
-    """Verify the receipt and record the claim in the shared exclusion-claims document."""
+def stage_closure(config: SourceClosureConfig, store: AtlasDbStore) -> dict:
+    """Verify evidence and atomically record the closure, claim and current lifecycle."""
     receipt = config.receipt()
     receipt_bytes = verified_receipt_bytes(receipt)
-    claim = closure_claim(config, receipt_bytes)
-    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
-    document = json.loads(document_path.read_text())
-    claims = document.setdefault("claims", {})
-    existing = claims.get(config.source_id, ())
-    evidence_json = claim.evidence.model_dump(mode="json")
-    duplicate = next(
-        (row for row in existing if row.get("reason") == config.reason and row.get("evidence") == evidence_json),
-        None,
-    )
-    if duplicate is not None:
-        raise ValueError(
-            f"{config.source_id} already carries the identical {config.reason} closure claim; "
-            "one closure per source — a second landing would double-record the decision"
+    claim = closure_claim(config, receipt_bytes).model_dump(mode="json")
+    with store.connection.begin_nested():
+        current = store.source(config.source_id, lock=True)
+        if current is None:
+            raise ValueError(f"Cannot close an unknown Atlas source: {config.source_id}")
+        canonical_id = config.canonical_source_id()
+        if canonical_id is not None:
+            keeper = store.source(canonical_id, lock=True)
+            if canonical_id == config.source_id or keeper is None or keeper.status != "Available":
+                raise ValueError("Duplicate closure requires a distinct Available canonical source")
+        if claim in current.exclusion_claims:
+            raise ValueError(f"{config.source_id} already carries the identical {config.reason} closure claim")
+        store.upsert_receipt(
+            StageReceiptRow(
+                source_id=config.source_id,
+                pin_sha256=current.pin_sha256(),
+                stage="source-closure",
+                impl_version="v1",
+                receipt_sha256=receipt.sha256,
+                receipt_uri=receipt.uri,
+                passed=True,
+                payload={
+                    "config": config.model_dump(mode="json"),
+                    "claim": claim,
+                    "population_pin": {
+                        "dataset_id": current.upstream_repo,
+                        "dataset_revision": current.upstream_revision,
+                    },
+                },
+            )
         )
-    claims.setdefault(config.source_id, []).append(claim.model_dump(mode="json"))
-    document_path.write_text(json.dumps(document, indent=2) + "\n")
-    key = hashlib.sha256(config.source_id.encode()).hexdigest()[:16]
-    try:
-        refresh = refresh_fingerprints(
-            (config.source_id,),
-            checkout,
-            checkout
-            / "experiments/post_training/task_curation/fingerprint-refresh-proposals"
-            / f"source-closure-{key}.json",
+        store.upsert_source(
+            replace(
+                current,
+                status="Excluded",
+                stage=None,
+                pending_claims=[],
+                exclusion_claims=[*current.exclusion_claims, claim],
+                replacement_source_id=config.canonical_source_id(),
+            )
         )
-    except ValueError as error:
-        # A closure adds status metadata, not population identity: the
-        # fingerprint binds the dataset pin and the converter revision, so a
-        # current entry needs no rebind (the plan only fires when the
-        # declaration's population projection drifted).
-        if "fingerprint input is current" not in str(error):
-            raise
-        refresh = None
-    return {
-        "claims_document": CLAIMS_DOCUMENT_RELPATH.as_posix(),
-        "claim": claim.model_dump(mode="json"),
-        "fingerprint_plan": refresh["proposal"] if refresh else None,
-        "registry_proposal": refresh["registry_proposal"] if refresh else None,
-    }
-
-
-def land_closure(config: SourceClosureConfig, checkout: Path, who: str, staged: dict) -> None:
-    """Commit the staged closure and land it through atlas-push with the registry CAS."""
-    subprocess.run(
-        [
-            "uv",
-            "run",
-            "--no-sync",
-            "python",
-            "-m",
-            "experiments.post_training.task_curation.source_status",
-            "--output",
-            STATUS_EXTRAS_OUTPUT,
-        ],
-        cwd=checkout,
-        check=True,
-    )
-    paths = [
-        staged["claims_document"],
-        STATUS_EXTRAS_OUTPUT,
-    ]
-    if staged["fingerprint_plan"] is not None:
-        paths.append(staged["fingerprint_plan"])
-        paths.append(staged["registry_proposal"])
-        # The CAS staging also rewrites the working-tree pointer documents.
-        paths.extend(
-            [
-                Path("experiments/post_training/task_curation/source_fingerprint_index.json"),
-                Path("experiments/post_training/task_curation/source_population_locators.json"),
-            ]
-        )
-    subprocess.run(["git", "add", *paths], cwd=checkout, check=True)
-    short = config.source_id.rsplit("/", 1)[-1].rsplit("__", 1)[-1]
-    subprocess.run(
-        ["git", "commit", "-m", f"Close {short} as {config.reason} through the unified closure path"],
-        cwd=checkout,
-        check=True,
-    )
-    subprocess.run(
-        [
-            "./infra/ci/atlas-push",
-            *(["--registry-update", staged["registry_proposal"]] if staged["registry_proposal"] else []),
-            "--waivers",
-            "experiments/post_training/task_curation/declaration-projection-waivers.json",
-            "--test",
-            CLOSURE_TEST_COMMAND,
-            "--who",
-            who,
-            "--what",
-            f"Unified typed closure of {config.source_id} as {config.reason} with the fingerprint rebind in one landing",
-        ],
-        cwd=checkout,
-        check=True,
-    )
+    return {"source_id": config.source_id, "claim": claim, "receipt_sha256": receipt.sha256}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="The reviewed SourceClosureConfig JSON")
-    parser.add_argument("--who", required=True, help="The submitting session id for the landing record")
-    parser.add_argument("--checkout", type=Path, default=Path.cwd())
-    parser.add_argument("--dry-run", action="store_true", help="Verify and print without writing or landing")
+    parser.add_argument("--dry-run", action="store_true", help="Verify and print without writing")
     return parser
 
 
@@ -460,8 +376,9 @@ def close_source_main(argv: list[str] | None = None) -> int:
         claim = closure_claim(config, verified_receipt_bytes(config.receipt()))
         print(json.dumps({"claim": claim.model_dump(mode="json")}, indent=2, sort_keys=True))
         return 0
-    staged = stage_closure(config, args.checkout)
-    land_closure(config, args.checkout, args.who, staged)
+    with configured_atlas_store() as store:
+        staged = stage_closure(config, store)
+    print(json.dumps(staged, indent=2, sort_keys=True))
     return 0
 
 

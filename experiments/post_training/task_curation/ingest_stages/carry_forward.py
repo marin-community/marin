@@ -21,6 +21,7 @@ their semantic applicability, and the sealed carry binding carries their identit
 review.
 """
 
+import json
 from collections.abc import Mapping
 from typing import Literal
 
@@ -28,19 +29,17 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.storage_path import prefix_join
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.atlas_db_store import AtlasDbStore, configured_atlas_store
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.ingest_stages.graph import StageJob
+from experiments.post_training.task_curation.ingest_stages.graph import StageJob, execution_pin
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage
-from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt, verify_evidence
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
-
-STAGE_VERSIONS: dict[IngestStage, str] = {stage: "v1" for stage in IngestStage}
-"""Each stage's implementation version, bumped when that stage's semantics change.
-
-A carry-forward receipt recorded under an older stage version stops applying: the
-config's carried receipt names the version it was produced under and the verifier
-refuses a mismatch, so a semantic change invalidates that stage's older receipts
-mechanically instead of relying on composer diligence."""
+from experiments.post_training.task_curation.ingest_stages.receipts import (
+    STAGE_VERSIONS,
+    StageReceipt,
+    stored_stage_receipt,
+    verify_evidence,
+)
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 
 
 def measurement_identity(stage: IngestStage, source_id: str, artifacts: Mapping[str, ArtifactRef]) -> str:
@@ -84,7 +83,7 @@ class CarryBindings(BaseModel):
     receipts: tuple[CarryReceiptBinding, ...]
 
 
-def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
+def bind_carried_receipts(job: StageJob, documents: Mapping[str, bytes]) -> dict[str, ArtifactRef]:
     """Bind the listed receipts for this covered stage by exact-input digest; fail closed.
 
     Each receipt's declared carried outputs are byte-verified and re-emitted as the stage's
@@ -126,7 +125,7 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
             )
         reference = ArtifactRef(uri=entry.uri, sha256=entry.sha256)
         try:
-            document = read_ref(reference)
+            document = json.loads(documents[reference.uri])
         except ValueError:
             # Not a sealed JSON document: a raw byte artifact (an upstream LICENSE file)
             # rides on its verified byte identity alone, recorded for review.
@@ -225,3 +224,21 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
         prefix_join(job.output_root, f"{stage.value}/carry-bindings.json"),
     )
     return {"carry-bindings": reference, **emitted}
+
+
+def carry_forward_from_store(job: StageJob, store: AtlasDbStore) -> dict[str, ArtifactRef]:
+    """Reuse only DB-owned passing receipts at the current pin and stage version."""
+    stage = job.inputs.stage
+    receipt, reference = stored_stage_receipt(store, execution_pin(job.execution), stage, job.inputs.source_id)
+    carry = job.execution.policy.carry_forward
+    if carry is None or stage not in carry.receipts:
+        raise ValueError(f"CARRY_APPLICABILITY_FAILED: no carry request for {stage.value}")
+    listed = carry.receipts[stage]
+    if len(listed) != 1 or listed[0].uri != reference.uri or listed[0].sha256 != reference.sha256:
+        raise ValueError("CARRY_APPLICABILITY_FAILED: listed receipt differs from current DB evidence")
+    return bind_carried_receipts(job, {reference.uri: receipt.model_dump_json().encode()})
+
+
+def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
+    with configured_atlas_store() as store:
+        return carry_forward_from_store(job, store)

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from finestore.rl.status_taxonomy import ExclusionBinding, ExclusionReason
 
-from experiments.post_training.task_curation.claim_retirement import CLAIMS_DOCUMENT_RELPATH
+from experiments.post_training.task_curation.atlas_db_store import SourceRegistryRow
 from experiments.post_training.task_curation.ingest_stages.source_closure import (
     DeliveryContractMissingEvidence,
     DuplicateOfSourceEvidence,
@@ -289,72 +289,40 @@ def test_config_reason_evidence_pairing_is_enforced(tmp_path):
         ).receipt()
 
 
-def test_stage_closure_records_the_claim_in_the_shared_document(tmp_path, monkeypatch):
-    """Staging appends the validated claim to the checkout's exclusion-claims document.
-
-    The shared reader (manual_exclusion_claims) is the retirement workflow's own
-    tested interface; this test asserts the staging writes the document the
-    landing commits, in the checkout the closure config names.
-    """
+@pytest.mark.parametrize("reason", ["duplicate-of-source", "license-ban"])
+def test_stage_closure_commits_claim_and_evidence_atomically(tmp_path, atlas_registry_store, reason):
     receipt = _overlap_receipt(tmp_path)
-    config = _duplicate_config(receipt)
-
-    checkout = tmp_path / "checkout"
-    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
-    document_path.parent.mkdir(parents=True, exist_ok=True)
-    document_path.write_text(json.dumps({"version": 1, "claims": {}}))
-
-    monkeypatch.setattr(
-        "experiments.post_training.task_curation.ingest_stages.source_closure.refresh_fingerprints",
-        lambda *args, **kwargs: {"proposal": "staged", "registry_proposal": "staged-registry"},
+    if reason == "duplicate-of-source":
+        config = _duplicate_config(receipt)
+    else:
+        receipt.write_text(json.dumps({"license": "needs_review"}))
+        config = _license_config(receipt)
+    store = atlas_registry_store
+    store.upsert_source(
+        SourceRegistryRow(
+            source_id=config.source_id,
+            display_name=config.source_id,
+            status="Available",
+            upstream_repo="a/b",
+            upstream_revision="a" * 40,
+        )
     )
-
-    staged = stage_closure(config, checkout)
-    assert staged["claim"]["reason"] == "duplicate-of-source"
-    document = json.loads(document_path.read_text())
-    rows = document["claims"][SOURCE]
-    assert len(rows) == 1 and rows[0]["reason"] == "duplicate-of-source"
-
-
-def test_stage_closure_records_a_license_ban_claim(tmp_path, monkeypatch):
-    assessment = tmp_path / "license-assessment.json"
-    assessment.write_text(json.dumps({"license": "needs_review"}))
-    config = _license_config(assessment)
-
-    checkout = tmp_path / "checkout"
-    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
-    document_path.parent.mkdir(parents=True, exist_ok=True)
-    document_path.write_text(json.dumps({"version": 1, "claims": {}}))
-
-    monkeypatch.setattr(
-        "experiments.post_training.task_curation.ingest_stages.source_closure.refresh_fingerprints",
-        lambda *args, **kwargs: {"proposal": "staged", "registry_proposal": "staged-registry"},
-    )
-
-    staged = stage_closure(config, checkout)
-    assert staged["claim"]["reason"] == "license-ban"
-    assert staged["claim"]["binding"] == "preserve-measured-population"
-
-
-def test_closing_an_already_closed_source_refuses(tmp_path, monkeypatch):
-    """One closure per source: a second staging of the identical typed claim
-    would double-record the decision, so the staging fails closed and the
-    document keeps exactly one row."""
-    receipt = _overlap_receipt(tmp_path)
-    config = _duplicate_config(receipt)
-
-    checkout = tmp_path / "checkout"
-    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
-    document_path.parent.mkdir(parents=True, exist_ok=True)
-    document_path.write_text(json.dumps({"version": 1, "claims": {}}))
-
-    monkeypatch.setattr(
-        "experiments.post_training.task_curation.ingest_stages.source_closure.refresh_fingerprints",
-        lambda *args, **kwargs: {"proposal": "staged", "registry_proposal": "staged-registry"},
-    )
-
-    stage_closure(config, checkout)
+    if config.canonical_source_id() is not None:
+        store.upsert_source(
+            SourceRegistryRow(
+                source_id=CANONICAL,
+                display_name=CANONICAL,
+                status="Available",
+                upstream_repo="a/keeper",
+                upstream_revision="b" * 40,
+            )
+        )
+    result = stage_closure(config, store)
+    source = store.source(config.source_id)
+    assert source.status == "Excluded"
+    assert source.exclusion_claims == [result["claim"]]
+    assert store.receipts()[0].receipt_sha256 == config.receipt().sha256
+    assert source.replacement_source_id == config.canonical_source_id()
     with pytest.raises(ValueError, match="already carries the identical"):
-        stage_closure(config, checkout)
-    rows = json.loads(document_path.read_text())["claims"][SOURCE]
-    assert len(rows) == 1
+        stage_closure(config, store)
+    assert store.source(config.source_id) == source

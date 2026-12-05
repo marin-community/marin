@@ -9,6 +9,7 @@ from finestore.rl.status_taxonomy import ExclusionClaim, PendingClaim, SourceSta
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.atlas_db_store import AtlasDbStore, configured_atlas_store
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     GIT_REVISION,
     ExpectedSelection,
@@ -234,3 +235,17 @@ def require_starting_state(
     if entry is not None and entry.get("status") != "Pending":
         raise ValueError("atlas-ingest requires an unknown or pending source; use atlas-repair for an Excluded source")
     return None
+
+
+def require_db_starting_state(
+    policy: IngestConfig, store: AtlasDbStore
+) -> ExcludedSource | ImprovedSource | PendingSource | None:
+    """Check current DB lifecycle; sealed snapshots cannot override a later decision."""
+    source = store.source(canonical_source_id(policy.source_id))
+    declarations = {} if source is None else {source.source_id: source.declaration()}
+    return require_starting_state(policy, declarations)
+
+
+def require_current_starting_state(policy: IngestConfig) -> ExcludedSource | ImprovedSource | PendingSource | None:
+    with configured_atlas_store() as store:
+        return require_db_starting_state(policy, store)

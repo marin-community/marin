@@ -11,7 +11,6 @@ import pytest
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     CarriedOutput,
@@ -21,6 +20,7 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
 )
 from experiments.post_training.task_curation.ingest_stages.receipts import StageInputs, StageReceipt
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.tests.ingest_carry_fixtures import bind_local_carry as carry_forward_stage
 
 REVISION = "0" * 40
 SHA = "0" * 64

@@ -9,6 +9,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_stages.graph import execution_pin
 from experiments.post_training.task_curation.ingest_stages.guard import SourceWitness, converter_path
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.publication_parent import (
@@ -22,7 +23,7 @@ from experiments.post_training.task_curation.ingest_stages.receipts import (
     IngestStage,
     StageInputs,
     StageReceipt,
-    seal_receipt,
+    seal_db_receipt,
 )
 from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase, WorkerRequest, worker_argv
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
@@ -62,8 +63,10 @@ def publication_request(completed_campaign, staged_job, tmp_path):
     )
     outcome = sample_outcome(request_ref, "fixture-sample-job", 0)
     outcome_ref = seal_manifest(outcome.model_dump(mode="json"), str(tmp_path / "outcome.json"))
-    old_receipt = seal_receipt(
-        str(tmp_path / "old"), StageReceipt(inputs=inputs, outputs={"request": request_ref, "outcome": outcome_ref})
+    old_receipt = seal_db_receipt(
+        str(tmp_path / "old"),
+        StageReceipt(inputs=inputs, outputs={"request": request_ref, "outcome": outcome_ref}),
+        execution_pin(origin),
     )
     origin_ref = seal_manifest(origin.model_dump(mode="json"), str(tmp_path / "origin.json"))
     binding = PublicationParent(

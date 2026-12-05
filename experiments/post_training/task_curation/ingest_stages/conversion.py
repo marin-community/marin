@@ -33,7 +33,7 @@ from experiments.post_training.task_curation.backend_census_manifest import seal
 from experiments.post_training.task_curation.environment import Environment, Placement, placement
 from experiments.post_training.task_curation.images.build import environment_artifact, write_context
 from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding, load_converter
-from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_current_starting_state
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
     ROLLOUT_REPOSITORY,
     publish_with_builder,
@@ -367,7 +367,7 @@ def convert_stage(job: StageJob) -> dict[str, ArtifactRef]:
     """Convert staged bytes through QUICK; unsealed attempts cannot mix partial shards."""
     regional_worker(job.execution.policy.cluster, job.execution.artifact_root, job.output_root)
     if job.execution.policy.mode is not IngestMode.INGEST:
-        require_starting_state(job.execution.policy, read_ref(job.inputs.artifacts["starting-declarations"]))
+        require_current_starting_state(job.execution.policy)
     output = prefix_join(job.output_root, "converted.json")
     target = StoragePath(output)
     if target.exists():

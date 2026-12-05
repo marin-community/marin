@@ -68,6 +68,7 @@ WORKER_SECRETS = (
     "DAYTONA_EVAL_API_KEY",
     "TASKFORGE_REGISTRY_CREDENTIAL",
     "GHCR_READ_PULL_DOCKER_CONFIG",
+    "MARINA_DATABASE_URL",
 )
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
 judge-graded controls (the served substitute judge); DAYTONA_API_KEY serves the RL-path
@@ -272,6 +273,11 @@ def worker_command(
         # the host environment does not carry it (the same env-or-GSM pattern the
         # acceptance controls' typed fail-closed path uses).
         command.extend(["--secret", "DAYTONA_EVAL_API_KEY", EVAL_KEY_SPEC])
+    # Database URLs carry credentials and go through Iris secrets. Cloud SQL IAM
+    # configuration is explicit non-secret worker metadata.
+    for name in ("CLOUDSQL_CONNECTION", "PGDATABASE", "PGUSER", "ATLAS_DATABASE_SCHEMA"):
+        if os.environ.get(name):
+            command.extend(["--env-vars", name, os.environ[name]])
     # The vendored Harbor config models sit outside the workspace packages; the
     # native-shape census imports them from the synced bundle by path.
     command.extend(["--env-vars", "PYTHONPATH", "/app/vendor/harbor/src"])

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import experiments.post_training.task_curation.ingest_stages.host_inputs as host_inputs
+from experiments.post_training.task_curation.atlas_db_store import SourceRegistryRow, configured_atlas_store
 from experiments.post_training.task_curation.ingest_stages.eligibility import (
     ImprovedSource,
     eligible_improve,
@@ -156,6 +157,9 @@ def test_improve_work_claim_names_the_candidate_pin(tmp_path, monkeypatch) -> No
     names the release's HF tree link and passes select_queue."""
     monkeypatch.setattr(host_inputs, "candidate_platform_gate", lambda policy: {})
     policy = IngestConfig.model_validate(config("improve", improvement=IMPROVEMENT))
+    with configured_atlas_store() as store:
+        store.upsert_source(SourceRegistryRow.from_declaration(declaration("Available")))
+    monkeypatch.setattr(host_inputs, "served_release_document", lambda declaration: {"rows": []})
     references = metadata_inputs(policy, Path(__file__).resolve().parents[3], tmp_path / "queue", tmp_path)
     # The reference is an ArtifactRef over a local file in preflight; read the selection back.
     payload = json.loads(Path(references["queue-claim"].uri).read_text())

@@ -20,21 +20,31 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.atlas_db_store import configured_atlas_store
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
-from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.db_qualification import commit_qualification
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_current_starting_state
+from experiments.post_training.task_curation.ingest_stages.graph import (
+    IngestExecution,
+    execution_pin,
+    require_parent_identity,
+)
 from experiments.post_training.task_curation.ingest_stages.guard import (
     SourceWitness,
     assert_checkout_allowed,
     checkout_witness,
 )
 from experiments.post_training.task_curation.ingest_stages.host_inputs import metadata_inputs
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestMode, load_ingest_config
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    IngestMode,
+    IngestStage,
+    load_ingest_config,
+)
 from experiments.post_training.task_curation.ingest_stages.planning import derive_execution
 from experiments.post_training.task_curation.ingest_stages.preflight import worker_preflight
 from experiments.post_training.task_curation.ingest_stages.publication_parent import PARENT_ROLE, publication_execution
-from experiments.post_training.task_curation.ingest_stages.qualification_run import LandingHeld, land_qualification
 from experiments.post_training.task_curation.ingest_stages.queue import QueueClaim, claim_queue
+from experiments.post_training.task_curation.ingest_stages.receipts import stored_stage_receipt
 from experiments.post_training.task_curation.ingest_stages.requester import authenticated_requester
 from experiments.post_training.task_curation.ingest_stages.resume import execution_checkout, frozen_execution
 from experiments.post_training.task_curation.ingest_stages.source_closure import close_source_main
@@ -100,10 +110,7 @@ def execute(args: argparse.Namespace) -> dict:
         # original submission), so the eligibility check runs against the
         # CURRENT served declarations before any resume freezes the execution
         # to its sealed artifacts.
-        require_starting_state(
-            policy,
-            json.loads(StoragePath(execution.initial_artifacts["starting-declarations"].uri).read_text()),
-        )
+        require_current_starting_state(policy)
         verify_acceptance_evidence(policy)
         if args.execution_revision:
             execution = frozen_execution(execution, args.execution_revision, REPO_ROOT)
@@ -193,32 +200,30 @@ def run_execution(
 
 
 def land_and_claim(args: argparse.Namespace, execution: IngestExecution, completed: ArtifactRef) -> dict:
-    """Land the completed worker's qualification and claim the queue row's terminal verdict.
-
-    A coordinator landing freeze holds the push (the sentinel refused it before
-    its lock): the hold is a clean, typed exit — nothing landed, the sealed
-    landing commit is kept, and a later ``--execution-revision`` run resumes.
-    """
-    try:
-        revision = land_qualification(execution, completed, REPO_ROOT, args.landing_log)
-    except LandingHeld as hold:
-        result = {
-            "source_id": execution.policy.source_id,
-            "landing_held": "frozen",
-            "reason": hold.reason,
-        }
-        alert(args.watchdog_feed, "atlas-ingest-held", execution.policy.source_id, result)
-        return result
-    outputs = read_ref(completed)["outputs"]
-    declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
-    declaration = read_ref(declaration_ref)
+    """Commit current DB lifecycle and claim the queue row's terminal verdict."""
+    document = read_ref(completed)
+    with configured_atlas_store() as store:
+        # Regional workers already verified population bytes. The host binds only
+        # receipt metadata; parent_receipt would stream those populations here.
+        receipt, reference = stored_stage_receipt(
+            store, execution_pin(execution), IngestStage.DECLARE, execution.policy.source_id
+        )
+        if reference != ArtifactRef.model_validate(document["stage_receipt"]):
+            raise ValueError("Completed worker report differs from the DB-owned declare receipt")
+        require_parent_identity(execution, IngestStage.DECLARE, receipt)
+        outputs = {name: ref.model_dump(mode="json") for name, ref in receipt.outputs.items()}
+        if document["outputs"] != outputs:
+            raise ValueError("Completed worker outputs differ from the DB-owned declare receipt")
+        declaration_ref = ArtifactRef.model_validate(outputs["declaration"])
+        declaration = read_ref(declaration_ref)
+        revision = commit_qualification(store, execution, completed, declaration)
     claim = QueueClaim.model_validate(read_ref(execution.initial_artifacts["queue-claim"]))
     with requests.Session() as session:
         terminal = authenticated_requester(session).terminal(claim, declaration["status"], declaration_ref)
     result = {
         "source_id": execution.policy.source_id,
         "status": declaration["status"],
-        "landing_revision": revision,
+        "qualification_sha256": revision,
         "receipt": completed.model_dump(mode="json"),
         "terminal": terminal.model_dump(mode="json"),
     }

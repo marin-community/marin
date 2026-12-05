@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from experiments.post_training.task_curation.atlas_db_store import SourceRegistryRow, configured_atlas_store
 from experiments.post_training.task_curation.ingest_stages import __main__ as driver
 from experiments.post_training.task_curation.ingest_stages import host_inputs, qualification_run
-from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.eligibility import (
     PendingSource,
     eligible_continue,
@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.ingest_stages.receipts import (
 )
 from experiments.post_training.task_curation.ingest_stages.worker import production_handlers
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.tests.ingest_carry_fixtures import bind_local_carry as carry_forward_stage
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 REVISION = "0" * 40
@@ -119,19 +120,32 @@ def test_continue_gate_refuses_at_every_checkpoint_on_a_status_flip() -> None:
         require_starting_state(policy, declarations(status="Available"))
 
 
-def test_continue_claim_names_the_declared_pin_and_passes_select_queue(tmp_path, monkeypatch) -> None:
-    """The declaration-derived claim row carries the upstream's HF tree link, so the
-    claim re-validation (select_queue) accepts it; no queue row is consumed."""
-    policy = IngestConfig.model_validate(continue_config())
-    state = {"starting": {SOURCE: pending_declaration()}, "catalog": {SOURCE: pending_declaration()}}
-    monkeypatch.setattr(host_inputs, "catalog_snapshot", lambda repo_root: state)
+@pytest.mark.parametrize("mode", ["continue", "repair"])
+def test_db_claim_names_the_declared_pin_without_git_only_url_fields(tmp_path, mode) -> None:
+    policy = IngestConfig.model_validate(continue_config(mode=mode))
+    declaration = pending_declaration()
+    declaration.pop("dataset_url")
+    label = "Pending continuation"
+    if mode == "repair":
+        declaration.update(
+            status="Excluded",
+            pending_claims=[],
+            exclusion_claims=[
+                {
+                    "reason": "grader-defect",
+                    "evidence": dict(EVIDENCE),
+                }
+            ],
+        )
+        label = "Excluded repair"
+    with configured_atlas_store() as store:
+        store.upsert_source(SourceRegistryRow.from_declaration(declaration))
     references = host_inputs.metadata_inputs(policy, Path(__file__).resolve().parents[3], tmp_path / "queue", tmp_path)
     payload = json.loads(Path(references["queue-claim"].uri).read_text())
     row = payload["selection"]["row"]
     assert UPSTREAM["repository"] in row and UPSTREAM["revision"] in row
-    assert "Pending continuation" in row
-    revalidated = select_queue(row.encode(), policy)
-    assert revalidated.row == row
+    assert label in row
+    assert select_queue(row.encode(), policy).row == row
 
 
 def stored_file(root: Path, name: str, content: bytes = b"payload") -> ArtifactRef:
@@ -257,13 +271,17 @@ def _declarations_document(tmp_path: Path, declarations_map: dict) -> ArtifactRe
     return ArtifactRef(uri=str(document), sha256=hashlib.sha256(document.read_bytes()).hexdigest())
 
 
-def test_continue_resume_guard_fires_on_an_external_flip(tmp_path, monkeypatch) -> None:
+def test_continue_resume_guard_fires_on_an_external_flip(tmp_path, monkeypatch, ingest_registry_database) -> None:
     """(f) resume: the eligibility guard runs against the CURRENT declarations before the
     resume freezes anything — a source flipped to Available by another workflow refuses,
     and a still-Pending source proceeds to the freeze."""
     config_path = tmp_path / "continue.json"
     config_path.write_text(json.dumps(continue_config()))
     references = {"starting-declarations": _declarations_document(tmp_path, declarations(status="Available"))}
+    with configured_atlas_store() as store:
+        for row in declarations(status="Available").values():
+            store.upsert_source(SourceRegistryRow.from_declaration(row))
+
     monkeypatch.setattr(driver, "metadata_inputs", lambda *args, **kwargs: references)
 
     def _must_not_freeze(*args, **kwargs):
@@ -276,6 +294,9 @@ def test_continue_resume_guard_fires_on_an_external_flip(tmp_path, monkeypatch) 
     with pytest.raises(ValueError, match="requires a Pending Atlas source"):
         driver.execute(args)
 
+    with configured_atlas_store() as store:
+        for row in declarations().values():
+            store.upsert_source(SourceRegistryRow.from_declaration(row))
     references = {"starting-declarations": _declarations_document(tmp_path, declarations())}
     monkeypatch.setattr(driver, "metadata_inputs", lambda *args, **kwargs: references)
     frozen = []

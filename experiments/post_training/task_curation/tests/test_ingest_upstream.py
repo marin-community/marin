@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.ingest_stages.graph import (
     IngestExecution,
     StageJob,
     execute_stage,
+    execution_pin,
     ingest_graph,
     verify_built_stages,
 )
@@ -28,7 +29,7 @@ from experiments.post_training.task_curation.ingest_stages.receipts import (
     StageInputs,
     StageReceipt,
     load_receipt,
-    seal_receipt,
+    seal_db_receipt,
 )
 from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream, stage_upstream
 from experiments.post_training.task_curation.license_check import CHECKER_VERSION
@@ -69,8 +70,10 @@ def upstream_job(tmp_path, policy):
         refusals=(),
     )
     reference = seal_manifest(assessment.model_dump(mode="json"), str(tmp_path / "assessment.json"))
-    parent = seal_receipt(
-        str(tmp_path / "license"), StageReceipt(inputs=parent_inputs, outputs={"assessment": reference})
+    parent = seal_db_receipt(
+        str(tmp_path / "license"),
+        StageReceipt(inputs=parent_inputs, outputs={"assessment": reference}),
+        execution_pin(execution),
     )
     inputs = StageInputs(
         stage=IngestStage.STAGE_UPSTREAM,

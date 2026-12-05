@@ -50,7 +50,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.math import MATH
 from experiments.post_training.task_curation.datasets.terminus_pivot import CONTROLS as TERMINUS_CONTROLS
 from experiments.post_training.task_curation.full_qc import ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.ingest_stages import lexical, qc, qualification_run, submission
-from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, execution_pin
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestStage, load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.overlap import review_population
 from experiments.post_training.task_curation.ingest_stages.population import fingerprint_population
@@ -61,7 +61,7 @@ from experiments.post_training.task_curation.ingest_stages.qc import (
     sample_qc_stage,
 )
 from experiments.post_training.task_curation.ingest_stages.qualification_run import land_qualification
-from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt, seal_receipt
+from experiments.post_training.task_curation.ingest_stages.receipts import StageReceipt, seal_db_receipt
 from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase
 from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import (
@@ -120,7 +120,11 @@ def test_lexical_adapter_runs_the_real_scan_on_the_deduplicated_population(measu
     monkeypatch.setattr(lexical, "regional_worker", lambda *args: "fixture")
     inputs = measured_job.inputs.model_copy(update={"stage": IngestStage.BACKEND_ORACLE, "dependencies": {}})
     oracle = seal_manifest({"complete": True}, str(tmp_path / "oracle.json"))
-    parent = seal_receipt(str(tmp_path / "backend"), StageReceipt(inputs=inputs, outputs={"oracle": oracle}))
+    parent = seal_db_receipt(
+        str(tmp_path / "backend"),
+        StageReceipt(inputs=inputs, outputs={"oracle": oracle}),
+        execution_pin(measured_job.execution),
+    )
     job = replace(
         measured_job,
         inputs=inputs.model_copy(
@@ -141,7 +145,11 @@ def test_failed_qc_is_a_sealed_informational_outcome_with_no_invented_verdict(me
     monkeypatch.setattr(qc, "regional_worker", lambda *args: "fixture")
     inputs = measured_job.inputs.model_copy(update={"stage": IngestStage.LEXICAL, "dependencies": {}})
     report = seal_manifest({"complete": True}, str(tmp_path / "lexical.json"))
-    parent = seal_receipt(str(tmp_path / "lexical"), StageReceipt(inputs=inputs, outputs={"report": report}))
+    parent = seal_db_receipt(
+        str(tmp_path / "lexical"),
+        StageReceipt(inputs=inputs, outputs={"report": report}),
+        execution_pin(measured_job.execution),
+    )
     inputs = inputs.model_copy(update={"stage": IngestStage.SAMPLE_QC, "dependencies": {IngestStage.LEXICAL: parent}})
     job = replace(measured_job, inputs=inputs, output_root=str(tmp_path / "sample"))
     reference = prepare_sample(job)

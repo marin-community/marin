@@ -15,15 +15,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.atlas_db_models import PopulationPin
 from experiments.post_training.task_curation.ingest_stages.ingest_config import GIT_REVISION, IngestConfig
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.ingest_stages.receipts import (
+    STAGE_VERSIONS,
     IngestStage,
     StageArtifact,
     StageInputs,
     StageReceipt,
-    load_receipt,
-    seal_receipt,
+    load_db_receipt,
+    seal_db_receipt,
     verify_evidence,
 )
 from experiments.post_training.task_curation.local import artifact_prefix
@@ -87,7 +89,7 @@ def parent_receipt(execution: IngestExecution, stage: IngestStage, reference: Ar
     """Check a dependency's lineage and regional evidence before exposing outputs."""
     receipt = StageReceipt.model_validate(read_ref(reference))
     require_parent_identity(execution, stage, receipt)
-    return load_receipt(reference, receipt.inputs)
+    return load_db_receipt(reference, receipt.inputs, execution_pin(execution))
 
 
 def stage_config(
@@ -100,6 +102,7 @@ def stage_config(
         return {
             "execution": execution.identity(),
             "stage": stage.value,
+            "impl_version": STAGE_VERSIONS[stage],
             "dependency": ctx.artifact_path(dependency[1]) if dependency is not None else None,
         }
     dependencies: dict[IngestStage, ArtifactRef] = {}
@@ -129,7 +132,9 @@ def execute_stage(handler: StageHandler, job: StageJob) -> StageArtifact:
     verify_evidence([*job.inputs.dependencies.values(), *job.inputs.artifacts.values()])
     outputs = handler(job)
     receipt = StageReceipt(inputs=job.inputs, outputs=outputs)
-    return StageArtifact(path=job.output_root, receipt=seal_receipt(job.output_root, receipt))
+    return StageArtifact(
+        path=job.output_root, receipt=seal_db_receipt(job.output_root, receipt, execution_pin(job.execution))
+    )
 
 
 def ingest_graph(execution: IngestExecution, handlers: Mapping[IngestStage, StageHandler]) -> IngestGraph:
@@ -165,7 +170,7 @@ def verify_built_stages(graph: IngestGraph) -> None:
             continue
         job = cast(StageJob, materialized_config(step, graph.execution.artifact_root))
         artifact = StageArtifact.raw_load(path)
-        load_receipt(artifact.receipt, job.inputs)
+        load_db_receipt(artifact.receipt, job.inputs, execution_pin(job.execution))
 
 
 def run_ingest_graph(graph: IngestGraph, terminal_stage: IngestStage = IngestStage.DECLARE) -> StageReceipt:
@@ -176,4 +181,8 @@ def run_ingest_graph(graph: IngestGraph, terminal_stage: IngestStage = IngestSta
         run_handles(terminal, max_concurrent=1)
         verify_built_stages(graph)
         job = cast(StageJob, materialized_config(terminal, graph.execution.artifact_root))
-        return load_receipt(StageArtifact.raw_load(terminal.path()).receipt, job.inputs)
+        return load_db_receipt(StageArtifact.raw_load(terminal.path()).receipt, job.inputs, execution_pin(job.execution))
+
+
+def execution_pin(execution: IngestExecution) -> PopulationPin:
+    return PopulationPin(execution.policy.upstream.repository, execution.policy.upstream.revision)

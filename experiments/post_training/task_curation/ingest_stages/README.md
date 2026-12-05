@@ -4,8 +4,7 @@ These commands qualify one source through the same sealed artifact graph. Each
 has its own eligibility gate, checked before a queue claim, issue comment or
 payload transfer:
 
-- `atlas-ingest` accepts an unknown source, absent from both the Atlas catalog and
-  its maintained pending intake and metadata exclusions.
+- `atlas-ingest` accepts an unknown source or an existing Pending intake source.
 - `atlas-repair` accepts an existing, immutable pinned Excluded source with typed
   Reasons. Its configured dataset and revision must match the declaration.
 - `atlas-improve` accepts an existing, immutable pinned Admitted (Available) source
@@ -13,8 +12,8 @@ payload transfer:
   (`environment-rebuild`, `grader-repair`, `row-content-repair`, `ruled-row-exclusion`,
   `binding-reconciliation`), an evidence pin naming the release the improvement answers
   to, and — for environment rebuilds — the digest-keyed build-context root. Available
-  status is never violated: the served release keeps serving until the improved evidence
-  passes every required check and lands atomically. Any other starting state is refused,
+  status stays Available until the improved evidence passes every required check
+  and commits atomically in Atlas Postgres. Any other starting state is refused,
   and a change outside the allowlist defaults to exclude + repair.
 - `atlas-continue` accepts an existing, immutable pinned Pending source whose declaration
   carries at least one typed pending claim (`PendingClaim`): it claims that declaration
@@ -25,7 +24,7 @@ payload transfer:
   `atlas-ingest`'s `CANDIDATES` row instead.
 
 An Available, Pending, Deprecated, unpinned or reasonless source cannot enter
-repair. A known source cannot enter ingest. These commands do not change the
+repair. Ingest also accepts a known Pending intake source. These commands do not change the
 status taxonomy. Declaration status follows the measured receipts.
 
 ## Configure one source
@@ -65,8 +64,8 @@ locks. An unpinned workspace install must be fixed before trusting those control
 
 ## Preflight and dry-run
 
-Install the workspace's normal CPU/test environment with `uv sync --extra cpu
---group test`. Infrastructure credentials (`HF_TOKEN`, `CW_KEY_ID`,
+Install the workspace's normal CPU/test environment with `uv sync --frozen
+--all-packages --extra cpu --group test`. Infrastructure credentials (`HF_TOKEN`, `CW_KEY_ID`,
 `CW_KEY_SECRET`) belong in the operating environment. Issue writes use
 `GITHUB_TOKEN`, or the authenticated `gh` session. Never put credentials in config.
 
@@ -168,14 +167,18 @@ receipt; provider failure or an inconclusive panel records no passing receipt
 and does not block admission. Corrupt observations fail verification.
 
 Re-running the same code and config reuses its frozen execution and sealed stage
-receipts. Changed or missing evidence refuses reuse. A changed config or source
-revision derives a new graph identity. Source registration and license/index
-updates are immutable documents selected through Git pointers. `atlas-push`
-checks their expected base inside its landing lock, then runs catalog tests,
-source-fingerprint CI and the declaration audit. A moved shared pointer requires
-rebasing and a new survey; entries cannot be dropped by replacing an index.
+receipts. Atlas Postgres owns current lifecycle and stage receipt selection. A
+cached receipt must match the DB row's source, population pin, implementation
+version, URI and digest; its regional inputs and outputs are still byte-verified.
+Changed inputs remeasure and replace the stage's current DB measurement; conflicting
+results for identical inputs refuse. Stage implementation versions also participate
+in the graph fingerprint.
+
+Qualification verifies the DB-owned declaration receipt, locks the source without
+waiting, repeats eligibility, and commits the new lifecycle and retired claims in
+one transaction. An identical completed qualification can retry after interruption.
 The requester receives a policy-marked pickup and terminal comment when its queue
-row identifies an open issue.
+row identifies an open issue. Source lifecycle changes no longer create Git commits.
 
 See [INVENTORY.md](INVENTORY.md) for the maintained-helper mapping and historical
 script retirement policy.
@@ -201,8 +204,120 @@ checks. The regional worker verifies the parent evidence and reviewer identity,
 then publishes and qualifies the retained population. Original conversion and
 QC provenance stay attached to their original producers; the publication and
 retained measurements record the new code revision. Fresh catalog inputs and
-registry pointers govern the final overlap check and guarded Git landing.
+registry pointers govern the final overlap check. The host then commits the
+qualification through the same Atlas DB transaction as a full execution.
 
 This option and `--execution-revision` are mutually exclusive. Source starting
 state gates apply to each invocation. Register the reported Iris root before
 submission under the standing operating procedure.
+
+
+## Database configuration and migration
+
+Ingest hosts and regional workers require an explicitly configured database and
+schema. Set `MARINA_DATABASE_URL` and `ATLAS_DATABASE_SCHEMA`, or use Marina's
+`CLOUDSQL_CONNECTION`, `PGDATABASE`, and `PGUSER` IAM configuration together with
+`ATLAS_DATABASE_SCHEMA`. There is no production default. Iris receives a database
+URL through its secrets mechanism; schema and IAM connection settings are worker
+metadata. The worker identity must already have access to the selected database.
+
+Apply the packaged Atlas migrations to the chosen schema before ingestion. Migration
+`m0005_source_registry_and_receipts` adds the current registry and stage receipts, plus full registry/receipt snapshots on `atlas_loads`;
+the migration runner discovers numbered migration files automatically. Do not apply
+this migration to production or change release selection until cutover is approved.
+
+For a disposable local database, apply migrations with the same configured store
+that runtime ingestion uses. This creates the named schema if it does not exist:
+
+```python
+import os
+from marina.db import UrlDatabase
+from experiments.post_training.task_curation.atlas_db_store import atlas_store, cut_release_load
+from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
+
+with atlas_store(UrlDatabase(os.environ["MARINA_DATABASE_URL"]), os.environ["ATLAS_DATABASE_SCHEMA"]) as store:
+    apply_migrations(store.connection)
+
+# After importing and verifying the reviewed baseline:
+with atlas_store(UrlDatabase(os.environ["MARINA_DATABASE_URL"]), os.environ["ATLAS_DATABASE_SCHEMA"]) as store:
+    cut_release_load(store, "local-cut-1", "reviewed-snapshot-id")
+```
+
+The legacy importer resolves SHA-pinned Hugging Face registry JSON and preserves
+every JSON document under `datasets/`, plus its sibling `retired-inventory-only.json`.
+It never dereferences corpus, population, or receipt payload URLs in object storage.
+A first import requires a lifecycle snapshot shaped as:
+
+```json
+{
+  "provenance": {"snapshot_id": "reviewed-catalog-snapshot"},
+  "sources": {
+    "Example:source": {
+      "id": "Example:source", "display_name": "Example", "status": "Pending",
+      "stage": "Measurements pending", "owner": "intake", "dataset_id": "example/repo", "dataset_revision": "full-git-sha"
+    }
+  }
+}
+```
+
+For a public-view export, join [sources](https://atlas.oa.dev/api/sources) with
+[source statuses](https://atlas.oa.dev/api/source-statuses) on `id`; require the
+responses' `snapshot_id` values to agree. Export full declarations and lifecycle
+rows from one reviewed catalog snapshot;
+retain its identity and export location in `provenance`. Public APIs redact private
+content, so an API export establishes parity with that exported view only. It does
+not prove parity with private declarations or later branch-only lifecycle changes.
+SHA-pinned registry references are read from each local JSON pointer; the
+`repo`, `revision`, `path`, and `sha256` fields select and verify its HF document.
+The importer keeps the baseline in Postgres for repeat imports and verification.
+Current local manual claims demote sources to Excluded and merge their exact
+claims; Deprecated sources retain their replacement semantics. Local carried-admission
+and consumer decisions replace the corresponding declaration metadata. Historical
+receipts and retirement records never promote a source by inference:
+
+
+```bash
+uv run --no-sync python -m experiments.post_training.task_curation.atlas_db_store import \
+  --database-url "$MARINA_DATABASE_URL" --database-schema "$ATLAS_DATABASE_SCHEMA" \
+  --lifecycle-snapshot path/to/lifecycle-snapshot.json
+uv run --no-sync python -m experiments.post_training.task_curation.atlas_db_store verify-parity \
+  --database-url "$MARINA_DATABASE_URL" --database-schema "$ATLAS_DATABASE_SCHEMA"
+```
+
+Repeat import refuses to overwrite lifecycle changes made after the baseline.
+Parity compares every source field, exact local JSON bytes, resolved registry
+payload, receipt digest, and row count. Archive rows use reserved `legacy-document:`
+and `legacy-entry:` subjects and never count as passing ingestion evidence.
+Historical receipt families retain their original shapes; remeasurement is required
+before they can serve as the current graph's typed stage receipts. DB carry-forward
+accepts one current passing stage receipt for the exact source, pin and version.
+
+`atlas-repair close-source --config path/to/closure.json` verifies sealed typed
+evidence and commits the Excluded status, claim, replacement source and closure
+receipt atomically. Duplicate closures require a distinct Available keeper. The
+command uses the configured DB and creates no Git commit or push. `--dry-run`
+verifies evidence and prints the proposed claim without writing. For example, a
+license closure config has this shape (`sha256` is the digest of the receipt bytes):
+
+```json
+{
+  "source_id": "Example:source", "reason": "license-ban", "ruling": "Reviewed policy ruling",
+  "license_ban": {"assessment": {"uri": "s3://bucket/license-assessment.json", "sha256": "64-hex-digest"}}
+}
+```
+
+For a duplicate closure, use `reason: "duplicate-of-source"` and
+`duplicate_of_source: {"canonical_source_id": "Example:keeper", "receipt": {"uri": "...", "sha256": "..."}}`.
+The keeper must be a different source whose current DB status is Available.
+The complete config schema is `SourceClosureConfig` in `source_closure.py`.
+
+`cut_release_load(store, load_id, snapshot_id)` cuts an unselected load from one
+SQL snapshot of the registry and latest passing receipts at each source's selected
+pin. It writes `atlas_loads` and `atlas_source_lifecycle` in the caller's transaction.
+Full registry rows and selected receipts live in `atlas_loads.source_registry_snapshot`
+and `atlas_loads.stage_receipts_snapshot`; the lifecycle projection retains its
+existing typed API shape. An existing load ID refuses; later registry updates do not change prior cuts. A
+Pending source must already carry a typed stage and owner. Invalid lifecycle rows
+roll back the whole cut. This helper supplies lifecycle snapshots;
+the [Atlas release procedure](../../../../infra/marina/apps/rl_data_catalog/RELEASE.md)
+remains necessary before serving a load.

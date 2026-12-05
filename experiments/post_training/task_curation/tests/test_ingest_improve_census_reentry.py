@@ -16,10 +16,12 @@ from pathlib import Path
 
 import pytest
 
+from experiments.post_training.task_curation.atlas_db_store import configured_atlas_store
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.graph import (
     IngestExecution,
+    execution_pin,
     ingest_graph,
     run_ingest_graph,
 )
@@ -28,7 +30,13 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
     IngestStage,
     load_ingest_config,
 )
+from experiments.post_training.task_curation.ingest_stages.receipts import (
+    StageInputs,
+    StageReceipt,
+    record_stage_receipt,
+)
 from experiments.post_training.task_curation.ingest_stages.worker import execution_handlers
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 REVISION = "a" * 40
 SHA256 = "b" * 64
@@ -60,12 +68,24 @@ def seal_artifact(root: Path, name: str, payload: dict) -> tuple[str, str]:
 
 def stage_outputs(root: Path, stage: str, names: tuple[str, ...]) -> tuple[dict, dict[str, str]]:
     """Tiny fake stage receipts plus their declared carried outputs."""
-    receipt_payload = {"marker": stage}
-    receipt_uri, receipt_sha = seal_artifact(root, f"{stage}-receipt.json", receipt_payload)
     outputs = {}
     for name in names:
         uri, sha = seal_artifact(root, f"{stage}-{name}.json", {"stage": stage, "output": name})
         outputs[name] = {"uri": uri, "sha256": sha}
+    receipt = StageReceipt(
+        inputs=StageInputs(
+            stage=IngestStage(stage),
+            source_id="RST:laion/rts-1k-rootless-apptainer",
+            config_sha256=SHA256,
+            source_revision=REVISION,
+            worker_argv_sha256=SHA256,
+            dependencies={},
+            artifacts={},
+        ),
+        outputs={name: ArtifactRef.model_validate(row) for name, row in outputs.items()},
+    )
+    reference = seal_manifest(receipt.model_dump(mode="json"), str(root / f"{stage}-receipt.json"))
+    receipt_uri, receipt_sha = reference.uri, reference.sha256
     return (
         {"uri": receipt_uri, "sha256": receipt_sha, "outputs": outputs},
         {name: spec["sha256"] for name, spec in outputs.items()},
@@ -75,7 +95,7 @@ def stage_outputs(root: Path, stage: str, names: tuple[str, ...]) -> tuple[dict,
 @pytest.fixture
 def execution(tmp_path):
     served = tmp_path / "served"
-    stage_upstream, _ = stage_outputs(served, "stage-upstream", ())
+    stage_upstream, _ = stage_outputs(served, "stage-upstream", ("inventory",))
     convert, _ = stage_outputs(served, "convert", ("converted",))
     dedup, _ = stage_outputs(served, "dedup", ("population",))
     carry = {"stage-upstream": [stage_upstream], "convert": [convert], "dedup": [dedup]}
@@ -109,6 +129,13 @@ def test_census_reentry_wires_carried_outputs_through_the_graph(execution):
     assert handlers[IngestStage.CONVERT] is carry_forward_stage
     assert handlers[IngestStage.DEDUP] is carry_forward_stage
 
+    with configured_atlas_store() as store:
+        for entries in execution.policy.carry_forward.receipts.values():
+            for entry in entries:
+                reference = ArtifactRef(uri=entry.uri, sha256=entry.sha256)
+                record_stage_receipt(
+                    store, execution_pin(execution), StageReceipt.model_validate(read_ref(reference)), reference
+                )
     receipt = run_ingest_graph(ingest_graph(execution, handlers))
     assert receipt.inputs.stage is IngestStage.DECLARE
 

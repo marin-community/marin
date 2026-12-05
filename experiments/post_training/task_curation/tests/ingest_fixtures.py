@@ -16,7 +16,12 @@ from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages import conversion, normalized_population
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
-from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, execute_stage
+from experiments.post_training.task_curation.ingest_stages.graph import (
+    IngestExecution,
+    StageJob,
+    execute_stage,
+    execution_pin,
+)
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.normalized_population import census_stage, dedup_stage
@@ -26,7 +31,7 @@ from experiments.post_training.task_curation.ingest_stages.receipts import (
     StageInputs,
     StageReceipt,
     load_receipt,
-    seal_receipt,
+    seal_db_receipt,
 )
 from experiments.post_training.task_curation.ingest_stages.upstream import (
     SourceDigest,
@@ -110,7 +115,9 @@ def build_staged_job(tmp_path, monkeypatch, raw_payload: bytes, raw_name: str = 
         "staged": seal_manifest(staged.model_dump(mode="json"), str(tmp_path / "staged.json")),
         f"raw/{raw_name}": raw_ref,
     }
-    parent = seal_receipt(str(tmp_path / "upstream"), StageReceipt(inputs=parent_inputs, outputs=outputs))
+    parent = seal_db_receipt(
+        str(tmp_path / "upstream"), StageReceipt(inputs=parent_inputs, outputs=outputs), execution_pin(execution)
+    )
     inputs = StageInputs(
         stage=IngestStage.CONVERT,
         dependencies={IngestStage.STAGE_UPSTREAM: parent},

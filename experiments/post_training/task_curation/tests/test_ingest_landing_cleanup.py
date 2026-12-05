@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import experiments.post_training.task_curation.ingest_stages.landing as landing
+from experiments.post_training.task_curation.atlas_db_store import SourceRegistryRow, configured_atlas_store
 from experiments.post_training.task_curation.ingest_stages import qualification_run
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
@@ -41,6 +42,28 @@ def checkout(tmp_path: Path) -> Path:
     git(tmp_path, "init", "--bare", str(origin))
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "origin", "main:atlas-env-audit")
+    config = IngestConfig.model_validate_json(CONFIG.read_text())
+    with configured_atlas_store() as store:
+        store.upsert_source(
+            SourceRegistryRow.from_declaration(
+                {
+                    "id": config.source_id,
+                    "dataset_id": config.upstream.repository,
+                    "dataset_revision": config.upstream.revision,
+                    "status": "Excluded",
+                    "exclusion_claims": [
+                        {
+                            "reason": "grader-defect",
+                            "evidence": {
+                                "kind": "missing-artifact",
+                                "message": "Pinned grader needs repair.",
+                                "expected": "grader-defect-remeasurement-receipt",
+                            },
+                        }
+                    ],
+                }
+            )
+        )
     return repo
 
 

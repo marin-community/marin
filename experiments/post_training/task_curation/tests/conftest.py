@@ -38,6 +38,12 @@ from experiments.post_training.task_curation.tests.atlas_recovery_fixtures impor
     recovery_empty_engine as recovery_empty_engine,
 )
 from experiments.post_training.task_curation.tests.atlas_recovery_fixtures import recovery_engine as recovery_engine
+from experiments.post_training.task_curation.tests.atlas_registry_fixtures import (
+    atlas_registry_store as atlas_registry_store,
+)
+from experiments.post_training.task_curation.tests.atlas_registry_fixtures import (
+    ingest_registry_database as ingest_registry_database,
+)
 from experiments.post_training.task_curation.tests.ingest_campaign import completed_campaign as completed_campaign
 from experiments.post_training.task_curation.tests.ingest_fixtures import measured_job as measured_job
 from experiments.post_training.task_curation.tests.ingest_fixtures import staged_job as staged_job
@@ -272,3 +278,11 @@ def _stage_alert_sink(tmp_path, monkeypatch):
     argument lands in this per-test file instead of the job-watchdog feed.
     """
     monkeypatch.setattr(release_stage_alerts, "WATCHDOG_FEED", tmp_path / "stage-alerts.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def isolated_ingest_registry(request):
+    """Runtime ingest tests use a disposable Marina schema, never ambient DB credentials."""
+    module = request.module.__name__.rsplit(".", 1)[-1]
+    if module.startswith("test_ingest_") or module in ("test_license_gate", "test_judge_substitution"):
+        request.getfixturevalue("ingest_registry_database")

@@ -25,7 +25,7 @@ from experiments.post_training.task_curation.ingest_stages.backend import backen
 from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.conversion import convert_stage
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
-from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_current_starting_state
 from experiments.post_training.task_curation.ingest_stages.environment import WORKER_CONTAINER_PROFILE
 from experiments.post_training.task_curation.ingest_stages.graph import (
     IngestExecution,
@@ -59,7 +59,7 @@ from experiments.post_training.task_curation.ingest_stages.requester import (
 )
 from experiments.post_training.task_curation.ingest_stages.upstream import stage_upstream
 from experiments.post_training.task_curation.local import artifact_prefix
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.remediation_publish import retention_repo
 
 MODULE = "experiments.post_training.task_curation.ingest_stages.worker"
@@ -167,8 +167,7 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     else:
         configure_coreweave_s3()
         regional_worker(execution.policy.cluster, execution.artifact_root, execution.artifact_root)
-    declarations = read_ref(execution.initial_artifacts["starting-declarations"])
-    require_starting_state(execution.policy, declarations)
+    require_current_starting_state(execution.policy)
     load_converter(execution.policy.converter_module)
     qc_cluster = sample_root_cluster(repo_root, local_reviewer(SAMPLE_REVIEWER_VERSION))
     improve = improve_plan(execution.policy) if execution.policy.mode is IngestMode.IMPROVE else None

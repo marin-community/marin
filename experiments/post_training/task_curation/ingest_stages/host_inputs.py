@@ -6,9 +6,6 @@
 import hashlib
 import importlib
 import json
-import os
-import subprocess
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlunsplit
@@ -18,6 +15,7 @@ from huggingface_hub import hf_hub_download
 from rigging.secrets import resolve_secret_spec
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.atlas_db_store import configured_atlas_store
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
     CandidatePlatformRefused,
@@ -48,67 +46,11 @@ GHCR_PULL_DOCKER_CONFIG_SPEC = (
 """The pull-side dockercfg the candidate platform gate probes authenticate with."""
 
 
-EXPORT_STATE = """import json
-from experiments.post_training.task_curation.sources import all_sources, pending_measurement_sources
-from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
-from experiments.post_training.task_curation.metadata_exclusions import METADATA_EXCLUSIONS
-sources = list(all_sources().values())
-catalog = {s.info.id: s.declaration.model_dump(mode='json') for s in sources}
-starting = {
-    s.info.id: {
-        **catalog[s.info.id],
-        'dataset_url': s.dataset.url if s.dataset else None,
-        'data_restriction': s.info.data_restriction.value,
-    }
-    for s in sources
-}
-for source in pending_measurement_sources():
-    source_id = source.info.id
-    if source_id in starting:
-        continue
-    dataset = source.dataset
-    claims = manual_exclusion_claims(source_id)
-    starting[source_id] = dict(id=source_id, status='Excluded' if claims else 'Pending',
-        dataset_id=dataset.name if dataset else None, dataset_revision=dataset.revision if dataset else None,
-        dataset_url=dataset.url if dataset else None,
-        exclusion_claims=[c.model_dump(mode='json') for c in claims],
-        upstream_name=source.info.upstream_name, build_path=source.info.build_path,
-        family=source.info.family, tags=list(source.info.tags), notes=source.info.notes,
-        data_restriction=source.info.data_restriction.value)
-for row in METADATA_EXCLUSIONS:
-    if row.id in starting:
-        continue
-    starting[row.id] = dict(id=row.id, status='Excluded', dataset_id=row.dataset_id,
-        dataset_revision=row.dataset_revision, dataset_url=row.upstream_url,
-        exclusion_claims=[c.model_dump(mode='json') for c in row.claims],
-        upstream_name=row.upstream_dataset, build_path='metadata_exclusions', family=row.origin,
-        tags=[], notes=row.notes)
-from experiments.post_training.task_curation.derived_status import ProjectionUnavailableError, apply_derived_status
-from pathlib import Path as _Path
-documents = {}
-for qpath in _Path('experiments/post_training/task_curation/datasets').glob('*/qualification.json'):
-    document = json.loads(qpath.read_text())
-    sid = document.get('source_id')
-    if sid:
-        documents[sid] = document
-# The derived-status rule (demote-only): an Available declaration whose locally checkable
-# registry projection fails guard_available reads Pending with the typed claims. Sources
-# without a local registry document are unverifiable offline and pass through unchanged —
-# their demotion belongs to the DB boundary or the reconciliation, never to a guess.
-starting = apply_derived_status(starting, documents)
-print(json.dumps(dict(catalog=catalog, starting=starting), sort_keys=True))
-"""
-
-
 def catalog_snapshot(repo_root: Path) -> dict:
-    paths = [repo_root, *sorted(repo_root.glob("lib/*/src")), repo_root / "infra/marina/src"]
-    result = subprocess.check_output(
-        [sys.executable, "-c", EXPORT_STATE],
-        cwd=repo_root,
-        env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))},
-        text=True,
-    )
-    return json.loads(result)
+    """Capture DB lifecycle metadata for worker provenance without reading git truth stores."""
+    with configured_atlas_store() as store:
+        declarations = store.declarations()
+    return {"catalog": declarations, "starting": declarations}
 
 
 def candidate_platform_gate(policy: IngestConfig) -> dict[str, list[str]]:
@@ -198,6 +140,7 @@ def served_release_document(declaration: dict) -> dict:
 def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: Path) -> dict[str, ArtifactRef]:
     """Check eligibility before queue mutation, issue comments or any payload transfer."""
     state = catalog_snapshot(repo_root)
+    require_starting_state(policy, state["starting"])
     documents: dict[str, dict] = {}
     if policy.mode is IngestMode.IMPROVE:
         declaration = state["starting"][policy.source_id]
@@ -206,45 +149,27 @@ def metadata_inputs(policy: IngestConfig, repo_root: Path, queue: Path, output: 
         # consumers run (the Daytona x86_64 pool) — the RST improve's measured finding
         # (2026-11-30) was an arm64-only candidate discovered hours into the prepare.
         candidate_platform_gate(policy)
-    require_starting_state(policy, state["starting"])
     if policy.mode is IngestMode.INGEST:
         selection = select_queue(queue.read_bytes(), policy)
     else:
         declaration = state["starting"][policy.source_id]
-        if policy.mode is IngestMode.IMPROVE:
-            # The improve work claim names the release the improvement answers to (the
-            # candidate pin, or the served pin for a binding reconciliation): the claim
-            # re-validation runs select_queue against the configured upstream, so the row
-            # must carry the upstream's HF tree link, not the declaration's. Assembled
-            # from parts: the stage-source guard refuses scheme-bearing literals.
-            assert policy.improvement is not None
-            url = urlunsplit(
-                (
-                    "https",
-                    "huggingface.co",
-                    f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}" f"/{policy.upstream.path}",
-                    "",
-                    "",
-                )
+        # Eligibility bound repair/continue to this exact pin. Improve's claim
+        # names its candidate pin. Build all links from the validated policy.
+        url = urlunsplit(
+            (
+                "https",
+                "huggingface.co",
+                f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}/{policy.upstream.path}",
+                "",
+                "",
             )
+        )
+        if policy.mode is IngestMode.IMPROVE:
+            assert policy.improvement is not None
             label = "Improve " + "+".join(change.value for change in policy.improvement.changes)
         elif policy.mode is IngestMode.CONTINUE:
-            # The continue work claim names the declared pin the continuation continues:
-            # the claim re-validation runs select_queue against the configured upstream,
-            # so the row must carry the upstream's HF tree link. The declaration-derived
-            # claim carries no queue row and no requester issue.
-            url = urlunsplit(
-                (
-                    "https",
-                    "huggingface.co",
-                    f"/datasets/{policy.upstream.repository}/tree/{policy.upstream.revision}" f"/{policy.upstream.path}",
-                    "",
-                    "",
-                )
-            )
             label = "Pending continuation"
         else:
-            url = declaration["dataset_url"]
             label = "Excluded repair"
         row = f"| {policy.source_id} | {url} | {label} |"
         selection = QueueSelection(

@@ -14,8 +14,13 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.runtime.local import local_factory
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
-from experiments.post_training.task_curation.ingest_stages.eligibility import require_starting_state
-from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob, parent_receipt
+from experiments.post_training.task_curation.ingest_stages.eligibility import require_current_starting_state
+from experiments.post_training.task_curation.ingest_stages.graph import (
+    IngestExecution,
+    StageJob,
+    execution_pin,
+    parent_receipt,
+)
 from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_bundle_allowed,
     converter_path,
@@ -35,7 +40,7 @@ from experiments.post_training.task_curation.ingest_stages.receipts import (
     IngestStage,
     StageInputs,
     StageReceipt,
-    seal_receipt,
+    seal_db_receipt,
     verify_evidence,
 )
 from experiments.post_training.task_curation.ingest_stages.worker import (
@@ -60,7 +65,7 @@ def publication_job(request: WorkerRequest, repo_root: Path) -> StageJob:
     if file_sha256(StoragePath(str(converter_path(repo_root, current.policy)))) != binding.converter_sha256:
         raise ValueError("Publication converter differs from the sealed parent binding")
     receipt = parent_receipt(origin, IngestStage.SAMPLE_QC, binding.sample_receipt)
-    require_starting_state(current.policy, read_ref(current.initial_artifacts["starting-declarations"]))
+    require_current_starting_state(current.policy)
     assessment = LicenseAssessment.model_validate(read_ref(receipt.inputs.artifacts["license/assessment"]))
     require_publication_license(
         assessment.receipt,
@@ -121,7 +126,9 @@ def execute_request(request: WorkerRequest, workflow: IngestMode, repo_root: Pat
     job = publication_job(request, repo_root)
     verify_evidence([*job.inputs.dependencies.values(), *job.inputs.artifacts.values()])
     outputs = publish_qualification(job)
-    receipt = seal_receipt(job.output_root, StageReceipt(inputs=job.inputs, outputs=outputs))
+    receipt = seal_db_receipt(
+        job.output_root, StageReceipt(inputs=job.inputs, outputs=outputs), execution_pin(job.execution)
+    )
     result = {
         "phase": request.phase.value,
         "execution_sha256": identity,
