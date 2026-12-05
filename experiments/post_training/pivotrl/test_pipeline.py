@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import io
 import json
 import uuid
@@ -21,6 +22,7 @@ from taskcompendium.models import (
 )
 from zephyr.context import ZephyrContext
 
+from experiments.post_training.pivotrl import pipeline
 from experiments.post_training.pivotrl.candidates import COMPONENTS, Family
 from experiments.post_training.pivotrl.pipeline import SUMMARY_FILE, Targets, prepare, publish
 
@@ -180,3 +182,24 @@ def test_message_targets_are_judged_against_the_teacher_reply(source, tmp_path):
     # The exact gate scores the teacher's own reply without a judge call; an empty reply never reaches the judge.
     assert grade(TextMessage(role="assistant", content=TEACHER_REPLY)) == (Outcome.GRADED, 1.0)
     assert grade(TextMessage(role="assistant", content="")) == (Outcome.GRADED, 0.0)
+
+
+def test_a_pass_stops_when_a_server_stops_answering(monkeypatch):
+    monkeypatch.setattr(pipeline, "SERVER_CHECK_INTERVAL", 0.01)
+    monkeypatch.setattr(pipeline, "_answers", lambda url, key: url == "http://up")
+    cancelled = asyncio.Event()
+
+    async def endless_pass() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def finished_pass() -> None:
+        await asyncio.sleep(0.05)
+
+    servers = [("http://up", "k"), ("http://lost", "k")]
+    assert asyncio.run(pipeline._run_while_answering(endless_pass(), servers)) is False
+    assert cancelled.is_set()
+    assert asyncio.run(pipeline._run_while_answering(finished_pass(), [("http://up", "k")])) is True

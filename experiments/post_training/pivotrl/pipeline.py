@@ -18,10 +18,12 @@ import logging
 import time
 import uuid
 from collections import Counter
-from contextlib import ExitStack
+from collections.abc import Coroutine
+from contextlib import ExitStack, suppress
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from functools import partial
+from typing import Any
 
 import click
 import pyarrow as pa
@@ -106,6 +108,7 @@ JUDGE_ACCELERATOR = "GB200x4"
 SERVER_STARTS = 8
 """Fresh servers a sampling job starts before it gives up on preemptions."""
 SERVER_CHECK_TIMEOUT = 60.0
+SERVER_CHECK_INTERVAL = 120.0
 # Mochi's one-turn RL sampling (experiments/post_training/mochi_rl.py), so pass rates describe the policy RL trains.
 SAMPLING = Sampling(
     temperature=0.7,
@@ -410,16 +413,18 @@ def _sample_while_served(
         # resume.
         config = evaluation.model_copy(update={"judge": judge.identity}) if is_judged and judge else evaluation
         connection = judge.connection if is_judged and judge else None
+        servers = [(endpoint.base_url, api_key)]
+        if connection is not None:
+            servers.append((connection.base_url, connection.api_key))
         archive = archive_root(output, dataset)
         for passes_left in reversed(range(DEFAULT_MAX_ATTEMPTS)):
             logger.info("sampling %s into %s", dataset, archive)
+            work = execute((dataset,), archive, config, endpoint.base_url, api_key, connection)
             try:
-                asyncio.run(execute((dataset,), archive, config, endpoint.base_url, api_key, connection))
+                if not asyncio.run(_run_while_answering(work, servers)):
+                    return pending
                 break
             except EvaluationInfrastructureError as failure:
-                servers = [(endpoint.base_url, api_key)]
-                if connection is not None:
-                    servers.append((connection.base_url, connection.api_key))
                 if not all(_answers(url, key) for url, key in servers):
                     return pending
                 if not passes_left:
@@ -429,6 +434,26 @@ def _sample_while_served(
                 time.sleep(wait)
         pending.pop(0)
     return pending
+
+
+async def _run_while_answering(work: Coroutine[Any, Any, None], servers: list[tuple[str, str]]) -> bool:
+    """Run one driver pass; cancel it and return False as soon as a server stops answering.
+
+    Requests to a lost server fail at once, so a pass left running would mark every remaining attempt failed before
+    the job could replace the server. Cancelled attempts stay unfinished and run again on resume.
+    """
+    task = asyncio.create_task(work)
+    while True:
+        done, _ = await asyncio.wait({task}, timeout=SERVER_CHECK_INTERVAL)
+        if done:
+            task.result()
+            return True
+        answering = await asyncio.to_thread(lambda: all(_answers(url, key) for url, key in servers))
+        if not answering:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            return False
 
 
 def _answers(base_url: str, api_key: str) -> bool:
