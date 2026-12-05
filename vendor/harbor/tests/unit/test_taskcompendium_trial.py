@@ -23,7 +23,7 @@ from rolloutengine.models import RolloutLimits
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.machine import Backend, ExitReason, NetworkPolicy, Result, UnsupportedMachineSpec, check_execution_requirements
+from shellbox.machine import Backend, ExitReason, HostImage, NetworkPolicy, Result, UnsupportedMachineSpec, check_execution_requirements
 from taskcompendium.harbor.adapter import write_harbor_task
 from taskcompendium.harbor.oracle import ORACLE_COMMAND_FILE, write_oracle_command
 from taskcompendium.harbor.negative_control import NegativeControlSource, public_task_preparation
@@ -338,6 +338,67 @@ class Machines:
         self.machines.append(machine)
         self.specifications.append(spec)
         return machine
+
+
+@pytest.mark.asyncio
+async def test_daytona_trial_runs_the_framework_worker_on_the_host_local_factory(tmp_path, monkeypatch):
+    """An environmentless grader on a Daytona trial runs host-side, not on Daytona.
+
+    The 2026-12-04 Daytona-only grading ruling routes every machine to Daytona, whose
+    factory accepts only registry images and build contexts. The in-process framework
+    worker mounts the host's own interpreter read-only, so it is host-bound by
+    construction: a Daytona trial carrying ``local_grader`` options runs it in the
+    host-side LOCAL factory while the Daytona factory serves nothing for it.
+    """
+    task = exact_answer_task(
+        RawRow("text", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), {}),
+        prompt="What is six plus six?",
+        answers=("12",),
+        ignore_case=False,
+    )
+    directory = tmp_path / "task"
+    write_harbor_task(task, directory, INITIAL_REQUIREMENTS)
+    response = tmp_path / "response.json"
+    response.write_text(json.dumps([{"role": "assistant", "content": "12"}]))
+    framework = Machines(tmp_path / "framework-sandboxes")
+    bind_factory(monkeypatch, framework, tmp_path / "framework-disks")
+    daytona = Machines(tmp_path / "daytona-sandboxes", disk_pool=object())
+    daytona.backend = Backend.DAYTONA
+
+    def daytona_factory(client, **kwargs):
+        def create(spec):
+            raise AssertionError("The Daytona factory must not create the host-bound framework worker")
+
+        daytona.create = create
+        return daytona
+
+    monkeypatch.setattr(adapter, "DaytonaDeclarativeMachineFactory", daytona_factory)
+    trial = await Trial.create(
+        TrialConfig(
+            task=TaskConfig(path=directory),
+            trial_name="text",
+            environment=EnvironmentConfig(
+                type="daytona",
+                kwargs={
+                    "provisioning": "declarative",
+                    "trial_attempt_timeout_sec": 900.0,
+                    "local_grader": {"disk_root": str(tmp_path / "framework-disks")},
+                },
+            ),
+            trials_dir=tmp_path / "trials",
+            agent=AgentConfig(name="task-spec-response", kwargs={"response_path": str(response)}),
+        ),
+        host_capabilities=HostCapabilities(daytona=DaytonaConnection("fixture-key", "https://offline.invalid", "us")),
+    )
+    result = await trial.run()
+    assert result.exception_info is None, result.exception_info
+    assert result.verifier_result.rewards == {"reward": 1.0}
+    assert len(framework.machines) == 1
+    selected = framework.specifications[0]
+    assert isinstance(selected.source, HostImage)
+    assert (selected.cpus, selected.memory_mb, selected.storage_mb) == (1, 2048, 2048)
+    assert framework.machines[0].closed
+    assert TaskSpec.model_validate_json(framework.machines[0].local("/tests/task-spec.json").read_text()) == task
 
 
 def bind_factory(monkeypatch, machines, disk_root):

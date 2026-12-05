@@ -10,12 +10,13 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from tempfile import TemporaryDirectory
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from upath import UPath
 
@@ -24,9 +25,10 @@ from rolloutengine.machines import grading_machine_factory, prepare_machine, tas
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
 from shellbox.backends.daytona.machine import DaytonaDeclarativeMachineFactory
 from shellbox.backends.daytona.provider import ProviderWaitPolicy
-from shellbox.backends.local.machine import SYSTEM_DIRECTORIES
+from shellbox.backends.local.machine import SYSTEM_DIRECTORIES, LocalMachineFactory
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
+    Backend,
     ExitReason,
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
@@ -298,6 +300,47 @@ async def _persist(path, payload: str | bytes) -> None:
     await writer.await_write(future)
 
 
+async def _local_grader_factory(trial: "TaskSpecTrial", options: Mapping[str, Any]) -> LocalMachineFactory:
+    """The host-side local factory trusted grader machines run in.
+
+    A Daytona trial's actor and image-backed grader machines run remotely, but its
+    framework worker mounts the host's own interpreter read-only and a lock-only grader
+    environment installs its packages on the host; both are host-bound by construction
+    and Daytona only accepts registry images and build contexts. The 2026-12-04
+    Daytona-only grading ruling removed LOCAL for task machines (umoci unpack
+    contention), not for these host-bound grader shapes, which unpack no images.
+
+    ``options`` carries the LOCAL factory options (``disk_root``, ``cgroup_parent``,
+    ``image_cache``, ``registry_authfile``); an empty mapping fails closed, preserving
+    the pre-fix behavior for deployments without host-local options.
+    """
+    if not options:
+        raise UnsupportedMachineSpec(
+            "Trusted grader machines are host-bound; this Daytona trial carries no local factory options"
+        )
+    disk_root = options.get("disk_root")
+    if disk_root is None:
+        raise ValueError("A host-local trusted grader machine requires an explicit disk_root")
+    if trial.local_grader_factory is None:
+        factory_kwargs = dict(options)
+        del factory_kwargs["disk_root"]
+        factory_kwargs["disk_pool"] = await trial._await_phase(
+            local_disk_pool(
+                trial.task.config.environment,
+                disk_root=Path(disk_root),
+                cpu_enforcement_policy=trial.config.environment.cpu_enforcement_policy,
+                memory_enforcement_policy=trial.config.environment.memory_enforcement_policy,
+            ),
+            timeout_sec=trial._environment_build_timeout_sec,
+            timeout_error=EnvironmentStartTimeoutError("TaskSpec trusted grader disk qualification timed out"),
+        )
+        factory = local_machine_factory(**factory_kwargs)
+        if factory.cgroup_parent is None:
+            raise ValueError("Declared TaskSpec CPU and memory require cgroup enforcement")
+        trial.local_grader_factory = factory
+    return trial.local_grader_factory
+
+
 class TaskSpecTrial(Trial):
     """Keep TaskSpec execution separate from native Harbor directory lowering."""
 
@@ -367,6 +410,8 @@ class TaskSpecTrial(Trial):
         self._open_machines: set[_CleanupTrackedMachine] = set()
         self._resources_qualified = False
         self._build_sources: dict[str, DockerfileSource] = {}
+        self._local_grader_options: Mapping[str, Any] = {}
+        self.local_grader_factory: LocalMachineFactory | None = None
         self.machine: _MeasuredMachine | None = None
         self.verdicts: list[bytes] = []
         self.attempt = empty_attempt(self.specification)
@@ -547,6 +592,7 @@ class TaskSpecTrial(Trial):
             self.factory = local_machine_factory(**kwargs)
             if self.factory.cgroup_parent is None:
                 raise ValueError("Declared TaskSpec CPU and memory require cgroup enforcement")
+            self.local_grader_factory = self.factory
         else:
             kwargs.pop("provisioning")
             # trial_attempt_timeout_sec selects the JOB provider wait policy in the
@@ -554,9 +600,20 @@ class TaskSpecTrial(Trial):
             # so consume the argument instead of rejecting it.
             kwargs.pop("trial_attempt_timeout_sec", None)
             command = kwargs.pop("create_admission_command", None)
+            # Host-bound trusted grader machines (the framework worker and lock-only
+            # grader environments) run in a host-side LOCAL factory, not on Daytona.
+            local_grader = kwargs.pop("local_grader", None) or {}
+            if not isinstance(local_grader, dict):
+                raise ValueError("local_grader requires a mapping of LOCAL factory options")
             unknown = kwargs.keys() - {"ttl_minutes", "create_timeout"}
             if unknown:
                 raise ValueError(f"Unsupported TaskSpec Daytona arguments: {sorted(unknown)}")
+            unknown = local_grader.keys() - {
+                "disk_root", "cgroup_parent", "image_cache", "registry_authfile", "signature_policy",
+            }
+            if unknown:
+                raise ValueError(f"Unsupported local grader factory arguments: {sorted(unknown)}")
+            self._local_grader_options = local_grader
             connection = self.host_capabilities.daytona
             if connection is None:
                 raise ValueError("TaskSpec Daytona execution requires an explicit connection")
@@ -762,15 +819,24 @@ class TaskSpecTrial(Trial):
             startup_timeout=self._environment_build_timeout_sec,
             lock_satisfied_by_image=self.grader_machine_image is not None,
         )
+        # A lock-only grader environment resolves to a host-built machine: its packages
+        # install on this host, so Daytona cannot run it. Host-bound grader machines run
+        # host-side when local factory options are configured; image-backed machines
+        # (composed toolchain and declared registry images) stay on Daytona.
+        host_bound = isinstance(source, HostImage)
+        if host_bound and self.factory.backend != Backend.LOCAL:
+            base = await _local_grader_factory(self, self._local_grader_options)
+        else:
+            base = self.factory
         async with AsyncExitStack() as stack:
             factory = await stack.enter_async_context(
                 grading_machine_factory(
                     _TrialMachineFactory(
-                        _NetworkFactory(self.factory, self, "verifier_machine"), self, relay, stack,
+                        _NetworkFactory(base, self, "verifier_machine"), self, relay, stack,
                         observation_role=RuntimeRole.SOURCE_GRADER,
                         usage_path=self.paths.verifier_dir / "resource-usage.json",
                     ),
-                    self.verifier_runtime,
+                    self.verifier_runtime.model_copy(update={"backend": base.backend.value}),
                     cleanup_timeout=self.config.trial_cleanup_grace_sec,
                 )
             )
@@ -830,13 +896,20 @@ class TaskSpecTrial(Trial):
             env=framework_env,
         )
         async with AsyncExitStack() as stack:
+            # The framework worker mounts this host's own interpreter read-only, so it
+            # cannot run on Daytona: a Daytona trial runs it host-side when local
+            # factory options are configured, and fails closed otherwise.
+            if self.factory.backend == Backend.LOCAL:
+                base = self.factory
+            else:
+                base = await _local_grader_factory(self, self._local_grader_options)
             factory = await stack.enter_async_context(
                 grading_machine_factory(
                     _TrialMachineFactory(
-                        _NetworkFactory(self.factory, self, "verifier_machine"), self, None, stack, observation_role=None,
+                        _NetworkFactory(base, self, "verifier_machine"), self, None, stack, observation_role=None,
                         usage_path=self.paths.verifier_dir / "resource-usage.json",
                     ),
-                    self.verifier_runtime,
+                    self.verifier_runtime.model_copy(update={"backend": base.backend.value}),
                     cleanup_timeout=self.config.trial_cleanup_grace_sec,
                 )
             )

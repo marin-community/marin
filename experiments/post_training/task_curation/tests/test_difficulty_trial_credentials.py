@@ -178,6 +178,11 @@ def test_daytona_options_keep_the_composed_grader_machine_image():
     not leak into the Daytona environment. Since the 2026-12-04 ruling every
     grader routes to Daytona, so the local options path is unreachable in
     production; the worker-local branch stays for off-campaign workers.
+
+    The LOCAL factory options forward through ``local_grader``: the host-bound
+    trusted grader machines (the in-process framework worker and lock-only
+    grader environments) cannot run on Daytona, so a Daytona trial keeps the
+    worker's local factory bound for them.
     """
     routed = PreparedTask(
         task_id="task",
@@ -189,12 +194,26 @@ def test_daytona_options_keep_the_composed_grader_machine_image():
         judge_model=None,
     )
     pinned = "ghcr.io/marin-community/rollout-images@sha256:" + "f" * 64
-    options = trial_environment_options(routed, {"registry_authfile": "auth.json"}, "snapshot", pinned)
+    options = trial_environment_options(
+        routed,
+        {
+            "registry_authfile": "auth.json",
+            "disk_root": "/worker/sandbox-disks",
+            "cgroup_parent": "/worker/cgroup/driver",
+            "unrelated": "dropped",
+        },
+        "snapshot",
+        pinned,
+    )
     assert options == {
         "provisioning": "snapshot",
         "trial_attempt_timeout_sec": difficulty_trials.ATTEMPT_TIMEOUT,
         "create_admission_command": list(difficulty_trials.GRADING_ADMISSION_COMMAND),
-        "grader_machine_image": pinned,
+        "local_grader": {
+            "registry_authfile": "auth.json",
+            "disk_root": "/worker/sandbox-disks",
+            "cgroup_parent": "/worker/cgroup/driver",
+        },
         "grader_machine_image": pinned,
     }
 

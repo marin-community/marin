@@ -70,7 +70,6 @@ from experiments.post_training.task_curation.difficulty_prepared import (
     PreparedTask,
     attempt_judge_model,
     bundle_judge_template_var,
-    grader_requires_multi_uid,
     task_declared_judge_model,
 )
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters
@@ -805,6 +804,12 @@ def trial_environment_options(
     is not worker-local: a tier-routed task's grader must still run from its
     digest-pinned composed image (the Daytona grader machine refuses to start
     from a bare host image, so dropping the binding fails every attempt).
+
+    The worker's LOCAL factory options (``disk_root``, ``cgroup_parent``,
+    ``image_cache``, ``registry_authfile``) stay bound to Daytona trials through
+    ``local_grader``: host-bound trusted grader machines (the in-process framework
+    worker and lock-only grader environments) run host-side, since Daytona cannot
+    run a machine that mounts the host's interpreter or installs its packages.
     """
     if task.backend == "daytona":
         options: dict[str, Any] = {
@@ -812,6 +817,13 @@ def trial_environment_options(
             "trial_attempt_timeout_sec": ATTEMPT_TIMEOUT,
             "create_admission_command": list(GRADING_ADMISSION_COMMAND),
         }
+        local_grader = {
+            key: environment_options[key]
+            for key in ("disk_root", "cgroup_parent", "image_cache", "registry_authfile", "signature_policy")
+            if key in environment_options
+        }
+        if local_grader:
+            options["local_grader"] = local_grader
     else:
         options = dict(environment_options)
     if machine_image is not None:
