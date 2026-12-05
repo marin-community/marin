@@ -14,10 +14,10 @@
 import io
 import json
 import logging
-import os
 import uuid
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 
@@ -36,6 +36,7 @@ from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.dataset_evaluator import runtime_config
 from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.hardware import Platform
+from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute_with_retries, execution_config
 from marin.inference.iris import remote_inference
@@ -63,7 +64,6 @@ from experiments.evaluation.cli import resolve_model_config
 from experiments.evaluation.curated import pinned_model
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
-from experiments.post_training.glm import DEFAULT_GLM_RELAY_JOB, GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve_glm_base_url
 from experiments.post_training.pivotrl.candidates import (
     CANDIDATE_FILES,
     CANDIDATES_ROOT,
@@ -95,8 +95,9 @@ COMPONENT_FIELD = "pivot_component"
 MODEL = "mochi-sft-step400407"
 TRIALS = 16
 TRIAL_SEED = 20261205
-GLM_JUDGE = JudgeIdentity(deployment=DEFAULT_GLM_RELAY_JOB, models={GLM_MODEL: GLM_MODEL}, default_model=GLM_MODEL)
-"""The judge of the message families: the shared GLM relay ``nemotron_ultra`` grading uses."""
+JUDGE_MODEL = "qwen3.5-122b-a10b-fp8"
+"""The curated evaluations' hosted judge; it grades the message families and is served beside each Mochi server."""
+JUDGE_ACCELERATOR = "GB200x4"
 # Mochi's one-turn RL sampling (experiments/post_training/mochi_rl.py), so pass rates describe the policy RL trains.
 SAMPLING = Sampling(
     temperature=0.7,
@@ -336,19 +337,35 @@ def run_sampling(run: SamplingRun) -> None:
         task_evidence=TaskEvidence.REFERENCE,
     )
     judged = [dataset for dataset in run.datasets if dataset_family(dataset) in MESSAGE_FAMILIES.values()]
-    # Only judged corpora record the judge: it is part of a run's scoring identity, and deterministic archives resume.
-    connection = (
-        JudgeConnection(resolve_glm_base_url(DEFAULT_GLM_RELAY_JOB), os.environ[GLM_BULK_TOKEN_ENV]) if judged else None
-    )
-    with remote_inference(config) as session:
+    with ExitStack() as stack:
+        session = stack.enter_context(remote_inference(config))
+        connection = None
+        identity = None
+        if judged:
+            judge = judge_model_config()
+            judge_config = inference_config_for_model(
+                judge,
+                MARIN_EVAL_HARDWARE.select(judge, Platform.GPU, JUDGE_ACCELERATOR),
+                env_vars=env,
+                priority=run.priority_band,
+                api_model=JUDGE_MODEL,
+            )
+            judge_endpoint = stack.enter_context(remote_inference(judge_config)).model.endpoint
+            connection = JudgeConnection(judge_endpoint.base_url, judge_endpoint.api_key or "local-judge")
+            assert judge.revision is not None
+            identity = JudgeIdentity(
+                deployment=JUDGE_MODEL, models={judge.location: judge.revision}, default_model=JUDGE_MODEL
+            )
         endpoint = session.model.endpoint
         evaluation = execution_config(runtime_config(model, settings, session))
         for dataset in run.datasets:
             output = archive_root(run.output, dataset)
             logger.info("sampling %s into %s", dataset, output)
+            # Only judged corpora record the judge: it is part of a run's scoring identity, and deterministic archives
+            # resume.
             dataset_config = evaluation
             if dataset in judged:
-                dataset_config = evaluation.model_copy(update={"judge": GLM_JUDGE})
+                dataset_config = evaluation.model_copy(update={"judge": identity})
             execute_with_retries(
                 (dataset,),
                 output,
@@ -358,6 +375,16 @@ def run_sampling(run: SamplingRun) -> None:
                 connection if dataset in judged else None,
                 max_attempts=DEFAULT_MAX_ATTEMPTS,
             )
+
+
+def judge_model_config() -> ModelConfig:
+    """The judge's catalog entry, resized from eight H100s to one GB200 node beside Mochi.
+
+    The FP8 weights fit two GB200s, so the node serves two replicas; bulk grading wants more sequences in flight than
+    the catalog's interactive setting.
+    """
+    judge = pinned_model(resolve_model_config(JUDGE_MODEL, None))
+    return replace(judge, serve=replace(judge.serve, tensor_parallel_size=2, data_parallel_size=2, max_num_seqs=256))
 
 
 def dataset_family(dataset: str) -> Family:
@@ -425,8 +452,6 @@ def sample_command(
     accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
     env = env_vars_from_keys(EVAL_ENV_KEYS)
     env.pop("MARIN_PREFIX", None)
-    if any(dataset_family(dataset) in MESSAGE_FAMILIES.values() for dataset in datasets):
-        env[GLM_BULK_TOKEN_ENV] = os.environ[GLM_BULK_TOKEN_ENV]
     with open_iris_client(cluster_name=EVALUATION_CONTROLLER_CLUSTER, workspace=find_project_root()) as client:
         job = client.submit(
             entrypoint=Entrypoint.from_callable(run_sampling, run),
