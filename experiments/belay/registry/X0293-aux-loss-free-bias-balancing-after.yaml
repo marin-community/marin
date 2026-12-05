@@ -39,3 +39,15 @@ trials:
     aux_free_bias_rate: '0.005'
   commit: 68e23e3e52
   priority: interactive
+- id: t003
+  variant: QB -> aux-free sigmoid bias, aux_free_bias_rate=0.01
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0293
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0293
+  wandb: []
+  settings:
+    aux_free_bias_rate: '0.01'
+  commit: c97af6d29b
+  priority: interactive
