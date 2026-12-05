@@ -11,6 +11,7 @@ import dataclasses
 import math
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal
 
 import equinox as eqx
@@ -1351,6 +1352,50 @@ def _long_layer_schedule(num_layers: int, global_every: int) -> jax.Array:
     return (((layer_indices + 1) % global_every) == 0) | (layer_indices == num_layers - 1)
 
 
+@jax.custom_vjp
+def _with_gradient_to(target: jax.Array, value: jax.Array) -> jax.Array:
+    """Return ``value`` and send its gradient to ``target``, whose value is never read."""
+    return value
+
+
+def _with_gradient_to_fwd(target: jax.Array, value: jax.Array) -> tuple[jax.Array, None]:
+    return value, None
+
+
+def _with_gradient_to_bwd(_: None, grad: jax.Array) -> tuple[jax.Array, None]:
+    return grad, None
+
+
+_with_gradient_to.defvjp(_with_gradient_to_fwd, _with_gradient_to_bwd)
+
+
+def _cast_layer(compute_layer: Block, layer: Block) -> Block:
+    """Cast ``layer`` to the dtypes of ``compute_layer`` (None keeps a weight) and send the gradients to it."""
+
+    def cast(compute_weight: jax.Array | None, weight: jax.Array) -> jax.Array:
+        if compute_weight is None:
+            return weight
+        # Without the stop_gradient the scan would also stack a zero gradient for `weight`. The barrier keeps the
+        # rounding of the weights that the layer widens again (the RMSNorm weights and the router bias): XLA's GPU
+        # compiler removes an f32 -> bf16 -> f32 round trip when excess precision is allowed, as it is by default.
+        value = jax.lax.optimization_barrier(jax.lax.stop_gradient(weight).astype(compute_weight.dtype))
+        return _with_gradient_to(compute_weight, value)
+
+    return jax.tree.map(cast, compute_layer, layer, is_leaf=lambda x: x is None)
+
+
+def _cast_and_run_layer(
+    compute_layer: Block,
+    layer: Block,
+    x: Float[Array, "B S D"],
+    mask: AttentionMask,
+    disable_rope: jax.Array,
+    is_global: jax.Array,
+    global_query_scale: Float[Array, "B S"] | None,
+) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
+    return _cast_layer(compute_layer, layer)(x, mask, disable_rope, is_global, global_query_scale)
+
+
 class Transformer(eqx.Module):
     token_embed: jax.Array
     embed_norm: RMSNorm
@@ -1468,15 +1513,24 @@ class Transformer(eqx.Module):
         valid = reshard(valid, bounds_spec)
         global_query_scale = _global_query_scale(cfg, long_lower_bounds, valid)
 
+        # The train step leaves the layer stacks in the param dtype, and each layer is cast inside its checkpoint, so
+        # no compute-dtype copy of every layer is held. `compute_layers`, a cast of the stacks whose values are never
+        # read, takes the layers' gradients, so the backward stacks them in the compute dtype, as for a model cast
+        # whole. It is None for weights already in the compute dtype.
+        layers = self.stacked_blocks.stacked
+        compute_layers = jax.tree.map(
+            lambda w: w.astype(hidden.dtype) if eqx.is_inexact_array(w) and w.dtype != hidden.dtype else None, layers
+        )
+
         def _scan_layers(
             carry_hidden: Float[Array, "B S D"],
-            scan_inputs: tuple[Block, jax.Array],
+            scan_inputs: tuple[Block, Block, jax.Array],
         ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-            layer, layer_use_long_mask = scan_inputs
+            layer, compute_layer, layer_use_long_mask = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
             lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
             layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid)
-            return eqx.filter_checkpoint(layer, policy=remat_policy)(
+            return eqx.filter_checkpoint(partial(_cast_and_run_layer, compute_layer, layer), policy=remat_policy)(
                 carry_hidden,
                 layer_mask,
                 use_long,
@@ -1484,9 +1538,7 @@ class Transformer(eqx.Module):
                 global_query_scale,
             )
 
-        hidden, stacked_router_stats = jax.lax.scan(
-            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
-        )
+        hidden, stacked_router_stats = jax.lax.scan(_scan_layers, hidden, xs=(layers, compute_layers, mask_schedule))
         # One cross-device reduction for the whole stack of layers, instead of one inside every
         # scan iteration. See `moe_routing_stats_local`.
         reduced_router_stats = reduce_moe_routing_stats(
