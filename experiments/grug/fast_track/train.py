@@ -66,6 +66,7 @@ from experiments.grug.checkpointing import (
     restore_grug_state_from_checkpoint,
 )
 from experiments.grug.dispatch import dispatch_grug_training_run
+from experiments.grug.fast_track.aux_free_balancing import aux_free_bias_update, aux_free_load_metrics
 from experiments.grug.fast_track.cplm import bind_case_tables, case_class_tables
 from experiments.grug.fast_track.host_stall import HostStallSampler
 from experiments.grug.fast_track.id_balancing import id_balance_update, load_violation_metrics
@@ -982,8 +983,10 @@ def _make_train_step(
     lm_head_grad_clip: float | None = None,
     token_embed_stats: bool = False,
     id_balance_gain: float = 0.0,
+    aux_free_bias_rate: float = 0.0,
 ):
-    """``id_balance_gain`` > 0 replaces the QB betas with ID Balancing's bias (``id_balancing.py``).
+    """``id_balance_gain`` > 0 replaces the QB betas with ID Balancing's bias (``id_balancing.py``),
+    ``aux_free_bias_rate`` > 0 with the aux-loss-free sign-step bias (``aux_free_balancing.py``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
     ``token_embed_stats`` the ``_token_embed_stats``.
@@ -1059,6 +1062,15 @@ def _make_train_step(
             metrics["train/router/bias_min"] = jnp.min(bias)
             metrics["train/router/bias_max"] = jnp.max(bias)
             metrics.update(load_violation_metrics(counts, gate))
+        if aux_free_bias_rate:
+            # As for ID Balancing, the pending betas hold the negated, mean-zero bias.
+            counts = metrics["train/router/routing_counts_per_layer"]
+            bias = aux_free_bias_update(-state.pending_qb_betas, counts, aux_free_bias_rate)
+            next_state = dataclasses.replace(next_state, pending_qb_betas=-bias)
+            metrics["qb_beta_per_layer"] = -bias
+            metrics["train/router/bias_min"] = jnp.min(bias)
+            metrics["train/router/bias_max"] = jnp.max(bias)
+            metrics.update(aux_free_load_metrics(counts))
         if next_state.pending_qb_betas.shape[-1] <= _LOGGED_QB_BETA_MAX_EXPERTS:
             # Few experts (the specialization study models): log every expert's QB balancing bias.
             for layer in range(next_state.pending_qb_betas.shape[0]):
@@ -1668,6 +1680,7 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         lm_head_grad_clip=config.model.lm_head_grad_clip,
         token_embed_stats=config.model.token_embed_stats,
         id_balance_gain=config.model.id_balance_gain,
+        aux_free_bias_rate=config.model.aux_free_bias_rate,
     )
 
 

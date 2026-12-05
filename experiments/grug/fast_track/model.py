@@ -545,6 +545,11 @@ class GrugModelConfig:
     """ID Balancing (arXiv 2609.39137, ``id_balancing.py``) in place of QB: the train step integrates each expert's
     normalized load error into the router bias with this integral gain, plus a gated derivative term at the same
     gain, and the forward skips the QB histogram. 0: QB. Needs routed experts (no ``dense_mlp``)."""
+    aux_free_bias_rate: float = 0.0
+    """DeepSeek-V3 auxiliary-loss-free balancing (``aux_free_balancing.py``) in place of QB: the router selects the
+    top-K experts on ``sigmoid(logit) + bias``, and the train step moves each expert's bias by this amount per step
+    toward balanced load (``sign(n̄ - n_i)``); the forward skips the QB histogram and the combine weights stay on the
+    unbiased logits. 0: QB. Needs routed experts (no ``dense_mlp``); excludes ``id_balance_gain``."""
     head_logit_mult: float = 0.0
     """Fixed multiplier ``c`` on the vocabulary logits, ``c W_head^T x``; the cross-entropy and its z-loss see the
     scaled logits. 0: off. ``GrugMoeMuonHConfig.muonh_wn_star`` and ``muonh_air`` set it for each run. Excludes the
@@ -560,6 +565,8 @@ class GrugModelConfig:
     def __post_init__(self) -> None:
         if self.id_balance_gain < 0 or (self.id_balance_gain and self.dense_mlp):
             raise ValueError("id_balance_gain must be >= 0, and needs routed experts (dense_mlp=False)")
+        if self.aux_free_bias_rate < 0 or (self.aux_free_bias_rate and (self.dense_mlp or self.id_balance_gain)):
+            raise ValueError("aux_free_bias_rate must be >= 0, needs routed experts, and excludes id_balance_gain")
         if self.full_bandwidth_passes and (self.full_bandwidth_passes < 2 or self.cplm_plus or self.pointer_mixture):
             raise ValueError("full_bandwidth_passes must be 0 or >= 2, and excludes cplm_plus and pointer_mixture")
         if self.lm_head_value_embeds and (
@@ -1390,7 +1397,11 @@ class MoEMLP(eqx.Module):
         if projected is None:
             projected = [jnp.einsum("td,de->te", x_flat, w) for w in self.input_projection_weights(x_flat.dtype)]
         router_logits = projected[0].astype(jnp.float32)
-        biased_logits = router_logits + jax.lax.stop_gradient(self.router_bias)
+        if self.cfg.aux_free_bias_rate:
+            # Aux-loss-free balancing adds its bias to the sigmoid scores; selection only, so no gradient.
+            biased_logits = jax.lax.stop_gradient(jax.nn.sigmoid(router_logits) + self.router_bias)
+        else:
+            biased_logits = router_logits + jax.lax.stop_gradient(self.router_bias)
         k = self.cfg.num_experts_per_token
         num_experts = self.cfg.num_experts
         # Select top-(K+1) on biased logits; the (K+1)-th is the QB threshold alpha.
@@ -1412,8 +1423,8 @@ class MoEMLP(eqx.Module):
         )
         # Sharded QB: estimate each expert's threshold beta from the margins `s - alpha` by binning
         # them into fixed bins over the live global range and reading the (1-K/E) quantile.
-        if self.cfg.id_balance_gain:
-            # ID Balancing sets the bias from the routing counts; the QB threshold is unused.
+        if self.cfg.id_balance_gain or self.cfg.aux_free_bias_rate:
+            # ID Balancing and aux-free balancing set the bias from the routing counts; the QB threshold is unused.
             beta = jnp.zeros((num_experts,), jnp.float32)
             margin_min = margin_max = jnp.zeros((), jnp.float32)
         else:
