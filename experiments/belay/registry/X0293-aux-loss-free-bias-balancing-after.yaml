@@ -39,6 +39,13 @@ trials:
     aux_free_bias_rate: '0.005'
   commit: 68e23e3e52
   priority: interactive
+  loss:
+  - 3.0442
+  delta:
+  - 0.0001
+  steps: 3030
+  baseline: belay-X0293v1-control 3.0441 (same commit, seed 0)
+  step_time_change: 0%
 - id: t003
   variant: QB -> aux-free sigmoid bias, aux_free_bias_rate=0.01
   rung: speedrun
