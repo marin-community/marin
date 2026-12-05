@@ -71,22 +71,26 @@ startup unit stores Docker state on the persistent root disk, reads one numbered
 `docker compose up -d`, applies the configured Loom deployment policy, and
 checks readiness. It does not clone a repository or build images on the VM.
 
-Each new Loom session container is capped at 1.5 CPU cores, 800 read IOPS,
-and 1,000 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
-caps each session at 8 GiB by default. The host's `loom-sessions.slice` caps
-all sessions at three CPU cores, 24 GiB, 2,000 read IOPS, and 2,500 write IOPS.
-The slice applies memory reclaim at 20 GiB. The Loom server and Caddy run
-outside the slice. Containers created before the rollout keep their original
-limits until recreated. Containers launched directly through the Docker socket
-use Docker's parent unless the caller supplies its own.
+Each new Loom session container is capped at 1.5 CPU cores and 8 GiB of
+memory by default. Adjust the per-session memory limit with
+`session.memory_max_gb`. The host's `loom-sessions.slice` caps all sessions
+at three CPU cores and 24 GiB. The slice applies memory reclaim at 20 GiB.
+The Loom server and Caddy run outside the slice. Containers created before
+the rollout keep their original limits until recreated. Containers launched
+directly through the Docker socket use Docker's parent unless the caller
+supplies its own.
+
+Activation clears stale IOPS caps on the running slice when its systemd
+configuration specifies no IOPS limits.
 
 When overriding `buildContext`, use a Loom checkout that supports
-`LOOM_SESSION_CGROUP_PARENT` and the per-container CPU and IOPS settings.
+`LOOM_SESSION_CGROUP_PARENT` and `LOOM_SESSION_CPU_MILLICORES`.
 
 After rollout, check a newly launched session on the VM with
-`docker inspect --format '{{json .HostConfig}}' <session-container>`. Confirm
-the applied limits in `cpu.max`, `memory.max`, and `io.max` in the container's
-cgroup and its parent under `/sys/fs/cgroup/loom.slice/loom-sessions.slice/`.
+`docker inspect --format '{{json .HostConfig}}' <session-container>`. Under
+`/sys/fs/cgroup/loom.slice/loom-sessions.slice/`, verify the CPU and memory
+limits in `cpu.max` and `memory.max`. Check `io.max` in the session cgroup
+and the slice. An empty file or `riops=max wiops=max` means IOPS are unlimited.
 
 The host applies the deployment manifest with a request from inside the Loom
 container to its loopback listener. Loom accepts that local request only for
