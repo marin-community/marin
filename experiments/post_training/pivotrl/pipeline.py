@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 
 import click
+import pyarrow as pa
+import pyarrow.parquet as pq
 import zstandard
 from evalrecords.records import CuratedSettings, TaskEvidence
 from fray.current_client import current_client
@@ -73,6 +75,7 @@ from experiments.post_training.pivotrl.candidates import (
     candidate_task,
     target_kind,
 )
+from experiments.post_training.pivotrl.pass_rates import CandidatePassRate, archive_pass_rates
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +383,45 @@ def sample_command(
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
         )
         click.echo(job.job_id)
+
+
+def pass_rate_table(rates: list[CandidatePassRate]) -> pa.Table:
+    """One row per candidate, with a ``passed_<metric>`` column for every grader metric."""
+    metrics = sorted({name for rate in rates for name in rate.metric_passes})
+    return pa.table(
+        {
+            "family": [rate.family for rate in rates],
+            "doc_id": [rate.doc_id for rate in rates],
+            "source_row": [rate.source_row for rate in rates],
+            "total": pa.array([rate.total for rate in rates], pa.int32()),
+            "passed": pa.array([rate.passed for rate in rates], pa.int32()),
+            "unscored": pa.array([rate.unscored for rate in rates], pa.int32()),
+            "pass_rate": pa.array([rate.pass_rate for rate in rates], pa.float64()),
+            **{
+                f"passed_{name}": pa.array([rate.metric_passes.get(name, 0) for rate in rates], pa.int32())
+                for name in metrics
+            },
+        }
+    )
+
+
+@cli.command("pass-rates")
+@click.option("--samples", required=True, help="Root of the per-corpus sampling archives.")
+@click.option("--output", required=True, help="Directory for one pass_rates parquet per family.")
+def pass_rates_command(samples: str, output: str) -> None:
+    archives = sorted(str(path) for path in (StoragePath(samples) / "*" / "part-*").glob())
+    by_family: dict[str, list[CandidatePassRate]] = {}
+    for archive in archives:
+        rates = archive_pass_rates(archive)
+        click.echo(f"{archive}: {len(rates)} candidates")
+        for rate in rates:
+            by_family.setdefault(rate.family, []).append(rate)
+    for family, rates in sorted(by_family.items()):
+        path = StoragePath(output) / f"{family}.parquet"
+        with path.open("wb") as handle:
+            pq.write_table(pass_rate_table(rates), handle)
+        mixed = sum(0 < rate.passed < rate.total for rate in rates)
+        click.echo(f"{family}: {len(rates)} candidates, {mixed} with mixed results -> {path}")
 
 
 if __name__ == "__main__":
