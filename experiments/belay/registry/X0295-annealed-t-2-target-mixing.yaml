@@ -4,7 +4,7 @@ name: Annealed t+2 target mixing
 category: Output head and loss
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429650377
@@ -67,6 +67,13 @@ trials:
   commit: 335254b749
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.8631
+  delta:
+  - -0.005
+  steps: 10767
+  baseline: s7n-d512 2.8681 (same commit, seed 0)
+  step_time_change: +2%
 - id: t004
   variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
   rung: competitive-d768
