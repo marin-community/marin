@@ -5,7 +5,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -45,7 +45,7 @@ class ReplyMatch(StrEnum):
     output limits, so that an agent that re-serializes its history keeps one conversation."""
 
 
-def _messages_equal(left: tuple[dict[str, Any], ...], right: tuple[dict[str, Any], ...]) -> bool:
+def _messages_equal(left: Sequence[dict[str, Any]], right: Sequence[dict[str, Any]]) -> bool:
     """Compare messages after normalizing empty fields and tool argument JSON."""
     return len(left) == len(right) and all(
         a == b or _normalized_message(a) == _normalized_message(b) for a, b in zip(left, right, strict=True)
@@ -109,7 +109,7 @@ async def complete_agent_prompt(
         )
         if exact_reply or text_reply:
             return await session.reply(
-                prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
+                tuple(prompt.messages[len(history) :]), token_ids=prompt.token_ids, options=prompt.options
             )
     return await session.start(prompt)
 
