@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 import time
 import traceback
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from rigging.secrets import get_secret
@@ -27,7 +29,7 @@ from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from rolloutengine.test_support import ReplayModel, machine_runtime, rollout_spec, tool_call
 from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
 from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.image import ImageCache, RegistryImage
+from shellbox.image import RegistryImage, process_image_cache
 from skyrl_gym.nemotron_python_tools import NemotronPythonProvider
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import TaskSpec, verifyit_spec
@@ -38,18 +40,23 @@ RETAINED_ROW = Path("vendor/skyrl/skyrl-train/tests/fixtures/retained_math_tir_r
 NVIDIA_PARAMS = Path("/proc/driver/nvidia/params")
 
 
-def proc_overmount(directory: Path) -> str:
+@contextmanager
+def proc_overmount(directory: Path) -> Iterator[str]:
     """Ensure the inherited proc overmount that blocked root image guests exists."""
     if NVIDIA_PARAMS.is_file():
-        return "native"
+        yield "native"
+        return
     driver = directory / "driver"
     (driver / "nvidia").mkdir(parents=True)
     (driver / "nvidia/params").touch()
     parameters = directory / "params"
     parameters.write_text("MathTirRepro: 1\n")
-    subprocess.run(["mount", "--bind", str(driver), "/proc/driver"], check=True)
-    subprocess.run(["mount", "--bind", str(parameters), str(NVIDIA_PARAMS)], check=True)
-    return "recreated on CPU node in private mount namespace"
+    with ExitStack() as mounts:
+        subprocess.run(["mount", "--bind", str(driver), "/proc/driver"], check=True)
+        mounts.callback(subprocess.run, ["umount", "/proc/driver"], check=True)
+        subprocess.run(["mount", "--bind", str(parameters), str(NVIDIA_PARAMS)], check=True)
+        mounts.callback(subprocess.run, ["umount", str(NVIDIA_PARAMS)], check=True)
+        yield "recreated on CPU node in private mount namespace"
 
 
 async def run_batch(task: TaskSpec, factory: LocalMachineFactory, count: int) -> dict:
@@ -116,9 +123,12 @@ async def main() -> int:
     assert image is not None
     output = Path(os.environ["IRIS_OUTPUT_DIR"]) / "math-tir-e2e.json"
     report = {"uid": os.geteuid(), "node": os.uname().nodename, "task": task.id, "image": image, "batches": []}
-    with tempfile.TemporaryDirectory(prefix="math-tir-e2e-") as temporary:
+    with (
+        tempfile.TemporaryDirectory(prefix="math-tir-e2e-") as temporary,
+        proc_overmount(Path(temporary)) as overmount,
+    ):
         directory = Path(temporary)
-        report["nvidia_proc_overmount"] = proc_overmount(directory)
+        report["nvidia_proc_overmount"] = overmount
         token = get_secret("GH_GHCR_PULL")
         assert token, "GH_GHCR_PULL must be forwarded with --secret"
         pair = token if ":" in token else f"pull:{token}"
@@ -126,7 +136,7 @@ async def main() -> int:
         authfile.write_text(json.dumps({"auths": {"ghcr.io": {"auth": base64.b64encode(pair.encode()).decode()}}}))
         authfile.chmod(0o600)
         cache_directory = Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
-        cache = ImageCache(cache_directory, authfile=authfile)
+        cache = process_image_cache(cache_directory, authfile)
         print(json.dumps(report), flush=True)
         prepared = await asyncio.to_thread(cache.prepare, RegistryImage(image))
         factory = LocalMachineFactory(
