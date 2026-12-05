@@ -1577,6 +1577,10 @@ class AssessmentItem(CatalogRecord):
 # preserved verbatim.
 SNAPSHOT_SCHEMA_PRE_LINEAGE = "pre-lineage"
 SNAPSHOT_SCHEMA_PRE_STAGE = "qualified-v1"
+# Structurally current rows sealed before the evidence invariant: their claims
+# carry check-output evidence naming no receipt, which the conversion backs from
+# the row's own census receipts.
+SNAPSHOT_SCHEMA_PRE_EVIDENCE = "qualified-v1-evidence"
 SNAPSHOT_SCHEMA_CURRENT = "qualified-v2"
 
 # Fields every served declaration form carries, whatever its generation.
@@ -1647,6 +1651,8 @@ def snapshot_declaration_generation(declaration: dict) -> str:
     exclusion claims use reasons the pre-ruling taxonomy had, or (the stage-cleanup
     era) a Pending row whose stage value the current taxonomy removed — which is
     what every served full-form snapshot through the r39-era cuts carries.
+    ``qualified-v1-evidence`` is structurally current but carries the pre-invariant
+    evidence shape: an exclusion claim whose check-output evidence names no receipt.
     ``pre-lineage`` is everything older, which has no receipt-bearing fields to
     convert.
     """
@@ -1665,6 +1671,14 @@ def snapshot_declaration_generation(declaration: dict) -> str:
         for claim in declaration.get("exclusion_claims") or []
     ):
         return SNAPSHOT_SCHEMA_PRE_STAGE
+    if any(
+        isinstance(claim, dict)
+        and isinstance(claim.get("evidence"), dict)
+        and claim["evidence"].get("kind") == ExclusionEvidenceKind.CHECK_OUTPUT.value
+        and not claim["evidence"].get("uri")
+        for claim in declaration.get("exclusion_claims") or []
+    ):
+        return SNAPSHOT_SCHEMA_PRE_EVIDENCE
     return SNAPSHOT_SCHEMA_CURRENT
 
 
@@ -1683,9 +1697,11 @@ def normalize_snapshot_declaration(
     ``pending_stage_of`` callback (evidence-computed, never hand-entered), and
     exclusion reasons outside the current taxonomy become ``unspecified-legacy``
     with the original reason carried verbatim in the claim message. A
-    ``pre-lineage`` row passes through unchanged for the union's
-    :class:`PreLineageSnapshotDeclaration` member. Anything else raises with the
-    generation named.
+    ``qualified-v1-evidence`` row keeps its structure and backs each pre-invariant
+    check-output claim from the row's own census receipts, the same backing the
+    current writer emits. A ``pre-lineage`` row passes through unchanged for the
+    union's :class:`PreLineageSnapshotDeclaration` member. Anything else raises
+    with the generation named.
     """
     try:
         QualifiedSourceDeclaration.model_validate(declaration)
@@ -1711,6 +1727,14 @@ def normalize_snapshot_declaration(
     if generation == SNAPSHOT_SCHEMA_PRE_LINEAGE:
         PreLineageSnapshotDeclaration.model_validate(declaration)
         return declaration
+    if generation == SNAPSHOT_SCHEMA_PRE_EVIDENCE:
+        claims = declaration.get("exclusion_claims") or []
+        normalized = {
+            **declaration,
+            "exclusion_claims": [_normalize_pre_evidence_claim(claim, declaration) for claim in claims],
+        }
+        QualifiedSourceDeclaration.model_validate(normalized)
+        return normalized
     raise ValueError(
         f"served snapshot declaration fails the {generation!r} schema contract it was"
         " detected as; refusing to guess a conversion"
@@ -1719,8 +1743,8 @@ def normalize_snapshot_declaration(
 
 _LEGACY_REASON_PREFIX = "[legacy reason: "
 
+_PRE_EVIDENCE_PREFIX = "[pre-invariant evidence] "
 
-_LEGACY_REASON_PREFIX = "[legacy reason: "
 # Reasons the current taxonomy removed; a pre-ruling row may still carry them.
 _LEGACY_REASON_VALUES = frozenset({"superseded-by-replacement"})
 
@@ -1780,6 +1804,44 @@ def _normalize_legacy_claim(claim: Any) -> dict:
             }
         return {**claim, "reason": ExclusionReason.UNSPECIFIED_LEGACY.value, "evidence": evidence}
     return claim
+
+
+def _normalize_pre_evidence_claim(claim: Any, declaration: dict) -> dict:
+    """Back one pre-invariant check-output claim with the row's own census receipts.
+
+    The evidence invariant made an unbacked check-output unconstructible at every
+    writer, but releases sealed hours before it landed still serve rows carrying
+    them: a check that ran against a census the declaration itself pins. The
+    current writer cites that census receipt, so the conversion does too: a
+    grading census present on the row backs the claim as check-output evidence
+    naming the receipt that produced it, and a census the row does not carry
+    means the check could not run, so the claim names the census artifact the
+    re-measurement lane writes. The message keeps the pre-invariant prose; no
+    receipt is invented and no claim is dropped.
+    """
+    if not isinstance(claim, dict):
+        return claim
+    evidence = claim.get("evidence") or {}
+    if not isinstance(evidence, dict):
+        return claim
+    if evidence.get("kind") != ExclusionEvidenceKind.CHECK_OUTPUT.value or evidence.get("uri"):
+        return claim
+    grading = (declaration.get("grading_environment") or {}).get("evidence_url")
+    if grading:
+        upgraded = {**evidence, "kind": ExclusionEvidenceKind.CHECK_OUTPUT.value, "uri": grading}
+    else:
+        message = evidence.get("message") or ""
+        expected = "actor-census-receipt" if "actor census" in message else "grading-census-receipt"
+        upgraded = {
+            **evidence,
+            "kind": ExclusionEvidenceKind.MISSING_ARTIFACT.value,
+            "uri": None,
+            "expected": expected,
+        }
+    message = upgraded.get("message") or ""
+    if not message.startswith(_PRE_EVIDENCE_PREFIX):
+        upgraded = {**upgraded, "message": _PRE_EVIDENCE_PREFIX + message}
+    return {**claim, "evidence": upgraded}
 
 
 class SnapshotSource(CatalogRecord):
