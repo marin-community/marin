@@ -100,8 +100,9 @@ def build_run_request(
         run_req.coscheduling.group_by = row.coscheduling_group_by
         run_req.coscheduling.group_sizes.extend(row.coscheduling_group_sizes)
         gang_uid = reads.attempt_uid_for(cur, row.job_id.task(0), attempt_id)
-        if gang_uid is not None:
-            run_req.pod_group_uid = gang_uid
+        if not gang_uid:
+            raise AssertionError(f"Coscheduled task {row.task_id} attempt {attempt_id} missing rank-0 attempt_uid")
+        run_req.pod_group_uid = gang_uid
     # Stamp the attempt's uid so the K8s backend can label the pod with it and
     # tell this attempt's own pod apart from a stale pod a previous job left at
     # the same (task_hash, attempt_id) name. Visible in this tx for both paths:

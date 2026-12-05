@@ -2099,6 +2099,19 @@ def test_pod_group_name_is_valid_label_value():
     assert len(name) <= 63
 
 
+def test_kueue_coscheduled_pod_requires_pod_group_uid():
+    """A coscheduled request missing pod_group_uid fails loudly instead of falling back to a shared name."""
+    req = make_run_req(
+        "/run/task/0",
+        attempt_id=0,
+        num_tasks=2,
+        coscheduling_group_by="leafgroup",
+        pod_group_uid="",
+    )
+    update = _rejected_dispatch(req, pod_config(local_queue="iris-lq"))
+    assert "pod_group_uid" in update.error
+
+
 def test_kueue_gang_drops_active_deadline_seconds():
     """A gang omits activeDeadlineSeconds: k8s counts it from creation, so a gang waiting
     SchedulingGated for the autoscaler could burn the deadline before it runs."""

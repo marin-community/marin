@@ -403,15 +403,15 @@ def _job_path(task_id: JobName) -> str:
     return wire.rsplit("/", 1)[0] if "/" in wire else wire
 
 
-def _pod_group_name(task_id: JobName, attempt_id: int, pod_group_uid: str = "") -> str:
+def _pod_group_name(task_id: JobName, attempt_id: int, pod_group_uid: str) -> str:
     """Kueue pod-group-name shared by every sibling of a coscheduled gang.
 
-    Keyed by the job parent path, ``attempt_id``, and optional ``pod_group_uid``
-    so each gang retry and job incarnation gets a distinct Workload name. Empty
-    ``pod_group_uid`` keeps the legacy name for callers predating this field.
+    Keyed by the job parent path, ``attempt_id``, and ``pod_group_uid`` so each
+    gang retry and job incarnation gets a distinct Workload name.
     """
-    uid_part = f"-{pod_group_uid}" if pod_group_uid else ""
-    return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}{uid_part}"
+    if not pod_group_uid:
+        raise PodManifestError(f"Coscheduled task {task_id} attempt {attempt_id} requires a non-empty pod_group_uid")
+    return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}-{pod_group_uid}"
 
 
 def _constraints_to_node_placement(

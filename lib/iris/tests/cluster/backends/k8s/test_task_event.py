@@ -192,7 +192,7 @@ def _seed_gated_resources(k8s, task_id: JobName, attempt_id: int, pod: dict, wor
 
 def _seed_gated_task(k8s, task_id: JobName, attempt_id: int = 0) -> None:
     """Seed a SchedulingGated, Kueue-unadmitted pod + its Workload, discoverable by sync()."""
-    pod_group = _pod_group_name(task_id, attempt_id)
+    pod_group = _pod_group_name(task_id, attempt_id, "0123456789abcdef")
     pod = gated_pod(name=_pod_name(task_id, attempt_id), pod_group=pod_group)
     _seed_gated_resources(k8s, task_id, attempt_id, pod, unadmitted_workload(pod_group))
 

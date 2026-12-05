@@ -55,14 +55,13 @@ def make_run_req(
     coscheduling_group_by: str = "",
     priority: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
     attempt_uid: str = "",
-    pod_group_uid: str = "",
+    pod_group_uid: str | None = None,
 ) -> job_pb2.RunTaskRequest:
     req = job_pb2.RunTaskRequest()
     req.termination_grace.milliseconds = DEFAULT_TERMINATION_GRACE.to_ms()
     req.task_id = task_id
     req.attempt_id = attempt_id
     req.attempt_uid = attempt_uid
-    req.pod_group_uid = pod_group_uid
     req.num_tasks = num_tasks
     req.entrypoint.run_command.argv.extend(["python", "train.py"])
     req.environment.env_vars["IRIS_JOB_ID"] = "test-job"
@@ -70,6 +69,9 @@ def make_run_req(
     req.resources.memory_bytes = 4 * 1024**3
     if coscheduling_group_by:
         req.coscheduling.group_by = coscheduling_group_by
+        req.pod_group_uid = "0123456789abcdef" if pod_group_uid is None else pod_group_uid
+    elif pod_group_uid is not None:
+        req.pod_group_uid = pod_group_uid
     req.priority = priority
     return req
 
