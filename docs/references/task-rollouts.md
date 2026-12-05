@@ -38,21 +38,14 @@ A `ScriptGrader`, or a `VerifyitGrader` with a placement, names the machine it g
 `AgentMachine` grades in the task machine after the harness returns.
 `GraderMachine` grades in a fresh verifier machine built from its own `environment`; its `collect` commands and `artifacts` carry agent state into that machine.
 
-`TaskRolloutSpec` keeps the task definition unchanged and adds the choices that run it:
+A [`TaskRolloutSpec`][rollout-models] binds that definition to a harness,
+machine configurations, limits and trace mode. Trace mode defaults to
+`EXACT_TOKENS`. For judge graders, provide a `JudgeConnection` or configure
+its environment fallback (see [Grading](#grading)). The connection holds a
+credential and is excluded from serialized specs.
 
-| Spec | Fields |
-| --- | --- |
-| `MachineRuntimeSpec` | `backend`, `network`, `cpus`, `memory_mb`, `storage_mb`, `gpus`, `user`, `startup_timeout`, `cleanup_timeout` |
-| `RolloutLimits` | `max_turns`, `max_total_tokens`, `model_turn_timeout`, `tool_turn_timeout`, `total_turn_timeout`, `attempt_timeout`, `verifier_timeout`, `cleanup_timeout` |
-| `TaskRolloutSpec` | `task: TaskSpec`, `harness`, `task_machine`, `verifier_machine`, `limits: RolloutLimits`, `trace`, `judge_connection` |
-
-Fields require explicit values except `trace`, which defaults to `TraceMode.EXACT_TOKENS`, and `judge_connection`,
-which defaults to `None`. `judge_connection` is a verifyit `JudgeConnection` for a judge grader (see
-[Grading](#grading)). It holds an API key, so `model_dump`, `model_dump_json`, and `pickle` leave it out, and a spec
-loaded from them has no connection. Optional fields accept `None`. `RolloutLimits.cleanup_timeout` requires a
-finite, positive value. Other deadlines accept `None` or a finite, positive value. `max_turns` and `max_total_tokens`
-accept `None` or a positive integer; with `max_turns=None` an attempt ends only on its token budget, its deadlines, or
-a `length` stop.
+Use positive values for finite limits. Cleanup requires a finite deadline.
+With `max_turns=None`, token, deadline and model stop conditions still apply.
 
 The engine resolves two registries by key:
 
@@ -594,19 +587,12 @@ wall-clock time of the emit in seconds since the epoch, because delivery is late
 of repeated attempts of a task stay apart. `(rollout_id, index)` identifies an event and `index` starts at 0 in each
 attempt, so a caller that sets the rollout ID must give each `run_task` call a new one, also when it retries the same
 task. `Rollout.rollout_id` returns the ID, so a caller can match a rollout with its events.
-Each payload is a frozen dataclass from `rolloutengine.models` whose `type` field is a `RolloutEventType`, so a payload serialized with `dataclasses.asdict` keeps its type.
-Durations are wall-clock seconds.
+Each payload carries a `RolloutEventType` that survives serialization with `dataclasses.asdict`.
 
-| Payload | Emitted | Fields |
-| --- | --- | --- |
-| `AttemptStarted` | After validation, before machine acquisition | `harness`; `trace`, which tells whether the attempt's token counts are checked; and the `dataset` of the task's source |
-| `MachineReady` | After task-machine setup; not emitted without a task machine | `duration` |
-| `ConversationStarted` | When the session records the first request of a conversation: the model answered or failed, or the harness ended | the request's `messages` and `options`; `duration` from the start of the harness, or from the last model turn, to the request |
-| `ModelTurnCompleted` | After a model turn passes the token checks | `turn_index`, assistant `message`, `stop_reason`, prompt and response token counts (as reported and unchecked under `TraceMode.MESSAGES`), `usage`, `ModelTurn.metadata`, `duration` |
-| `ToolCallCompleted` | By a harness, per tool call that returns an observation | `call_id`, `name`, `observation_bytes`, `done`, `duration` |
-| `TransitionCompleted` | When the session records what followed a turn: the harness's next request, a refusal at a limit, or the end of the harness | `turn_index`, `done`, `observations`; `duration` from the turn to the next request or the end |
-| `Graded` | After grading returns | `status`, `reward`, `error`, `failure`, `duration` of output capture and grading |
-| `AttemptEnded` | After cleanup, when `run_task()` returns or raises `RolloutInterrupted` | `stop_reason`, or the interrupted `operation` and its `error`; `duration` of the whole attempt; `turns` and `total_tokens` |
+The [event models][rollout-models] define the payload fields. The engine
+emits `AttemptStarted` after validation and `MachineReady` after task-machine
+setup when a machine is present. `Graded` follows grading, and `AttemptEnded`
+follows cleanup. Durations use wall-clock seconds.
 
 The engine's events carry the conversations: `ConversationStarted` the first request of each conversation,
 then for each turn `ModelTurnCompleted` the assistant message and `TransitionCompleted` the observations, so an
@@ -964,3 +950,5 @@ It uses the prepared repository environment (including Verifyit, pytest and type
 source images. It exercises conversion, tool bindings, capture and grading; it does not build
 images or test inference transport. The host must permit bubblewrap namespaces and the
 agent/grader user separation. It runs locally until that requirement is established in CI.
+
+[rollout-models]: https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/models.py

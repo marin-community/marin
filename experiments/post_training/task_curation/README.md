@@ -7,32 +7,23 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 
 ## Final task selection
 
-Pass `--selection RECIPE.json` to a FULL campaign to append a
-`rl-data/task-selection/<name>/<version>` artifact after source admission.
-The recipe names the source IDs, assigns them to selection families, sets
-family quotas and pins the complete heldout inputs in retained storage.
-The step filters heldout overlap and cross-source duplicates before sampling,
-then writes canonical `task_spec` Parquet for training and evaluation.
-See [task selection](../../../docs/references/task-curation.md#final-task-selection) for the recipe and
-resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
-for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
+Build a versioned [task selection](../../../docs/references/task-curation.md#final-task-selection)
+from a FULL campaign or a saved admitted corpus. See the
+[Snowball handoff](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
+to use it in training.
 
 ## EvalLite
 
-EvalLite is a heldout selection graded during RL runs. See the
-[EvalLite reference](../../../docs/references/task-curation.md#evallite) for its
-scope and how to change it. The selection recipe and published manifest record
-its sources, active membership and reference-model measurements.
+[EvalLite](../../../docs/references/task-curation.md#evallite) is a heldout panel
+graded during RL runs. Its published manifest records its sources, active
+membership and reference-model measurements.
 
 ## Snowball training selections
 
-The [training recipes](recipes/) declare source quotas and heldout inputs. Use
-[task selection](../../../docs/references/task-curation.md#final-task-selection)
-to build a new version and the [RL experiments guide](../../../docs/recipes/rl-experiments.md#task-selection-and-native-resume)
-to use it. Inspect the published manifest for the exact composition of a version;
-the checked-in recipe may have changed since publication. The mixed selection's
-[release record](https://github.com/marin-community/marin/pull/11728) includes its
-run evidence.
+The [training recipes](recipes/) declare quotas and heldout inputs. Use the
+published manifest for the exact composition of any version. The mixed
+selection's [release record](https://github.com/marin-community/marin/pull/11728)
+includes its run evidence.
 
 ## Local conversion loop
 
@@ -141,18 +132,6 @@ The default assessment sample is 100 admitted tasks and up to 20 excluded rows.
 or model configuration reuses prepared packets; source changes use the ordinary
 upstream pipeline key. Implementation changes require explicit stage version
 bumps. Python source files do not enter assessment identity.
-
-The grading pass has two artifact stages: Zephyr prepares bounded packets from
-selected TaskSpecs and curation sidecars, then GLM emits one structured judgment
-per packet. Publication joins these outputs by task ID, checks coverage and
-archives packets and request/response traces in FineStore. Atlas loads the typed
-records and packets into Postgres; SQL computes cohort labels and counts.
-
-Malformed or unavailable responses use finite retries. Remaining failures retain
-partial grades and fail the stage. Repeated runs reuse successful exact requests.
-Changing the rubric or `--assessment-model-revision` reuses curation and prepared
-packets. Ordinary source changes invalidate their downstream artifacts; shared
-stage implementation changes require an explicit version bump.
 
 Chat transport allows up to 64 requests per worker process, selected with
 `--review-concurrency`. Eight concurrently grading sources at 64 requests each
@@ -330,8 +309,8 @@ The [Atlas loader](../../../docs/references/rl-data-atlas.md#curriculum-coverage
 imports those statistics, samples and curriculum entries into Postgres.
 Full task and vector outputs stay in object storage.
 
-See the [pipeline diagram and module links](../../../docs/references/task-curation.md#pipeline-overview)
-for the complete graph and implementation details.
+See the [pipeline overview](../../../docs/references/task-curation.md#pipeline-overview)
+for the graph and implementation.
 
 ### Complete converted corpus
 
