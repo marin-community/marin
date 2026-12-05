@@ -172,9 +172,9 @@ uv run --no-project infra/ci/run_tests.py
 ## API Design
 
 - Accept only what's necessary. Replace boolean flags with meaningful parameters (e.g., `num_workers: int` instead of `parallel: bool`).
-- Prefer one composite identifier (`name@ref`) over paired options that allow
-  invalid or partial combinations, and keep one authoritative source of truth
-  per setting.
+- Keep one authoritative source of truth per setting and make invalid or
+  partial states unrepresentable — for example, prefer one composite identifier
+  (`name@ref`) over paired options where setting only one half is ambiguous.
 - Pass structured configuration directly from the owning layer; do not
   serialize options into CLI flags, JSON strings, or env strings only to parse
   them back out downstream.

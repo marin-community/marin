@@ -24,12 +24,13 @@ subsystems. Work through these four lenses in order:
 
 ## 2. Conceptual economy and ownership
 
-- **Minimal, non-overlapping vocabulary.** Inspect every new type, field, flag,
-  enum, and verb the diff introduces. Flag overlapping concepts or near-synonyms,
-  half-refactored abstractions left beside old ones, paired options or duplicate
-  config sites that allow invalid combinations where one composite identifier or
-  single source of truth suffices, and ad-hoc type branching where a uniform
-  protocol fits.
+- **Minimal, non-overlapping vocabulary and single source of truth.** Inspect
+  every new type, field, flag, enum, and verb the diff introduces. Flag
+  overlapping concepts or near-synonyms, half-refactored abstractions left
+  beside old ones, settings stored in two places or split across paired options
+  where partial or conflicting states are ambiguous (e.g., prefer one composite
+  identifier `name@ref` over paired flags), and ad-hoc type branching where a
+  uniform protocol fits.
 - **Right owning layer.** Keep shared core libraries generic and isolate
   single-caller, single-dataset, or single-deployment heuristics at the caller
   boundary. Put defaults and lifecycle cleanup on the owning factory or context

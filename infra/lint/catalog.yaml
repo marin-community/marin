@@ -180,8 +180,6 @@ lanes:
   - ml-consumer-policy-in-shared-layer
   - ml-cross-sibling-import
   - ml-bool-flag-arg
-  - ml-split-dependent-flags
-  - ml-self-parsed-config
   - ml-bool-return-status
   - ml-tuple-return-shape
   - ml-input-type-union
