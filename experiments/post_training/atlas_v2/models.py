@@ -17,6 +17,7 @@ class SourceStatus(StrEnum):
     PENDING = "Pending"
     AVAILABLE = "Available"
     EXCLUDED = "Excluded"
+    DEPRECATED = "Deprecated"
 
 
 class StageName(StrEnum):
@@ -434,6 +435,7 @@ class RegistryRow:
     source_id: str
     status: SourceStatus
     exclusion_reason: str | None = None
+    replacement_source_id: str | None = None
     spec_digest: str | None = None
     upstream_digest: str | None = None
     converter_digest: str | None = None

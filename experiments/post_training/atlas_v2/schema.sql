@@ -2,8 +2,9 @@
 
 CREATE TABLE IF NOT EXISTS atlas_source_registry (
     source_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded')),
+    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated')),
     exclusion_reason TEXT,
+    replacement_source_id TEXT,
     spec_digest TEXT,
     upstream_digest TEXT,
     converter_digest TEXT,
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS atlas_loads (
     available_sources INTEGER NOT NULL,
     pending_sources INTEGER NOT NULL,
     excluded_sources INTEGER NOT NULL,
+    deprecated_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

@@ -45,8 +45,9 @@ SCHEMA_SQL_PATH = Path(__file__).with_name("schema.sql")
 SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS atlas_source_registry (
     source_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded')),
+    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated')),
     exclusion_reason TEXT,
+    replacement_source_id TEXT,
     spec_digest TEXT,
     upstream_digest TEXT,
     converter_digest TEXT,
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS atlas_loads (
     available_sources INTEGER NOT NULL,
     pending_sources INTEGER NOT NULL,
     excluded_sources INTEGER NOT NULL,
+    deprecated_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -238,6 +240,7 @@ class AtlasTx(Protocol):
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
+        replacement_source_id: str | None = None,
     ) -> None: ...
 
     def update_registry_digests(
@@ -383,6 +386,10 @@ class AtlasDb(Protocol):
 
     def get_registry_row(self, source_id: str) -> RegistryRow | None: ...
 
+    def list_registry_rows(self) -> list[RegistryRow]: ...
+
+    def count_active_locks(self) -> tuple[int, int]: ...
+
     def get_registry_digests(self, source_ids: Sequence[str]) -> dict[str, RegistryDigests]: ...
 
     def lookup_repackager_origin(self, source_id: str, upstream_repo: str) -> UpstreamPin | None: ...
@@ -523,6 +530,7 @@ class _LocalAtlasTx:
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
+        replacement_source_id: str | None = None,
         upstream: UpstreamPin | None = None,
         digests: RegistryDigests | None = None,
         spec_commit_sha: str | None = None,
@@ -537,16 +545,17 @@ class _LocalAtlasTx:
             self._conn.execute(
                 """
                 INSERT INTO atlas_source_registry (
-                    source_id, status, exclusion_reason,
+                    source_id, status, exclusion_reason, replacement_source_id,
                     spec_digest, upstream_digest, converter_digest,
                     env_digest, grader_digest, modes_digest, modes_json,
                     spec_commit_sha, on_main, upstream_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     source_id,
                     status.value,
                     exclusion_reason,
+                    replacement_source_id,
                     digests.spec_digest if digests else None,
                     digests.upstream_digest if digests else None,
                     digests.converter_digest if digests else None,
@@ -567,6 +576,7 @@ class _LocalAtlasTx:
             UPDATE atlas_source_registry
             SET status = ?,
                 exclusion_reason = ?,
+                replacement_source_id = COALESCE(?, replacement_source_id),
                 spec_digest = COALESCE(?, spec_digest),
                 upstream_digest = COALESCE(?, upstream_digest),
                 converter_digest = COALESCE(?, converter_digest),
@@ -583,6 +593,7 @@ class _LocalAtlasTx:
             (
                 status.value,
                 exclusion_reason,
+                replacement_source_id,
                 digests.spec_digest if digests else None,
                 digests.upstream_digest if digests else None,
                 digests.converter_digest if digests else None,
@@ -604,11 +615,13 @@ class _LocalAtlasTx:
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
+        replacement_source_id: str | None = None,
     ) -> None:
         self.upsert_registry_status(
             source_id=source_id,
             status=status,
             exclusion_reason=exclusion_reason,
+            replacement_source_id=replacement_source_id,
         )
 
     def update_registry_digests(
@@ -871,16 +884,18 @@ class _LocalAtlasTx:
         available = sum(1 for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
         pending = sum(1 for r in rows if r["status"] == SourceStatus.PENDING.value)
         excluded = sum(1 for r in rows if r["status"] == SourceStatus.EXCLUDED.value)
+        deprecated = sum(1 for r in rows if r["status"] == SourceStatus.DEPRECATED.value)
         total_tasks = sum(int(r["final_task_count"] or 0) for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
 
         self._conn.execute(
             """
             INSERT INTO atlas_loads (
                 load_id, main_commit_sha, run_id,
-                available_sources, pending_sources, excluded_sources, total_tasks, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                available_sources, pending_sources, excluded_sources,
+                deprecated_sources, total_tasks, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (load_id, main_commit_sha, str(run_id), available, pending, excluded, total_tasks, now_iso),
+            (load_id, main_commit_sha, str(run_id), available, pending, excluded, deprecated, total_tasks, now_iso),
         )
         for row in rows:
             receipts = self.get_valid_receipts(row["source_id"])
@@ -907,6 +922,7 @@ class _LocalAtlasTx:
             "available_sources": available,
             "pending_sources": pending,
             "excluded_sources": excluded,
+            "deprecated_sources": deprecated,
             "total_tasks": total_tasks,
         }
 
@@ -1221,33 +1237,46 @@ class LocalAtlasDb:
             tx = _LocalAtlasTx(self._conn, self._now)
             return tx.get_valid_receipts(source_id, stages)
 
+    def _to_registry_row(self, row: sqlite3.Row) -> RegistryRow:
+        return RegistryRow(
+            source_id=row["source_id"],
+            status=SourceStatus(row["status"]),
+            exclusion_reason=row["exclusion_reason"],
+            replacement_source_id=row["replacement_source_id"],
+            spec_digest=row["spec_digest"],
+            upstream_digest=row["upstream_digest"],
+            converter_digest=row["converter_digest"],
+            env_digest=row["env_digest"],
+            grader_digest=row["grader_digest"],
+            modes_digest=row["modes_digest"],
+            modes=_from_json(row["modes_json"]) if row["modes_json"] else {},
+            spec_commit_sha=row["spec_commit_sha"],
+            on_main=bool(row["on_main"]),
+            upstream=_from_json(row["upstream_json"]) if row["upstream_json"] else None,
+            final_tasks_uri=row["final_tasks_uri"],
+            final_tasks_sha256=row["final_tasks_sha256"],
+            final_task_count=row["final_task_count"],
+            commit_receipt_id=UUID(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
+        )
+
     def get_registry_row(self, source_id: str) -> RegistryRow | None:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM atlas_source_registry WHERE source_id = ?",
                 (source_id,),
             ).fetchone()
-            if row is None:
-                return None
-            return RegistryRow(
-                source_id=row["source_id"],
-                status=SourceStatus(row["status"]),
-                exclusion_reason=row["exclusion_reason"],
-                spec_digest=row["spec_digest"],
-                upstream_digest=row["upstream_digest"],
-                converter_digest=row["converter_digest"],
-                env_digest=row["env_digest"],
-                grader_digest=row["grader_digest"],
-                modes_digest=row["modes_digest"],
-                modes=_from_json(row["modes_json"]) if row["modes_json"] else {},
-                spec_commit_sha=row["spec_commit_sha"],
-                on_main=bool(row["on_main"]),
-                upstream=_from_json(row["upstream_json"]) if row["upstream_json"] else None,
-                final_tasks_uri=row["final_tasks_uri"],
-                final_tasks_sha256=row["final_tasks_sha256"],
-                final_task_count=row["final_task_count"],
-                commit_receipt_id=UUID(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
-            )
+            return self._to_registry_row(row) if row is not None else None
+
+    def list_registry_rows(self) -> list[RegistryRow]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM atlas_source_registry ORDER BY source_id ASC").fetchall()
+            return [self._to_registry_row(r) for r in rows]
+
+    def count_active_locks(self) -> tuple[int, int]:
+        with self._lock:
+            src = int(self._conn.execute("SELECT COUNT(*) AS n FROM atlas_source_locks").fetchone()["n"])
+            rel = int(self._conn.execute("SELECT COUNT(*) AS n FROM atlas_release_locks").fetchone()["n"])
+            return src, rel
 
     def get_registry_digests(self, source_ids: Sequence[str]) -> dict[str, RegistryDigests]:
         if not source_ids:
@@ -1514,6 +1543,7 @@ class _PostgresAtlasTx:
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
+        replacement_source_id: str | None = None,
         upstream: UpstreamPin | None = None,
         digests: RegistryDigests | None = None,
         spec_commit_sha: str | None = None,
@@ -1524,12 +1554,12 @@ class _PostgresAtlasTx:
             text(
                 """
                 INSERT INTO atlas_source_registry (
-                    source_id, status, exclusion_reason,
+                    source_id, status, exclusion_reason, replacement_source_id,
                     spec_digest, upstream_digest, converter_digest,
                     env_digest, grader_digest, modes_digest, modes_json,
                     spec_commit_sha, on_main, upstream_json, updated_at
                 ) VALUES (
-                    :source_id, :status, :exclusion_reason,
+                    :source_id, :status, :exclusion_reason, :replacement_source_id,
                     :spec_digest, :upstream_digest, :converter_digest,
                     :env_digest, :grader_digest, :modes_digest, CAST(:modes_json AS jsonb),
                     :spec_commit_sha, :on_main, CAST(:upstream_json AS jsonb), :updated_at
@@ -1537,6 +1567,9 @@ class _PostgresAtlasTx:
                 ON CONFLICT (source_id) DO UPDATE SET
                     status = excluded.status,
                     exclusion_reason = excluded.exclusion_reason,
+                    replacement_source_id = COALESCE(
+                        excluded.replacement_source_id, atlas_source_registry.replacement_source_id
+                    ),
                     spec_digest = COALESCE(excluded.spec_digest, atlas_source_registry.spec_digest),
                     upstream_digest = COALESCE(excluded.upstream_digest, atlas_source_registry.upstream_digest),
                     converter_digest = COALESCE(excluded.converter_digest, atlas_source_registry.converter_digest),
@@ -1557,6 +1590,7 @@ class _PostgresAtlasTx:
                 "source_id": source_id,
                 "status": status.value,
                 "exclusion_reason": exclusion_reason,
+                "replacement_source_id": replacement_source_id,
                 "spec_digest": digests.spec_digest if digests else None,
                 "upstream_digest": digests.upstream_digest if digests else None,
                 "converter_digest": digests.converter_digest if digests else None,
@@ -1578,8 +1612,14 @@ class _PostgresAtlasTx:
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
+        replacement_source_id: str | None = None,
     ) -> None:
-        self.upsert_registry_status(source_id=source_id, status=status, exclusion_reason=exclusion_reason)
+        self.upsert_registry_status(
+            source_id=source_id,
+            status=status,
+            exclusion_reason=exclusion_reason,
+            replacement_source_id=replacement_source_id,
+        )
 
     def update_registry_digests(
         self,
@@ -1874,14 +1914,16 @@ class _PostgresAtlasTx:
         available = sum(1 for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
         pending = sum(1 for r in rows if r["status"] == SourceStatus.PENDING.value)
         excluded = sum(1 for r in rows if r["status"] == SourceStatus.EXCLUDED.value)
+        deprecated = sum(1 for r in rows if r["status"] == SourceStatus.DEPRECATED.value)
         total_tasks = sum(int(r["final_task_count"] or 0) for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
         self._conn.execute(
             text(
                 """
                 INSERT INTO atlas_loads (
                     load_id, main_commit_sha, run_id,
-                    available_sources, pending_sources, excluded_sources, total_tasks, created_at
-                ) VALUES (:lid, :sha, :rid, :avail, :pend, :excl, :tasks, :now)
+                    available_sources, pending_sources, excluded_sources,
+                    deprecated_sources, total_tasks, created_at
+                ) VALUES (:lid, :sha, :rid, :avail, :pend, :excl, :depr, :tasks, :now)
                 """
             ),
             {
@@ -1891,6 +1933,7 @@ class _PostgresAtlasTx:
                 "avail": available,
                 "pend": pending,
                 "excl": excluded,
+                "depr": deprecated,
                 "tasks": total_tasks,
                 "now": now,
             },
@@ -1924,6 +1967,7 @@ class _PostgresAtlasTx:
             "available_sources": available,
             "pending_sources": pending,
             "excluded_sources": excluded,
+            "deprecated_sources": deprecated,
             "total_tasks": total_tasks,
         }
 
@@ -2253,6 +2297,28 @@ class PostgresAtlasDb:
         with self._engine.connect() as conn:
             return _PostgresAtlasTx(conn, self._now).get_valid_receipts(source_id, stages)
 
+    def _to_registry_row(self, row: Any) -> RegistryRow:
+        return RegistryRow(
+            source_id=row["source_id"],
+            status=SourceStatus(row["status"]),
+            exclusion_reason=row["exclusion_reason"],
+            replacement_source_id=row["replacement_source_id"],
+            spec_digest=row["spec_digest"],
+            upstream_digest=row["upstream_digest"],
+            converter_digest=row["converter_digest"],
+            env_digest=row["env_digest"],
+            grader_digest=row["grader_digest"],
+            modes_digest=row["modes_digest"],
+            modes=_from_json(row["modes_json"]) if row["modes_json"] else {},
+            spec_commit_sha=row["spec_commit_sha"],
+            on_main=bool(row["on_main"]),
+            upstream=_from_json(row["upstream_json"]) if row["upstream_json"] else None,
+            final_tasks_uri=row["final_tasks_uri"],
+            final_tasks_sha256=row["final_tasks_sha256"],
+            final_task_count=row["final_task_count"],
+            commit_receipt_id=UUID(str(row["commit_receipt_id"])) if row["commit_receipt_id"] else None,
+        )
+
     def get_registry_row(self, source_id: str) -> RegistryRow | None:
         with self._engine.connect() as conn:
             row = (
@@ -2263,27 +2329,18 @@ class PostgresAtlasDb:
                 .mappings()
                 .first()
             )
-            if row is None:
-                return None
-            return RegistryRow(
-                source_id=row["source_id"],
-                status=SourceStatus(row["status"]),
-                exclusion_reason=row["exclusion_reason"],
-                spec_digest=row["spec_digest"],
-                upstream_digest=row["upstream_digest"],
-                converter_digest=row["converter_digest"],
-                env_digest=row["env_digest"],
-                grader_digest=row["grader_digest"],
-                modes_digest=row["modes_digest"],
-                modes=_from_json(row["modes_json"]) if row["modes_json"] else {},
-                spec_commit_sha=row["spec_commit_sha"],
-                on_main=bool(row["on_main"]),
-                upstream=_from_json(row["upstream_json"]) if row["upstream_json"] else None,
-                final_tasks_uri=row["final_tasks_uri"],
-                final_tasks_sha256=row["final_tasks_sha256"],
-                final_task_count=row["final_task_count"],
-                commit_receipt_id=UUID(str(row["commit_receipt_id"])) if row["commit_receipt_id"] else None,
-            )
+            return self._to_registry_row(row) if row is not None else None
+
+    def list_registry_rows(self) -> list[RegistryRow]:
+        with self._engine.connect() as conn:
+            rows = conn.execute(text("SELECT * FROM atlas_source_registry ORDER BY source_id ASC")).mappings().all()
+            return [self._to_registry_row(r) for r in rows]
+
+    def count_active_locks(self) -> tuple[int, int]:
+        with self._engine.connect() as conn:
+            src = int(conn.execute(text("SELECT COUNT(*) FROM atlas_source_locks")).scalar_one())
+            rel = int(conn.execute(text("SELECT COUNT(*) FROM atlas_release_locks")).scalar_one())
+            return src, rel
 
     def get_registry_digests(self, source_ids: Sequence[str]) -> dict[str, RegistryDigests]:
         if not source_ids:
