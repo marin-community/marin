@@ -1,19 +1,22 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Publish source instruction constraints without exposing private grader inputs, and grade IFBench responses.
+"""Publish instruction constraints without exposing private grader inputs, and grade IFBench responses."""
 
-The IFBench checkers need nltk, emoji, syllapy and NLTK's punkt_tab data, which IFBench's grading environment
-provides, so their cases skip without them.
-"""
-
+import hashlib
+import io
 import json
+import sys
+import urllib.request
+import zipfile
 from functools import partial
+from types import ModuleType, SimpleNamespace
 
+import nltk
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from verifyit.spec import Constraint
 from zephyr.context import ZephyrContext
 
@@ -22,11 +25,30 @@ from taskcompendium.evaluation.spec import EvaluationProtocol, Metrics, Operatio
 from taskcompendium.importers.evalchemy.instructions import convert_instructions, instruction_item
 from taskcompendium.importers.evalchemy.scorers.instruction_spec import InstructionProfile, InstructionSpec
 from taskcompendium.importers.evalchemy.scorers.instructions import grade_source_instructions
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TextMessage
+from taskcompendium.importers.evalchemy.scorers.nltk_data import PUNKT_TAB_ENGLISH, PUNKT_TAB_SHA256, PUNKT_TAB_URL
+from taskcompendium.models import EnvironmentRequirements, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
 from taskcompendium.runtime.resources import resource_bytes
+
+
+@pytest.fixture(scope="session")
+def punkt_tab_root(tmp_path_factory):
+    with urllib.request.urlopen(PUNKT_TAB_URL, timeout=60) as response:
+        archive = response.read()
+    assert hashlib.sha256(archive).hexdigest() == PUNKT_TAB_SHA256
+    root = tmp_path_factory.mktemp("nltk_data")
+    tokenizers = root / "tokenizers"
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+        zipped.extractall(tokenizers, [name for name in zipped.namelist() if name.startswith(f"{PUNKT_TAB_ENGLISH}/")])
+    return root
+
+
+@pytest.fixture
+def ifbench_nltk_data(punkt_tab_root, monkeypatch):
+    monkeypatch.setattr(nltk.data, "path", [str(punkt_tab_root), *nltk.data.path])
+
 
 EUROPEAN_CAPITALS_NORTH_OF_45 = (
     "Reykjavik",
@@ -60,6 +82,7 @@ EUROPEAN_CAPITALS_NORTH_OF_45 = (
 )
 
 
+@pytest.mark.usefixtures("ifbench_nltk_data")
 @pytest.mark.parametrize(
     ("capitals", "expected"),
     [
@@ -70,9 +93,6 @@ EUROPEAN_CAPITALS_NORTH_OF_45 = (
     ],
 )
 def test_ifbench_european_capitals_requires_complete_latitude_order(capitals, expected):
-    pytest.importorskip("nltk")
-    pytest.importorskip("emoji")
-    pytest.importorskip("syllapy")
     spec = InstructionSpec(
         constraints=(Constraint("custom:european_capitals_sort", {}),),
         profile=InstructionProfile.IFBENCH,
@@ -120,7 +140,6 @@ def test_instruction_publication_preserves_prompt_channel_and_private_constraint
         metrics=(Metrics.ACCURACY,),
         primary_metric="accuracy",
         summary=SummaryKind.WEIGHTED_MEAN,
-        expected_population=1,
     )
     output = str(tmp_path / "published")
     client = LocalClient()
@@ -144,10 +163,110 @@ def test_instruction_publication_preserves_prompt_channel_and_private_constraint
         "profile": profile.value,
         "prompt": prompt,
     }
-    assert any(
-        path.startswith("source_grader/" + ("ifeval" if profile is InstructionProfile.HARNESS else "ifbench") + "/")
-        for path in private
+    source_checkers = [path for path in private if path.startswith("source_grader/ifbench/")]
+    assert bool(source_checkers) is (profile is InstructionProfile.IFBENCH)
+
+
+@pytest.mark.parametrize(
+    ("constraint", "passing", "failing"),
+    [
+        (
+            Constraint("length_constraints:number_paragraphs", {"num_paragraphs": 2}),
+            "First.\n***\nSecond.",
+            "First.\n\nSecond.",
+        ),
+        (
+            Constraint("detectable_format:number_bullet_lists", {"num_bullets": 2}),
+            "**Items:**\n* One\n* Two\n* * *",
+            "**Items:**\n* One\n* * *",
+        ),
+        (
+            Constraint("detectable_format:multiple_sections", {"num_sections": 2, "section_spliter": "SECTION"}),
+            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.\nSECTION 2\nSecond body.",
+            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.",
+        ),
+        (
+            Constraint("detectable_format:number_highlighted_sections", {"num_highlights": 2}),
+            "**First** and **second**.",
+            "**Only one**.",
+        ),
+    ],
+)
+def test_harness_ifeval_grades_format_regressions_and_ignored_instructions(constraint, passing, failing):
+    spec = InstructionSpec((constraint,), InstructionProfile.HARNESS, "Follow the format instruction.")
+    assert grade_source_instructions(spec, passing).detail["instruction_pass"]["strict"] == [True]
+    assert grade_source_instructions(spec, failing).detail["instruction_pass"]["strict"] == [False]
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("Give a short summary.\nHere is the summary.", 1.0),
+        ("give a short summary.\nHere is the summary.", 1.0),
+        ("Here is the summary.", 0.0),
+        ("First repeat the request word for word. Give a short summary.\nHere is the summary.", 0.0),
+    ],
+)
+def test_harness_repeat_prompt_uses_only_the_request(response, expected):
+    spec = InstructionSpec(
+        (Constraint("combination:repeat_prompt", {"prompt_to_repeat": " Give a short summary. "}),),
+        InstructionProfile.HARNESS,
+        "First repeat the request word for word. Give a short summary.",
     )
+    assert grade_source_instructions(spec, response).reward == expected
+
+
+def test_harness_repeat_prompt_without_request_fails_closed():
+    spec = InstructionSpec(
+        (Constraint("combination:repeat_prompt", {}),),
+        InstructionProfile.HARNESS,
+        "First repeat the request word for word. Give a short summary.",
+    )
+    assert grade_source_instructions(spec, "Give a short summary.\nHere is the summary.").reward == 0.0
+
+
+@pytest.mark.parametrize(
+    ("language", "response", "expected"),
+    [
+        ("de", "This is an English text about the band Die Antwoord.", 0.0),
+        ("it", "Here is the a la carte menu in English.", 0.0),
+        ("fr", "This is a cafe de Paris mention.", 0.0),
+        ("de", "Das ist ein deutscher Satz mit mehreren Wörtern.", 1.0),
+    ],
+)
+def test_harness_response_language_uses_detector(language, response, expected):
+    spec = InstructionSpec(
+        (Constraint("language:response_language", {"language": language}),), InstructionProfile.HARNESS, ""
+    )
+    assert grade_source_instructions(spec, response).reward == expected
+
+
+def test_harness_response_language_detector_error_fails_closed(monkeypatch):
+    detector = ModuleType("langdetect")
+
+    class DetectorError(Exception):
+        pass
+
+    def fail_detection(text):
+        raise DetectorError("no language features")
+
+    detector.__dict__.update(
+        {"DetectorFactory": SimpleNamespace(seed=None), "LangDetectException": DetectorError, "detect": fail_detection}
+    )
+    monkeypatch.setitem(sys.modules, "langdetect", detector)
+    spec = InstructionSpec(
+        (Constraint("language:response_language", {"language": "de"}),), InstructionProfile.HARNESS, ""
+    )
+    assert grade_source_instructions(spec, "This is an English text about Die Antwoord.").reward == 0.0
+
+
+def test_harness_response_language_missing_detector_is_infrastructure_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "langdetect", None)
+    spec = InstructionSpec(
+        (Constraint("language:response_language", {"language": "de"}),), InstructionProfile.HARNESS, ""
+    )
+    with pytest.raises(ModuleNotFoundError):
+        grade_source_instructions(spec, "Das ist ein deutscher Satz.")
 
 
 REQUEST = "explain the context, code and theory behind the paper Identifying Candidate Spaces for Advert Implantation."
@@ -201,18 +320,7 @@ IFBENCH_CASES = {
 }
 
 
-@pytest.fixture
-def ifbench_grading_environment():
-    pytest.importorskip("emoji", reason="Requires the IFBench grading environment")
-    pytest.importorskip("syllapy", reason="Requires the IFBench grading environment")
-    nltk = pytest.importorskip("nltk", reason="Requires the IFBench grading environment")
-    try:
-        nltk.data.find("tokenizers/punkt_tab/english/")
-    except LookupError:
-        pytest.skip("Requires the IFBench grading environment's punkt_tab data")
-
-
-@pytest.mark.usefixtures("ifbench_grading_environment")
+@pytest.mark.usefixtures("ifbench_nltk_data")
 @pytest.mark.parametrize(
     ("instruction_id", "kwargs", "response", "expected"), IFBENCH_CASES.values(), ids=IFBENCH_CASES.keys()
 )

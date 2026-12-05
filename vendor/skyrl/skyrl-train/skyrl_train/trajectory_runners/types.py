@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Any, Dict, List, Literal, NotRequired, Optional, TypedDict, Union
 
 import numpy as np
+from rigging.task_errors import ErrorIdentity
 
 from skyrl_gym.verification import VerificationResult
 from taskcompendium.grading_result import Outcome
@@ -13,10 +14,19 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 TrainingPhase = Literal["train", "eval"]
-REWARD_SHAPING_COMPONENT_NAMES = ("passthrough", "non_termination", "overlong", "successful_length", "reasoning_span")
+REWARD_SHAPING_COMPONENT_NAMES = (
+    "passthrough",
+    "non_termination",
+    "overlong",
+    "successful_length",
+    "reasoning_span",
+    "loop_judge",
+    "loop",
+)
 ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
+ERROR_IDENTITIES_KEY = "error_identities"
 
 
 class TokenProvenance(StrEnum):
@@ -39,6 +49,8 @@ class TrajectoryID:
 class BatchMetadata:
     global_step: int | None
     training_phase: TrainingPhase
+    evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,11 +87,13 @@ TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
 
 
 class RewardShapingComponents(TypedDict):
+    loop_judge: NotRequired[float]
     passthrough: float
     non_termination: float
     overlong: float
     successful_length: float
     reasoning_span: float
+    loop: float
 
 
 class RewardShapingLoopSpan(TypedDict):
@@ -118,6 +132,8 @@ class TrajectoryBatch(TypedDict):
     unshaped_reward_available: Optional[List[bool]]
     reward_shaping_components: Optional[List[RewardShapingComponents]]
     reward_shaping_loop_spans: Optional[List[List[RewardShapingLoopSpan]]]
+    # Per row, whether the widened loop-detector family fired on that final row (diagnostic; charged only on failed rows).
+    reward_shaping_loop_family_hits: Optional[List[bool]]
     loop_advantages: Optional[List[List[float]]]
     # Malformed reasoning turns per row, and the response positions of those located on a marker token.
     reasoning_span_violations: NotRequired[List[int]]
@@ -130,9 +146,14 @@ class TrajectoryBatch(TypedDict):
     verifier_tests: Optional[List[Optional[VerifierTestCollection]]]
     loss_masks: List[List[int]]
     stop_reasons: Optional[List[str]]
+    error_identities: NotRequired[list[ErrorIdentity | None]]
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
+    # Per row, the [start, end) response-token span of each model turn's own sampled
+    # tokens, aligned with that row's trailing assistant messages. Observation tokens
+    # between turns sit outside every span.
+    response_turn_spans: NotRequired[List[List[tuple[int, int]]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
@@ -153,6 +174,7 @@ class TrajectoryBatch(TypedDict):
     pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
+    rollout_ids: NotRequired[list[str | None]]
 
 
 @dataclass(frozen=True)

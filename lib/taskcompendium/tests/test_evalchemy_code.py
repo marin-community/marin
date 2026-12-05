@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from zephyr.context import ZephyrContext
 
 from taskcompendium.evaluation.corpus import evaluation_cases
@@ -29,9 +29,8 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.assets import code_protocol
-from taskcompendium.importers.evalchemy.assets.code_protocol import test_program as build_test_program
 from taskcompendium.importers.evalchemy.code import convert_python, python_item, read_crux
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
@@ -97,7 +96,6 @@ def test_python_publication_keeps_tests_private_and_expands_crux_directions(case
         sampling=Sampling(temperature=0, top_p=None, top_k=None, max_tokens=1024, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=None),
         summary=SummaryKind.MEAN,
-        expected_population=len(case["rows"]) * (2 if suite == "cruxeval" else 1),
     )
     output = str(tmp_path / "published")
     client = LocalClient()
@@ -113,7 +111,12 @@ def test_python_publication_keeps_tests_private_and_expands_crux_directions(case
             publish_evaluation_corpus(
                 recipe,
                 protocol,
-                partial(python_item, generation=TextGeneration() if suite == "humaneval" else ChatGeneration()),
+                partial(
+                    python_item,
+                    generation=(
+                        TextGeneration() if suite == "humaneval" else ChatGeneration(response_selection="final_only")
+                    ),
+                ),
                 context,
                 str(root),
                 output,
@@ -121,7 +124,7 @@ def test_python_publication_keeps_tests_private_and_expands_crux_directions(case
         published = list(evaluation_cases(output))
     finally:
         client.shutdown()
-    assert len(published) == protocol.expected_population
+    assert len(published) == len(case["rows"]) * (2 if suite == "cruxeval" else 1)
     if case["suite"] == "cruxeval":
         assert [item.item.groups["direction"] for item in published] == ["input", "output"]
         assert len({item.task.id for item in published}) == 2
@@ -160,6 +163,9 @@ def test_crux_answer_skips_restated_tag_instruction(direction, response, expecte
 
 
 CONCAT = "def f(text, value):\n    return text + value"
+NESTED_ARGUMENTS = "[('u', 1)], [('s', 7), ('u', -5)]"
+NESTED = "[('u', 1), ('s', 7), ('u', -5)]"
+TURN_END = "<|eot_id|>"
 
 
 def _passes(program: str) -> bool:
@@ -185,6 +191,13 @@ def _passes(program: str) -> bool:
         # An output answer containing f(<input>), or an input answer without a call, is not an answer.
         ("output", "'a', 'b'", "'ab'", "[ANSWER]\nassert f('a', 'b') == f('a', 'b')\n[/ANSWER]", False),
         ("input", "'a', 'b'", "'ab'", "[ANSWER]\n'ab'\n[/ANSWER]", False),
+        # Nested list and tuple arguments are read whole, tagged or untagged up to a terminal turn token.
+        ("output", NESTED_ARGUMENTS, NESTED, f"assert f({NESTED_ARGUMENTS}) == {NESTED}{TURN_END}", True),
+        ("input", NESTED_ARGUMENTS, NESTED, f"[ANSWER]assert f({NESTED_ARGUMENTS}) == {NESTED}[/ANSWER]", True),
+        ("output", NESTED_ARGUMENTS, NESTED, f"assert f({NESTED_ARGUMENTS}) == [('u', 2)]{TURN_END}", False),
+        ("output", "3, 4", "7", f"assert f(3, 4) == 7{TURN_END}", True),
+        ("output", "3, 4", "7", f"assert f(3, 4) == 8{TURN_END}", False),
+        ("output", "3, 4", "7", "```python\nassert f(3, 4) == 7\n```", False),
     ],
 )
 def test_crux_reads_answers_by_the_harness_rule(direction, arguments, output, reply, passed):
@@ -219,39 +232,3 @@ def test_execution_program_fails_a_nonterminating_program_within_its_budget(tmp_
     reward, duration = _execute(tmp_path, program, 1)
     assert reward == 0.0
     assert duration < 10
-
-
-@pytest.mark.parametrize(
-    ("direction", "response"),
-    [
-        (
-            "output",
-            "assert f([('u', 1), ('s', 7), ('u', -5)]) == [('u', 1), ('s', 7), ('u', -5)]<|eot_id|>",
-        ),
-        (
-            "input",
-            "[ANSWER]assert f([('u', 1), ('s', 7), ('u', -5)]) == [('u', 1), ('s', 7), ('u', -5)][/ANSWER]",
-        ),
-    ],
-)
-def test_crux_program_accepts_nested_call_and_terminal_turn_token(direction, response):
-    problem = {
-        "code": "def f(value): return value",
-        "input": "[('u', 1), ('s', 7), ('u', -5)]",
-        "output": "[('u', 1), ('s', 7), ('u', -5)]",
-    }
-    program = build_test_program(problem, response, "cruxeval", direction)
-    exec(compile(program, "<candidate>", "exec"), {})
-
-
-def test_crux_program_accepts_untagged_answer_with_terminal_turn_token():
-    problem = {"code": "def f(value): return value", "input": "7", "output": "7"}
-    program = build_test_program(problem, "assert f(7) == 7<|eot_id|>", "cruxeval", "output")
-    exec(compile(program, "<candidate>", "exec"), {})
-
-
-def test_crux_program_rejects_untagged_fenced_answer():
-    problem = {"code": "def f(value): return value", "input": "7", "output": "7"}
-    program = build_test_program(problem, "```python\nassert f(7) == 7\n```", "cruxeval", "output")
-    with pytest.raises(SyntaxError):
-        compile(program, "<candidate>", "exec")

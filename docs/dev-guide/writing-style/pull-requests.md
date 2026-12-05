@@ -22,11 +22,34 @@ Prefer `[sft] Add the OpenCode chat template` over
   competent reader who was not part of the authoring session and may encounter
   it months later. This follows the Linux kernel's guidance for
   [describing changes](https://docs.kernel.org/process/submitting-patches.html#describe-your-changes).
-- Use as many words as the review-relevant information needs and no more. Most
-  bodies are a few plain paragraphs with no headings; benchmarks, reproduction
-  details, or compatibility constraints may justify more.
-- Lead with the behavior that changes. Follow with the reason or constraint that
-  shaped it.
+- Describe concretely what this PR changed and why that change is necessary.
+- Distinguish between prior and post-PR behavior, targeting the description at
+  an engineer familiar with the Marin codebase but not specifically with this
+  particular area.
+- State the prior behavior or symptom, and how it was found when known. A
+  reader should be able to tell what was wrong or missing and what the PR does
+  about it. A one-sentence body is too terse when it names the fix but not the
+  problem.
+- Use active voice and describe the state as of the PR: "The loader now
+  retries" or "Retry failed reads", not "Retries were added". When a
+  present-tense sentence could describe either `main` or the PR, mark which one
+  it means with "previously", "now", or "before this change".
+- For a fix, state the intended behavior before the symptom, so a reader can
+  judge both the bug and the fix: "Grug MoE training should route stacked
+  expert matrices to MuonH and norm weights to Adam. Previously, the generic
+  MuonH backend passed four-dimensional expert directions through without
+  Newton-Schulz."
+- Use "previously" only for behavior the PR changes. A rule the PR leaves in
+  place stays in the present tense, even when it explains the motivation. A PR
+  that adds one user to a budget tier writes "Users without an entry fall back
+  to the default budget", not "Previously, users without an entry fell back".
+- Headings are optional. A short body is usually plain paragraphs. When prior
+  and post-PR behavior are easy to confuse, `Before` and `After` labels or
+  headings can separate them. Do not add a heading that only restates the next
+  paragraph.
+- Use as many words as the review-relevant information needs and no more;
+  benchmarks, reproduction details, or compatibility constraints may justify
+  more.
 - Keep concrete symptoms, measured results, baselines, and caveats when they
   explain the change or affect the review decision. State them once and link
   detailed evidence when the full record belongs elsewhere.
@@ -48,8 +71,7 @@ The body must stand alone, but it does not need to reproduce the diff. Delete:
 - filler openers such as `This PR`, `In this change`, or `Summary of changes`.
 
 Use a list, table, or diagram only when it conveys steps, data, or a relationship
-that is hard to express in prose. Do not add section headings to a normal PR
-body. Markdown is not a completeness signal.
+that is hard to express in prose. Markdown is not a completeness signal.
 
 ## Compress An Implementation Report
 
@@ -59,13 +81,16 @@ reproduction, and companion-work sections. Keep the review-relevant facts:
 ```text
 Title: [sft] Add the OpenCode chat template
 
-Add the OpenCode/Qwen3 tools-aware chat template and dataset-format builder for
-assistant-only loss masking. Generation markers leave rendered token IDs
-unchanged while defining the tokens included in the loss.
+SFT on OpenCode traces needs assistant-only loss masking with the OpenCode/Qwen3
+tools-aware chat template. Marin previously had no template for this format, so
+tool-call turns could not be masked.
 
-The template matched Axolotl token IDs on 60 sampled rows. Its static assistant
-mask intentionally differs at turn boundaries. Part of #7098; preprocessing is
-in #7454.
+Add the template and a dataset-format builder. Generation markers leave rendered
+token IDs unchanged while defining the tokens included in the loss. The template
+matched Axolotl token IDs on 60 sampled rows. Its static assistant mask
+intentionally differs at turn boundaries. Preprocessing is in #7454.
+
+Part of #7098
 ```
 
 The diff shows constant names and test cases. Linked artifacts can hold the
@@ -82,17 +107,11 @@ Before committing or calling `gh pr create` or `gh pr edit`:
    reader needs.
 3. Apply the [prose review](review-prose.md). Delete every sentence that
    does not add behavior, motivation, evidence, a caveat, or an issue link.
-4. Check that the title, opening sentence, and issue link agree with the actual
-   branch scope.
+4. Check that the body states the prior behavior and the post-PR behavior, and
+   that the title, body, and issue link agree with the actual branch scope.
 5. After creating or editing the PR, fetch the published text with
    `gh pr view --json title,body` and correct any text added or altered by the
    publishing tool.
 
 Use `printf %s '<title>' | wc -m` for the title. Inspect the body file itself
 after drafting it.
-
-The agent prose cleanup workflow defaults to leaving published descriptions
-alone. It makes small edits only for egregious prose or agent attribution, such
-as "written by Claude". A useful 80-character description is fine; length,
-minor style issues, and harmless formatting alone do not warrant a rewrite.
-It does not replace the author's exact-payload review.

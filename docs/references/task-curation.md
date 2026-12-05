@@ -143,33 +143,12 @@ the training population.
 
 For the current task-to-training recipe, see the [Snowball RL experiments](../recipes/rl-experiments.md).
 
-The recipe contains an explicit source allowlist and family quotas. For example,
-this small recipe selects 100 calendar tasks from two admitted sources:
-
-```json
-{
-  "name": "calendar-trial",
-  "version": "2026.10.23.1",
-  "sources": {
-    "Task Trove:laion__nemotron-gym-agent-calendar-v2": "calendar",
-    "Task Trove:laion__nemotron-gym-instruction-following-calendar-v3": "calendar"
-  },
-  "family_limits": {"calendar": 100},
-  "heldout": [{
-    "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
-    "version": "2026.10.23.1",
-    "rows": 910,
-    "format": "historical"
-  }],
-  "validation_per_family": 20,
-  "seed": 20261023
-}
-```
-
-The retained S3 heldout input contains all 910 original Snowball development
-tasks, with string columns `lowered_task_spec` (TaskSpec 0.27) and `teacher_route`.
-Its pinned upstream is
-[`cb728a7` on Hugging Face](https://huggingface.co/datasets/open-athena/Snowball-Smartie-RL-2026.10.15.32-Data/tree/cb728a7636caad3fc6fa6b6ba85a49194d9d69a3).
+The recipe declares an explicit source allowlist, family quotas, heldout inputs,
+an evaluation sample size per family, and a seed. Each heldout input includes its
+URI, version, format, and expected row count. See the
+[checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
+for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
+for their dataset lineage.
 
 Use `--selection recipe.json` alongside the normal FULL campaign options, or
 select again from the campaign's saved admitted corpus:
@@ -208,37 +187,22 @@ Every training row carries `family`, `aai_category`, `source`, `topic` and
 `task_manifest.parquet` uses the shared `finestore.rl.strata.SelectionTaskRow`
 schema for the complete training and heldout pool: task digest, strata, active
 membership, grader metadata and measured difficulty. `summary.json` stores the
-versioned `SelectionDefinition` with its pool and active files. Historical
-upstream pass rates remain measured difficulty values; they are not inferred tags. Historical Nemotron panel tasks use the package
-environment from an admitted task in their matching training component; their
-private grader resources and command stay attached to each task. The historical
-structural heldout tasks use the shared closure converter. SkyRL chooses rollout
-limits, harnesses and verifier backends when it loads these canonical tasks.
+versioned `SelectionDefinition` with its pool and active files. Upstream pass
+rates remain measured difficulty values; they are not inferred tags. SkyRL chooses
+rollout limits and harnesses when it loads these canonical tasks. Shellbox
+allocates both agent and verifier machines from the worker's deployment context.
 
 ### EvalLite
 
-EvalLite is a fixed sample of 1,500 public benchmark tasks that RL runs
-grade on the training job's own machines, with no container image or judge
-service. It draws only from evaluation sources and skips any task that matches
-training data or the 910-task development panel, which tuning looks at. It
-compares checkpoints of one model; it is not a headline benchmark (use
+EvalLite is a heldout benchmark selection that RL runs grade on the training
+job's own machines, with no container image or judge service. It draws only
+from evaluation sources and excludes matches against training data and the
+development panel. It compares checkpoints of one model; it is not a headline benchmark (use
 [`experiments/evaluation`](https://github.com/marin-community/marin/tree/main/experiments/evaluation) for that) and does not
 cover multi-turn agent work or long context.
 
-| family | sources (tasks) | fast subset |
-|---|---|---|
-| scientific_reasoning | MATH500 (500), AIME24 (20) | 35 |
-| general | MMLU-Pro (200), GPQA-Diamond (50) | 17 |
-| competitive_coding | HumanEval+ (164), MBPP+ (111) | 18 |
-| structural | IFEval (150), IFBench (140) | 19 |
-| agents | NeMo next tool call (165) | 11 |
-
-Benchmark tasks come from the catalog's Evalchemy corpora, asked once in chat
-form without examples. An agents task shows a tool-use conversation and asks for
-the next tool call; only the exact function name with exact JSON arguments
-scores 1. It measures tool-call accuracy, not agent ability. The agents part
-stays only while the starting model passes 5%–95% of its answers; the published
-panel measured 19.2%.
+The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#evallite)
+records its source composition, task protocols, and pinned panel lineage.
 
 To change the panel:
 
@@ -275,17 +239,17 @@ retired; missing reference evidence does not establish saturation.
 
 ### Rebuild a Snowball training selection
 
-`recipes/snowball-100k.json` selects the 100,000 training tasks from twelve
-admitted training sources, with a quota for each source. It excludes the
-development panel (`heldout`) and EvalLite (`exclusions`) by task ID, full
-conversation and whitespace-normalized final user statement, and refuses tasks
-that need a container image or a judge service.
+Ungated Snowball and Mochi presets use versioned training and evaluation
+selections. Their manifests use catalog source IDs, and their summaries record
+parent versions. The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
+records the selection lineage.
 
-The checked-in recipe names version `2026.11.10.1`, which is not yet published;
-build it before training on it. The published `snowball-100k@2026.11.04.1` was
-built before EvalLite and has no `exclusions`; the panel build excludes it
-instead, and existing Snowball controls use it. Published versions are frozen;
-any recipe change takes a new version.
+`recipes/snowball-100k.json` assigns source quotas and declares heldout and
+exclusion inputs. The selection builder excludes declared inputs by task ID,
+full conversation and whitespace-normalized final user statement, and refuses
+tasks that need a container image or a judge service.
+
+Published versions are frozen; any recipe change takes a new version.
 
 Run the driver with an admitted `--corpus`, `--selection RECIPE.json` and
 `--run`. Use a separate `--artifact-root` for an independent rebuild.
@@ -296,7 +260,9 @@ To change the Snowball training tasks, copy `recipes/snowball-100k.json` under a
 name or version and run a FULL [campaign](#run-a-campaign) with `--selection` set to
 that recipe. Repeat `--source` for each recipe source, using its invocation name from
 [`runnable_sources()`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py):
-recipe ID `MarinSkyRL:eurus2_code` is `--source eurus2_code`. To select again from a
+recipe ID `MarinSkyRL:eurus2_code` is `--source eurus2_code`. A recipe's historical
+source IDs resolve through the alias table, so older recipes select the renamed
+sources without edits. To select again from a
 finished campaign, pass its `corpus.json` with `--corpus` as shown in
 [Final task selection](#final-task-selection). Check the source and family counts in
 `summary.json` before training.
@@ -395,8 +361,23 @@ ArtifactSteps.
 ## Declarations
 
 An `RlDataSource` has `info`, a typed `config` and an optional `pipeline`.
-`SourceInfo` requires a stable `id`, display `title` and `origin`; it adds family,
-search tags, notes and an optional input-row count. The `deprecated` tag marks a
+`SourceInfo` generates `id` and `title` from its upstream identity keys:
+`id` is `<origin>:<upstream_dataset>[/<subset>][@<variant>]` and `title` is
+`<upstream_name> · <subset> · <variant>`, omitting absent parts. `origin` is a
+`SourceOrigin` naming the upstream provider; internal campaigns and pipelines
+belong in `build_path`. Stored records written under historical IDs resolve
+through the alias table (`finestore.rl.source_identity`) where they are read -
+recipes, corpora and catalog joins canonicalize both sides, publication re-keys
+a matched prior row onto its generated identity, and the Atlas load compares a
+selected assessment's source through the same aliases, so historical keys
+select renamed sources. Every source states its `data_restriction` tier
+explicitly; `PRIVATE_ALWAYS` keeps the source's content in its private store
+whatever else changes, and the tier travels with the qualified declaration the
+source's ingestion publishes, not with this catalog row. `current_release`
+pins the exact release consumed for training, separately from the upstream
+provenance URL, and `license_receipt` references the stage-0 license resolution
+that ingest and admission rest on (`RlDataSource.require_license` fails closed
+on it). The `deprecated` tag marks a
 source `Deprecated` in the catalog (overriding `excluded`), and its notes carry
 the deprecation reason. A source without a `pipeline` is `Inventory`: it stays
 visible in the Atlas with its evidence, but it is never admitted to selection and
@@ -434,16 +415,10 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-Measurement runs that production path rather than reimplementing it
-(`experiments/post_training/task_curation/daytona_identity.py`): each pinned
-task's environment is materialized to a build context, the `MachineSpec` is
-built through Harbor's own task-config mapping
-(`harbor.environments.daytona.machine_spec`), and the name comes from
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec` — the same
-derivation the Daytona factory uses to name and create snapshots. A task the
-production validation rejects (for example a Dockerfile with `ADD`, which
-Daytona cannot build) counts as a failure and is reported, not treated as safe.
-No Daytona API calls are made. `oracle_validation` separately records how
+For a quota measurement, construct each task's machine request using the execution
+path and count distinct names with the
+[offline Daytona snapshot procedure](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe).
+`oracle_validation` records how
 execution was qualified; see
 [Sources without oracle solutions](#sources-without-oracle-solutions). A
 `SourceReference` groups a
@@ -496,8 +471,10 @@ two fields: `inputs`, the staged auxiliary sources, and `grader_environment`, th
 
 `HarborHubSource(name, revision, read)` acquires a complete release pinned by
 `sha256:...`. It caches the original task archives as
-`tasks/<task-reference-hash>.tar.gz`, verifies their extracted contents with the
-vendored Harbor runtime, and records the task references in `release.json`.
+`tasks/<task-reference-hash>.tar.gz` and records task references in `release.json`.
+New downloads hash every regular archive member and compare the digest with the
+public Hub record. Cached archives are reused without rehashing. Archives with
+files outside Harbor's hashed task paths fail the check.
 The recipe's `read(StoragePath, ConversionContext)` yields rows from each archive,
 using the same custom-reader interface as HF sources. Acquisition does not
 convert task files or impose a package size cutoff. Dataset-level scoring files
@@ -505,13 +482,11 @@ are not supported.
 
 The existing download cache, sampling, and local-input overrides apply. Retries
 reuse completed archives; use a fresh override directory for a different release
-or task selection. The cache identity includes the release, acquisition code, and
-vendored runtime's source and lock digests. To acquire selected tasks locally,
-inspect the CLI in its isolated environment:
+or task selection. The cache identity includes the release digest. To acquire
+selected tasks locally, inspect the CLI:
 
 ```bash
-uv run --isolated --project vendor/harbor --extra runtime --no-default-groups --frozen \
-  python -m experiments.post_training.task_curation.harbor_hub --help
+uv run python -m experiments.post_training.task_curation.harbor_hub --help
 ```
 
 ## Environments
@@ -570,11 +545,14 @@ identity; lock-backed worker environments retain their existing identities.
 
 A task's grader is one of three kinds:
 
-- `VerifyitGrader` names a stock verifyit mode. Without an environment it grades
-  in process; with `environment=required_grader_environment(context)` it grades
-  in a fresh machine of the grader's environment. A `judge` grades on the host,
-  through its judge service, also when it declares an environment.
-- `ScriptGrader` runs a command in a fresh machine of the grader's environment. Archived
+- `VerifyitGrader` names a stock verifyit mode. Without a placement it grades
+  in process; with
+  `placement=GraderMachine(environment=required_grader_environment(context))` it
+  grades in a fresh machine of the grader's environment. A `judge` grades on the
+  host, through its judge service, also when it declares a placement.
+- `ScriptGrader` runs a command in the machine its placement selects: a fresh
+  machine of the grader's environment (`GraderMachine`), or the agent's machine
+  after the agent finishes (`AgentMachine`). Archived
   TaskTrove graders keep the archive's `tests/test.sh`, which writes its reward
   to a file (`FileReward`).
 - `NoGrader` records a source evaluator this repository cannot run, with the
@@ -733,7 +711,7 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `no_oracle_liveness` samples tasks by
+**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
 base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
 machine's setup commands do not run in this path; the grader's declared setup
 commands do. A `negative_verdict` requires exit code zero, a reward below one,
@@ -760,7 +738,8 @@ The report's `summary` prints the offline rates. Run the empty-submission
 sample over lowered tasks with:
 
 ```bash
-uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
+uv run python -m experiments.post_training.task_curation.verify_empty_submissions \
+    --deployment /path/to/shellbox.json \
     --lowered /path/to/lowered-tasks.parquet \
     --manifest /path/to/manifest.json \
     --output /path/to/liveness.jsonl \
@@ -770,9 +749,11 @@ uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
 Pass the resulting JSONL to the offline command with `--liveness /path/to/liveness.jsonl`
 to combine the receipts. That command rejects duplicate and unknown task IDs.
 
-This phase needs a Daytona credential for image-graded tasks. It records each
-sample's outcome and snapshot name in the JSONL file. Hand snapshot names to an
-operator for cleanup as `.agents/ops/daytona.md` describes.
+The deployment file contains a Shellbox backend order and options. Use
+`{"order":["local"],"options":{"local":{"image_mode":"host_only"}}}` for host-only
+grading. Add an image backend to the order to grade image-based tasks. Daytona
+options include the name of the configured API key secret. The JSONL file records
+each sample's verdict, verifier exit status, and executed-test count.
 
 ## Conversion modes
 
@@ -860,7 +841,7 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
   --review-cache CACHE_PREFIX --mode sample \
   --max-workers 64 --coordinator-memory 16g --concurrent-sources 10 \
   --normalized-shards 32 \
-  --image-backend gvisor \
+  --image-backend iris \
   --worker-image ghcr.io/marin-community/iris-task@sha256:DIGEST \
   --report-path CAMPAIGN_PREFIX/sample.json
 ```
@@ -900,14 +881,17 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 `files.tar`; the sandbox mounts that directory, the system directories and each
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
-Image grading requires `--image-backend gvisor` or `--image-backend daytona`.
-The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
+Shellbox tries ShellSim, the configured image factory, and Local in that order.
+Set `--image-backend iris` or `--image-backend daytona` to add a remote image factory.
+The Iris backend uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
-Neither path requires a Docker daemon in the Zephyr worker. Without an image backend,
-controls can still use package locks through Local or explicit simulator requirements
-through ShellSim. Programmatic callers pass grading machines through `RecipeSettings.machines`.
-Grading machines never have network access. Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
+Neither remote backend requires a Docker daemon in the Zephyr worker.
+CPU and memory limits on Local depend on cgroup delegation.
+Package locks run in the local host environment.
+Programmatic callers pass grading machines through `RecipeSettings.machines`.
+Control machines run with network denied.
+Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
 the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
 `--base-url` overrides it. `--mode sample` is a test run that
 converts and gates only each source's panel. `--mode full` runs each source on

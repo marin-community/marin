@@ -20,6 +20,18 @@ A reviewable Marin pull request:
 - Keeps public interfaces, invariants, dependency direction, configuration,
   and types coherent across every changed call site. Marin does not preserve
   backward compatibility unless the request explicitly requires it.
+- Ensures every artifact referenced by code in the pull request is buildable
+  from that pull request, has build code already on the target branch or in a
+  lower pull request in the same stack, or has a code comment explaining why
+  the build code is unavailable. Build code checked into another repository at
+  a pinned revision also qualifies. Clearly third-party artifacts, such as
+  upstream Hugging Face models or datasets, PyPI packages, and upstream container
+  images, are exempt from the build-code and explanation requirement. Artifacts
+  built by Marin or its forks remain subject to it. Trace non-exempt references
+  to their build code or explanatory comment; flag references that satisfy
+  neither condition.
+  Check source provenance; downloading artifacts or executing builds is not
+  required for this review.
 - Uses tests for behavior rather than implementation details, incidental prose,
   private state, tautologies, or mocks below an I/O boundary.
 - Keeps abstraction proportional to demonstrated reuse. Flag a maintainability
@@ -31,9 +43,10 @@ A reviewable Marin pull request:
 
 Report only actionable defects introduced by the pull request. Validate every
 finding against the diff, relevant surrounding code, and applicable
-instructions. Do not report style preferences, speculative failures, harmless
-duplication in `experiments/grug`, or pre-existing problems. If the evidence is
-uncertain, omit the finding.
+instructions. For design findings, evidence can be an obligation the change
+places on real callers or maintainers. Show where they pay that cost and how
+the proposed change removes it. Omit style preferences, speculative failures,
+harmless duplication in `experiments/grug`, and pre-existing problems.
 
 ## Choose the review mode
 
