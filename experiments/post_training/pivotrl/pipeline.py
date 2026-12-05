@@ -26,7 +26,8 @@ from functools import partial
 import click
 import zstandard
 from evalrecords.records import CuratedSettings, TaskEvidence
-from fray.local_backend import LocalClient
+from fray.current_client import current_client
+from fray.types import ResourceConfig
 from iris.cli.connect import open_iris_client
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
@@ -321,18 +322,21 @@ def prepare_command(source: str, output: str) -> None:
 @click.option("--trials", type=int, default=TRIALS, show_default=True)
 def publish_command(prepared: str, output: str, families: tuple[str, ...], trials: int) -> None:
     summary = json.loads((StoragePath(prepared) / SUMMARY_FILE).read_text())
-    client = LocalClient()
-    try:
-        with ZephyrContext(client=client, max_workers=4, chunk_storage_prefix=f"{output}/chunks") as context:
-            for family in families or tuple(family.value for family in Family):
-                for part in range(summary["parts"][family]):
-                    root = f"{output}/{family}/part-{part:05d}"
-                    if (StoragePath(root) / "evaluation_manifest.json").exists():
-                        click.echo(f"exists {root}")
-                        continue
-                    click.echo(publish(prepared, output, Family(family), part, trials, context))
-    finally:
-        client.shutdown()
+    with ZephyrContext(
+        client=current_client(),
+        max_workers=4,
+        resources=ResourceConfig(cpu=2, ram="16g"),
+        coordinator_resources=ResourceConfig(cpu=2, ram="8g"),
+        chunk_storage_prefix=f"{output}/chunks",
+        name="pivotrl-corpora",
+    ) as context:
+        for family in families or tuple(family.value for family in Family):
+            for part in range(summary["parts"][family]):
+                root = f"{output}/{family}/part-{part:05d}"
+                if (StoragePath(root) / "evaluation_manifest.json").exists():
+                    click.echo(f"exists {root}")
+                    continue
+                click.echo(publish(prepared, output, Family(family), part, trials, context))
 
 
 @cli.command("sample")
