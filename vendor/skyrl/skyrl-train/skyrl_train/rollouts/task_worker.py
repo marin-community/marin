@@ -110,7 +110,8 @@ from skyrl_train.rollouts.training_record import (
     rollout_with_verifier_failure,
     training_rollout,
 )
-from skyrl_train.task_error_handling import ErrorHandlingConfig, failure_treatment
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure, failure_treatment
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
     TASK_MACHINE_ERROR,
