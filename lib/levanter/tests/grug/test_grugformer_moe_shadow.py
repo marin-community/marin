@@ -145,26 +145,43 @@ def _relative_error(actual, expected) -> float:
 
 @pytest.mark.tpu
 @pytest.mark.parametrize(
-    ("capacity_factor", "shadow", "padded", "expected_drops"),
+    ("capacity_factor", "shadow", "padded", "overflow_rounds", "expected_drops", "expected_rounds"),
     [
-        (1.0, None, False, 126),
-        (16.0, ShadowExperts(count=2, rows_per_token=0.25), False, 0),
-        (1.0, ShadowExperts(count=2, rows_per_token=2.0), False, 0),
+        (1.0, None, False, False, 126, None),
+        (16.0, ShadowExperts(count=2, rows_per_token=0.25), False, True, 0, 0),
+        (1.0, ShadowExperts(count=2, rows_per_token=2.0), False, False, 0, None),
         # Clips both the spilled hot rows (56) and the other experts' rows (21).
-        (1.0, ShadowExperts(count=2, rows_per_token=0.25), True, 77),
+        (1.0, ShadowExperts(count=2, rows_per_token=0.25), True, False, 77, None),
+        # CF 0.5 forces one receiver to fill more than two overflow buffers.
+        (0.5, ShadowExperts(count=2, rows_per_token=0.25), True, True, 0, 3),
+        # Without shadow experts the rounds also carry the hot experts' rows.
+        (0.5, None, True, True, 0, 4),
     ],
-    ids=["transport_only_drops", "split_group_no_drops", "shadow_keeps_hot_tails", "spill_is_clipped"],
+    ids=[
+        "transport_only_drops",
+        "zero_rounds",
+        "shadow_keeps_hot_tails",
+        "spill_is_clipped",
+        "spill_replayed",
+        "overflow_without_shadow",
+    ],
 )
 def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function(
     expert_mesh: Mesh,
     capacity_factor: float,
     shadow: ShadowExperts | None,
     padded: bool,
+    overflow_rounds: bool,
     expected_drops: int,
+    expected_rounds: int | None,
 ):
     selected_np = _skewed_routing()
     valid_np = _token_valid(padded)
-    keep = _surviving_assignments(selected_np, valid_np, capacity_factor=capacity_factor, shadow=shadow)
+    keep = (
+        np.broadcast_to(valid_np[:, None], selected_np.shape)
+        if overflow_rounds
+        else _surviving_assignments(selected_np, valid_np, capacity_factor=capacity_factor, shadow=shadow)
+    )
     hidden, intermediate = _dims()
     keys = jax.random.split(jax.random.key(0), 5)
     tokens = selected_np.shape[0]
@@ -209,6 +226,7 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
             capacity_factor=capacity_factor,
             report_capacity_overflow=True,
             shadow_experts=shadow,
+            overflow_rounds=overflow_rounds,
         )
 
     # TPU megablox rejects "highest" on bf16 operands.
@@ -225,6 +243,7 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
         )(args[0], args[2], args[3], args[4])
 
     assert int(counts.dropped) == expected_drops
+    assert counts.overflow_round_count == expected_rounds
     assert _relative_error(actual, expected) < tolerance
     for name, got, want in zip(("x", "weights", "w13", "w2"), actual_grads, expected_grads, strict=True):
         assert _relative_error(got, want) < tolerance, name

@@ -67,6 +67,7 @@ class MochiSFT:
     tokenizer_uri: str
     tokenizer_revision: str
     checkpoints: Literal["periodic", "final", "none"]
+    overflow_rounds: bool = False
     stop_after_steps: int | None = None
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
@@ -132,6 +133,7 @@ class MochiSFT:
             router_bias_mode=self.router_bias_mode,
             capacity_factor=self.capacity_factor,
             shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
             stop_after_steps=self.stop_after_steps,
             eval_every=self.eval_every,
             expert_placement=self.expert_placement,
