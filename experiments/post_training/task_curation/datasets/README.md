@@ -101,3 +101,7 @@ Atlas presents the release's own verdict, method, counts and pinned evidence URL
 These entries remain visible in the
 Atlas and are omitted from campaign execution. Add a recipe when a source's
 conversion is implemented, retaining its stable source ID.
+
+A PDBThink conversion must preserve `CoordinateNoToolsAgent` and the native-token
+budgets in the [pinned usage instructions](https://huggingface.co/datasets/open-athena/pdbthink-coordinate-tasks/blob/3734406cb97b1702844319f9a5d860cbbf8fe660/USAGE.md).
+Keep the [bundled deterministic verifier](https://huggingface.co/datasets/open-athena/pdbthink-coordinate-tasks/blob/3734406cb97b1702844319f9a5d860cbbf8fe660/generator_source.tar.gz).
