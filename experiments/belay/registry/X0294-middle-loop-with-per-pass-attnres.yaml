@@ -4,7 +4,7 @@ name: Middle loop with per-pass AttnRes queries
 category: Depth connections
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7293603002
@@ -12,3 +12,17 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 7a65d42aaf6402ff5502ad8704ce8a2ca4bc2e54
+trials:
+- id: t001
+  variant: middle loop, per-pass AttnRes queries, middle_loop=cross_x2
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0294
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0294
+  wandb: []
+  settings:
+    middle_loop_pass_queries: 'true'
+    middle_loop: cross_x2
+  commit: 6e81f766ef
+  priority: interactive
