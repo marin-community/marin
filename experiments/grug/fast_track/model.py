@@ -591,6 +591,14 @@ class GrugModelConfig:
     train step decays ``alpha`` linearly to 0 by ``NEXT2_TARGET_DECAY_FRAC`` of training; evals score the plain
     next-token loss. Positions whose t+2 target is past the row or in another document get only the next-token term.
     0: off. Excludes ``cplm_plus``, ``pointer_mixture`` and ``ngram_cache_mixture``."""
+    mtp3_target_anneal: bool = False
+    """Scores the one vocabulary softmax against tokens t+1, t+2 and t+3 at weights ``[1, w2, w3]``, normalized per
+    position over the valid targets: the existing cross-entropy plus ``sum_k c_k (z_{y_{t+1}} - z_{y_{t+k}})``
+    (``Transformer.next_token_loss``'s ``mtp3_weights``). The train step anneals ``[w2, w3]`` from
+    ``MTP3_TARGET_WEIGHTS`` (0.5, 0.25): ``w3`` linearly to 0 over the first ``MTP3_TARGET_PHASE_FRAC`` of training,
+    then ``w2`` over the next. Evals score the plain next-token loss. A target past the row or in another document is
+    dropped from its position's mix. Excludes ``next2_target_alpha``, ``cplm_plus``, ``pointer_mixture`` and
+    ``ngram_cache_mixture``."""
     char_class_target_offset: int = 0
     """Training-only head (``Transformer.char_class_w``, a zero-initialised ``[lm_head input, NUM_CHAR_CLASSES]``
     linear on the lm_head input) that predicts the first-character class (``char_classes``) of token
@@ -610,6 +618,12 @@ class GrugModelConfig:
         ):
             raise ValueError(
                 "next2_target_alpha must be in [0, 1), and excludes cplm_plus, pointer_mixture and ngram_cache_mixture"
+            )
+        if self.mtp3_target_anneal and (
+            self.next2_target_alpha or self.cplm_plus or self.pointer_mixture or self.ngram_cache_mixture
+        ):
+            raise ValueError(
+                "mtp3_target_anneal excludes next2_target_alpha, cplm_plus, pointer_mixture and ngram_cache_mixture"
             )
         if self.char_class_target_offset not in (0, 1, 2):
             raise ValueError(f"char_class_target_offset must be 0, 1 or 2, got {self.char_class_target_offset}")
@@ -2992,9 +3006,11 @@ class Transformer(eqx.Module):
         ngram_counts: NgramCounts | None = None,
         active_k: Float[Array, "B S"] | None = None,
         next2_alpha: Float[Array, ""] | None = None,
+        mtp3_weights: Float[Array, "2"] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        """``train_terms`` adds the training-only objectives (the entropy head's loss, and with ``next2_alpha`` the
-        ``next2_target_alpha`` term at that weight); evals leave it off so they score the plain next-token loss.
+        """``train_terms`` adds the training-only objectives (the entropy head's loss, with ``next2_alpha`` the
+        ``next2_target_alpha`` term at that weight, and with ``mtp3_weights`` the ``mtp3_target_anneal`` targets
+        t+2 and t+3 at those weights); evals leave it off so they score the plain next-token loss.
         ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's input through
         ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and ``lm_head_grad_clip`` clips
         that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
@@ -3051,6 +3067,15 @@ class Transformer(eqx.Module):
                 **copy_metrics,
                 "train/aux/next2_alpha": next2_alpha.astype(jnp.float32),
                 "train/aux/next2_logit_gap": jax.lax.stop_gradient(shift),
+            }
+        if mtp3_weights is not None and train_terms:
+            shift = self._mtp3_logit_gap(head_in, token_ids, labels, loss_weight, mask, reduction, mtp3_weights)
+            loss = loss + shift.astype(loss.dtype)
+            copy_metrics = {
+                **copy_metrics,
+                "train/aux/mtp3_w2": mtp3_weights[0].astype(jnp.float32),
+                "train/aux/mtp3_w3": mtp3_weights[1].astype(jnp.float32),
+                "train/aux/mtp3_logit_gap": jax.lax.stop_gradient(shift),
             }
         if self.char_class_w is not None and train_terms:
             char_ce = self._char_class_cross_entropy(head_in, token_ids, loss_weight, mask)
@@ -3178,6 +3203,56 @@ class Transformer(eqx.Module):
             return total
         if reduction != "mean":
             raise ValueError(f"next2_target_alpha needs reduction 'mean' or 'sum', got {reduction!r}")
+        denom = jnp.sum(weight)
+        return jnp.where(denom != 0, total / denom, jnp.zeros_like(denom))
+
+    def _mtp3_logit_gap(
+        self,
+        head_in: Float[Array, "B S E"],
+        token_ids: Int[Array, "B S"],
+        labels: Int[Array, "B S"],
+        loss_weight: Float[Array, "B S"],
+        mask: AttentionMask | jax.Array | None,
+        reduction: str,
+        weights: Float[Array, "2"],
+    ) -> jax.Array:
+        """``mtp3_target_anneal``: per position ``sum_k c_k (z_{y_{t+1}} - z_{y_{t+k}})`` for k = 2, 3, with
+        ``c_k = w_k / (1 + sum of the valid w_j)`` over the targets inside the row and the position's document (an
+        invalid one has ``c_k = 0``), reduced like the fused cross-entropy over the next-token loss weights. So
+        ``CE + gap`` is ``(CE_{t+1} + sum_k w_k CE_{t+k}) / (1 + sum_k w_k)`` over each position's valid targets."""
+        seq = token_ids.shape[1]
+        segment_ids = _sconv_segment_ids(mask) if mask is not None else None
+        segments = None if segment_ids is None else jnp.broadcast_to(segment_ids, token_ids.shape)
+        table = reshard(self.output_proj.T, P(None, None))
+        h = head_in.astype(jnp.float32)
+        if self.config.head_logit_mult:
+            h = h * self.config.head_logit_mult
+        cap = self.config.logit_soft_cap
+
+        def logit(y):
+            z = jnp.sum(h * _embedding_gather(table, y).astype(jnp.float32), axis=-1)
+            return z if cap is None else cap * jnp.tanh(z / cap)
+
+        z1 = logit(labels)
+        coeffs, gaps = [], []
+        for offset, w in ((2, weights[0]), (3, weights[1])):
+            valid = jnp.broadcast_to(jnp.arange(seq) < seq - offset, token_ids.shape)
+            if segments is not None:
+                # Segments are contiguous, so t and t+k in one document puts every token between them there too.
+                shifted = jnp.pad(segments[:, offset:], ((0, 0), (0, offset)), constant_values=-1)
+                valid = valid & (segments == shifted)
+            valid = reshard(valid, P(_BATCH_AXES, None))
+            y = jnp.pad(token_ids[:, offset:], ((0, 0), (0, offset))).astype(jnp.int32)
+            coeffs.append(jnp.where(valid, w.astype(jnp.float32), 0.0))
+            gaps.append(z1 - logit(y))
+        norm = 1.0 + coeffs[0] + coeffs[1]
+        per_token = (coeffs[0] * gaps[0] + coeffs[1] * gaps[1]) / norm
+        weight = loss_weight.astype(jnp.float32)
+        total = jnp.sum(weight * per_token)
+        if reduction == "sum":
+            return total
+        if reduction != "mean":
+            raise ValueError(f"mtp3_target_anneal needs reduction 'mean' or 'sum', got {reduction!r}")
         denom = jnp.sum(weight)
         return jnp.where(denom != 0, total / denom, jnp.zeros_like(denom))
 
