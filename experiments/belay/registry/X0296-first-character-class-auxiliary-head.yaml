@@ -1,0 +1,12 @@
+id: X0296
+slug: first-character-class-auxiliary-head
+name: First-character class auxiliary head
+category: Output head and loss
+summary: 'Track: speedrun'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429646812
+  author: daniel-monroe
+  approved_by: ClassicLarry
