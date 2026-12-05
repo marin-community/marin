@@ -457,11 +457,10 @@ def test_fleet_allocated_reads_a_past_range_as_of_its_end_even_if_the_attempt_fi
 
 
 def test_fleet_allocated_drops_a_row_stamped_before_the_finish_time_it_carries():
-    """The one input on which the range pre-filter changes the result: the controller never writes it.
+    """The one overlapping attempt the range pre-filter drops; the controller never writes such a row.
 
-    A row whose ``ts`` is earlier than its ``finished_at``, with no other row in the range and no live sample, used
-    to count from the range start to its finish; the pre-filter drops it, since such an attempt cannot hold the range
-    when rows are written at or after the finish times they carry.
+    A row whose ``ts`` is earlier than its ``finished_at``, with no other row in the range and no live sample, is
+    dropped, since such an attempt cannot hold the range when rows are written at or after the finish times they carry.
     """
     database = _database()
     _job(database, GPU_CLUSTER, "/user-t/gpu", "user-t", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - DAY)

@@ -145,9 +145,9 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
         FLEET_ALLOCATED_LOOKBACK_MS,
     )
     # Each held interval picks its job's newest config and jobs rows after joining them, so the newest-row sorts
-    # cover only the held jobs' rows rather than every job of the lookback. ``held`` and each table are read once
-    # (the hub inlines CTEs, so a second reference would read them again); ``hid`` tells held intervals apart, and
-    # the sorts break ties on (ts, seq) as newest_rows_sql does.
+    # cover only the held jobs' rows rather than every job of the lookback. ``held`` is referenced once, and
+    # job_config and jobs are each read once (the hub inlines CTEs, so a second reference would read them again).
+    # ``hid`` tells held intervals apart, and the sorts break ties on (ts, seq) as newest_rows_sql does.
     return f"""
 WITH held AS (SELECT *, row_number() OVER () AS hid FROM ({held})),
 configured AS (

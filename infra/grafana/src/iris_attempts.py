@@ -21,6 +21,8 @@ from vllm_observability import sql_string, sql_values
 
 # The CoreWeave node agent samples about every 60.7 s and GCP workers every 5 s.
 ATTEMPT_LIVE_SAMPLE_MS = 10 * 60 * 1000
+TASK_ATTEMPTS_TABLE = "iris.controller_db__task_attempts"
+TASK_SAMPLES_TABLE = "iris.task"
 
 # A job name can be submitted again; the submission time tells the submissions apart.
 JOB_KEY = '"cluster", job_id, submitted_at_ms'
@@ -49,6 +51,13 @@ def newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
         FROM "{table}" WHERE {where}) WHERE rn = 1"""
 
 
+def _live_sample_keys_sql(sample_where: str, end_ms: int) -> str:
+    """Return the attempt keys of ``iris.task`` samples in the live window before the range end."""
+    return f"""{ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "{TASK_SAMPLES_TABLE}"
+            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
+              AND {sample_where}"""
+
+
 def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_ms: int, lookback_ms: int | None) -> str:
     """Return SQL giving each attempt's ``(cluster, job_id, submitted_at_ms, started, ended)``, clipped to the range.
 
@@ -67,7 +76,7 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
             ) AS recency
             FROM ({
         newest_rows_sql(
-            "iris.controller_db__task_attempts",
+            TASK_ATTEMPTS_TABLE,
             _ATTEMPT_KEY,
             "job_id, started_at, finished_at, state",
             f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where}",
@@ -75,9 +84,7 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
     })
         ) a
         LEFT JOIN (
-            SELECT DISTINCT {ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
-            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
-              AND {sample_where}
+            SELECT DISTINCT {_live_sample_keys_sql(sample_where, end_ms)}
         ) l USING ("cluster", task_id, attempt_id)
         WHERE a.started_at IS NOT NULL
           AND (a.finished_at IS NOT NULL
@@ -92,16 +99,14 @@ def attempt_may_hold_sql(in_clusters: str, start_ms: int, end_ms: int) -> str:
     on a row's ``ts`` never being earlier than the ``finished_at`` it carries, as the controller writes them. The
     filter is on the recency window's partition key, so ``held_attempts_sql`` keeps or drops each attempt whole.
     """
-    attempts = '"iris.controller_db__task_attempts"'
+    attempts = f'"{TASK_ATTEMPTS_TABLE}"'
     return f"""EXISTS (
         SELECT 1 FROM (
             SELECT "cluster", task_id, attempt_id FROM {attempts} r
             WHERE r.ts >= to_timestamp_millis({start_ms}) AND r.ts < to_timestamp_millis({end_ms})
               AND r."cluster" {in_clusters}
             UNION
-            SELECT {ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
-            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
-              AND {ROW_CLUSTER} {in_clusters}
+            SELECT {_live_sample_keys_sql(f"{ROW_CLUSTER} {in_clusters}", end_ms)}
         ) k
         WHERE k."cluster" = {attempts}."cluster" AND k.task_id = {attempts}.task_id
           AND k.attempt_id = {attempts}.attempt_id)"""
