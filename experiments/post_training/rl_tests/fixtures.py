@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import shutil
-from collections import defaultdict
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -21,13 +21,20 @@ import yaml
 from click.testing import CliRunner
 from finestore.reader import ReadView
 from finestore.rl.rl_progress import AttemptSummary
+from finestore.rl.rollouts import (
+    RolloutAttempt,
+    RolloutFailure,
+    RolloutGrade,
+    RolloutLog,
+    RolloutOutcome,
+    RolloutRecord,
+    RolloutTokenUsage,
+    read_rollout_attempts,
+)
 from finestore.rl.run_records import (
-    EVALUATIONS_TABLE,
     METRIC_METADATA_KEYS,
     METRICS_TABLE,
     AttemptRecord,
-    EvaluationAnswerRow,
-    EvaluationTaskRow,
     LaunchReceipt,
     MetricRow,
     RunIndexIdentity,
@@ -37,14 +44,13 @@ from finestore.rl.run_records import (
     run_records_root,
     update_attempt,
     write_attempt,
-    write_evaluations,
 )
 from finestore.rl.strata import (
     MembershipState,
     SelectionDefinition,
     SelectionManifest,
     SelectionTaskRow,
-    TaskStrata,
+    TaskEvaluationIdentity,
     read_selection_manifest,
 )
 from finestore.schema import arrow_schema
@@ -60,7 +66,8 @@ from marin.rl.skyrl import SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempt
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
-from rltypes.grading import Outcome
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
+from rltypes.task_errors import ErrorCategory, RetryDisposition
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import Source
@@ -114,8 +121,9 @@ def native_compositions():
         documents = [Path(path).read_text() for path in paths]
         attempts = [yaml.safe_load(document)["run"]["attempt_id"] for document in documents]
         token = "<fixture-attempt>"
-        key = validate_driver, tuple(
-            document.replace(attempt, token) for document, attempt in zip(documents, attempts, strict=True)
+        key = (
+            validate_driver,
+            tuple(document.replace(attempt, token) for document, attempt in zip(documents, attempts, strict=True)),
         )
         if key not in cached:
             configs = compose_configs(paths, validate_driver=validate_driver)
@@ -245,42 +253,54 @@ def metric_rows(metrics: dict[int, dict]) -> Iterator[dict]:
     )
 
 
-def _rewrite_records(root: Path, *, metrics: list[dict] | None = None, evaluations: list[dict] | None = None) -> None:
+def write_eval_rollouts(export_root: str, attempts: Sequence[RolloutAttempt]) -> None:
+    if not attempts:
+        return
+    log = RolloutLog(run_records_root(export_root))
+    try:
+        log.write([RolloutRecord(attempt, ()) for attempt in attempts], {})
+    finally:
+        log.close()
+
+
+def read_eval_rollouts(
+    export_root: str, *, attempt_id: str, evaluation: str | None = None, step: int | None = None
+) -> list[RolloutAttempt]:
+    view = ReadView(run_records_root(export_root))
+    return list(
+        read_rollout_attempts(view, attempt_id=attempt_id, phase="eval", evaluation=evaluation, evaluation_step=step)
+    )
+
+
+def _rewrite_records(
+    root: Path, *, metrics: list[dict] | None = None, rollouts: Sequence[RolloutAttempt] | None = None
+) -> None:
     export_root = str(root / "exports")
     records = read_attempts(export_root)
     view = ReadView(run_records_root(export_root))
     metrics = list(view.iter_rows(METRICS_TABLE, columns=list(MetricRow.model_fields))) if metrics is None else metrics
-    evaluations = (
-        list(view.iter_rows(EVALUATIONS_TABLE, columns=list(EvaluationTaskRow.model_fields)))
-        if evaluations is None
-        else evaluations
-    )
+    rollouts = list(read_rollout_attempts(view)) if rollouts is None else rollouts
     shutil.rmtree(run_records_root(export_root), ignore_errors=True)
     with DataStore.open(run_records_root(export_root)) as store:
         tables = register_run_tables(store)
         for record in records.values():
             update_attempt(store, record)
         tables[METRICS_TABLE].extend(metrics)
-        tables[EVALUATIONS_TABLE].extend(evaluations)
+    write_eval_rollouts(export_root, rollouts)
 
 
 def write_metrics(root: Path, metrics: dict[int, dict]) -> None:
     _rewrite_records(root, metrics=list(metric_rows(metrics)))
 
 
-def replace_evaluations(root: Path, rows: list[EvaluationTaskRow]) -> None:
-    _rewrite_records(root, evaluations=[row.model_dump() for row in rows])
+def replace_evaluations(root: Path, rows: list[RolloutAttempt]) -> None:
+    _rewrite_records(root, rollouts=rows)
 
 
 def copy_evaluations(root: Path, old_attempt: str, new_attempt: str) -> None:
     export_root = str(root / "exports")
-    rows = list(
-        ReadView(run_records_root(export_root)).iter_rows(
-            EVALUATIONS_TABLE, columns=list(EvaluationTaskRow.model_fields), where=[("attempt_id", "==", old_attempt)]
-        )
-    )
-    with DataStore.open(run_records_root(export_root)) as store:
-        register_run_tables(store)[EVALUATIONS_TABLE].extend(dict(row, attempt_id=new_attempt) for row in rows)
+    rows = read_eval_rollouts(export_root, attempt_id=old_attempt)
+    write_eval_rollouts(export_root, [row.model_copy(update={"attempt_id": new_attempt}) for row in rows])
 
 
 @contextmanager
@@ -363,62 +383,98 @@ def source_provenance(monkeypatch):
     )
 
 
-def answer(task, score, *, tokens=1, error=None, low=0, high=1, status="verified"):
+def answer(task, score, *, tokens=1, error=None, low=0, high=1, status="graded"):
     row = deepcopy(NATIVE_RECORD["answer"])
     row.update(task_id=task, response_token_ids=[1] * tokens, exception_type=error)
     row["verification"].update(status=status, score=score, score_min=low, score_max=high)
     return row
 
 
-def evaluation_task_rows(
+_FIXTURE_STATUS = {"verified": Outcome.GRADED, "error": Outcome.INFRA_ERROR}
+
+
+def evaluation_rollouts(
     rows: Sequence[dict],
     *,
     attempt_id: str,
     step: int,
     evaluation: str,
     selection: SelectionManifest | None,
-    normalized: Sequence[float | None] | None = None,
-) -> list[EvaluationTaskRow]:
-    by_task = defaultdict(list)
+) -> list[RolloutAttempt]:
+    reps: Counter[str] = Counter()
+    attempts: list[RolloutAttempt] = []
     for ordinal, row in enumerate(rows):
-        verification = row.get("verification") or {}
-        raw, low, high = (verification.get(key) for key in ("score", "score_min", "score_max"))
-        score = normalized[ordinal] if normalized is not None else (raw - low) / (high - low)
-        by_task[row["task_id"]].append(
-            EvaluationAnswerRow(
-                ordinal=ordinal,
+        task_id = row["task_id"]
+        rep = reps[task_id]
+        reps[task_id] += 1
+        verification = row.get("verification")
+        if verification:
+            raw_status = verification.get("status")
+            status = (
+                _FIXTURE_STATUS[raw_status]
+                if raw_status in _FIXTURE_STATUS
+                else Outcome(raw_status) if isinstance(raw_status, str) else Outcome.UNAVAILABLE
+            )
+            raw_score = verification.get("score")
+            low, high = verification.get("score_min"), verification.get("score_max")
+            normalized = (
+                (raw_score - low) / (high - low)
+                if raw_score is not None and low is not None and high is not None and high > low
+                else raw_score
+            )
+            passed = None if normalized is None else (normalized == 1)
+            verdict = (
+                GradeVerdict.NOT_REPORTED if passed is None else (GradeVerdict.PASS if passed else GradeVerdict.FAIL)
+            )
+            grades = [
+                RolloutGrade(
+                    source=GraderSource.TASK_GRADING,
+                    status=status,
+                    score=raw_score,
+                    verdict=verdict,
+                    score_min=low,
+                    score_max=high,
+                )
+            ]
+            outcome = RolloutOutcome(status=status, reward=row.get("score", raw_score))
+        else:
+            grades = []
+            passed = None
+            outcome = RolloutOutcome(status=Outcome.UNAVAILABLE, reward=None)
+        exception_type = row.get("exception_type")
+        failure = (
+            RolloutFailure(
+                exception_type=exception_type,
+                category=ErrorCategory.UNKNOWN,
+                retry_disposition=RetryDisposition.UNKNOWN,
+            )
+            if exception_type
+            else None
+        )
+        attempts.append(
+            RolloutAttempt(
+                attempt_id=attempt_id,
+                rollout_id=f"{evaluation}:{step}:{task_id}:{rep}",
+                phase="eval",
+                evaluation=evaluation,
+                evaluation_step=step,
+                group_id=task_id,
+                repetition_index=rep,
+                retry_index=0,
+                task_id=task_id,
                 native_uid=str(ordinal),
-                optimization_reward=row.get("score", 0.0),
-                verifier_score=score,
-                raw_verifier_score=raw,
-                score_min=low,
-                score_max=high,
-                verification_status=verification.get("status"),
-                passed=score == 1,
-                outcome=Outcome.GRADED if score is not None else Outcome.UNAVAILABLE,
-                error_type=row.get("exception_type"),
+                data_source="fixture",
+                task_identity=selection.identity(task_id) if selection else TaskEvaluationIdentity(),
+                harness="exact_chat",
+                usage=RolloutTokenUsage(prompt_tokens=1, completion_tokens=len(row["response_token_ids"])),
+                grades=grades,
+                outcome=outcome,
+                passed=passed,
+                failure=failure,
                 error_treatment=row.get("error_treatment"),
-                response_token_count=len(row["response_token_ids"]),
             )
         )
-    return [
-        EvaluationTaskRow(
-            attempt_id=attempt_id,
-            step=step,
-            evaluation=evaluation,
-            task_id=item,
-            data_source="fixture",
-            panel_name=selection.definition.name if selection else None,
-            panel_version=selection.definition.version if selection else None,
-            strata=selection.identity(item).strata if selection else TaskStrata(),
-            task_digest=selection.tasks[item].task_digest if selection else None,
-            score=sum(answer.verifier_score or 0.0 for answer in answers) / len(answers),
-            outcome=Outcome.GRADED,
-            error_type=None,
-            answers=answers,
-        )
-        for item, answers in by_task.items()
-    ]
+    return attempts
 
 
 def recorded_runs(selection, tmp_path, monkeypatch, request):
@@ -662,14 +718,14 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
                     for sample in range(evaluation.answers)
                 ]
                 evaluation_name = f"eval/{evaluation.name}/" if index else "eval/"
-                task_rows = evaluation_task_rows(
+                rollout_rows = evaluation_rollouts(
                     rows,
                     attempt_id=attempt,
                     step=step,
                     evaluation=evaluation_name,
                     selection=read_selection_manifest(str(directory)),
                 )
-                write_evaluations(str(root / "exports"), task_rows)
+                write_eval_rollouts(str(root / "exports"), rollout_rows)
                 values = stored_metrics.setdefault(max(step, 0), {"step": max(step, 0)})
                 prefix = f"eval/{evaluation.name}/all/outcome/" if index else "eval/all/outcome/"
                 values.update(

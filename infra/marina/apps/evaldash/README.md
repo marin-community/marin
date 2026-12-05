@@ -152,9 +152,9 @@ narrows the transcript to matching steps, and `?step=` links one step. A sample'
 payload, the trajectory, lives as an archive blob referenced by URI, so paging the light columns
 never materializes it.
 
-The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
-trajectory, with reasoning, token usage, and stop reasons alongside model replies. Nonempty
-extracted answers and references appear below it.
+The artifact endpoint renders a sample's `rollout-conversation://<attempt_id>/<rollout_id>`
+rows from `rollout_conversations` into an ATIF trajectory, with reasoning, token usage, and stop
+reasons alongside model replies. Nonempty extracted answers and references appear below it.
 
 A harness records a new conversation each time it opens a model session, and each one restates
 history. The transcript shows every message once. A step that does not follow the one above it
@@ -166,20 +166,8 @@ rule updated. A Terminus 2 reply the harness ran is shown as its analysis, plan,
 `bash_command` per command, with the terminal output as the observation. A malformed reply that
 Terminus repaired before running is shown as written. **Raw** on a step shows the recorded text.
 
-The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
-rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
-captures the listed shards without modifying the archive and therefore has no commit token. Current
-writers produce v2. Remove the v1 path after every known eval runtime image has moved to v2 and four
-weekly fleet inventories find no sealed v1 archives and no additions to the documented terminal
-unsealed-v1 set. Run the inventory over every record root EvalDash scans:
-
-```bash
-uv run python -m experiments.evaluation.migrations.cli smoke-upgrade-fleet --mode inventory \
-  --records-prefix gs://marin-eval-metadata/evals \
-  --records-prefix s3://marin-us-east-02a/marin/evals \
-  --records-prefix gs://marin-eval-metadata/runs \
-  --records-prefix s3://marin-us-east-02a/marin/eval-metadata/runs
-```
+The sample and artifact endpoints read canonical FineStore v2 archives (`rollout_attempts`,
+`rollout_conversations`, and `blobs`) pinned to `HEAD`.
 
 The kernel is the only access gate; there is no application auth. Handlers read the caller through
 `rigging.server_auth.get_verified_identity`.
@@ -329,25 +317,20 @@ finelog hub by internal IP over Direct VPC egress. GCE instance discovery requir
 payload rather than erroring, so the dashboard shows "unreachable" and falls back to the log
 tails recorded on the run.
 
-The `samples/artifact` endpoint resolves a sample's `trajectory_uri` or `summary_uri` from the
-FineStore archive or the run's results tree. Direct object-store URIs must be under the run's own
-`results_path`: a `..` segment or an out-of-tree URI is refused. The endpoint size-caps each read
-and, like the logs endpoint, returns a typed `{available: false, reason}` for a missing, unreadable,
-or oversized object rather than a 500. Reads are cached briefly, as sample tables are.
+The `samples/artifact` endpoint resolves a sample's `rollout-conversation://` trajectory or
+`finestore://` archive blob (`summary_uri`, verifier stdout/stderr) from the run's FineStore
+archive. Direct filesystem or object-store URIs are rejected. The endpoint size-caps each read
+and, like the logs endpoint, returns a typed `{available: false, reason}` for an unwritten,
+missing, unreadable, or oversized object rather than a 500. Reads are cached briefly, as rollout
+attempt scans are.
 
-For SOTOPIA-hard Harbor samples without an archived ATIF trajectory, the sample reader returns a
-`summary_uri` with a `sotopia-summary://<trial>` reference from the archived trial ID. The artifact
-endpoint reads `harbor_jobs/<job>/<trial>/result.json` and resolves its selected `trial_relpath`
-under the same results path. It displays `agent/sotopia-summary.json` only from that attempt. The
-viewer renders the ordered conversation, evaluator reasoning, dimension scores, and context-budget
-data.
-If no summary is available, the endpoint reports that status. This fallback does not change the
-archived sample or its reward.
+For SOTOPIA-hard samples whose archive attaches `agent/sotopia-summary.json`, `summary_uri` points
+to that `finestore://` blob, and the viewer renders the ordered conversation, evaluator reasoning,
+dimension scores, and context-budget data.
 
-Every agentic sample with a Harbor trial ID carries `verifier_uris`, one
-`harbor-verifier://<trial>/<stream>` reference for each of `stdout` and `stderr`. The artifact
-endpoint resolves them to `verifier/test-stdout.txt` and `verifier/test-stderr.txt` under the same
-selected attempt, and reports a stream the verifier did not write as unavailable.
+Trials that archive verifier output (`verifier/test-stdout.txt` or `verifier/test-stderr.txt`)
+expose `verifier_uris` with each stream's `finestore://` blob URI (or an unwritten sentinel URI
+when the verifier wrote only one stream, which the artifact endpoint reports as unavailable).
 
 `/models/{model}` aggregates in one call everything the Model view needs: the model's identity from
 its newest record, one cohort entry per distinct version (newest first), each eval's score-over-time
@@ -393,7 +376,7 @@ playground_reports.py   playground report ingest, list, and detail
 metrics.py              panel and comparison views over the shared statistics engine
 discovery.py            resolve a VM internal IP from a GCE list filter
 cluster.py              Iris and finelog generated Connect clients over Direct VPC egress
-samples.py              typed sample API responses over fsspec + pyarrow
+samples.py              typed sample API responses over FineStore rollouts and blobs
 fixtures.py             a deterministic local record set for development and journeys
 web/                    Vue 3 + TypeScript SPA (rsbuild + Tailwind 4 + Observable Plot)
 tests/                  unit tests; journeys/ walks the app in a browser

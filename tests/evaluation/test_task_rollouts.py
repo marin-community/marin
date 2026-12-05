@@ -30,8 +30,7 @@ from evalrecords.records import (
     RunStatus,
     TaskEvidence,
 )
-from evalrecords.rollout_attempts import RUN_OBJECT
-from evalrecords.rollout_results import score_curated_record, terminal_rollout_attempts
+from evalrecords.rollout_results import RUN_OBJECT, score_curated_record, terminal_rollout_attempts
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,

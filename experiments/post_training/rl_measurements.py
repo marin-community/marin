@@ -26,9 +26,7 @@ from finestore.rl.run_records import (
     LineageEntry,
     attempt_lineage,
     read_attempt_metrics,
-    read_evaluations,
     run_records_root,
-    use_canonical_rollouts,
 )
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
@@ -47,7 +45,6 @@ from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_scoring import (
     ANSWER_SCHEMA,
-    answer_table,
     answer_table_from_rollouts,
     score_answers,
     score_membership,
@@ -212,17 +209,10 @@ def read_answers(
     record, launch = _selected_evaluation_record(run_output, launch, attempt)
     prefix = native_prefix(launch, evaluation.name)
     view = ReadView(run_records_root(launch.export_root))
-    if use_canonical_rollouts(view):
-        rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
-        if not rollouts:
-            raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
-        return answer_table_from_rollouts(evaluation.name, rollouts)
-    # Legacy fallback for historical/live SkyRL runs that still populate ``evaluations``; removed once
-    # SkyRL stops calling ``write_evaluations`` and historical run-records are migrated.
-    tasks = read_evaluations(launch.export_root, attempt_id=record.attempt_id, evaluation=prefix)
-    if not tasks:
+    rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
+    if not rollouts:
         raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
-    return answer_table(evaluation.name, tasks)
+    return answer_table_from_rollouts(evaluation.name, rollouts)
 
 
 RUN_INPUTS_FILENAME = "run_inputs.json"

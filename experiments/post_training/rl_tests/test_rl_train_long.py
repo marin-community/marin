@@ -15,7 +15,6 @@ from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
     read_attempt,
-    read_evaluations,
     write_attempt,
 )
 from iris.client.client import IrisContext, iris_ctx_scope
@@ -41,6 +40,7 @@ from experiments.post_training.rl_tests.fixtures import (
     fake_publication,
     fake_s3,
     printed_status,
+    read_eval_rollouts,
     replace_evaluations,
     write_receipt,
     write_skyrl_run_record,
@@ -297,18 +297,10 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
 
     completed_id = published[-1].attempt_id
     assert completed_id != earlier.attempt_id
-    evaluations = read_evaluations(str(source / "exports"), attempt_id=completed_id, evaluation="eval/")
+    evaluations = read_eval_rollouts(str(source / "exports"), attempt_id=completed_id, evaluation="eval/")
     replace_evaluations(
         source,
-        [
-            row.model_copy(
-                update={
-                    "answers": [answer.model_copy(update={"error_treatment": "passthrough"}) for answer in row.answers]
-                }
-            )
-            for row in evaluations
-            if row.step != 2
-        ],
+        [row.model_copy(update={"error_treatment": "passthrough"}) for row in evaluations if row.evaluation_step != 2],
     )
     (source / "exports/best_checkpoint.json").unlink()
     with edit_receipt(source) as receipt:

@@ -21,16 +21,12 @@ from finestore.rl.rollouts import RolloutAttempt, RolloutGrade, RolloutOutcome, 
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
-    EvaluationAnswerRow,
-    EvaluationTaskRow,
     LaunchReceipt,
     RunIndexIdentity,
     read_attempts,
-    read_evaluations,
     run_records_root,
     update_attempt,
     write_attempt,
-    write_evaluations,
 )
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from finestore.store import DataStore
@@ -53,13 +49,15 @@ from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, lineage_gpu_hours, run_inputs
-from experiments.post_training.rl_scoring import answer_table, answer_table_from_rollouts
+from experiments.post_training.rl_scoring import answer_table_from_rollouts
 from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
     cohort_from_fixtures,
     copy_evaluations,
     edit_receipt,
+    read_eval_rollouts,
     replace_evaluations,
+    write_eval_rollouts,
     write_json,
     write_metrics,
     write_receipt,
@@ -295,17 +293,24 @@ def test_stored_evaluation_keeps_its_original_selection_and_comparability(preset
         return digest
 
     assert family_identity(row) == family_identity(baseline)
-    outputs = read_evaluations(native.export_root, attempt_id=attempt.attempt_id, evaluation="eval/")
-    index, item = next((i, item) for i, item in enumerate(outputs) if item.step == preset.updates)
-    unanswered = item.answers[0].model_copy(update={"verification_status": "unavailable", "verifier_score": None})
-    rewritten = item.model_copy(update={"answers": [unanswered, *item.answers[1:]]})
+    outputs = read_eval_rollouts(native.export_root, attempt_id=attempt.attempt_id, evaluation="eval/")
+    index, item = next((i, item) for i, item in enumerate(outputs) if item.evaluation_step == preset.updates)
+    rewritten = item.model_copy(
+        update={"outcome": RolloutOutcome(status=Outcome.UNAVAILABLE, reward=None), "grades": []}
+    )
     replace_evaluations(source, [*outputs[:index], rewritten, *outputs[index + 1 :]])
     fewer_answers = publication.build_record(str(source), preset, table=table, attempt=attempt)
     assert family_identity(fewer_answers) != family_identity(baseline)
 
     changed = [
         (
-            item.model_copy(update={"strata": item.strata.model_copy(update={"family": "alternate-family"})})
+            item.model_copy(
+                update={
+                    "task_identity": item.task_identity.model_copy(
+                        update={"strata": item.task_identity.strata.model_copy(update={"family": "alternate-family"})}
+                    )
+                }
+            )
             if item.task_id == outputs[0].task_id
             else item
         )
@@ -681,21 +686,23 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
     for root in sources:
         current_id, _ = read_stored_skyrl_attempts(str(root))
         export_root = str(root / "exports")
-        rows = read_evaluations(export_root, attempt_id=current_id, evaluation="eval/")
+        rows = read_eval_rollouts(export_root, attempt_id=current_id, evaluation="eval/")
         saved_evaluations[export_root] = rows
-        write_evaluations(
+        write_eval_rollouts(
             export_root,
             [
                 (
                     row.model_copy(
                         update={
-                            "answers": [
-                                answer.model_copy(update={"verifier_score": 0.0, "passed": False})
-                                for answer in row.answers
-                            ]
+                            "grades": [
+                                grade.model_copy(update={"score": 0.0, "verdict": GradeVerdict.FAIL})
+                                for grade in row.grades
+                            ],
+                            "outcome": row.outcome.model_copy(update={"reward": 0.0}),
+                            "passed": False,
                         }
                     )
-                    if row.step == preset.updates
+                    if row.evaluation_step == preset.updates
                     else row
                 )
                 for row in rows
@@ -715,7 +722,7 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
         for row in guard_rows
     )
     for export_root, rows in saved_evaluations.items():
-        write_evaluations(export_root, rows)
+        write_eval_rollouts(export_root, rows)
     second_receipt = json.loads((sources[1] / "terminal.json").read_text())
     failed_second = deepcopy(second_receipt)
     failed_second["result"]["state"] = "failed"
@@ -832,56 +839,6 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
     monkeypatch.setattr(rl_index, "list_attempts", read_progress_index)
     selected = gate.select_controls(control_index, service_url="http://localhost")
     assert {member.attempt_id for member in selected.attempts} == {row["attempt_id"] for row in served_controls}
-
-
-def test_rl_scoring_includes_submission_failure_and_legacy_verified_answers():
-    task = EvaluationTaskRow(
-        attempt_id="a",
-        step=0,
-        evaluation="eval/",
-        panel_name=None,
-        panel_version=None,
-        task_id="t1",
-        data_source="fixture",
-        strata=TaskStrata(),
-        score=0.5,
-        outcome=Outcome.GRADED,
-        error_type=None,
-        answers=[
-            EvaluationAnswerRow(
-                ordinal=0,
-                native_uid="0",
-                optimization_reward=1.0,
-                verifier_score=1.0,
-                raw_verifier_score=1.0,
-                score_min=0.0,
-                score_max=1.0,
-                verification_status="verified",
-                passed=True,
-                outcome=Outcome.GRADED,
-                error_type=None,
-                error_treatment=None,
-                response_token_count=10,
-            ),
-            EvaluationAnswerRow(
-                ordinal=1,
-                native_uid="1",
-                optimization_reward=0.0,
-                verifier_score=0.0,
-                raw_verifier_score=0.0,
-                score_min=0.0,
-                score_max=1.0,
-                verification_status=Outcome.SUBMISSION_FAILURE,
-                passed=False,
-                outcome=Outcome.SUBMISSION_FAILURE,
-                error_type=None,
-                error_treatment=None,
-                response_token_count=5,
-            ),
-        ],
-    )
-    rows = answer_table("eval/", [task]).to_pylist()
-    assert [(row["score"], row["scored"]) for row in rows] == [(1.0, True), (0.0, True)]
 
 
 def test_rl_scoring_reads_canonical_rollout_attempts():

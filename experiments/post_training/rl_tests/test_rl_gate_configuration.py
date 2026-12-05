@@ -8,8 +8,6 @@ from dataclasses import replace
 import pytest
 from finestore.rl.run_records import (
     read_attempt,
-    read_evaluations,
-    write_evaluations,
 )
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, run
@@ -38,6 +36,8 @@ from experiments.post_training.rl_tests.fixtures import (
     edit_receipt,
     fake_s3,
     fake_s3_checkpoint,
+    read_eval_rollouts,
+    write_eval_rollouts,
     write_skyrl_run_record,
 )
 from experiments.post_training.rl_tests.fixtures import write_json as _json
@@ -153,15 +153,23 @@ def test_gate_compares_recorded_configuration_and_defaults(
     if case in {"family-assignment", "initial-family-assignment"}:
         current = read_stored_skyrl_attempts(str(candidate))[0]
         export_root = str(candidate / "exports")
-        rows = read_evaluations(export_root, attempt_id=current, evaluation="eval/")
-        task = next(row.task_id for row in rows if row.step == preset.updates)
+        rows = read_eval_rollouts(export_root, attempt_id=current, evaluation="eval/")
+        task = next(row.task_id for row in rows if row.evaluation_step == preset.updates)
         reassigned = [
-            row.model_copy(update={"strata": row.strata.model_copy(update={"family": "alternate"})})
+            row.model_copy(
+                update={
+                    "task_identity": row.task_identity.model_copy(
+                        update={"strata": row.task_identity.strata.model_copy(update={"family": "alternate"})}
+                    )
+                }
+            )
             for row in rows
-            if row.task_id == task and (case == "family-assignment" or row.step == 0)
+            if row.task_id == task and (case == "family-assignment" or row.evaluation_step == 0)
         ]
-        assert {row.step for row in reassigned} == ({0, preset.updates} if case == "family-assignment" else {0})
-        write_evaluations(export_root, reassigned)
+        assert {row.evaluation_step for row in reassigned} == (
+            {0, preset.updates} if case == "family-assignment" else {0}
+        )
+        write_eval_rollouts(export_root, reassigned)
         reasons = ("scoring groups differ",)
     if case == "evaluation-cadence":
         with edit_receipt(candidate) as receipt:

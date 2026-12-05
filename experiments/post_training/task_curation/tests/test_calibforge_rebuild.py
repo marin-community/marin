@@ -9,9 +9,6 @@ import subprocess
 import tarfile
 
 import pytest
-
-pytest.importorskip("harbor_config", reason="Requires the isolated vendor/harbor runtime")
-
 from shellbox.machine import CommandSemantics
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT

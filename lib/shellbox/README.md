@@ -128,16 +128,6 @@ Docker daemon with `runsc` registered. Use `IrisMachineFactory(cluster="cw-rno2a
 for the existing Iris command and file-transfer backend. Host-side Terminus-2
 uses machine commands.
 
-Harbor selects Shellbox adapters with `environment.type`: `local` (the default),
-`daytona`, `qemu` or `shellsim`. It has no independent provider execution backend
-or custom environment import path. Supported agents can use local bubblewrap
-with prebuilt digest-pinned offline tasks and private container groups.
-The local adapter delegates commands, transfers and cleanup to `LocalMachineFactory`.
-It reads prepared image references, translates a validated Compose subset into
-container groups, and rejects guest image builds, ambient environment interpolation
-and isolation overrides. See [offline Harbor execution](../../docs/harbor-integration.md#offline-execution-through-shellbox)
-for policy and image requirements.
-
 Model and judge credentials belong to the trusted host handler used by
 `serve_http`. Keep keys out of `MachineSpec.env`, task data and command arguments.
 The existing Iris adapter supports `secret_env` for trusted private graders;

@@ -12,7 +12,7 @@ from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
 from finestore.rl.rollouts import iter_rollouts
-from finestore.rl.run_records import EVAL_ONLY_STEP, read_attempts, read_evaluations, run_records_root
+from finestore.rl.run_records import EVAL_ONLY_STEP, read_attempts, run_records_root
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
@@ -264,16 +264,10 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     assert evaluations[0]["eval/reporting/avg_score_improvement"] == 0
     assert evaluations[-1]["eval/reporting/avg_score_improvement"] >= 0.1
     attempt_id = next(reversed(read_attempts(str(root / "exports"))))
-    train_rollout_ids = {
-        answer.rollout_id
-        for task in read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=0)
-        if task.data_source == "train"
-        for answer in task.answers
-    }
     eval_rows = [
         row
         for row in iter_rollouts(run_records_root(str(root / "exports")), attempt_id=attempt_id, evaluation_step=0)
-        if row.attempt.rollout_id in train_rollout_ids and row.conversations
+        if row.attempt.data_source == "train" and row.conversations
     ]
     greedy_rows = [row for row in eval_rows if row.attempt.evaluation == "eval/"]
     sampled_rows = [row for row in eval_rows if row.attempt.evaluation == "eval/sampled/"]
@@ -414,20 +408,6 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         current_attempt = "attempt-4" if resume else generated_attempt_id
         elapsed = attempts[current_attempt].elapsed_excluding_eval_seconds
         assert elapsed is not None and elapsed > 0
-        task_rows = read_evaluations(
-            str(root / "exports"), attempt_id=current_attempt, step=steps, evaluation="eval/full_task_set/"
-        )
-        assert [row.task_id for row in task_rows] == ["full-task_set-only"]
-        if resume:
-            original_rows = read_evaluations(
-                str(root / "exports"), attempt_id=generated_attempt_id, step=2, evaluation="eval/full_task_set/"
-            )
-            assert [row.task_id for row in original_rows] == ["full-task_set-only"]
-            assert original_rows[0].attempt_id != task_rows[0].attempt_id
-        final_metrics = [row for row in records if "eval/full_task_set/all/num_attempted" in row]
-        expected_final = [2, 4] if resume else [2]
-        assert [row["step"] for row in final_metrics] == expected_final
-        assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
         full_rows = list(
             iter_rollouts(
                 run_records_root(str(root / "exports")),
@@ -436,12 +416,26 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
                 evaluation="eval/full_task_set/",
             )
         )
-        [answer] = task_rows[0].answers
-        [final] = [row for row in full_rows if row.attempt.rollout_id == answer.rollout_id]
+        assert [row.attempt.task_id for row in full_rows] == ["full-task_set-only"]
+        if resume:
+            original_rows = list(
+                iter_rollouts(
+                    run_records_root(str(root / "exports")),
+                    attempt_id=generated_attempt_id,
+                    evaluation_step=2,
+                    evaluation="eval/full_task_set/",
+                )
+            )
+            assert [row.attempt.task_id for row in original_rows] == ["full-task_set-only"]
+            assert original_rows[0].attempt.attempt_id != full_rows[0].attempt.attempt_id
+        final_metrics = [row for row in records if "eval/full_task_set/all/num_attempted" in row]
+        expected_final = [2, 4] if resume else [2]
+        assert [row["step"] for row in final_metrics] == expected_final
+        assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
+        [final] = full_rows
         assert final.attempt.task_id == "full-task_set-only"
         if step_wise:
             assert sum(message.generation is not None for chat in final.conversations for message in chat.messages) > 1
-        assert answer.native_uid == final.attempt.native_uid
         boundary_rollouts = list(
             iter_rollouts(
                 run_records_root(str(root / "exports")),
@@ -456,15 +450,24 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         else:
             assert boundary_rollouts == original_rollouts
             at_boundary = [
-                read_evaluations(str(root / "exports"), attempt_id=identity, step=2, evaluation="eval/")
+                list(
+                    iter_rollouts(
+                        run_records_root(str(root / "exports")),
+                        attempt_id=identity,
+                        evaluation_step=2,
+                        evaluation="eval/",
+                    )
+                )
                 for identity in (generated_attempt_id, current_attempt)
             ]
-            assert {row.task_id for row in at_boundary[0]} == {row.task_id for row in at_boundary[1]}
+            assert {row.attempt.task_id for row in at_boundary[0]} == {row.attempt.task_id for row in at_boundary[1]}
             assert all(
-                {row.attempt_id for row in rows} == {identity}
+                {row.attempt.attempt_id for row in rows} == {identity}
                 for identity, rows in zip((generated_attempt_id, current_attempt), at_boundary, strict=True)
             )
-            assert all(len(row.answers) == 1 for rows in at_boundary for row in rows)
+            assert all(
+                len(rows) == len({row.attempt.task_id for row in rows}) for rows in at_boundary
+            )
         for unscheduled_step in (0, 3):
             assert not list(
                 iter_rollouts(
@@ -622,55 +625,76 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     attempts = read_attempts(str(root / "exports"))
     (attempt_id,) = attempts
     assert attempts[attempt_id].evaluation_storage_version == 1
-    archived = {
-        row.attempt.rollout_id: row
-        for row in iter_rollouts(
-            run_records_root(str(root / "exports")), attempt_id=attempt_id, evaluation_step=EVAL_ONLY_STEP, evaluation="eval/"
+    rows = list(
+        iter_rollouts(
+            run_records_root(str(root / "exports")),
+            attempt_id=attempt_id,
+            evaluation_step=EVAL_ONLY_STEP,
+            evaluation="eval/",
         )
-    }
-    task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=EVAL_ONLY_STEP, evaluation="eval/")
-    assert {row.task_id for row in task_rows} == expected.keys()
-    assert {row.model for row in task_rows} == {"cat-count-model"}
+    )
+    assert {row.attempt.task_id for row in rows} == expected.keys()
     panel_rows = pq.read_table(path.parent / "task_manifest.parquet").to_pylist()
-    assert {row.task_id: row.task_digest for row in task_rows} == {
+    assert {row.attempt.task_id: row.attempt.task_identity.task_digest for row in rows} == {
         value["task_id"]: value["task_digest"] for value in panel_rows if value["task_id"] in expected
     }
-    assert {row.task_id for row in task_rows if row.strata.agentic} == {"stable-cat-count-7"}
-    assert {row.task_id: len(row.answers) for row in task_rows} == {
+    assert {row.attempt.task_id for row in rows if row.attempt.task_identity.strata.agentic} == {"stable-cat-count-7"}
+    assert Counter(row.attempt.task_id for row in rows) == {
         task_id: 4 if task_id.endswith("7") else 2 for task_id in expected
     }
     assert all(
-        (row.panel_name, row.panel_version, row.strata.source) == ("cat-count", "canary-1", "cat-count")
-        for row in task_rows
+        (
+            row.attempt.task_identity.panel_name,
+            row.attempt.task_identity.panel_version,
+            row.attempt.task_identity.strata.source,
+        )
+        == ("cat-count", "canary-1", "cat-count")
+        for row in rows
     )
-    answers = sorted((answer for row in task_rows for answer in row.answers), key=lambda answer: answer.ordinal)
-    rows = [archived[answer.rollout_id] for answer in answers]
-    assert [answer.ordinal for answer in answers] == list(range(len(rows)))
-    assert math.fsum(answer.optimization_reward for answer in answers) / len(answers) == metrics["eval/all/avg_score"]
-    scored = [answer.verifier_score for answer in answers if answer.verifier_score is not None]
+
+    def _normalized_score(attempt):
+        if attempt.outcome.status not in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
+            return None
+        if attempt.grades and attempt.grades[0].score is not None:
+            grade = attempt.grades[0]
+            if grade.score_min is not None and grade.score_max is not None and grade.score_max > grade.score_min:
+                return (grade.score - grade.score_min) / (grade.score_max - grade.score_min)
+            return grade.score
+        return attempt.outcome.reward
+
+    assert math.fsum(row.attempt.outcome.reward or 0.0 for row in rows) / len(rows) == metrics["eval/all/avg_score"]
+    scored = [score for row in rows if (score := _normalized_score(row.attempt)) is not None]
     assert sum(scored) / len(scored) == pytest.approx(metrics["eval/all/avg_verifier_score"])
-    assert len(scored) / len(answers) == metrics["eval/all/verifier_score_coverage"]
-    for task_row in task_rows:
-        for answer in task_row.answers:
-            trace = archived[answer.rollout_id]
-            assert (task_row.task_id, answer.native_uid) == (trace.attempt.task_id, trace.attempt.native_uid)
+    assert len(scored) / len(rows) == metrics["eval/all/verifier_score_coverage"]
     bounded = [
-        answer
-        for row in task_rows
-        if row.task_id in {"stable-cat-count-4", "stable-cat-count-2"}
-        for answer in row.answers
+        row.attempt
+        for row in rows
+        if row.attempt.task_id in {"stable-cat-count-4", "stable-cat-count-2"}
     ]
     assert len(bounded) == 4
     assert {
-        (answer.raw_verifier_score, answer.score_min, answer.score_max, answer.verifier_score) for answer in bounded
+        (attempt.grades[0].score, attempt.grades[0].score_min, attempt.grades[0].score_max, _normalized_score(attempt))
+        for attempt in bounded
     } == {(3.0, 1.0, 5.0, 0.5)}
-    error_task = next(row for row in task_rows if row.task_id == "rollout-error")
-    assert error_task.score is None and error_task.outcome == "unavailable"
-    assert all(answer.verifier_score is None and not answer.passed for answer in error_task.answers)
-    verifier_family = [row for row in task_rows if row.strata.family == "verifier"]
-    assert sorted(row.score for row in verifier_family) == [0.0, 1.0]
-    assert sum(row.score for row in verifier_family) / len(verifier_family) == 0.5
-    family_answers = [answer.verifier_score for row in verifier_family for answer in row.answers]
+    error_rows = [row.attempt for row in rows if row.attempt.task_id == "rollout-error"]
+    assert len(error_rows) == 2
+    assert all(
+        attempt.outcome.status == Outcome.UNAVAILABLE and _normalized_score(attempt) is None and not attempt.passed
+        for attempt in error_rows
+    )
+    verifier_family = [row.attempt for row in rows if row.attempt.task_identity.strata.family == "verifier"]
+    by_task = {
+        task_id: [
+            _normalized_score(attempt)
+            for attempt in verifier_family
+            if attempt.task_id == task_id
+        ]
+        for task_id in {attempt.task_id for attempt in verifier_family}
+    }
+    task_means = sorted(sum(values) / len(values) for values in by_task.values())
+    assert task_means == [0.0, 1.0]
+    assert sum(task_means) / len(task_means) == 0.5
+    family_answers = [_normalized_score(attempt) for attempt in verifier_family]
     assert sum(family_answers) / len(family_answers) == pytest.approx(1 / 3)
     assert metrics["generate/prompts_dropped_too_long"] == 1
     assert len(rows) == 2 * (len(expected) + 1)
@@ -692,7 +716,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         for row in rows
         if row.attempt.task_id != "rollout-error"
     )
-    tokens = sum(answer.response_token_count for answer in answers)
+    tokens = sum(max(1, row.attempt.usage.completion_tokens) for row in rows)
     assert metrics["generate/response_tokens"] == tokens
     assert metrics["generate/wall_seconds"] > 0
     generated_tokens = 2 * (len(expected) + 1) * 8

@@ -17,7 +17,7 @@ from evaldash.app import Ingestor, MemoryRecordStore
 from evaldash.metrics import build_comparison, build_model_detail, build_panel, panel_request
 from evaldash.record_reconciliation import VerificationSchedule, _inspect_record
 from evaldash.results_db import ObservationKind, SourceState
-from evaldash.samples import _archive_task_table, fetch_samples, sample_metric
+from evaldash.samples import fetch_samples, sample_metric
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -32,17 +32,18 @@ from evalrecords.records import (
     TaskCoverage,
     write_record,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
-from evalrecords.rollout_results import logical_samples, score_curated_record
-from finestore.eval import (
-    EvalSample,
-    EvaluationStore,
-    Grading,
-    SampleKind,
-    sample_from_archive_row,
-    sample_to_archive_row,
-)
+from evalrecords.rollout_results import RUN_OBJECT, score_curated_record, terminal_rollout_attempts
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutTokenUsage,
+    TaskInputRow,
+    register_rollout_tables,
+)
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
@@ -51,6 +52,7 @@ from marin.evaluation.hardware import AcceleratorChoice, Platform
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import EvaluationError, EvaluationOutcome
 from marin.execution.artifact import write_artifact
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from taskcompendium.evaluation.corpus import EvaluationManifest, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import (
@@ -151,17 +153,8 @@ def write_observations(
         else {"rows": 2, "source_dataset": "colors", "source_revision": "pin"}
     )
     dataset_id = canonical_sha256(snapshot) if manifest is not None else "dataset"
-    attempt_schema = arrow_schema(Attempt)
-    if stop_reasons is None:
-        attempt_schema = attempt_schema.remove(attempt_schema.get_field_index("stop_reason"))
     with DataStore.open(record.results_path) as store:
-        EvaluationStore(store)
-        store.table(
-            ATTEMPTS_TABLE,
-            schema=attempt_schema,
-            primary_key=("dataset", "source_row", "trial", "retry", "phase"),
-            schema_version=1,
-        )
+        register_rollout_tables(store)
         store.table(
             SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
         )
@@ -196,43 +189,54 @@ def write_observations(
                     ).model_dump(mode="json")
                 )
             for index, retry, phase, outcome, values, weights, *trial in observations:
+                if phase != "finished":
+                    continue
                 trial = trial[0] if trial else 0
-                attempt = Attempt(
-                    dataset=dataset_id,
-                    task_id=str(index),
-                    source_row=f"rows:{index}",
-                    trial=trial,
-                    retry=retry,
-                    phase=phase,
-                    seed=0,
-                    outcome=outcome,
-                    error=None,
-                    result_blob="evidence",
-                    prompt_tokens=1,
-                    completion_tokens=1,
-                    stop_reason=None if stop_reasons is None else stop_reasons[index],
+                outcome_enum = Outcome(outcome)
+                primary_score = values.get(metrics[0])
+                verdict = (
+                    GradeVerdict.NOT_REPORTED
+                    if primary_score is None
+                    else (GradeVerdict.PASS if primary_score >= 1.0 else GradeVerdict.FAIL)
                 )
-                transaction.table(ATTEMPTS_TABLE).add(
-                    attempt.model_dump(mode="json", exclude={"stop_reason"} if stop_reasons is None else None)
-                )
-                if phase == "finished":
-                    sample = EvalSample(
-                        task="colors",
-                        doc_id=str(index),
-                        kind=SampleKind.GENERATION,
-                        output="red",
-                        metrics=values,
-                        grading=Grading(
+                grades = (
+                    [
+                        RolloutGrade(
+                            source=GraderSource.TASK_GRADING,
+                            status=outcome_enum,
+                            score=primary_score,
+                            verdict=verdict,
                             method="fixture",
                             metric=metrics[0],
-                            score=values.get(metrics[0]),
-                            detail=json.dumps({"detail": {"metric_weights": weights}}),
-                        ),
-                        doc=json.dumps({"groups": {"color": "red"} if groups is None else groups[index]}),
-                    )
-                    transaction.table("samples").add(
-                        sample_to_archive_row(sample, trial_id=f"{dataset_id}/{trial}/{retry}")
-                    )
+                            metric_weights=dict(weights) if weights else None,
+                        )
+                    ]
+                    if values or weights
+                    else []
+                )
+                attempt = RolloutAttempt(
+                    attempt_id="run",
+                    rollout_id=f"{dataset_id}/rows:{index}/{trial}/{retry}",
+                    phase="eval",
+                    evaluation=protocol.benchmark,
+                    evaluation_step=-1,
+                    group_id=f"{dataset_id}:rows:{index}",
+                    repetition_index=trial,
+                    retry_index=retry,
+                    seed=0,
+                    task_id=str(index),
+                    native_uid=f"rows:{index}",
+                    harness="exact_chat",
+                    input_row=TaskInputRow(uri=dataset_id, index=index, identity=f"rows:{index}"),
+                    stop_reason=None if stop_reasons is None else stop_reasons[index],
+                    usage=RolloutTokenUsage(prompt_tokens=1, completion_tokens=1),
+                    groups={"color": "red"} if groups is None else dict(groups[index]),
+                    grades=grades,
+                    outcome=RolloutOutcome(status=outcome_enum, reward=primary_score),
+                    passed=(primary_score >= 1.0 if metric_kind == "binary" and primary_score is not None else None),
+                    metrics=[RolloutMetric(name=name, value=float(value)) for name, value in values.items()],
+                )
+                transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
 
 
 def test_regional_curation_builds_compare_and_grader_changes_remain_separate(raw_run, tmp_path):
@@ -318,10 +322,10 @@ def test_raw_ingestion_and_browser_choose_terminal_trials_without_counting_retri
     assert imported["metrics"]["colors"]["accuracy"] == 0.5
     assert imported["coverage"]["colors"]["n_scored"] == 2
     assert imported["coverage"]["colors"]["n_attempted"] == 2
-    samples = list(logical_samples(ReadView(raw_run.results_path)))
-    assert sorted(dict(sample["metrics"])["accuracy"] for sample in samples) == [0, 1]
-    table = _archive_task_table(raw_run.results_path, "colors")
-    assert sorted(dict(row["metrics"])["accuracy"] for row in table.to_pylist()) == [0, 1]
+    attempts = list(terminal_rollout_attempts(ReadView(raw_run.results_path)).values())
+    assert sorted(attempt.metrics[0].value for attempt in attempts) == [0, 1]
+    page = fetch_samples(raw_run.results_path, "colors", offset=0, limit=10, correct="all")
+    assert sorted(row.metrics["accuracy"] for row in page.rows) == [0, 1]
     assert score_curated_record(raw_run).canonical_metrics["colors"]["accuracy"] == 0.5
 
 
@@ -559,20 +563,21 @@ def test_failed_and_unfinished_trials_remain_missing_coverage(raw_run):
 
 def test_likelihood_evidence_does_not_require_generation_grader_detail(raw_run):
     write_observations(raw_run, observations=[(0, 0, "finished", "graded", {"accuracy": 1.0}, {})])
-    row = next(iter(logical_samples(ReadView(raw_run.results_path))))
-    sample = sample_from_archive_row(row)
-    assert sample.grading is not None
-    sample = sample.model_copy(
+    attempt = next(iter(terminal_rollout_attempts(ReadView(raw_run.results_path)).values()))
+    assert attempt.grades
+    updated = attempt.model_copy(
         update={
-            "grading": sample.grading.model_copy(
-                update={"detail": json.dumps([{"loglikelihood": -2.0, "is_greedy": True}])}
-            )
+            "grades": [
+                attempt.grades[0].model_copy(
+                    update={"detail_json": json.dumps([{"loglikelihood": -2.0, "is_greedy": True}])}
+                )
+            ]
         }
     )
     with DataStore.open(raw_run.results_path) as store:
-        EvaluationStore(store)
+        register_rollout_tables(store)
         with store.transaction() as transaction:
-            transaction.table("samples").add(sample_to_archive_row(sample, trial_id=row["trial_id"]))
+            transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(updated.model_dump())
     result = score_curated_record(raw_run)
     assert result.metrics["colors"]["accuracy"] == 1
     assert result.coverage["colors"].n_scored == 1

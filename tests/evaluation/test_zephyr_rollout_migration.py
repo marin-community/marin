@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from evalrecords.records import (
@@ -20,24 +21,13 @@ from evalrecords.records import (
     ModelRef,
     Provenance,
     RunStatus,
+    TaskCoverage,
     read_record,
     record_path,
     write_record,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
-from evalrecords.rollout_results import benchmark_scores, score_curated_record
-from finestore.eval import (
-    ARCHIVE_SAMPLES_TABLE,
-    Choice,
-    EvalSample,
-    EvaluationStore,
-    Grading,
-    Message,
-    SampleKind,
-    sample_to_archive_row,
-    write_sample_parquet,
-)
-from finestore.layout import OnConflict, TableMetadata, TableNameConflict
+from evalrecords.rollout_results import RUN_OBJECT, benchmark_scores, score_curated_record
+from finestore.layout import OnConflict
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
@@ -56,15 +46,8 @@ from finestore.rl.run_records import (
     ATTEMPTS_TABLE as RL_ATTEMPTS_TABLE,
 )
 from finestore.rl.run_records import (
-    EVALUATION_TRACES_TABLE,
-    EVALUATIONS_TABLE,
     METRICS_TABLE,
     AttemptRecord,
-    EvaluationAnswerRow,
-    EvaluationTaskRow,
-    EvaluationTraceFailure,
-    EvaluationTraceRow,
-    EvaluationTraceVerification,
     MetricRow,
     register_run_tables,
     update_attempt,
@@ -73,7 +56,6 @@ from finestore.rl.strata import TaskStrata
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
-from fsspec.core import url_to_fs
 from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
@@ -93,6 +75,10 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.evaluation.migrations import zephyr_migrate_rollouts as migration
 from experiments.evaluation.migrations.zephyr_migrate_rollouts import (
+    LEGACY_ATTEMPTS_TABLE,
+    LEGACY_EVALUATION_TRACES_TABLE,
+    LEGACY_EVALUATIONS_TABLE,
+    LEGACY_SAMPLES_TABLE,
     MigrationKind,
     MigrationStatus,
     MigrationTarget,
@@ -105,13 +91,14 @@ from experiments.evaluation.migrations.zephyr_migrate_rollouts import (
 from experiments.evaluation.migrations.zephyr_migrate_rollouts import (
     main as migration_cli,
 )
-from experiments.post_training.rl_scoring import answer_table, answer_table_from_rollouts
+from experiments.post_training.rl_scoring import answer_table_from_rollouts
 
 _MARINA_APPS = str(Path(__file__).resolve().parents[2] / "infra" / "marina" / "apps")
 if _MARINA_APPS not in sys.path:
     sys.path.insert(0, _MARINA_APPS)
 
 from evaldash import samples as evaldash_samples  # noqa: E402
+from evaldash.samples import SampleKind  # noqa: E402
 
 CHAT_DATASET = "dataset-chat-sha"
 MC_DATASET = "dataset-mc-sha"
@@ -139,6 +126,165 @@ MC_PROTOCOL = EvaluationProtocol(
     summary=SummaryKind.MEAN,
 )
 
+_LEGACY_ATTEMPTS_SCHEMA = pa.schema(
+    [
+        ("dataset", pa.string()),
+        ("task_id", pa.string()),
+        ("source_row", pa.string()),
+        ("trial", pa.int64()),
+        ("retry", pa.int64()),
+        ("phase", pa.string()),
+        ("seed", pa.int64()),
+        ("outcome", pa.string()),
+        ("error", pa.string()),
+        ("result_blob", pa.string()),
+        ("prompt_tokens", pa.int64()),
+        ("completion_tokens", pa.int64()),
+        ("stop_reason", pa.string()),
+    ]
+)
+
+_LEGACY_SAMPLES_SCHEMA = pa.schema(
+    [
+        ("schema_version", pa.int64()),
+        ("task", pa.string()),
+        ("doc_id", pa.string()),
+        ("kind", pa.string()),
+        ("prompt_text", pa.string()),
+        ("prompt_messages", pa.list_(pa.struct([("role", pa.string()), ("content", pa.string())]))),
+        (
+            "choices",
+            pa.list_(
+                pa.struct(
+                    [
+                        ("label", pa.string()),
+                        ("text", pa.string()),
+                        ("loglikelihood", pa.float64()),
+                        ("is_greedy", pa.bool_()),
+                    ]
+                )
+            ),
+        ),
+        ("model_choice", pa.int64()),
+        ("target_choice", pa.int64()),
+        ("output", pa.string()),
+        ("extracted", pa.string()),
+        ("target_text", pa.string()),
+        ("trajectory_uri", pa.string()),
+        (
+            "grading",
+            pa.struct(
+                [
+                    ("method", pa.string()),
+                    ("metric", pa.string()),
+                    ("filter", pa.string()),
+                    ("score", pa.float64()),
+                    ("passed", pa.bool_()),
+                    ("detail", pa.string()),
+                ]
+            ),
+        ),
+        ("metrics", pa.map_(pa.string(), pa.float64())),
+        ("correct", pa.bool_()),
+        ("doc", pa.string()),
+        ("trial_id", pa.string()),
+        ("filter", pa.string()),
+    ]
+)
+
+_LEGACY_RL_EVALUATIONS_SCHEMA = pa.schema(
+    [
+        ("attempt_id", pa.string()),
+        ("step", pa.int64()),
+        ("evaluation", pa.string()),
+        ("panel_name", pa.string()),
+        ("panel_version", pa.string()),
+        ("task_id", pa.string()),
+        ("data_source", pa.string()),
+        ("strata", pa.struct(list(arrow_schema(TaskStrata)))),
+        ("task_digest", pa.string()),
+        ("score", pa.float64()),
+        ("outcome", pa.string()),
+        ("error_type", pa.string()),
+        (
+            "answers",
+            pa.list_(
+                pa.struct(
+                    [
+                        ("ordinal", pa.int64()),
+                        ("native_uid", pa.string()),
+                        ("optimization_reward", pa.float64()),
+                        ("verifier_score", pa.float64()),
+                        ("raw_verifier_score", pa.float64()),
+                        ("score_min", pa.float64()),
+                        ("score_max", pa.float64()),
+                        ("verification_status", pa.string()),
+                        ("passed", pa.bool_()),
+                        ("outcome", pa.string()),
+                        ("error_type", pa.string()),
+                        ("error_treatment", pa.string()),
+                        ("response_token_count", pa.int64()),
+                        ("rollout_id", pa.string()),
+                    ]
+                )
+            ),
+        ),
+        ("legacy_agentic", pa.bool_()),
+    ]
+)
+
+_LEGACY_RL_TRACES_SCHEMA = pa.schema(
+    [
+        ("attempt_id", pa.string()),
+        ("step", pa.int64()),
+        ("evaluation", pa.string()),
+        ("trace_index", pa.int64()),
+        ("ordinal", pa.int64()),
+        ("native_uid", pa.string()),
+        ("task_id", pa.string()),
+        ("data_source", pa.string()),
+        ("is_last_step", pa.bool_()),
+        ("prompt_token_ids", pa.list_(pa.int64())),
+        ("response_token_ids", pa.list_(pa.int64())),
+        ("input_prompt", pa.string()),
+        ("output_response", pa.string()),
+        ("score", pa.float64()),
+        ("token_rewards", pa.list_(pa.float64())),
+        ("stop_reason", pa.string()),
+        ("exception_type", pa.string()),
+        ("error_treatment", pa.string()),
+        (
+            "failure",
+            pa.struct(
+                [
+                    ("exception_type", pa.string()),
+                    ("category", pa.string()),
+                    ("cause_type", pa.string()),
+                    ("operation", pa.string()),
+                    ("provider_status_code", pa.int64()),
+                    ("retry_disposition", pa.string()),
+                ]
+            ),
+        ),
+        ("env_class", pa.string()),
+        ("subset_id", pa.string()),
+        (
+            "verification",
+            pa.struct(
+                [
+                    ("status", pa.string()),
+                    ("reason", pa.string()),
+                    ("score", pa.float64()),
+                    ("passed", pa.bool_()),
+                    ("score_min", pa.float64()),
+                    ("score_max", pa.float64()),
+                ]
+            ),
+        ),
+        ("messages_json", pa.string()),
+    ]
+)
+
 
 def _v3_protocol_dict(protocol: EvaluationProtocol, expected_population: int) -> dict[str, Any]:
     return {**protocol.model_dump(mode="json"), "schema_version": 3, "expected_population": expected_population}
@@ -161,35 +307,92 @@ def _selection(
     ).model_dump(mode="json")
 
 
-def _attempt_row(
+def _legacy_attempt_row(
     dataset: str,
     task_id: str,
     source_row: str,
     *,
     retry: int = 0,
-    phase: AttemptPhase = AttemptPhase.FINISHED,
-    outcome: Outcome | None = Outcome.GRADED,
+    phase: str = "finished",
+    outcome: str | None = Outcome.GRADED.value,
     error: str | None = None,
     result_blob: str | None = None,
     prompt_tokens: int | None = 10,
     completion_tokens: int | None = 4,
     stop_reason: str | None = "stop",
 ) -> dict[str, Any]:
-    return Attempt(
-        dataset=dataset,
-        task_id=task_id,
-        source_row=source_row,
-        trial=0,
-        retry=retry,
-        phase=phase,
-        seed=42,
-        outcome=outcome,
-        error=error,
-        result_blob=result_blob,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        stop_reason=stop_reason,
-    ).model_dump(mode="json")
+    return {
+        "dataset": dataset,
+        "task_id": task_id,
+        "source_row": source_row,
+        "trial": 0,
+        "retry": retry,
+        "phase": phase,
+        "seed": 42,
+        "outcome": outcome,
+        "error": error,
+        "result_blob": result_blob,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "stop_reason": stop_reason,
+    }
+
+
+def _legacy_sample_row(
+    *,
+    task: str,
+    doc_id: str,
+    kind: SampleKind,
+    trial_id: str = "",
+    extraction_filter: str = "",
+    prompt_text: str | None = None,
+    prompt_messages: list[dict[str, str]] | None = None,
+    choices: list[dict[str, Any]] | None = None,
+    model_choice: int | None = None,
+    target_choice: int | None = None,
+    output: str | None = None,
+    extracted: str | None = None,
+    target_text: str | None = None,
+    trajectory_uri: str | None = None,
+    grading: dict[str, Any] | None = None,
+    metrics: dict[str, float] | None = None,
+    correct: bool | None = None,
+    doc: str = "{}",
+) -> dict[str, Any]:
+    normalized_grading = (
+        {
+            "method": grading.get("method"),
+            "metric": grading.get("metric"),
+            "filter": grading.get("filter"),
+            "score": grading.get("score"),
+            "passed": grading.get("passed"),
+            "detail": grading.get("detail", "{}"),
+        }
+        if grading is not None
+        else None
+    )
+    resolved_filter = extraction_filter or (normalized_grading["filter"] if normalized_grading else None) or ""
+    return {
+        "schema_version": 4,
+        "task": task,
+        "doc_id": doc_id,
+        "kind": kind.value,
+        "prompt_text": prompt_text,
+        "prompt_messages": prompt_messages,
+        "choices": choices,
+        "model_choice": model_choice,
+        "target_choice": target_choice,
+        "output": output,
+        "extracted": extracted,
+        "target_text": target_text,
+        "trajectory_uri": trajectory_uri,
+        "grading": normalized_grading,
+        "metrics": list((metrics or {}).items()),
+        "correct": correct,
+        "doc": doc,
+        "trial_id": trial_id,
+        "filter": resolved_filter,
+    }
 
 
 def _legacy_steps_conversation(
@@ -276,10 +479,15 @@ def _build_legacy_curated_eval_root(root: Path) -> None:
     )
 
     with DataStore.open(str(root), writer_id="test-fixture") as store:
-        EvaluationStore(store)
         store.table(
-            ATTEMPTS_TABLE,
-            schema=arrow_schema(Attempt),
+            LEGACY_SAMPLES_TABLE,
+            schema=_LEGACY_SAMPLES_SCHEMA,
+            primary_key=("task", "doc_id", "trial_id", "filter"),
+            schema_version=4,
+        )
+        store.table(
+            LEGACY_ATTEMPTS_TABLE,
+            schema=_LEGACY_ATTEMPTS_SCHEMA,
             primary_key=("dataset", "source_row", "trial", "retry", "phase"),
             schema_version=1,
         )
@@ -425,31 +633,31 @@ def _build_legacy_curated_eval_root(root: Path) -> None:
             for blob_name, payload in blobs.items():
                 tx.write_object(blob_name, json.dumps(payload).encode())
 
-            tx.table(ATTEMPTS_TABLE).extend(
+            tx.table(LEGACY_ATTEMPTS_TABLE).extend(
                 [
-                    _attempt_row(
+                    _legacy_attempt_row(
                         CHAT_DATASET,
                         "task-0",
                         "row-0",
-                        phase=AttemptPhase.STARTED,
+                        phase="started",
                         outcome=None,
                         prompt_tokens=None,
                         completion_tokens=None,
                         stop_reason=None,
                     ),
-                    _attempt_row(
+                    _legacy_attempt_row(
                         CHAT_DATASET,
                         "task-0",
                         "row-0",
                         retry=0,
-                        outcome=Outcome.INFRA_ERROR,
+                        outcome=Outcome.INFRA_ERROR.value,
                         error="judge timeout",
                         result_blob="evaluation/attempts/row0_retry0.json",
                     ),
-                    _attempt_row(
+                    _legacy_attempt_row(
                         CHAT_DATASET, "task-0", "row-0", retry=1, result_blob="evaluation/attempts/row0_retry1.json"
                     ),
-                    _attempt_row(
+                    _legacy_attempt_row(
                         CHAT_DATASET,
                         "task-1",
                         "row-1",
@@ -458,7 +666,7 @@ def _build_legacy_curated_eval_root(root: Path) -> None:
                         completion_tokens=64,
                         stop_reason="length",
                     ),
-                    _attempt_row(
+                    _legacy_attempt_row(
                         MC_DATASET,
                         "mc-task-0",
                         "mc-0",
@@ -469,88 +677,105 @@ def _build_legacy_curated_eval_root(root: Path) -> None:
                     ),
                 ]
             )
-            sample_rows = [
-                (
-                    EvalSample(
+            tx.table(LEGACY_SAMPLES_TABLE).extend(
+                [
+                    _legacy_sample_row(
                         task="math_chat",
                         doc_id="task-0",
                         kind=SampleKind.GENERATION,
-                        prompt_messages=[Message(role="user", content="What is 2+2?")],
+                        trial_id=f"{CHAT_DATASET}/0/0",
+                        prompt_messages=[{"role": "user", "content": "What is 2+2?"}],
                         output="4",
-                        grading=Grading(method="taskcompendium:verify", metric="accuracy", score=None, passed=None),
+                        grading={"method": "taskcompendium:verify", "metric": "accuracy", "score": None, "passed": None},
                         metrics={},
                         doc=json.dumps({"source": "row-0", "groups": {"topic": "algebra"}}),
                     ),
-                    f"{CHAT_DATASET}/0/0",
-                ),
-                (
-                    EvalSample(
+                    _legacy_sample_row(
                         task="math_chat",
                         doc_id="task-0",
                         kind=SampleKind.GENERATION,
-                        prompt_messages=[Message(role="user", content="What is 2+2?")],
+                        trial_id=f"{CHAT_DATASET}/0/1",
+                        prompt_messages=[{"role": "user", "content": "What is 2+2?"}],
                         output="4",
                         extracted="4",
                         target_text="4",
-                        grading=Grading(
-                            method="taskcompendium:verify",
-                            metric="accuracy",
-                            score=1.0,
-                            passed=True,
-                            detail=json.dumps({"detail": {"metric_weights": {"accuracy": 1.0}}}),
-                        ),
+                        grading={
+                            "method": "taskcompendium:verify",
+                            "metric": "accuracy",
+                            "score": 1.0,
+                            "passed": True,
+                            "detail": json.dumps({"detail": {"metric_weights": {"accuracy": 1.0}}}),
+                        },
                         metrics={"accuracy": 1.0},
                         correct=True,
                         doc=json.dumps({"source": "row-0", "groups": {"topic": "algebra"}}),
                     ),
-                    f"{CHAT_DATASET}/0/1",
-                ),
-                (
-                    EvalSample(
+                    _legacy_sample_row(
                         task="math_chat",
                         doc_id="task-1",
                         kind=SampleKind.GENERATION,
-                        prompt_messages=[Message(role="user", content="Sum of triangle angles?")],
+                        trial_id=f"{CHAT_DATASET}/0/0",
+                        prompt_messages=[{"role": "user", "content": "Sum of triangle angles?"}],
                         output="90",
                         extracted="90",
                         target_text="180",
-                        grading=Grading(
-                            method="taskcompendium:verify",
-                            metric="accuracy",
-                            score=0.0,
-                            passed=False,
-                            detail=json.dumps({"detail": {"metric_weights": {"accuracy": 1.0}}}),
-                        ),
+                        grading={
+                            "method": "taskcompendium:verify",
+                            "metric": "accuracy",
+                            "score": 0.0,
+                            "passed": False,
+                            "detail": json.dumps({"detail": {"metric_weights": {"accuracy": 1.0}}}),
+                        },
                         metrics={"accuracy": 0.0},
                         correct=False,
                         doc=json.dumps({"source": "row-1", "groups": {"topic": "geometry"}}),
                     ),
-                    f"{CHAT_DATASET}/0/0",
-                ),
-                (
-                    EvalSample(
+                    _legacy_sample_row(
                         task="mmlu_mc",
                         doc_id="mc-task-0",
                         kind=SampleKind.MULTIPLE_CHOICE,
+                        trial_id=f"{MC_DATASET}/0/0",
                         prompt_text="Who formulated relativity?",
                         choices=[
-                            Choice(label="0", text="Newton", loglikelihood=-3.5, is_greedy=False),
-                            Choice(label="1", text="Einstein", loglikelihood=-0.2, is_greedy=True),
+                            {"label": "0", "text": "Newton", "loglikelihood": -3.5, "is_greedy": False},
+                            {"label": "1", "text": "Einstein", "loglikelihood": -0.2, "is_greedy": True},
                         ],
                         model_choice=1,
                         target_choice=1,
-                        grading=Grading(method="taskcompendium:likelihood", metric="accuracy", score=1.0, passed=True),
+                        grading={
+                            "method": "taskcompendium:likelihood",
+                            "metric": "accuracy",
+                            "score": 1.0,
+                            "passed": True,
+                        },
                         metrics={"accuracy": 1.0},
                         correct=True,
                         doc=json.dumps({"source": "mc-0", "groups": {"subject": "physics"}}),
                     ),
-                    f"{MC_DATASET}/0/0",
-                ),
-            ]
-            tx.table(ARCHIVE_SAMPLES_TABLE).extend(
-                sample_to_archive_row(sample, trial_id=tid) for sample, tid in sample_rows
+                ]
             )
         store.seal()
+
+
+_EXPECTED_CURATED_COVERAGE = {
+    "math_chat": TaskCoverage(n_benchmark=2, n_attempted=2, n_scored=2, n_correct=1, errors={}),
+    "mmlu_mc": TaskCoverage(n_benchmark=1, n_attempted=1, n_scored=1, n_correct=1, errors={}),
+}
+_EXPECTED_CURATED_METRICS = {
+    "math_chat": {
+        "accuracy": 0.5,
+        "accuracy_stderr": 0.5,
+        "topic=algebra/accuracy": 1.0,
+        "topic=geometry/accuracy": 0.0,
+        "length_stop_count": 1,
+        "length_stop_fraction": 0.5,
+        "topic=algebra/length_stop_count": 0,
+        "topic=algebra/length_stop_fraction": 0.0,
+        "topic=geometry/length_stop_count": 1,
+        "topic=geometry/length_stop_fraction": 1.0,
+    },
+    "mmlu_mc": {"accuracy": 1.0, "subject=physics/accuracy": 1.0},
+}
 
 
 def test_curated_eval_migration_via_zephyr_preserves_scores_transcripts_and_reuse_metadata(
@@ -559,7 +784,6 @@ def test_curated_eval_migration_via_zephyr_preserves_scores_transcripts_and_reus
     root = tmp_path / "curated_run" / "results"
     monkeypatch.setenv("MARIN_TEMP_PREFIX", str(tmp_path / "backups"))
     _build_legacy_curated_eval_root(root)
-    expected_scores = benchmark_scores(ReadView(str(root)))
 
     target = MigrationTarget(MigrationKind.CURATED, str(root), str(root), StoragePartition("local", "local"))
     [report] = run_migration([target], status_prefix=str(tmp_path / "status-1"), client=LocalClient())["reports"]
@@ -570,12 +794,12 @@ def test_curated_eval_migration_via_zephyr_preserves_scores_transcripts_and_reus
         report["parity"]["non_empty_transcripts"],
     ) == (True, True, 4)
     backup_dir = Path(report["backup_prefix"].removeprefix("file://"))
-    assert (backup_dir / ATTEMPTS_TABLE / "_schema.json").exists()
+    assert (backup_dir / LEGACY_ATTEMPTS_TABLE / "_schema.json").exists()
 
     migrated_view = ReadView(str(root))
     tables = set(migrated_view.table_names())
     assert {ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE} <= tables
-    assert not ({ATTEMPTS_TABLE, ARCHIVE_SAMPLES_TABLE} & tables)
+    assert not ({LEGACY_ATTEMPTS_TABLE, LEGACY_SAMPLES_TABLE} & tables)
     assert migrated_view.is_sealed()
 
     upgraded_run = json.loads(migrated_view.read_blob(RUN_OBJECT) or b"{}")
@@ -609,10 +833,10 @@ def test_curated_eval_migration_via_zephyr_preserves_scores_transcripts_and_reus
     assert (mc0.choices[1].is_target, mc0.choices[1].is_selected) == (True, True)
 
     actual_scores = benchmark_scores(migrated_view)
-    assert set(actual_scores) == set(expected_scores)
-    for bench_name, expected in expected_scores.items():
-        assert actual_scores[bench_name].coverage == expected.coverage
-        assert actual_scores[bench_name].metrics == pytest.approx(expected.metrics)
+    assert set(actual_scores) == set(_EXPECTED_CURATED_COVERAGE)
+    for bench_name, expected_cov in _EXPECTED_CURATED_COVERAGE.items():
+        assert actual_scores[bench_name].coverage == expected_cov
+        assert actual_scores[bench_name].metrics == pytest.approx(_EXPECTED_CURATED_METRICS[bench_name])
 
     tasks = evaldash_samples.list_sample_tasks(str(root))
     assert tasks.available and [t.task for t in tasks.tasks] == ["math_chat", "mmlu_mc"]
@@ -673,65 +897,76 @@ def test_legacy_eval_archive_and_parquet_migration_via_zephyr_readable_by_evalda
         ],
     }
 
-    with EvaluationStore.open(str(src_archive), writer_id="legacy-writer") as store:
-        traj_uri = store.add_artifact(f"{trial_id}/trajectory.json", json.dumps(atif_trajectory).encode())
-        for filter_name, extracted, score, passed in (
-            ("strict-match", "41", 0.0, False),
-            ("flexible-extract", "42", 1.0, True),
-        ):
-            store.add_sample(
-                EvalSample(
-                    task="gsm8k",
-                    doc_id="q1",
-                    kind=SampleKind.GENERATION,
-                    prompt_text="What is 6 * 7?",
-                    output="The answer is 42.",
-                    extracted=extracted,
-                    target_text="42",
-                    grading=Grading(
-                        method="lm-eval:exact_match",
-                        metric=f"exact_match,{filter_name}",
-                        filter=filter_name,
-                        score=score,
-                        passed=passed,
+    with DataStore.open(str(src_archive), writer_id="legacy-writer") as store:
+        store.table(
+            LEGACY_SAMPLES_TABLE,
+            schema=_LEGACY_SAMPLES_SCHEMA,
+            primary_key=("task", "doc_id", "trial_id", "filter"),
+            schema_version=4,
+        )
+        traj_uri = store.write_object(f"{trial_id}/trajectory.json", json.dumps(atif_trajectory).encode())
+        with store.unbounded_transaction() as tx:
+            tx.table(LEGACY_SAMPLES_TABLE).extend(
+                [
+                    _legacy_sample_row(
+                        task="gsm8k",
+                        doc_id="q1",
+                        kind=SampleKind.GENERATION,
+                        extraction_filter=filter_name,
+                        prompt_text="What is 6 * 7?",
+                        output="The answer is 42.",
+                        extracted=extracted,
+                        target_text="42",
+                        grading={
+                            "method": "lm-eval:exact_match",
+                            "metric": f"exact_match,{filter_name}",
+                            "filter": filter_name,
+                            "score": score,
+                            "passed": passed,
+                        },
+                        metrics={f"exact_match,{filter_name}": score},
+                        correct=passed,
+                    )
+                    for filter_name, extracted, score, passed in (
+                        ("strict-match", "41", 0.0, False),
+                        ("flexible-extract", "42", 1.0, True),
+                    )
+                ]
+                + [
+                    _legacy_sample_row(
+                        task="arc",
+                        doc_id="a1",
+                        kind=SampleKind.MULTIPLE_CHOICE,
+                        extraction_filter="none",
+                        prompt_text="Water boils at?",
+                        choices=[
+                            {"label": "A", "text": "100C", "loglikelihood": -0.1, "is_greedy": True},
+                            {"label": "B", "text": "50C", "loglikelihood": -4.2, "is_greedy": False},
+                        ],
+                        model_choice=0,
+                        target_choice=0,
+                        grading={
+                            "method": "lm-eval:acc_norm",
+                            "metric": "acc_norm,none",
+                            "filter": "none",
+                            "score": 1.0,
+                            "passed": True,
+                        },
+                        metrics={"acc_norm,none": 1.0},
+                        correct=True,
                     ),
-                    metrics={f"exact_match,{filter_name}": score},
-                    correct=passed,
-                ),
-                extraction_filter=filter_name,
+                    _legacy_sample_row(
+                        task="sotopia-hard-harbor",
+                        doc_id="s1",
+                        kind=SampleKind.AGENTIC,
+                        trial_id=trial_id,
+                        trajectory_uri=traj_uri,
+                        grading={"method": "harbor:verifier", "metric": "reward", "score": 1.0, "passed": True},
+                        metrics={"reward": 1.0},
+                        correct=True,
+                    ),
+                ]
             )
-        store.add_sample(
-            EvalSample(
-                task="arc",
-                doc_id="a1",
-                kind=SampleKind.MULTIPLE_CHOICE,
-                prompt_text="Water boils at?",
-                choices=[
-                    Choice(label="A", text="100C", loglikelihood=-0.1, is_greedy=True),
-                    Choice(label="B", text="50C", loglikelihood=-4.2, is_greedy=False),
-                ],
-                model_choice=0,
-                target_choice=0,
-                grading=Grading(
-                    method="lm-eval:acc_norm", metric="acc_norm,none", filter="none", score=1.0, passed=True
-                ),
-                metrics={"acc_norm,none": 1.0},
-                correct=True,
-            ),
-            extraction_filter="none",
-        )
-        store.add_sample(
-            EvalSample(
-                task="sotopia-hard-harbor",
-                doc_id="s1",
-                kind=SampleKind.AGENTIC,
-                trajectory_uri=traj_uri,
-                grading=Grading(method="harbor:verifier", metric="reward", score=1.0, passed=True),
-                metrics={"reward": 1.0},
-                correct=True,
-            ),
-            trial_id=trial_id,
-        )
         store.seal()
 
     # Pure legacy samples_*.parquet directory without a FineStore archive.
@@ -753,38 +988,55 @@ def test_legacy_eval_archive_and_parquet_migration_via_zephyr_readable_by_evalda
     )
     (parquet_trial_dir / "verifier" / "test-stdout.txt").write_text("ok\n")
 
-    fs, root_str = url_to_fs(str(src_parquet))
-    write_sample_parquet(
-        fs,
-        f"{root_str}/samples_hellaswag_20260719.parquet",
-        [
-            EvalSample(
-                task="hellaswag",
-                doc_id="h1",
-                kind=SampleKind.GENERATION,
-                prompt_text="Complete the sentence",
-                output="finished",
-                target_text="finished",
-                grading=Grading(method="lm-eval:acc", metric="acc,none", filter="none", score=1.0, passed=True),
-                metrics={"acc,none": 1.0},
-                correct=True,
-            )
-        ],
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "task": "hellaswag",
+                    "doc_id": "h1",
+                    "kind": SampleKind.GENERATION.value,
+                    "prompt_text": "Complete the sentence",
+                    "output": "finished",
+                    "target_text": "finished",
+                    "grading": {
+                        "method": "lm-eval:acc",
+                        "metric": "acc,none",
+                        "filter": "none",
+                        "score": 1.0,
+                        "passed": True,
+                        "detail": "{}",
+                    },
+                    "metrics": {"acc,none": 1.0},
+                    "correct": True,
+                    "doc": "{}",
+                }
+            ]
+        ),
+        src_parquet / "samples_hellaswag_20260719.parquet",
     )
-    write_sample_parquet(
-        fs,
-        f"{root_str}/samples_swe_20260719.parquet",
-        [
-            EvalSample(
-                task="swe",
-                doc_id="swe-1",
-                kind=SampleKind.AGENTIC,
-                trajectory_uri=str(parquet_traj_file),
-                grading=Grading(method="harbor:verifier", metric="reward", score=1.0, passed=True),
-                metrics={"reward": 1.0},
-                correct=True,
-            )
-        ],
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "task": "swe",
+                    "doc_id": "swe-1",
+                    "kind": SampleKind.AGENTIC.value,
+                    "trajectory_uri": str(parquet_traj_file),
+                    "grading": {
+                        "method": "harbor:verifier",
+                        "metric": "reward",
+                        "filter": None,
+                        "score": 1.0,
+                        "passed": True,
+                        "detail": "{}",
+                    },
+                    "metrics": {"reward": 1.0},
+                    "correct": True,
+                    "doc": "{}",
+                }
+            ]
+        ),
+        src_parquet / "samples_swe_20260719.parquet",
     )
 
     targets = [
@@ -866,139 +1118,190 @@ def test_rl_run_records_migration_via_zephyr_matches_answer_table_from_rollouts(
     attempt_id = "rl-attempt-1"
     eval_name = "eval/"
 
-    expected_eval_rows = [
-        EvaluationTaskRow(
-            attempt_id=attempt_id,
-            step=10,
-            evaluation=eval_name,
-            panel_name="heldout",
-            panel_version="v2",
-            task_id="task-v1",
-            data_source="math_src",
-            strata=TaskStrata(family="math", aai_category="scientific_reasoning", agentic=False),
-            task_digest="digest-v1",
-            score=1.0,
-            outcome="graded",
-            error_type=None,
-            answers=[
-                EvaluationAnswerRow(
-                    ordinal=0,
-                    native_uid="uid-v1",
-                    optimization_reward=1.0,
-                    verifier_score=1.0,
-                    raw_verifier_score=1.0,
-                    score_min=0.0,
-                    score_max=1.0,
-                    verification_status="graded",
-                    passed=True,
-                    outcome="graded",
-                    error_type=None,
-                    error_treatment=None,
-                    response_token_count=2,
-                    rollout_id="v1-rollout-0",
-                )
-            ],
-        ),
-        EvaluationTaskRow(
-            attempt_id=attempt_id,
-            step=10,
-            evaluation=eval_name,
-            panel_name="heldout",
-            panel_version="v2",
-            task_id="task-agentic",
-            data_source="swe_src",
-            strata=TaskStrata(
-                aai_category="agents", family="swe", source="swe_bench", topic="python", difficulty="hard", agentic=True
-            ),
-            task_digest="digest-agentic",
-            score=0.5,
-            outcome="graded",
-            error_type=None,
-            answers=[
-                EvaluationAnswerRow(
-                    ordinal=0,
-                    native_uid="uid-agentic",
-                    optimization_reward=0.5,
-                    verifier_score=0.5,
-                    raw_verifier_score=5.0,
-                    score_min=0.0,
-                    score_max=10.0,
-                    verification_status="graded",
-                    passed=True,
-                    outcome="graded",
-                    error_type=None,
-                    error_treatment=None,
-                    response_token_count=3,
-                    rollout_id=None,
-                )
-            ],
-        ),
-        EvaluationTaskRow(
-            attempt_id=attempt_id,
-            step=10,
-            evaluation=eval_name,
-            panel_name="heldout",
-            panel_version="v2",
-            task_id="task-err",
-            data_source="code_src",
-            strata=TaskStrata(
-                aai_category="coding", family="code", source="livecode", topic="algo", difficulty="medium", agentic=False
-            ),
-            task_digest="digest-err",
-            score=None,
-            outcome="infra_error",
-            error_type="TimeoutError",
-            answers=[
-                EvaluationAnswerRow(
-                    ordinal=0,
-                    native_uid="uid-err",
-                    optimization_reward=0.0,
-                    verifier_score=None,
-                    raw_verifier_score=None,
-                    score_min=0.0,
-                    score_max=1.0,
-                    verification_status="infra_error",
-                    passed=False,
-                    outcome="infra_error",
-                    error_type="TimeoutError",
-                    error_treatment="zero_reward",
-                    response_token_count=1,
-                    rollout_id=None,
-                )
-            ],
-        ),
-    ]
-    expected_answers = answer_table(eval_name, expected_eval_rows)
-
     # Write legacy variants on disk: "verified" + legacy_agentic=True on task-agentic, "error" on task-err.
     raw_eval_rows = [
-        {**expected_eval_rows[0].model_dump(), "legacy_agentic": None},
         {
-            **expected_eval_rows[1].model_dump(),
-            "strata": {**expected_eval_rows[1].strata.model_dump(), "agentic": False},
-            "outcome": "verified",
+            "attempt_id": attempt_id,
+            "step": 10,
+            "evaluation": eval_name,
+            "panel_name": "heldout",
+            "panel_version": "v2",
+            "task_id": "task-v1",
+            "data_source": "math_src",
+            "strata": TaskStrata(family="math", aai_category="scientific_reasoning", agentic=False).model_dump(),
+            "task_digest": "digest-v1",
+            "score": 1.0,
+            "outcome": "graded",
+            "error_type": None,
             "answers": [
                 {
-                    **expected_eval_rows[1].answers[0].model_dump(),
+                    "ordinal": 0,
+                    "native_uid": "uid-v1",
+                    "optimization_reward": 1.0,
+                    "verifier_score": 1.0,
+                    "raw_verifier_score": 1.0,
+                    "score_min": 0.0,
+                    "score_max": 1.0,
+                    "verification_status": "graded",
+                    "passed": True,
+                    "outcome": "graded",
+                    "error_type": None,
+                    "error_treatment": None,
+                    "response_token_count": 2,
+                    "rollout_id": "v1-rollout-0",
+                }
+            ],
+            "legacy_agentic": None,
+        },
+        {
+            "attempt_id": attempt_id,
+            "step": 10,
+            "evaluation": eval_name,
+            "panel_name": "heldout",
+            "panel_version": "v2",
+            "task_id": "task-agentic",
+            "data_source": "swe_src",
+            "strata": (
+                TaskStrata(
+                    aai_category="agents",
+                    family="swe",
+                    source="swe_bench",
+                    topic="python",
+                    difficulty="hard",
+                    agentic=False,
+                ).model_dump()
+            ),
+            "task_digest": "digest-agentic",
+            "score": 0.5,
+            "outcome": "verified",
+            "error_type": None,
+            "answers": [
+                {
+                    "ordinal": 0,
+                    "native_uid": "uid-agentic",
+                    "optimization_reward": 0.5,
+                    "verifier_score": 0.5,
+                    "raw_verifier_score": 5.0,
+                    "score_min": 0.0,
+                    "score_max": 10.0,
                     "verification_status": "verified",
+                    "passed": True,
                     "outcome": "verified",
+                    "error_type": None,
+                    "error_treatment": None,
+                    "response_token_count": 3,
+                    "rollout_id": None,
                 }
             ],
             "legacy_agentic": True,
         },
         {
-            **expected_eval_rows[2].model_dump(),
+            "attempt_id": attempt_id,
+            "step": 10,
+            "evaluation": eval_name,
+            "panel_name": "heldout",
+            "panel_version": "v2",
+            "task_id": "task-err",
+            "data_source": "code_src",
+            "strata": (
+                TaskStrata(
+                    aai_category="coding",
+                    family="code",
+                    source="livecode",
+                    topic="algo",
+                    difficulty="medium",
+                    agentic=False,
+                ).model_dump()
+            ),
+            "task_digest": "digest-err",
+            "score": None,
             "outcome": "error",
+            "error_type": "TimeoutError",
             "answers": [
-                {**expected_eval_rows[2].answers[0].model_dump(), "verification_status": "error", "outcome": "error"}
+                {
+                    "ordinal": 0,
+                    "native_uid": "uid-err",
+                    "optimization_reward": 0.0,
+                    "verifier_score": None,
+                    "raw_verifier_score": None,
+                    "score_min": 0.0,
+                    "score_max": 1.0,
+                    "verification_status": "error",
+                    "passed": False,
+                    "outcome": "error",
+                    "error_type": "TimeoutError",
+                    "error_treatment": "zero_reward",
+                    "response_token_count": 1,
+                    "rollout_id": None,
+                }
             ],
             "legacy_agentic": False,
+        },
+    ]
+
+    expected_answer_rows = [
+        {
+            "evaluation": eval_name,
+            "step": 10,
+            "task_id": "task-agentic",
+            "answer": 0,
+            "family": "swe",
+            "aai_category": "agents",
+            "source": "swe_bench",
+            "topic": "python",
+            "difficulty": "hard",
+            "agentic": True,
+            "score": 0.5,
+            "scored": True,
+            "response_token_count": 3,
+        },
+        {
+            "evaluation": eval_name,
+            "step": 10,
+            "task_id": "task-err",
+            "answer": 0,
+            "family": "code",
+            "aai_category": "coding",
+            "source": "livecode",
+            "topic": "algo",
+            "difficulty": "medium",
+            "agentic": False,
+            "score": 0.0,
+            "scored": False,
+            "response_token_count": 1,
+        },
+        {
+            "evaluation": eval_name,
+            "step": 10,
+            "task_id": "task-v1",
+            "answer": 0,
+            "family": "math",
+            "aai_category": "scientific_reasoning",
+            "source": "untagged",
+            "topic": "untagged",
+            "difficulty": "untagged",
+            "agentic": False,
+            "score": 1.0,
+            "scored": True,
+            "response_token_count": 2,
         },
     ]
 
     with DataStore.open(str(run_records_dir), writer_id="rl-fixture") as store:
         register_run_tables(store)
         register_rollout_tables(store)
+        store.table(
+            LEGACY_EVALUATIONS_TABLE,
+            schema=_LEGACY_RL_EVALUATIONS_SCHEMA,
+            primary_key=("attempt_id", "step", "evaluation", "task_id"),
+            on_conflict=OnConflict.SUPERSEDE,
+        )
+        store.table(
+            LEGACY_EVALUATION_TRACES_TABLE,
+            schema=_LEGACY_RL_TRACES_SCHEMA,
+            primary_key=("attempt_id", "step", "evaluation", "trace_index"),
+            on_conflict=OnConflict.SUPERSEDE,
+        )
         update_attempt(store, AttemptRecord(run_id="run-1", attempt_id=attempt_id, evaluation_storage_version=1))
         with store.unbounded_transaction() as tx:
             tx.table(METRICS_TABLE).add(
@@ -1040,84 +1343,82 @@ def test_rl_run_records_migration_via_zephyr_matches_answer_table_from_rollouts(
                     ],
                 ).model_dump()
             )
-
-            eval_schema = arrow_schema(EvaluationTaskRow).append(pa.field("legacy_agentic", pa.bool_()))
-            tx.drop_table(EVALUATIONS_TABLE)
-            staged_evals = tx.create_table(
-                "_raw_evals",
-                metadata=TableMetadata(
-                    primary_key=("attempt_id", "step", "evaluation", "task_id"), on_conflict=OnConflict.SUPERSEDE
-                ),
-                schema=eval_schema,
-            )
-            staged_evals.extend(raw_eval_rows)
-            tx.rename_table("_raw_evals", EVALUATIONS_TABLE, on_conflict=TableNameConflict.REPLACE)
-
-            tx.table(EVALUATION_TRACES_TABLE).extend(
+            tx.table(LEGACY_EVALUATIONS_TABLE).extend(raw_eval_rows)
+            tx.table(LEGACY_EVALUATION_TRACES_TABLE).extend(
                 [
-                    EvaluationTraceRow(
-                        attempt_id=attempt_id,
-                        step=10,
-                        evaluation=eval_name,
-                        trace_index=0,
-                        ordinal=0,
-                        native_uid="uid-agentic",
-                        task_id="task-agentic",
-                        data_source="swe_src",
-                        is_last_step=True,
-                        prompt_token_ids=[10, 11],
-                        response_token_ids=[12, 13, 14],
-                        input_prompt=None,
-                        output_response=None,
-                        score=0.5,
-                        token_rewards=None,
-                        stop_reason="stop",
-                        exception_type=None,
-                        error_treatment=None,
-                        failure=None,
-                        env_class="swe_harness",
-                        subset_id=None,
-                        verification=EvaluationTraceVerification(
-                            status="verified", reason=None, score=5.0, passed=True, score_min=0.0, score_max=10.0
-                        ),
-                        messages_json=json.dumps(
+                    {
+                        "attempt_id": attempt_id,
+                        "step": 10,
+                        "evaluation": eval_name,
+                        "trace_index": 0,
+                        "ordinal": 0,
+                        "native_uid": "uid-agentic",
+                        "task_id": "task-agentic",
+                        "data_source": "swe_src",
+                        "is_last_step": True,
+                        "prompt_token_ids": [10, 11],
+                        "response_token_ids": [12, 13, 14],
+                        "input_prompt": None,
+                        "output_response": None,
+                        "score": 0.5,
+                        "token_rewards": None,
+                        "stop_reason": "stop",
+                        "exception_type": None,
+                        "error_treatment": None,
+                        "failure": None,
+                        "env_class": "swe_harness",
+                        "subset_id": None,
+                        "verification": {
+                            "status": "verified",
+                            "reason": None,
+                            "score": 5.0,
+                            "passed": True,
+                            "score_min": 0.0,
+                            "score_max": 10.0,
+                        },
+                        "messages_json": json.dumps(
                             [{"role": "user", "content": "Fix bug"}, {"role": "assistant", "content": "Applied patch"}]
                         ),
-                    ).model_dump(),
-                    EvaluationTraceRow(
-                        attempt_id=attempt_id,
-                        step=10,
-                        evaluation=eval_name,
-                        trace_index=1,
-                        ordinal=0,
-                        native_uid="uid-err",
-                        task_id="task-err",
-                        data_source="code_src",
-                        is_last_step=True,
-                        prompt_token_ids=[20],
-                        response_token_ids=[21],
-                        input_prompt="Write quicksort",
-                        output_response="def qs(): ...",
-                        score=0.0,
-                        token_rewards=None,
-                        stop_reason="error",
-                        exception_type="TimeoutError",
-                        error_treatment="zero_reward",
-                        failure=EvaluationTraceFailure(
-                            exception_type="TimeoutError",
-                            category=ErrorCategory.INFRASTRUCTURE,
-                            cause_type=None,
-                            operation="grade",
-                            provider_status_code=None,
-                            retry_disposition=RetryDisposition.TRANSIENT,
-                        ),
-                        env_class="code_harness",
-                        subset_id=None,
-                        verification=EvaluationTraceVerification(
-                            status="error", reason="timed out", score=None, passed=False, score_min=0.0, score_max=1.0
-                        ),
-                        messages_json=None,
-                    ).model_dump(),
+                    },
+                    {
+                        "attempt_id": attempt_id,
+                        "step": 10,
+                        "evaluation": eval_name,
+                        "trace_index": 1,
+                        "ordinal": 0,
+                        "native_uid": "uid-err",
+                        "task_id": "task-err",
+                        "data_source": "code_src",
+                        "is_last_step": True,
+                        "prompt_token_ids": [20],
+                        "response_token_ids": [21],
+                        "input_prompt": "Write quicksort",
+                        "output_response": "def qs(): ...",
+                        "score": 0.0,
+                        "token_rewards": None,
+                        "stop_reason": "error",
+                        "exception_type": "TimeoutError",
+                        "error_treatment": "zero_reward",
+                        "failure": {
+                            "exception_type": "TimeoutError",
+                            "category": ErrorCategory.INFRASTRUCTURE.value,
+                            "cause_type": None,
+                            "operation": "grade",
+                            "provider_status_code": None,
+                            "retry_disposition": RetryDisposition.TRANSIENT.value,
+                        },
+                        "env_class": "code_harness",
+                        "subset_id": None,
+                        "verification": {
+                            "status": "error",
+                            "reason": "timed out",
+                            "score": None,
+                            "passed": False,
+                            "score_min": 0.0,
+                            "score_max": 1.0,
+                        },
+                        "messages_json": None,
+                    },
                 ]
             )
 
@@ -1130,7 +1431,7 @@ def test_rl_run_records_migration_via_zephyr_matches_answer_table_from_rollouts(
     post_view = ReadView(str(run_records_dir))
     tables = set(post_view.table_names())
     assert {RL_ATTEMPTS_TABLE, METRICS_TABLE} <= tables
-    assert not ({EVALUATIONS_TABLE, EVALUATION_TRACES_TABLE} & tables)
+    assert not ({LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE} & tables)
     assert sum(1 for _ in post_view.iter_rows(METRICS_TABLE)) == 1
 
     migrated = list(read_rollout_attempts(post_view, attempt_id=attempt_id, phase="eval", evaluation=eval_name))
@@ -1151,7 +1452,7 @@ def test_rl_run_records_migration_via_zephyr_matches_answer_table_from_rollouts(
     )
 
     assert sorted(answer_table_from_rollouts(eval_name, migrated).to_pylist(), key=lambda r: r["task_id"]) == sorted(
-        expected_answers.to_pylist(), key=lambda r: r["task_id"]
+        expected_answer_rows, key=lambda r: r["task_id"]
     )
     for attempt in migrated:
         convs = list(read_rollout_conversations(post_view, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id))
@@ -1186,7 +1487,6 @@ def test_target_prefix_swap_over_updates_records_and_is_idempotent_via_cli(tmp_p
         provenance=Provenance(git_sha="deadbeef", launch_host="localhost"),
     )
     write_record(record, str(records_prefix))
-    expected_scored = score_curated_record(record)
     common_args = ["--target-prefix", str(target_prefix), "--records-prefix", str(records_prefix), "--kind", "curated"]
 
     runner = CliRunner()
@@ -1212,9 +1512,11 @@ def test_target_prefix_swap_over_updates_records_and_is_idempotent_via_cli(tmp_p
 
     swapped_record = read_record(record_path(str(target_prefix), run_id))
     assert swapped_record.results_path == str(target_prefix / run_id / "results")
-    assert ATTEMPTS_TABLE in ReadView(str(src_results)).table_names()
+    assert LEGACY_ATTEMPTS_TABLE in ReadView(str(src_results)).table_names()
     actual_scored = score_curated_record(swapped_record)
-    assert (actual_scored.metrics, actual_scored.coverage) == (expected_scored.metrics, expected_scored.coverage)
+    assert actual_scored.coverage == _EXPECTED_CURATED_COVERAGE
+    for bench_name, expected_metrics in _EXPECTED_CURATED_METRICS.items():
+        assert actual_scored.metrics[bench_name] == pytest.approx(expected_metrics)
 
     rerun_res = runner.invoke(
         migration_cli, ["--run", "--local", *common_args, "--status-prefix", str(tmp_path / "cli-2")]

@@ -16,7 +16,6 @@ updates:
       - "/experiments/mlx_export"
       - "/infra/grafana"
       - "/lib/finelog/rust"
-      - "/vendor/harbor"
       - "/vendor/skyrl"
     schedule:
       interval: "weekly"

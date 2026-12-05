@@ -50,7 +50,6 @@ MARIN_RUFF_CONFIG = ROOT_DIR / "lib/marin/pyproject.toml"
 EXCLUDE_PATTERNS = [
     # Vendored runtimes retain upstream formatting and license notices.
     "vendor/skyrl/**",
-    "vendor/harbor/**",
     # Vendored IFBench checkers retain upstream style and license notices.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
     # Benchmark prompts retain source whitespace byte for byte.
@@ -975,7 +974,7 @@ PRECOMMIT_CONFIGS = [
         checks=[
             check_vendored_locks,
         ],
-        # EXCLUDE_PATTERNS drops vendor/harbor/** and vendor/skyrl/**, whose pyproject.toml files are lock inputs.
+        # EXCLUDE_PATTERNS drops vendor/skyrl/**, whose pyproject.toml files are lock inputs.
         global_exclude_patterns=[],
     ),
 ]

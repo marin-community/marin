@@ -27,10 +27,10 @@ from pathlib import Path, PurePosixPath
 import pyarrow as pa
 import pyarrow.parquet as pq
 import tomlkit
-from harbor_config.models.task.config import EnvironmentConfig
 from rltypes.rollouts import ChatMessage
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import CommandSemantics
+from taskcompendium.importers.harbor.config import EnvironmentConfig
 from taskcompendium.models import (
     AnswerType,
     EnvironmentRequirements,

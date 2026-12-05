@@ -6,11 +6,9 @@
 import json
 import math
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt, latest_rollout_attempts
 from rltypes.grading import SCORED_OUTCOMES as _SCORED_OUTCOMES
@@ -27,8 +25,8 @@ from evalrecords.records import (
     ResolvedEvaluationSelection,
     TaskCoverage,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
+RUN_OBJECT = "evaluation/run.json"
 SCORED_OUTCOMES = frozenset(outcome.value for outcome in _SCORED_OUTCOMES)
 # Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
@@ -57,48 +55,13 @@ def upgraded_protocol(payload: Any) -> Any:
 
 def terminal_rollout_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
     """Choose the latest finished RolloutAttempt for each curated logical trial."""
+    if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
+        return {}
     return {
         (attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index): attempt
         for attempt in latest_rollout_attempts(reader)
         if attempt.input_row is not None and attempt.input_row.identity is not None
     }
-
-
-def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
-    """Choose the latest finished attempt for each logical trial, including failed grades."""
-    if ROLLOUT_ATTEMPTS_TABLE in reader.table_names():
-        return {
-            key: {
-                "dataset": key[0],
-                "source_row": key[1],
-                "trial": key[2],
-                "retry": attempt.retry_index,
-                "task_id": attempt.task_id,
-                "outcome": attempt.outcome.status.value,
-                "stop_reason": attempt.stop_reason,
-                "rollout_id": attempt.rollout_id,
-            }
-            for key, attempt in terminal_rollout_attempts(reader).items()
-        }
-    latest = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
-        if row["phase"] != "finished":
-            continue
-        key = (row["dataset"], row["source_row"], row["trial"])
-        if key not in latest or row["retry"] > latest[key]["retry"]:
-            latest[key] = row
-    return latest
-
-
-def logical_samples(reader: ReadView, *, task: str | None = None) -> Iterator[dict]:
-    """Yield the sample from the latest finished attempt of each logical trial."""
-    trials = {
-        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"]) for row in terminal_attempts(reader).values()
-    }
-    where = [("task", "==", task)] if task is not None else None
-    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, where=where):
-        if (row["trial_id"], row["doc_id"]) in trials:
-            yield row
 
 
 @dataclass(frozen=True)
@@ -126,47 +89,20 @@ def _rollout_metric_weights(attempt: RolloutAttempt) -> dict[str, float]:
 
 
 def _terminal_trial_outcomes(reader: ReadView) -> dict[tuple[str, str, int], _TrialOutcome]:
-    if ROLLOUT_ATTEMPTS_TABLE in reader.table_names():
-        return {
-            key: _TrialOutcome(
-                dataset=key[0],
-                source_row=key[1],
-                trial=key[2],
-                outcome=attempt.outcome.status.value,
-                stop_reason=attempt.stop_reason,
-                metrics={metric.name: metric.value for metric in attempt.metrics},
-                primary_score=attempt.outcome.reward,
-                metric_weights=_rollout_metric_weights(attempt),
-                groups=dict(attempt.groups or {}),
-            )
-            for key, attempt in terminal_rollout_attempts(reader).items()
-        }
-    # Legacy fallback for unmigrated archives; removed after zephyr_migrate_rollouts completes across all prefixes.
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
-    outcomes = {}
-    for key, attempt in attempts.items():
-        sample = samples.get((f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"]))
-        observed = dict((sample or {}).get("metrics") or {})
-        grading = (sample or {}).get("grading") or {}
-        weights: dict[str, float] = {}
-        if grading.get("detail"):
-            raw_grade = json.loads(grading["detail"])
-            if isinstance(raw_grade, dict) and isinstance(raw_grade.get("detail"), dict):
-                weights = dict(raw_grade["detail"].get("metric_weights", {}))
-        sample_groups = json.loads((sample or {}).get("doc") or "{}").get("groups", {})
-        outcomes[key] = _TrialOutcome(
-            dataset=attempt["dataset"],
-            source_row=attempt["source_row"],
-            trial=attempt["trial"],
-            outcome=attempt["outcome"],
-            stop_reason=attempt.get("stop_reason"),
-            metrics=observed,
-            primary_score=grading.get("score"),
-            metric_weights=weights,
-            groups=sample_groups,
+    return {
+        key: _TrialOutcome(
+            dataset=key[0],
+            source_row=key[1],
+            trial=key[2],
+            outcome=attempt.outcome.status.value,
+            stop_reason=attempt.stop_reason,
+            metrics={metric.name: metric.value for metric in attempt.metrics},
+            primary_score=attempt.outcome.reward,
+            metric_weights=_rollout_metric_weights(attempt),
+            groups=dict(attempt.groups or {}),
         )
-    return outcomes
+        for key, attempt in terminal_rollout_attempts(reader).items()
+    }
 
 
 def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:

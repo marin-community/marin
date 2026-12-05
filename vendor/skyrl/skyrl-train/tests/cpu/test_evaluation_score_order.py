@@ -10,7 +10,6 @@ from dataclasses import replace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
 from skyrlrecipe.declared import EvaluationProfile
@@ -180,11 +179,9 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("dump_eval_results", [False, True], ids=["scores-only", "full-traces"])
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results):
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
-    config.trainer.dump_eval_results = dump_eval_results
     config.trainer.dump_grader_report = True
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
@@ -207,8 +204,10 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         conversation=conversation,
         grade=grade,
     )
+    seen = []
 
     async def run(request):
+        seen.append(request.batch_metadata)
         return projection.project([response], request)
 
     async with EvaluationPool(concurrency=1) as pool:
@@ -218,14 +217,21 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         await evaluate(
             named_loader, SimpleNamespace(run=run), named_config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
         )
+        conflicting = replace(
+            row,
+            metadata=replace(
+                row.metadata,
+                evaluation_identity=TaskEvaluationIdentity(strata=TaskStrata(family="coding", source="fixture")),
+            ),
+        )
+        conflict_loader = StatefulDataLoader([{"input": row}, {"input": conflicting}], collate_fn=list)
+        with pytest.raises(ValueError, match="conflicting panel strata"):
+            await evaluate(conflict_loader, SimpleNamespace(run=run), config, 0, tokenizer, evaluation_pool=pool)
 
-    [saved] = read_evaluations(str(tmp_path), attempt_id="eval-attempt", step=0, evaluation="eval/")
-    assert saved.task_id == task.id
-    assert saved.data_source == "validation"
-    assert saved.strata == identity.strata
-    assert saved.model == "test-policy"
-    [answer] = saved.answers
-    assert answer.response_token_count == 1
+    assert [(meta.training_phase, meta.evaluation, meta.global_step) for meta in seen[:2]] == [
+        ("eval", "eval/", 0),
+        ("eval", "eval/named/", 0),
+    ]
     report = json.loads((tmp_path / "grader_report.json").read_text())
     assert set(report["evaluation"]) == {"0", "named/0"}
     assert report["evaluation"]["named/0"][0]["subset_id"] == "math"
@@ -233,17 +239,6 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         key: [(row["task_id"], row["success_rate"]) for row in rows]
         for key, rows in report["evaluation_tasks"].items()
     } == {"0": [(task.id, 1.0)], "named/0": [(task.id, 1.0)]}
-
-    traces = list(iter_evaluation_traces(str(tmp_path), attempt_id="eval-attempt", step=0))
-    if not dump_eval_results:
-        assert not traces
-        return
-    trace, named = traces
-    assert (trace.evaluation, named.evaluation) == ("eval/", "eval/named/")
-    assert trace.task_id == named.task_id == task.id
-    assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
-    assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
-    assert (trace.verification.status, trace.verification.score) == ("graded", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():

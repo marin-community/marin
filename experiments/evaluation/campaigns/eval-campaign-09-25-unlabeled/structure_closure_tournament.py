@@ -41,9 +41,8 @@ from evalrecords.records import (
 from huggingface_hub import hf_hub_download, snapshot_download
 from iris.cli.connect import open_iris_client
 from iris.rpc import job_pb2
-from marin.evaluation.harbor.runner import canonical_served_name
 from marin.evaluation.hardware import default_platform
-from marin.evaluation.model_config import ModelConfig, load_model_config
+from marin.evaluation.model_config import ModelConfig, canonical_served_name, load_model_config
 from marin.evaluation.runner import (
     Evaluation,
     EvaluationBatch,

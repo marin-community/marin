@@ -3,12 +3,14 @@
 
 """Engine timeout producers and training exports persist task retry identity."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from finestore.rl.run_records import iter_evaluation_traces
+from finestore.rl.rollouts import iter_rollouts
+from finestore.rl.run_records import run_records_root
 from omegaconf import OmegaConf
 from rltypes.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
 from rltypes.rollouts import (
@@ -22,8 +24,8 @@ from rltypes.rollouts import (
     Transition,
 )
 from rolloutengine.models import GradedRolloutInterrupted
-from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
+from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -42,11 +44,11 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     BatchFields,
+    BatchMetadata,
     TaskRequestBatch,
     TrajectoryBatch,
     TrajectoryID,
 )
-from skyrl_train.task_inputs import TrajectoryMetadata
 from rltypes.grading import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
@@ -119,7 +121,7 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     failed_grade = GradeResult(Outcome.INFRA_ERROR, None)
     failed = TrainingRollout(
         task_id="fixture",
-        graded=GradedRollout(Rollout("fixture", (failed_conversation,), "error", failure=failure), failed_grade),
+        graded=GradedRollout(Rollout("failure", (failed_conversation,), "error", failure=failure), failed_grade),
         conversation=failed_conversation,
         grade=failed_grade,
     )
@@ -127,42 +129,44 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     succeeded_grade = GradeResult(Outcome.GRADED, 1.0)
     succeeded = TrainingRollout(
         task_id="fixture",
-        graded=GradedRollout(Rollout("fixture", (succeeded_conversation,), "error"), succeeded_grade),
+        graded=GradedRollout(Rollout("success", (succeeded_conversation,), "stop"), succeeded_grade),
         conversation=succeeded_conversation,
         grade=succeeded_grade,
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
     projection = WholeTaskProjection(config, tokenizer)
-    request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
+    row = task_input(lowered_task(text_task()))
+    request = TaskRequestBatch(rows=(row,))
     batches = [projection.project([rollout], request) for rollout in (succeeded, failed)]
     combined = normalize_trajectory_batches(
         batches, fields=BatchFields.from_groups([BatchFields.from_batch(batch) for batch in batches])
     )
-    metadata = [
-        TrajectoryMetadata("success", "taskcompendium", "fixture"),
-        TrajectoryMetadata("failure", "taskcompendium", "fixture"),
-    ]
-    rollouts = _EvaluationRollouts(
-        batch=combined,
-        uids=["success", "failure"],
-        metadata=metadata,
-        ordinals=[0, 1],
-        example_prompt=[],
-        example_batch=combined,
-    )
-    evaluation_config = OmegaConf.create(
-        {
-            "runtime": {"attempt_id": "attempt"},
-            "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
-        }
-    )
-    _persist_evaluation(evaluation_config, 0, tokenizer, rollouts, val_set_name=None)
+    assert combined[ERROR_IDENTITIES_KEY] == [None, failure]
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    try:
+        archive.write_group(
+            (
+                CompletedRollout(succeeded, row, TrajectoryID("fixture", 0), "group", 0, 100),
+                CompletedRollout(failed, row, TrajectoryID("fixture", 1), "group", 0, 101, error_treatment="mask"),
+            ),
+            BatchMetadata(0, "eval", "eval/"),
+            {},
+        )
+    finally:
+        archive.close()
 
-    succeeded_row, failed_row = iter_evaluation_traces(str(tmp_path), attempt_id="attempt", step=0)
-    assert succeeded_row.failure is None
-    assert failed_row.failure is not None
-    assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
+    by_id = {
+        item.attempt.rollout_id: item.attempt
+        for item in iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt", evaluation_step=0)
+    }
+    assert by_id["success"].failure is None
+    assert by_id["success"].error_treatment is None
+    failed_attempt = by_id["failure"]
+    assert failed_attempt.failure is not None
+    assert failed_attempt.error_treatment == "mask"
+    assert failed_attempt.failure.model_dump(exclude={"diagnostics_json"}) == failure.model_dump(exclude={"diagnostics"})
+    assert json.loads(failed_attempt.failure.diagnostics_json) == failure.diagnostics
 
 
 def test_failed_rollout_truncates_incomplete_advance_turn():

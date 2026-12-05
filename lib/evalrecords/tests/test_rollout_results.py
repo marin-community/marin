@@ -4,12 +4,21 @@
 import json
 
 import pytest
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
-from evalrecords.rollout_results import benchmark_scores
-from finestore.eval import EvalSample, EvaluationStore, Grading, SampleKind, sample_to_archive_row
+from evalrecords.rollout_results import RUN_OBJECT, benchmark_scores
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutTokenUsage,
+    TaskInputRow,
+    register_rollout_tables,
+)
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -42,13 +51,7 @@ MEAN_OF_2 = BEST_OF_2.model_copy(update={"metrics": (Metrics.ACCURACY,)})
 def write_trials(root: str, protocol: EvaluationProtocol, grades: dict[str, tuple[float, list[float]]]) -> None:
     """Archive one graded attempt per trial; ``grades`` maps a source row to its weight and per-trial scores."""
     with DataStore.open(root) as store:
-        EvaluationStore(store)
-        store.table(
-            ATTEMPTS_TABLE,
-            schema=arrow_schema(Attempt),
-            primary_key=("dataset", "source_row", "trial", "retry", "phase"),
-            schema_version=1,
-        )
+        register_rollout_tables(store)
         store.table(
             SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
         )
@@ -83,36 +86,37 @@ def write_trials(root: str, protocol: EvaluationProtocol, grades: dict[str, tupl
                     ).model_dump(mode="json")
                 )
                 for trial, score in enumerate(scores):
-                    attempt = Attempt(
-                        dataset=DATASET,
-                        task_id=row,
-                        source_row=row,
-                        trial=trial,
-                        retry=0,
-                        phase="finished",
+                    attempt = RolloutAttempt(
+                        attempt_id="test-run",
+                        rollout_id=f"{DATASET}/{row}/{trial}/0",
+                        phase="eval",
+                        evaluation=protocol.benchmark,
+                        evaluation_step=-1,
+                        group_id=f"{DATASET}:{row}",
+                        repetition_index=trial,
+                        retry_index=0,
                         seed=None,
-                        outcome="graded",
-                        error=None,
-                        result_blob="evidence",
-                        prompt_tokens=1,
-                        completion_tokens=1,
+                        task_id=row,
+                        native_uid=row,
+                        harness="exact_chat",
+                        input_row=TaskInputRow(uri=DATASET, index=ordinal, identity=row),
+                        usage=RolloutTokenUsage(prompt_tokens=1, completion_tokens=1),
+                        grades=[
+                            RolloutGrade(
+                                source=GraderSource.TASK_GRADING,
+                                status=Outcome.GRADED,
+                                score=score,
+                                verdict=GradeVerdict.PASS if score >= 1.0 else GradeVerdict.FAIL,
+                                method="fixture",
+                                metric="accuracy",
+                                metric_weights={"accuracy": weight},
+                            )
+                        ],
+                        outcome=RolloutOutcome(status=Outcome.GRADED, reward=score),
+                        passed=score >= 1.0,
+                        metrics=[RolloutMetric(name="accuracy", value=score)],
                     )
-                    transaction.table(ATTEMPTS_TABLE).add(attempt.model_dump(mode="json"))
-                    sample = EvalSample(
-                        task=protocol.benchmark,
-                        doc_id=row,
-                        kind=SampleKind.GENERATION,
-                        output="grid",
-                        metrics={"accuracy": score},
-                        grading=Grading(
-                            method="fixture",
-                            metric="accuracy",
-                            score=score,
-                            detail=json.dumps({"detail": {"metric_weights": {"accuracy": weight}}}),
-                        ),
-                        doc=json.dumps({"groups": {}}),
-                    )
-                    transaction.table("samples").add(sample_to_archive_row(sample, trial_id=f"{DATASET}/{trial}/0"))
+                    transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
 
 
 # Task "a" has two test inputs, each weighing 1/2; task "b" has one. Input a:0 passes only on its second trial.

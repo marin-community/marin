@@ -335,14 +335,11 @@ sidecars without decoding TaskSpecs. Duplicate rows at different source position
 remain distinct. Publication checks the full expected population independently
 of run-time sampling; MRCR's pinned source population is 2,400 rows.
 
-FineStore stores `samples`, `rollouts_v1`, `evaluation_attempts`, and
-`evaluation_selection`, with `evaluation/run.json` and per-attempt evidence
-blobs. The run descriptor binds model and driver identities to corpus/protocol
-snapshots and execution settings. Raw evidence retains named metrics, weights,
-extractions, token likelihoods, eligibility decisions, and each rollout's resolved limits.
-Each finished `evaluation_attempts` row also records the rollout's `stop_reason`,
-which is null for likelihood scoring and in result roots written before the
-column existed.
+FineStore stores `rollout_attempts`, `rollout_conversations`, `evaluation_selection`,
+and `blobs` (including `evaluation/run.json` and per-attempt artifacts). The run descriptor
+binds model and driver identities to corpus/protocol snapshots and execution settings.
+Attempt rows retain named metrics, grades and metric weights, extractions, scored choices,
+token usage, and stop reasons (`stop_reason` is null for likelihood scoring).
 Infrastructure failures remain unscored; they do not become synthetic zero scores.
 
 An episode that reaches its turn, token, length, or agent deadline is graded on what it
@@ -375,10 +372,9 @@ Resume rejects changed model, execution revision, corpus, protocol, or run setti
 The application-owned execution revision prevents terminal grades from different
 execution semantics being mixed; it is independent of library release versions.
 Consumers
-must select the latest terminal physical attempt for each dataset snapshot,
-source row, and trial to avoid counting retries twice. Terminal rows have
-`phase="finished"`; choose the highest `retry` index. Rows left at
-`phase="started"` have no terminal result. Exhausted infrastructure
+must select the latest finished retry for each dataset snapshot, source row,
+and trial (`latest_rollout_attempts` / `terminal_rollout_attempts`) to avoid
+counting retries twice. Choose the highest `retry_index`. Exhausted infrastructure
 failures preserve evidence and raise `EvaluationInfrastructureError`.
 
 ## Regrade stored model responses
@@ -503,6 +499,5 @@ coverage or recorded uncertainty.
 
 See [task curation](task-curation.md) for acquisition and publication,
 [running evaluations](../tutorials/run-lm-evals.md) for the shared launcher, and
-[task rollouts](task-rollouts.md) for single-task execution. Harbor policies passed with
-`--harbor-config` run through Harbor; see [Harbor integration](../harbor-integration.md). Historical Evalchemy archives remain readable; reproducing their runs
+[task rollouts](task-rollouts.md) for single-task execution. Historical Evalchemy archives remain readable; reproducing their runs
 requires the recorded checkout.

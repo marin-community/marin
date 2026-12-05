@@ -399,6 +399,17 @@ class RemoteJudgeSettings:
         return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
+def _error_treatment(result: TrainingRollout, error_handling: ErrorHandlingConfig) -> str | None:
+    if result.rollout.failure is None:
+        return None
+    treatment = (
+        classify_failure(result.rollout.failure, error_handling)
+        if error_handling.enable_error_classification
+        else ErrorTreatment.MASK
+    )
+    return treatment.value
+
+
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
     grade = GradeResult(Outcome.UNAVAILABLE, None)
@@ -631,6 +642,7 @@ class TaskRolloutWorker:
                             group_ids[trajectory.instance_id],
                             retry_index,
                             time.time_ns() // 1_000_000,
+                            error_treatment=_error_treatment(result, self.error_handling),
                         )
                 return result
 
@@ -700,6 +712,7 @@ class TaskRolloutWorker:
                 completed[index] = replace(
                     original,
                     rollout=result,
+                    error_treatment=_error_treatment(result, self.error_handling),
                 )
         return rollouts
 

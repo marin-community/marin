@@ -20,10 +20,10 @@ import json
 import logging
 import os
 
-from finestore.eval import EvalSample, SampleKind
 from pydantic import BaseModel, ConfigDict
 
 from . import samples
+from .samples import SampleKind, SampleRow
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _prompt_text(sample: EvalSample) -> str:
+def _prompt_text(sample: SampleRow) -> str:
     if sample.prompt_text:
         return sample.prompt_text
     if sample.prompt_messages:
@@ -111,14 +111,14 @@ def _prompt_text(sample: EvalSample) -> str:
     return ""
 
 
-def _choice_label(sample: EvalSample, index: int | None) -> str:
+def _choice_label(sample: SampleRow, index: int | None) -> str:
     if index is None or not sample.choices or index < 0 or index >= len(sample.choices):
         return "(none)"
     choice = sample.choices[index]
     return _clip(f"{choice.label}. {choice.text}", MAX_ANSWER_CHARS)
 
 
-def _outcome(sample: EvalSample) -> str:
+def _outcome(sample: SampleRow) -> str:
     if sample.correct is True:
         return "correct"
     if sample.correct is False:
@@ -126,7 +126,7 @@ def _outcome(sample: EvalSample) -> str:
     return "ungraded"
 
 
-def _trajectory_text(results_path: str | None, sample: EvalSample) -> str | None:
+def _trajectory_text(results_path: str | None, sample: SampleRow) -> str | None:
     """Resolve one agentic sample's trajectory to text, reusing the size-capped artifact reader."""
     if not sample.trajectory_uri or not results_path:
         return None
@@ -134,7 +134,7 @@ def _trajectory_text(results_path: str | None, sample: EvalSample) -> str | None
     return artifact.text if artifact.available else None
 
 
-def _sample_digest(results_path: str | None, sample: EvalSample) -> str:
+def _sample_digest(results_path: str | None, sample: SampleRow) -> str:
     """One sample rendered as a bounded text block the review model can categorize."""
     lines = [f"doc_id: {sample.doc_id}", f"outcome: {_outcome(sample)}"]
     prompt = _prompt_text(sample)

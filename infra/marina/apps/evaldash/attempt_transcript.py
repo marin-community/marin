@@ -1,16 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Render rollout conversations and legacy attempt evidence as ATIF trajectories."""
+"""Render rollout conversations as ATIF trajectories."""
 
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.rl.rollouts import RolloutConversation, conversation_from_evidence, rollout_message_to_chat
+from finestore.rl.rollouts import RolloutConversation, rollout_message_to_chat
 from rltypes.rollouts import ChatMessage, ToolCall
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
@@ -272,12 +272,3 @@ def conversations_trajectory(
             "total_completion_tokens": sum(used.get("completion_tokens") or 0 for used in usage),
         },
     }
-
-
-def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the trajectory of an attempt's conversations from a legacy evidence blob."""
-    harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")
-    return conversations_trajectory(
-        [conversation_from_evidence(raw) for raw in evidence.get("conversations") or ()],
-        harness=harness,
-    )

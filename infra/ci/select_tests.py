@@ -204,7 +204,7 @@ DEFAULT_LEG_TIMEOUT = 15
 
 # Suites outside the import-selected Python matrix.
 # TaskCompendium, Shellbox, RolloutEngine and Taskforge use the root lock. Iris
-# smoke drives a browser. Harbor uses its own lock and local Marin sources.
+# smoke drives a browser.
 # Levanter's accelerator lanes use its selected files below.
 DEPENDENCY_MANIFESTS: tuple[str, ...] = ("uv.lock", "pyproject.toml")
 EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
@@ -234,25 +234,6 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "lib/taskcompendium/",
         "lib/verifyit/",
         "infra/ci/select_tests.py",
-        ".github/workflows/unified-unit.yaml",
-    ),
-    "harbor-unit": (
-        "vendor/harbor/",
-        "lib/shellbox/",
-        "lib/finestore/",
-        "lib/rltypes/",
-        "lib/rigging/",
-        "lib/taskcompendium/",
-        "lib/verifyit/",
-        "lib/marin/src/marin/evaluation/harbor/",
-        "experiments/post_training/task_curation/calibforge_rebuild.py",
-        "experiments/post_training/task_curation/calibforge_fixtures.py",
-        "experiments/post_training/task_curation/task_tars.py",
-        "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
-        "experiments/post_training/task_curation/tests/task_tar_fixtures.py",
-        "infra/ci/select_tests.py",
-        "infra/ci/run_harbor_tests.py",
-        "infra/ci/run_tests.py",
         ".github/workflows/unified-unit.yaml",
     ),
     "iris-e2e-smoke": ("lib/iris/", ".github/workflows/unified-unit.yaml", *DEPENDENCY_MANIFESTS),

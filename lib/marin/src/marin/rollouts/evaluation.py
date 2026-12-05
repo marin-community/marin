@@ -22,8 +22,7 @@ from evalrecords.records import (
     TaskEvidenceSetting,
     scoring_settings,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
-from evalrecords.rollout_results import terminal_rollout_attempts
+from evalrecords.rollout_results import RUN_OBJECT, terminal_rollout_attempts
 from finestore.layout import BlobTables, build_uri
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
@@ -39,7 +38,6 @@ from finestore.rl.rollouts import (
     RolloutTokenUsage,
     ScoredChoice,
     TaskInputRow,
-    conversation_from_evidence,
     model_turn_from_message,
     read_rollout_attempts,
     read_rollout_conversations,
@@ -486,14 +484,6 @@ def _rollout_failure(failure: ErrorIdentity | None, evidence: Mapping[str, Any] 
     )
 
 
-def _legacy_evaluation_metadata(conversation: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Read evaluation_raw_message/evaluation_request from legacy steps-format evidence metadata."""
-    steps = conversation.get("steps") or ()
-    if len(steps) == 1:
-        return (steps[0].get("turn") or {}).get("metadata") or {}
-    return {}
-
-
 def _completed_turn_from_rollout(reader: ReadView, attempt: RolloutAttempt) -> ModelTurn | None:
     """The model turn of a stored single-turn RolloutAttempt that failed, if at all, only while grading."""
     if attempt.failure is not None and attempt.failure.operation != RolloutOperation.GRADE:
@@ -516,34 +506,6 @@ def _completed_turn_from_rollout(reader: ReadView, attempt: RolloutAttempt) -> M
             metadata[key] = diagnostics[key]
     if attempt.reused_from is not None:
         metadata[REUSED_FROM_RUN] = json.loads(attempt.reused_from)
-    return dataclasses.replace(turn, metadata=metadata) if metadata != turn.metadata else turn
-
-
-def _completed_turn_from_legacy_blob(raw: Mapping[str, Any]) -> ModelTurn | None:
-    """Read a single-turn ModelTurn from a legacy result_blob JSON (used only for --reuse-from unmigrated runs)."""
-    failure = None if raw["failure"] is None else ErrorIdentity.model_validate(raw["failure"])
-    if failure is not None and failure.operation != RolloutOperation.GRADE:
-        return None
-    conversations = raw["conversations"]
-    if len(conversations) != 1:
-        return None
-    generated = conversation_from_evidence(conversations[0]).generated_messages()
-    if len(generated) != 1:
-        return None
-    turn = model_turn_from_message(generated[0])
-    raw_message = raw.get("evaluation_raw_message")
-    recorded_request = raw.get("evaluation_request")
-    if raw_message is None or recorded_request is None:
-        legacy = _legacy_evaluation_metadata(conversations[0])
-        raw_message = raw_message if raw_message is not None else legacy.get("evaluation_raw_message")
-        recorded_request = recorded_request if recorded_request is not None else legacy.get("evaluation_request")
-    metadata = dict(turn.metadata)
-    if raw_message is not None:
-        metadata["evaluation_raw_message"] = raw_message
-    if recorded_request is not None:
-        metadata["evaluation_request_sha256"] = canonical_sha256(recorded_request)
-    if (reused_from := raw.get(REUSED_FROM_RUN)) is not None:
-        metadata[REUSED_FROM_RUN] = reused_from
     return dataclasses.replace(turn, metadata=metadata) if metadata != turn.metadata else turn
 
 
@@ -594,21 +556,13 @@ class _StoredResponses:
         for benchmark in sorted(set(benchmarks) - set(datasets.values())):
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
         self._rollout_attempts: dict[tuple[str, str, int], list[RolloutAttempt]] = {}
-        self._legacy_attempts: dict[tuple[str, str, int], list[Attempt]] = {}
-        tables = set(self._reader.table_names())
-        if ROLLOUT_ATTEMPTS_TABLE in tables:
+        if ROLLOUT_ATTEMPTS_TABLE in set(self._reader.table_names()):
             for attempt in read_rollout_attempts(self._reader):
                 if attempt.input_row is None or attempt.input_row.identity is None:
                     continue
                 if attempt.input_row.uri in datasets:
                     key = (datasets[attempt.input_row.uri], attempt.input_row.identity, attempt.repetition_index)
                     self._rollout_attempts.setdefault(key, []).append(attempt)
-        elif ATTEMPTS_TABLE in tables:
-            for row in self._reader.iter_rows(ATTEMPTS_TABLE):
-                legacy = attempt_from_row(row)
-                if legacy.phase is AttemptPhase.FINISHED and legacy.dataset in datasets:
-                    key = (datasets[legacy.dataset], legacy.source_row, legacy.trial)
-                    self._legacy_attempts.setdefault(key, []).append(legacy)
 
     def response(self, benchmark: str, source_row: str, trial: int) -> tuple[dict[str, str], ModelTurn] | None:
         """The latest completed model response of that attempt, with provenance."""
@@ -617,15 +571,6 @@ class _StoredResponses:
             turn = _completed_turn_from_rollout(self._reader, attempt)
             if turn is not None:
                 provenance = {"root": self.source.root, "run": self.source.run, "rollout_id": attempt.rollout_id}
-                return provenance, turn
-        for legacy in sorted(self._legacy_attempts.get(key, ()), key=lambda old: -old.retry):
-            assert legacy.result_blob is not None
-            saved = self._reader.read_blob(legacy.result_blob)
-            assert saved is not None
-            raw = json.loads(saved)
-            turn = _completed_turn_from_legacy_blob(raw) if "conversations" in raw else None
-            if turn is not None:
-                provenance = {"root": self.source.root, "run": self.source.run, "result_blob": legacy.result_blob}
                 return provenance, turn
         return None
 

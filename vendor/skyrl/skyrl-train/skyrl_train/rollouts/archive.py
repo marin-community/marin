@@ -42,6 +42,7 @@ class CompletedRollout:
     group_id: str
     retry_index: int
     finished_at_ms: int
+    error_treatment: str | None = None
 
 
 class RolloutArchive:
@@ -141,6 +142,7 @@ class RolloutArchive:
             ),
             passed=training.grade.passed,
             failure=_failure(rollout.failure),
+            error_treatment=finished.error_treatment,
             artifacts=artifacts,
             metrics=_metrics(rollout.metrics),
         )

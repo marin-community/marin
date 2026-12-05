@@ -114,7 +114,7 @@ evaluations:
 
 `prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `trials` selects a trial count the benchmark declares, such as `trials: 1` for GPQA Diamond, PDBThink and the IMO sets; without it a benchmark runs its default count. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `source_rows` (a fixed item subset: the corpus source rows it runs, every other row excluded), `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
 
-The driver writes raw attempts, samples, selection decisions and evidence. Evaldash
+The driver writes canonical rollout attempts, conversations, selection decisions, and artifacts. Evaldash
 computes metadata-driven summaries and selects the latest terminal retry for both
 scores and the sample browser. Producer records contain status and raw archive
 locations. The old evaluator runtime is removed; historical archive readers remain.
@@ -161,12 +161,10 @@ Evaluations in one launch share a `group_id`, which is the launch ID set by
 
 The result path contains a FineStore archive:
 
-- `samples`: normalized per-item scores. Repeated answers have distinct trial IDs.
-- `evaluation_attempts`: append-only attempt outcomes and retry identities.
+- `rollout_attempts`: per-trial outcomes, metrics, grades, scored choices, and artifact references.
+- `rollout_conversations`: ordered conversation transcripts and per-turn token/generation evidence.
 - `evaluation_selection`: cohort admission decisions.
-- `evaluation/run.json`: immutable run configuration, manifests and protocols.
-- `steps`: Harbor trajectory steps.
-- `rollouts_v1`: normalized conversations derived by Marin.
+- `blobs`: `evaluation/run.json` (immutable run configuration, manifests, and protocols) plus captured trial artifacts.
 
 Harbor also keeps its native trial results and trajectories. Evaldash ingests
 the records and archives in the background. For sample schemas and storage
@@ -263,9 +261,8 @@ uv run python -m experiments.evaluation.migrations.cli --help
 Before upgrading production archives, run `smoke-upgrade` on the archive's
 platform. It checks a temporary copy and leaves the source unchanged.
 `smoke-upgrade-fleet` rehearses the upgrade across the fleet. Use
-`upgrade-format` only after the smoke checks pass. These commands upgrade the
-FineStore format; `backfill-samples` rewrites normalized samples from retained
-source files. Read each command's `--help` before writing to production storage.
+`upgrade-format` only after the smoke checks pass. Read each command's `--help`
+before writing to production storage.
 
 ## Micro210 judge policy
 

@@ -490,45 +490,6 @@ def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
     )
 
 
-def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
-    """Decode either a RolloutConversation or a legacy ConversationRecord evidence dict."""
-    if "steps" not in raw:
-        return RolloutConversation.model_validate(raw)
-    turns: dict[int, ModelGeneration] = {}
-    for step in raw.get("steps") or ():
-        index = step["message_index"] if "message_index" in step else len(step["messages"]) - 1
-        turn = step.get("turn") or {}
-        raw_usage = turn.get("usage")
-        usage = (
-            RolloutTokenUsage(
-                prompt_tokens=raw_usage.get("prompt_tokens") or 0,
-                completion_tokens=raw_usage.get("completion_tokens") or 0,
-            )
-            if raw_usage
-            else None
-        )
-        metadata = turn.get("metadata") or {}
-        raw_message = turn.get("message") or {}
-        raw_text = turn.get("text")
-        response_text = None if raw_text is None or raw_text == raw_message.get("content") else raw_text
-        raw_logprobs = turn.get("logprobs")
-        turns[index] = ModelGeneration(
-            prompt_token_ids=list(turn.get("prompt_token_ids") or ()),
-            response_token_ids=list(turn.get("response_token_ids") or ()),
-            request_options_json=rollout_json(step.get("request_options") or {}),
-            logprobs=None if raw_logprobs is None else list(raw_logprobs),
-            stop_reason=turn.get("stop_reason") or "",
-            response_text=response_text,
-            reasoning=turn.get("reasoning") if turn.get("reasoning") is not None else metadata.get("reasoning"),
-            refusal=turn.get("refusal") if turn.get("refusal") is not None else metadata.get("refusal"),
-            usage=usage,
-        )
-    messages = [
-        rollout_message_from_dict(message, turns.get(index)) for index, message in enumerate(raw.get("messages") or ())
-    ]
-    return RolloutConversation(attempt_id="", rollout_id="", conversation_index=0, messages=messages)
-
-
 _ATTEMPT_SCHEMA = arrow_schema(RolloutAttempt)
 _CONVERSATION_SCHEMA = arrow_schema(RolloutConversation)
 

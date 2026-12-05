@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -24,6 +26,18 @@ from marin.inference.config import (
     uses_native_vllm_group,
     validate_serving_geometry_args,
 )
+
+_CANONICAL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def canonical_served_name(name: str) -> str:
+    """A served-model name (``[A-Za-z0-9._-]{1,64}``) derived from ``name``."""
+    candidate = re.sub(r"[^A-Za-z0-9._-]", "_", name.strip()).strip("_") or "model"
+    if len(candidate) > 64:
+        candidate = f"{candidate[:55]}_{hashlib.sha256(name.encode()).hexdigest()[:8]}"
+    if not _CANONICAL_NAME_PATTERN.fullmatch(candidate):
+        candidate = f"model_{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+    return candidate
 
 
 class ServeBackend(StrEnum):

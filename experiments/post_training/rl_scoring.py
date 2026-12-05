@@ -12,7 +12,6 @@ from collections.abc import Sequence
 import pyarrow as pa
 import pyarrow.compute as pc
 from finestore.rl.rollouts import RolloutAttempt, rollout_trial_key
-from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow
 from finestore.rl.strata import TaskStrata
 from rltypes.grading import SCORED_OUTCOMES, GraderSource
 
@@ -31,14 +30,6 @@ ANSWER_SCHEMA = pa.schema(
         ("response_token_count", pa.int32()),
     ]
 )
-
-
-def _has_verified_score(answer: EvaluationAnswerRow) -> bool:
-    return answer.verification_status in SCORED_OUTCOMES and answer.verifier_score is not None
-
-
-def _scored_answer(answer: EvaluationAnswerRow) -> bool:
-    return _has_verified_score(answer) and not answer.error_type and not answer.error_treatment
 
 
 def _rollout_score(attempt: RolloutAttempt) -> float | None:
@@ -87,30 +78,6 @@ def answer_table_from_rollouts(evaluation_name: str, attempts: Sequence[RolloutA
             }
         )
         ordinals[step, attempt.task_id] += 1
-    return pa.Table.from_pylist(rows, schema=ANSWER_SCHEMA)
-
-
-def answer_table(evaluation_name: str, tasks: Sequence[EvaluationTaskRow]) -> pa.Table:
-    """Arrange recorded task answers in a table for scoring."""
-    rows = []
-    ordinals = Counter()
-    for task, answer in sorted(
-        ((row, value) for row in tasks for value in row.answers), key=lambda pair: (pair[0].step, pair[1].ordinal)
-    ):
-        verified = _has_verified_score(answer)
-        rows.append(
-            {
-                "evaluation": evaluation_name,
-                "step": task.step,
-                "task_id": task.task_id,
-                "answer": ordinals[task.step, task.task_id],
-                **task.strata.model_dump(),
-                "score": answer.verifier_score if verified else 0.0,
-                "scored": _scored_answer(answer),
-                "response_token_count": answer.response_token_count,
-            }
-        )
-        ordinals[task.step, task.task_id] += 1
     return pa.Table.from_pylist(rows, schema=ANSWER_SCHEMA)
 
 

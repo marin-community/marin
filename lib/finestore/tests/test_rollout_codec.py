@@ -16,7 +16,6 @@ from finestore.rl.rollouts import (
     RolloutTokenUsage,
     ScoredChoice,
     TaskInputRow,
-    conversation_from_evidence,
     iter_rollout_attempts,
     iter_rollouts,
     model_turn_from_message,
@@ -93,34 +92,6 @@ def test_conversation_round_trip_keeps_wire_message_and_provider_reasoning_separ
     assert generated.message is not None
     assert generated.message.reasoning_content is None
     assert restored == turn
-
-
-def test_conversation_from_evidence_normalizes_legacy_steps() -> None:
-    legacy_steps = {
-        "messages": [
-            {"role": "user", "content": "Hi"},
-            {"role": "assistant", "content": "Hello"},
-        ],
-        "steps": [
-            {
-                "message_index": 1,
-                "request_options": {"temperature": 0.0},
-                "turn": {
-                    "message": {"role": "assistant", "content": "Hello"},
-                    "prompt_token_ids": [1],
-                    "response_token_ids": [2],
-                    "stop_reason": "stop",
-                    "text": "Hello",
-                    "metadata": {"reasoning": "think", "refusal": "no"},
-                    "usage": {"prompt_tokens": 3, "completion_tokens": 4},
-                },
-            }
-        ],
-    }
-    decoded_steps = conversation_from_evidence(legacy_steps)
-    [step_generated] = decoded_steps.generated_messages()
-    assert step_generated.generation is not None
-    assert (step_generated.generation.reasoning, step_generated.generation.refusal) == ("think", "no")
 
 
 def test_rollout_log_round_trips_unified_eval_and_likelihood_attempts(tmp_path) -> None:
