@@ -110,19 +110,19 @@ def placeholder_tool_arguments(messages: list[dict]) -> list[PlaceholderArgument
             arguments = function.get("arguments")
             if isinstance(arguments, str):
                 arguments = json.loads(arguments)
-            for path, value in _scalar_arguments(arguments, ""):
+            for path, value in _string_and_int_arguments(arguments, ""):
                 if _is_placeholder(value) and value.casefold() not in context:
                     findings.append(PlaceholderArgument(index, str(function.get("name", "")), path, value))
     return findings
 
 
-def _scalar_arguments(value: object, path: str) -> Iterator[tuple[str, str]]:
+def _string_and_int_arguments(value: object, path: str) -> Iterator[tuple[str, str]]:
     if isinstance(value, dict):
         for key, item in value.items():
-            yield from _scalar_arguments(item, f"{path}.{key}" if path else str(key))
+            yield from _string_and_int_arguments(item, f"{path}.{key}" if path else str(key))
     elif isinstance(value, list):
         for position, item in enumerate(value):
-            yield from _scalar_arguments(item, f"{path}[{position}]")
+            yield from _string_and_int_arguments(item, f"{path}[{position}]")
     elif isinstance(value, str):
         yield path, value.strip()
     elif isinstance(value, int) and not isinstance(value, bool):

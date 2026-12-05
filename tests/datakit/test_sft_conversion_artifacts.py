@@ -5,6 +5,8 @@ import json
 
 import pytest
 from marin.datakit.sft_conversion_artifacts import (
+    EXTRA_AFTER_JSON,
+    EXTRA_BEFORE_JSON,
     PlaceholderArgument,
     drop_stale_json_warnings,
     placeholder_tool_arguments,
@@ -12,6 +14,7 @@ from marin.datakit.sft_conversion_artifacts import (
 
 COMMAND = json.dumps({"analysis": "a", "plan": "p", "commands": [{"keystrokes": "ls\n"}], "task_complete": False})
 TERMINAL = "root@box:/app# ls\nmain.py\nroot@box:/app#"
+PLAN_WARNING = "Field 'plan' should be a string"
 
 
 def _observation(*warnings: str) -> str:
@@ -31,22 +34,22 @@ def _trace(observation: str, **assistant_fields) -> list[dict]:
     ("observation", "assistant_fields", "expected"),
     [
         # Converted turn is bare JSON without reasoning: neither extra-text warning can hold.
-        (_observation("Extra text detected before JSON object"), {}, TERMINAL),
+        (_observation(EXTRA_BEFORE_JSON), {}, TERMINAL),
         (
-            _observation("Extra text detected before JSON object", "Extra text detected after JSON object"),
+            _observation(EXTRA_BEFORE_JSON, EXTRA_AFTER_JSON),
             {},
             TERMINAL,
         ),
         # Retained reasoning renders before the JSON, so the leading-text warning can still be true.
         (
-            _observation("Extra text detected before JSON object", "Extra text detected after JSON object"),
+            _observation(EXTRA_BEFORE_JSON, EXTRA_AFTER_JSON),
             {"reasoning_content": "I should list the files."},
-            _observation("Extra text detected before JSON object"),
+            _observation(EXTRA_BEFORE_JSON),
         ),
         (
-            _observation("Extra text detected before JSON object", "Field 'plan' should be a string"),
+            _observation(EXTRA_BEFORE_JSON, PLAN_WARNING),
             {},
-            _observation("Field 'plan' should be a string"),
+            _observation(PLAN_WARNING),
         ),
     ],
 )
@@ -63,14 +66,14 @@ def test_stale_extra_text_warnings_are_removed(observation, assistant_fields, ex
     [
         # A parse error is a real failure of the previous response.
         _trace(f"ERROR: No valid JSON object found\n\n{TERMINAL}"),
-        _trace(_observation("Field 'plan' should be a string")),
+        _trace(_observation(PLAN_WARNING)),
         # The assistant content is not a bare JSON object, so the warning may be true.
         [
             {"role": "assistant", "content": f"Let me look.\n{COMMAND}"},
-            {"role": "user", "content": _observation("Extra text detected before JSON object")},
+            {"role": "user", "content": _observation(EXTRA_BEFORE_JSON)},
         ],
         # A warning-shaped user turn that does not follow an assistant turn.
-        [{"role": "user", "content": _observation("Extra text detected before JSON object")}],
+        [{"role": "user", "content": _observation(EXTRA_BEFORE_JSON)}],
     ],
 )
 def test_warnings_that_may_hold_are_kept(messages):
