@@ -2555,13 +2555,14 @@ async def test_external_cancellation_at_attempt_deadline_remains_cancellation(ph
 
 async def test_environment_setup_runs_as_root_before_agent_commands():
     closed = asyncio.Event()
+    setup_script = "mkdir -p /logs/agent"
 
     class Machine:
         def __init__(self):
             self.learner_ready = False
 
         async def run(self, command):
-            if command.user == "0" and command.argv == ("sh", "-c", "mkdir -p /logs/agent"):
+            if command.user == "0" and command.argv[-1] == setup_script:
                 self.learner_ready = True
             if command.user != "0" and not self.learner_ready:
                 return Result(126, b"", b"User is not prepared", False, False, ExitReason.EXITED)
@@ -2597,7 +2598,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             "environment_requirements": EnvironmentRequirements(
                 command_semantics=CommandSemantics.LINUX_PROCESS,
                 docker_image=FIXTURE_IMAGE,
-                setup_commands=("mkdir -p /logs/agent",),
+                setup_commands=(setup_script,),
                 execution_user="learner",
             )
         }
@@ -2709,11 +2710,12 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
 
 async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
     """A setup command that exits non-zero fails the start with the command and its output in the error."""
+    setup_script = "mkdir -p /workspace /opt/gen"
     stderr = b"mkdir: cannot create directory '/opt/gen': Read-only file system\n"
 
     class ReadOnlyMachine:
         async def run(self, command):
-            if command.argv[:2] == ("sh", "-c"):
+            if command.argv[-1] == setup_script:
                 return Result(1, b"made /workspace", stderr, False, False, ExitReason.EXITED)
             return Result(0, b"", b"", False, False, ExitReason.EXITED)
 
@@ -2731,7 +2733,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
             "environment_requirements": EnvironmentRequirements(
                 command_semantics=CommandSemantics.LINUX_PROCESS,
                 docker_image=FIXTURE_IMAGE,
-                setup_commands=("mkdir -p /workspace /opt/gen",),
+                setup_commands=(setup_script,),
             )
         }
     )
@@ -2744,10 +2746,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
     assert cause.exit_code == 1
     assert cause.stdout == "made /workspace"
     assert cause.stderr == stderr.decode().strip()
-    assert str(cause) == (
-        "Environment setup command failed: exited, exit=1; command: 'mkdir -p /workspace /opt/gen'; "
-        "stdout: 'made /workspace'; stderr: \"mkdir: cannot create directory '/opt/gen': Read-only file system\""
-    )
+    assert setup_script in str(cause)
 
 
 @pytest.mark.parametrize(

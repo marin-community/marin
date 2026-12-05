@@ -10,6 +10,7 @@ from dataclasses import replace
 
 from shellbox.machine import (
     Command,
+    CommandSemantics,
     HostImage,
     MachineSpec,
     UnsupportedMachineSpec,
@@ -30,10 +31,11 @@ def setup_commands(
     timeout: float | None,
     env: dict[str, str] | None = None,
 ) -> Iterator[Command]:
-    """Build setup commands in the machine workspace with its setup identity."""
+    """Build setup commands for Bash or the task's simulated shell."""
+    shell = "sh" if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR else "bash"
     user = setup_user(spec)
     for script in requirements.setup_commands:
-        yield Command(("sh", "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+        yield Command((shell, "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:
