@@ -4,7 +4,7 @@ name: Middle loop with per-pass AttnRes queries
 category: Depth connections
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7293603002
@@ -41,3 +41,10 @@ trials:
     middle_loop: window_x2
   commit: 998459deab
   priority: interactive
+  loss:
+  - 3.0095
+  delta:
+  - -0.0349
+  steps: 3030
+  baseline: belay-X0294v1-control 3.0444 (same commit, seed 0)
+  step_time_change: +28%
