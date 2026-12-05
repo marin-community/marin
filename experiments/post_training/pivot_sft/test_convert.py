@@ -107,5 +107,5 @@ def test_convert_keeps_each_trajectory_longest_history_and_drops_defective_ones(
     assert [d["id"] for d in documents] == ["terminal_pivot_v1/good/0"]
     assert sum(m["role"] == "assistant" for m in documents[0]["messages"]) == 2
     assert documents[0]["text"].count("<|start_header_id|>assistant<|end_header_id|>") == 2
-    assert (stats["histories"], stats["dropped"], stats["kept"]) == (2, 1, 1)
-    assert stats["defective_turns_in_dropped"] == {Defect.WAIT_ONLY: 1}
+    assert (stats.histories, stats.dropped, stats.kept) == (2, 1, 1)
+    assert stats.defective_turns_in_dropped == {Defect.WAIT_ONLY: 1}

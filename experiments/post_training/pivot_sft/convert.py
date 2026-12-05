@@ -1,9 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Convert rebuilt PivotRL teacher trajectories into chat SFT documents (#12857).
+"""Convert rebuilt PivotRL teacher trajectories into chat SFT documents.
 
-The reconstruction in marin-logbooks#116 stores one row per assistant turn. This script keeps, for
+The pivot reconstruction stores one row per assistant turn, in the Responses-API layout (SWE and
+tool-call sources) or the Terminus-2 layout (terminal source). This script keeps, for
 each trajectory and branch, the row with the longest history, appends that row's teacher action,
 and writes one document with canonical OpenAI ``messages``, the tool definitions as
 ``chat_template_kwargs``, and ``text``: the conversation rendered with the Marin chat template, as
@@ -25,6 +26,7 @@ Run locally against a directory of ``candidates-*.jsonl.zst`` shards::
 
 import argparse
 import collections
+import dataclasses
 import io
 import json
 import logging
@@ -134,10 +136,8 @@ def _bad_call(call: dict[str, Any], tool_names: set[str]) -> bool:
         return True
 
 
-def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect]]:
-    """Fold Responses-API items into chat messages, one assistant message per turn."""
-    params = row["responses_create_params"]
-    tools = [
+def _tool_definitions(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
         {
             "type": "function",
             "function": {
@@ -148,10 +148,13 @@ def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect
         }
         for tool in params.get("tools") or []
     ]
+
+
+def _fold_turns(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold Responses-API items into chat messages, one assistant message per turn."""
     messages: list[dict[str, Any]] = []
     turn: dict[str, Any] | None = None
-    # Every history ends on a user message or tool output, so the teacher action is its own turn.
-    for item in [*params["input"], row["expected_action"]]:
+    for item in items:
         kind = item.get("type")
         is_assistant = kind in ("reasoning", "function_call") or (kind == "message" and item.get("role") != "user")
         if not is_assistant:
@@ -171,9 +174,14 @@ def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect
             turn["tool_calls"].append(_tool_call(item))
         else:
             turn["content"] += _message_text(item)
+    for message in messages:
+        if message["role"] == "assistant" and not message["reasoning_content"]:
+            del message["reasoning_content"]
+    return messages
 
-    tool_names = {tool["function"]["name"] for tool in tools}
-    defects: list[Defect] = []
+
+def _tool_turn_defects(messages: list[dict[str, Any]], tool_names: set[str]) -> list[Defect]:
+    defects = []
     for message in messages:
         if message["role"] != "assistant":
             continue
@@ -181,8 +189,15 @@ def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect
             defects.append(Defect.BAD_TOOL_CALL)
         elif not message["tool_calls"] and not message["content"].strip():
             defects.append(Defect.EMPTY)
-        if not message["reasoning_content"]:
-            del message["reasoning_content"]
+    return defects
+
+
+def responses_document(row: dict[str, Any]) -> tuple[dict[str, Any], list[Defect]]:
+    params = row["responses_create_params"]
+    tools = _tool_definitions(params)
+    # Every history ends on a user message or tool output, so the teacher action is its own turn.
+    messages = _fold_turns([*params["input"], row["expected_action"]])
+    defects = _tool_turn_defects(messages, {tool["function"]["name"] for tool in tools})
     enable_thinking = any(message.get("reasoning_content") for message in messages)
     return {"messages": messages, "chat_template_kwargs": {"tools": tools, "enable_thinking": enable_thinking}}, defects
 
@@ -198,7 +213,17 @@ def render_text(document: dict[str, Any]) -> str:
     return rendered[0]
 
 
-def convert(source: Source, rows: Iterator[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+@dataclasses.dataclass(frozen=True)
+class ConversionStats:
+    source: str
+    histories: int
+    dropped: int
+    kept: int
+    defective_turns_in_dropped: dict[str, int]
+    assistant_turns_kept: int
+
+
+def convert(source: Source, rows: Iterator[dict[str, Any]]) -> tuple[list[dict[str, Any]], ConversionStats]:
     """Return the kept documents and counts of histories, drops, and defective turns."""
     build = terminal_document if source == Source.TERMINAL else responses_document
     documents: list[dict[str, Any]] = []
@@ -215,16 +240,16 @@ def convert(source: Source, rows: Iterator[dict[str, Any]]) -> tuple[list[dict[s
         document["id"] = f"{provenance['component']}/{provenance['trajectory_key']}/{provenance['history_index']}"
         document["text"] = render_text(document)
         documents.append(document)
-    stats = {
-        "source": source.value,
-        "histories": histories,
-        "dropped": dropped,
-        "kept": len(documents),
-        "defective_turns_in_dropped": dict(defect_turns),
-        "assistant_turns_kept": sum(
+    stats = ConversionStats(
+        source=source.value,
+        histories=histories,
+        dropped=dropped,
+        kept=len(documents),
+        defective_turns_in_dropped=dict(defect_turns),
+        assistant_turns_kept=sum(
             message["role"] == "assistant" for document in documents for message in document["messages"]
         ),
-    }
+    )
     return documents, stats
 
 
@@ -241,8 +266,8 @@ def main() -> None:
     output.mkdirs()
     for shard, start in enumerate(range(0, len(documents), ROWS_PER_SHARD)):
         write_jsonl_file(documents[start : start + ROWS_PER_SHARD], str(output / f"train-{shard:05d}.jsonl.gz"))
-    (output / "stats.json").write_text(json.dumps(stats, indent=2, sort_keys=True) + "\n")
-    logger.info("%s", json.dumps(stats, sort_keys=True))
+    (output / "stats.json").write_text(json.dumps(dataclasses.asdict(stats), indent=2, sort_keys=True) + "\n")
+    logger.info("%s", stats)
 
 
 if __name__ == "__main__":
