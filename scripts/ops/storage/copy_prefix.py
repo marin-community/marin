@@ -692,11 +692,6 @@ def _unmatched_shards(
     return [shard for shard in shards if not shard_is_copied(shard, records.get(shard.shard_id), listed)]
 
 
-def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
-    destination = destination_for(destination_url)
-    return _unmatched_shards(shards, _shard_records(shards, destination), destination)
-
-
 @dataclass(frozen=True)
 class SourceCheckTotals:
     """How many copied files were compared with the source's ETag, and why the others were not."""

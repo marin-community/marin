@@ -4,7 +4,7 @@
 import hashlib
 import json
 import os
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,7 +27,8 @@ from scripts.ops.storage.copy_prefix import (
     SourceFile,
     _copy_job,
     _copy_shard,
-    _pending_shards,
+    _shard_records,
+    _unmatched_shards,
     destination_for,
     destination_prefix,
     pack_shards,
@@ -127,6 +128,12 @@ def test_a_prefix_with_an_empty_path_segment_is_rejected_and_a_trailing_slash_is
         storage_prefix("s3://marin-us-east-02a/a//b")
 
     assert storage_prefix("s3://marin-us-east-02a/a/b/") == "s3://marin-us-east-02a/a/b"
+
+
+def _shards_to_copy(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
+    """The shards a plan would copy: read the records, then match every file, as ``_plan`` does."""
+    destination = destination_for(destination_url)
+    return _unmatched_shards(shards, _shard_records(shards, destination), destination)
 
 
 class FakeBucketApi:
@@ -311,10 +318,10 @@ def test_an_object_store_shard_written_by_a_copy_is_matched_on_a_rerun_until_an_
     assert [item["destination_identity"] for item in record] == [
         f"etag={_content_etag(source / file.path)}" for file in files
     ]
-    assert _pending_shards([shard], str(destination)) == []
+    assert _shards_to_copy([shard], str(destination)) == []
 
     (destination / "nested" / "b.bin").write_bytes(b"rewritten by someone")
-    assert _pending_shards([shard], str(destination)) == [shard]
+    assert _shards_to_copy([shard], str(destination)) == [shard]
 
 
 def test_checking_a_finished_bucket_copy_costs_the_same_requests_for_one_shard_or_many(tmp_path, monkeypatch) -> None:
@@ -327,10 +334,10 @@ def test_checking_a_finished_bucket_copy_costs_the_same_requests_for_one_shard_o
         _copy_shard(shard)
 
     bucket.requests.clear()
-    assert _pending_shards(shards[:1], destination_url) == []
+    assert _shards_to_copy(shards[:1], destination_url) == []
     one_shard = list(bucket.requests)
     bucket.requests.clear()
-    assert _pending_shards(shards, destination_url) == []
+    assert _shards_to_copy(shards, destination_url) == []
 
     # The Hub limits requests per five minutes, so reading records one call each stalls a large copy.
     assert len(shards) == 3
@@ -358,14 +365,14 @@ def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_
     assert by_path["nested/b.bin"].source_verification == SourceVerification(
         SourceCheck.UNCHECKED, SourceUncheckedReason.NO_ETAG
     )
-    assert _pending_shards([shard], shard.destination_url) == []
+    assert _shards_to_copy([shard], shard.destination_url) == []
 
     data_uploads = len([path for path in bucket.uploads if ".copy-status" not in path])
     _copy_shard(shard)
     assert len([path for path in bucket.uploads if ".copy-status" not in path]) == data_uploads
 
     bucket.files["run/step-1/nested/b.bin"] = b"written by someone else"
-    assert _pending_shards([shard], shard.destination_url) == [shard]
+    assert _shards_to_copy([shard], shard.destination_url) == [shard]
     with pytest.raises(TransferError, match=r"not replaced: nested/b\.bin"):
         _copy_shard(shard)
     assert bucket.files["run/step-1/nested/b.bin"] == b"written by someone else"
@@ -383,7 +390,7 @@ def test_a_bucket_file_that_differs_after_upload_fails_the_shard_and_is_removed(
         _copy_shard(shard)
 
     assert sorted(bucket.files) == ["run/step-1/a.bin", "run/step-1/empty"]
-    assert _pending_shards([shard], shard.destination_url) == [shard]
+    assert _shards_to_copy([shard], shard.destination_url) == [shard]
 
 
 def test_destinations_accept_coreweave_and_bucket_prefixes_and_sources_stay_coreweave_only() -> None:
@@ -484,10 +491,10 @@ def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as
     ]
     (records / f"{shard.shard_id}.json").write_text(json.dumps(old_record))
 
-    assert _pending_shards([shard], str(destination)) == []
+    assert _shards_to_copy([shard], str(destination)) == []
 
     (destination / "b").write_bytes(b"rewritten")
-    assert _pending_shards([shard], str(destination)) == [shard]
+    assert _shards_to_copy([shard], str(destination)) == [shard]
 
 
 def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_record_and_last_line(
