@@ -29,18 +29,41 @@ from rltypes.rollouts import (
 )
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 
-from finestore.layout import OnConflict
+from finestore.layout import OnConflict, TableMetadata
 from finestore.reader import ReadView
 from finestore.rl.strata import TaskEvaluationIdentity
 from finestore.schema import arrow_schema
-from finestore.store import DataStore
+from finestore.store import DataStore, Transaction
 
 ROLLOUT_ATTEMPTS_TABLE = "rollout_attempts"
 ROLLOUT_CONVERSATIONS_TABLE = "rollout_conversations"
 ROLLOUT_ATTEMPT_KEY = ("attempt_id", "rollout_id")
 ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
 ROLLOUT_ARTIFACTS_PREFIX = "rollout-artifacts"
+LEGACY_ROLLOUT_TABLES = frozenset(
+    {"evaluations", "evaluation_attempts", "samples", "steps", "rollouts_v1", "evaluation_traces"}
+)
+_EVALUATION_RUN_OBJECT = "evaluation/run.json"
 RolloutPhase = Literal["train", "eval"]
+
+
+class UnmigratedRolloutStorageError(ValueError):
+    """Raised when a FineStore archive holds unmigrated legacy evaluation or RL rollout tables."""
+
+
+def require_rollout_storage(view: ReadView) -> None:
+    """Reject unmigrated legacy evaluation or RL roots instead of silently returning empty or v1 rows."""
+    tables = set(view.table_names())
+    if legacy := sorted(tables & LEGACY_ROLLOUT_TABLES):
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated legacy storage tables {legacy} found in {view.root}; "
+            "run experiments/evaluation/migrations/zephyr_migrate_rollouts.py first."
+        )
+    if ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(_EVALUATION_RUN_OBJECT) is not None:
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated evaluation archive {view.root} (missing {ROLLOUT_ATTEMPTS_TABLE}); "
+            "run experiments/evaluation/migrations/zephyr_migrate_rollouts.py first."
+        )
 
 
 def _coerce_arrow_map(value: Any) -> Any:
@@ -573,6 +596,20 @@ def register_rollout_tables(store: DataStore) -> None:
         primary_key=ROLLOUT_CONVERSATION_KEY,
         schema=_CONVERSATION_SCHEMA,
         on_conflict=OnConflict.SUPERSEDE,
+    )
+
+
+def create_rollout_tables(transaction: Transaction) -> None:
+    """Create empty canonical rollout tables in ``transaction`` so they appear in the manifest immediately."""
+    transaction.create_table(
+        ROLLOUT_ATTEMPTS_TABLE,
+        metadata=TableMetadata(primary_key=ROLLOUT_ATTEMPT_KEY, on_conflict=OnConflict.SUPERSEDE),
+        schema=_ATTEMPT_SCHEMA,
+    )
+    transaction.create_table(
+        ROLLOUT_CONVERSATIONS_TABLE,
+        metadata=TableMetadata(primary_key=ROLLOUT_CONVERSATION_KEY, on_conflict=OnConflict.SUPERSEDE),
+        schema=_CONVERSATION_SCHEMA,
     )
 
 

@@ -3,8 +3,9 @@
 
 import json
 
+import pyarrow as pa
 import pytest
-from evalrecords.rollout_results import RUN_OBJECT, benchmark_scores
+from evalrecords.rollout_results import RUN_OBJECT, benchmark_scores, terminal_rollout_attempts
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
@@ -14,6 +15,7 @@ from finestore.rl.rollouts import (
     RolloutOutcome,
     RolloutTokenUsage,
     TaskInputRow,
+    UnmigratedRolloutStorageError,
     register_rollout_tables,
 )
 from finestore.schema import arrow_schema
@@ -145,3 +147,19 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     # Item "a" has only its passing first trial, so only "b" and "c" count.
     write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
+
+
+def test_terminal_rollout_attempts_rejects_unmigrated_roots(tmp_path):
+    legacy_table_root = str(tmp_path / "legacy-attempts")
+    with DataStore.open(legacy_table_root) as store:
+        store.table("evaluation_attempts", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
+            [{"id": "a"}]
+        )
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts"):
+        terminal_rollout_attempts(ReadView(legacy_table_root))
+
+    missing_rollouts_root = str(tmp_path / "missing-rollouts")
+    with DataStore.open(missing_rollouts_root) as store:
+        store.write_object(RUN_OBJECT, b'{"datasets": []}')
+    with pytest.raises(UnmigratedRolloutStorageError, match="rollout_attempts"):
+        terminal_rollout_attempts(ReadView(missing_rollouts_root))

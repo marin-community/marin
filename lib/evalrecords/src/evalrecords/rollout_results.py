@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from finestore.reader import ReadView
-from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, RolloutAttempt, latest_rollout_attempts
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutAttempt,
+    latest_rollout_attempts,
+    require_rollout_storage,
+)
 from rltypes.grading import SCORED_OUTCOMES as _SCORED_OUTCOMES
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
@@ -55,6 +60,7 @@ def upgraded_protocol(payload: Any) -> Any:
 
 def terminal_rollout_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
     """Choose the latest finished RolloutAttempt for each curated logical trial."""
+    require_rollout_storage(reader)
     if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
         return {}
     return {

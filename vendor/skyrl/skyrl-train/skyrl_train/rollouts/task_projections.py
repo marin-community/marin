@@ -46,7 +46,7 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.task_error_handling import (
     DEFAULT_ERROR_HANDLING_CONFIG,
     ErrorHandlingConfig,
-    classify_failure,
+    failure_treatment,
     passthrough_logprob_error_type,
     treatment_excludes_from_baseline,
 )
@@ -87,11 +87,7 @@ def _failure_policy(
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
     assert rollout.rollout.failure is not None
-    treatment = (
-        classify_failure(rollout.rollout.failure, error_handling)
-        if error_handling.enable_error_classification
-        else ErrorTreatment.MASK
-    )
+    treatment = failure_treatment(rollout.rollout.failure, error_handling)
     return (
         treatment,
         passthrough_logprob_error_type(

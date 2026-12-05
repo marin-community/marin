@@ -40,6 +40,8 @@ from finestore.rl.rollouts import (
     read_rollout_attempts,
     read_rollout_conversations,
     register_rollout_tables,
+    rollout_failure,
+    rollout_grade,
     rollout_message,
 )
 from finestore.rl.run_records import (
@@ -56,7 +58,7 @@ from finestore.rl.strata import TaskStrata
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
-from rltypes.grading import GraderSource, GradeVerdict, Outcome
+from rltypes.grading import GradeResult, GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
@@ -1560,3 +1562,77 @@ def test_partitioning_uses_gcs_location_coreweave_config_and_blocks_cross_region
             )
     finally:
         migration._gcs_bucket_region.cache_clear()
+
+
+def test_curated_migration_delegates_grade_and_failure_to_canonical_codecs() -> None:
+    live_grade = GradeResult(
+        status=Outcome.GRADED,
+        reward=0.75,
+        error="partial credit",
+        detail={"extracted": "42", "metric_weights": {"accuracy": 2.0}},
+        passed=False,
+        diagnostics={"grader_version": "v2"},
+        failure=GradingFailure.GRADER_EXIT,
+        score_min=0.0,
+        score_max=1.0,
+        duration_seconds=1.25,
+        process=GraderProcess(exit_reason="exited", exit_code=1),
+    )
+    raw_grade = {
+        "status": "graded",
+        "reward": 0.75,
+        "error": "partial credit",
+        "detail": {"extracted": "42", "metric_weights": {"accuracy": 2.0}},
+        "passed": False,
+        "diagnostics": {"grader_version": "v2"},
+        "failure": "grader_exit",
+        "duration_seconds": 1.25,
+        "process": {"exit_reason": "exited", "exit_code": 1},
+    }
+    raw_blob = {
+        "task": {"grader": {"kind": "verifyit"}},
+        "evaluation_raw_message": {"role": "assistant", "content": "42"},
+        "evaluation_request_sha256": "deadbeef",
+        "reused_response_from_retry": 0,
+    }
+    [migrated_grade] = migration._curated_grades(
+        {"error": None},
+        protocol=CHAT_PROTOCOL,
+        sample={},
+        raw_blob=raw_blob,
+        raw_convs=(),
+        raw_grade=raw_grade,
+        metrics_dict={"accuracy": 0.75},
+        outcome_status=Outcome.GRADED,
+        is_likelihood=False,
+    )
+    expected_grade = rollout_grade(
+        live_grade,
+        GraderSource.TASK_GRADING,
+        method="taskcompendium:verifyit",
+        metric=CHAT_PROTOCOL.primary_metric,
+        extracted="42",
+        metric_weights={"accuracy": 2.0},
+        extra_diagnostics={
+            "evaluation_raw_message": {"role": "assistant", "content": "42"},
+            "evaluation_request_sha256": "deadbeef",
+            "reused_response_from_retry": 0,
+        },
+    )
+    assert migrated_grade == expected_grade
+
+    live_error = ErrorIdentity(
+        exception_type="APITimeoutError",
+        category=ErrorCategory.INFRASTRUCTURE,
+        cause_type="TimeoutError",
+        operation="generate",
+        provider_status_code=504,
+        retry_disposition=RetryDisposition.TRANSIENT,
+        diagnostics={"attempt": 1},
+    )
+    migrated_failure = migration._build_failure(
+        live_error.model_dump(mode="json"),
+        diagnostics={"provider_error": "gateway timeout"},
+    )
+    expected_failure = rollout_failure(live_error, extra_diagnostics={"provider_error": "gateway timeout"})
+    assert migrated_failure == expected_failure

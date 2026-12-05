@@ -3,6 +3,7 @@
 
 import json
 
+import pyarrow as pa
 import pytest
 from evaldash.attempt_transcript import conversations_trajectory
 from evaldash.fixtures import build_native_fixtures
@@ -883,3 +884,23 @@ def test_conversations_trajectory_reads_terminus_replies_as_commands_and_their_t
         "context": "resumes the conversation as of step 1",
         "origin": "prompt, not a model turn",
     }
+
+
+def test_evaldash_reports_unmigrated_archive_as_unavailable_with_error(tmp_path) -> None:
+    root = str(tmp_path / "legacy-results")
+    with DataStore.open(root) as store:
+        store.table("samples", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend([{"id": "0"}])
+
+    tasks = list_sample_tasks(root)
+    assert tasks.available is False
+    assert tasks.error is not None and "UnmigratedRolloutStorageError" in tasks.error
+    assert tasks.tasks == ()
+
+    page = fetch_samples(root, "mmlu", offset=0, limit=10, correct="all")
+    assert page.available is False
+    assert page.error is not None and "UnmigratedRolloutStorageError" in page.error
+    assert page.rows == ()
+
+    artifact = fetch_artifact(root, "rollout-conversation://a/r")
+    assert artifact.available is False
+    assert artifact.reason is not None and "UnmigratedRolloutStorageError" in artifact.reason

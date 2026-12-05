@@ -21,7 +21,7 @@ from rigging.filesystem.storage_path import prefix_join
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
-from finestore.rl.rollouts import read_rollout_attempts
+from finestore.rl.rollouts import read_rollout_attempts, require_rollout_storage
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, DataTable
 
@@ -304,6 +304,7 @@ def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     """Hash the metrics and evaluations consumed for this attempt, including bounded ancestors."""
     metrics = read_attempt_metrics(export_root, attempt_id)
     view = ReadView(run_records_root(export_root))
+    require_rollout_storage(view)
     eval_records = [
         row.model_dump(mode="json")
         for row in sorted(

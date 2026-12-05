@@ -121,6 +121,11 @@ def candidates(source: dict, base: Path) -> Iterable[Task]:
             continue
         extras = {key: value for key, value in row.items() if key not in {"prompt", "env_class", "task_dir"}}
         ultra = (extras.get("extra_info") or {}).get("nemotron_ultra") or {}
+        if ultra.get("route") == "terminal_bench":
+            raise ValueError(
+                "nemotron_ultra terminal_bench rows require the removed Harbor worker; "
+                "use TaskSpec/rolloutengine instead"
+            )
         task_dir = row.get("task_dir")
         identifier = str(ultra.get("uuid") or (extras.get("extra_info") or {}).get("index", index))
         yield Task(

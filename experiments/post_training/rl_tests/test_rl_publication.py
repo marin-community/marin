@@ -17,7 +17,13 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.rl_progress import AttemptSummary, Verdict
-from finestore.rl.rollouts import RolloutAttempt, RolloutGrade, RolloutOutcome, RolloutTokenUsage
+from finestore.rl.rollouts import (
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutOutcome,
+    RolloutTokenUsage,
+    UnmigratedRolloutStorageError,
+)
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
@@ -48,7 +54,13 @@ from experiments.post_training import rl_publication as publication
 from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
-from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, lineage_gpu_hours, run_inputs
+from experiments.post_training.rl_measurements import (
+    RUN_INPUTS_FILENAME,
+    RunInputs,
+    lineage_gpu_hours,
+    read_answers,
+    run_inputs,
+)
 from experiments.post_training.rl_scoring import answer_table_from_rollouts
 from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
@@ -938,3 +950,15 @@ def test_rl_scoring_reads_canonical_rollout_attempts():
         (1.0, True, 12, "math"),
         (0.0, True, 5, "math"),
     ]
+
+
+def test_read_answers_rejects_unmigrated_rl_root_with_legacy_evaluations_table(preset_table, recorded_runs):
+    preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=2, measured=range(1, 3))
+    table = preset_table(preset)
+    source = recorded_runs(preset.name, "tests/legacy-rl-reject", attempt_id="legacy-attempt", table=table)
+    with DataStore.open(run_records_root(str(source / "exports"))) as store:
+        store.table("evaluations", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
+            [{"id": "legacy-eval"}]
+        )
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluations"):
+        read_answers(preset.evaluations[0], str(source))

@@ -110,8 +110,7 @@ from skyrl_train.rollouts.training_record import (
     rollout_with_verifier_failure,
     training_rollout,
 )
-from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_error_handling import ErrorHandlingConfig, failure_treatment
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
     TASK_MACHINE_ERROR,
@@ -402,12 +401,7 @@ class RemoteJudgeSettings:
 def _error_treatment(result: TrainingRollout, error_handling: ErrorHandlingConfig) -> str | None:
     if result.rollout.failure is None:
         return None
-    treatment = (
-        classify_failure(result.rollout.failure, error_handling)
-        if error_handling.enable_error_classification
-        else ErrorTreatment.MASK
-    )
-    return treatment.value
+    return failure_treatment(result.rollout.failure, error_handling).value
 
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:

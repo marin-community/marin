@@ -26,6 +26,7 @@ from finestore.rl.rollouts import (
     RolloutGrade,
     latest_rollout_attempts,
     read_rollout_conversations,
+    require_rollout_storage,
     rollout_message_to_chat,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -230,6 +231,7 @@ def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
     if cached is not None:
         return cached
     reader = ReadView(results_path)
+    require_rollout_storage(reader)
     if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
         result: tuple[int, tuple[str, ...]] = (0, ())
         _discovery_cache.put(results_path, result)
@@ -252,6 +254,7 @@ def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt
     if cached is not None:
         return cached
     reader = ReadView(results_path)
+    require_rollout_storage(reader)
     if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
         return ()
     result = tuple(latest_rollout_attempts(reader, evaluation=task))
@@ -625,7 +628,9 @@ def _unavailable_artifact(
 def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
     """Resolve a ``finestore://`` reference to decoded text from the run's blobs table."""
     try:
-        raw = ReadView(results_path).resolve(uri)
+        reader = ReadView(results_path)
+        require_rollout_storage(reader)
+        raw = reader.resolve(uri)
     except Exception as exc:
         logger.info("archive artifact resolve failed for %s: %s", uri, exc)
         return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
@@ -654,6 +659,7 @@ def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> 
         return _unavailable_artifact(uri, "invalid rollout conversation reference")
     try:
         reader = ReadView(results_path)
+        require_rollout_storage(reader)
         if ROLLOUT_CONVERSATIONS_TABLE not in reader.table_names():
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
         conversations = list(read_rollout_conversations(reader, attempt_id=attempt_id, rollout_id=rollout_id))

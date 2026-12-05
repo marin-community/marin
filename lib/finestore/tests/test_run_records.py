@@ -3,9 +3,17 @@
 
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 from finestore.reader import ReadView
-from finestore.rl.rollouts import RolloutAttempt, RolloutGrade, RolloutLog, RolloutOutcome, RolloutRecord
+from finestore.rl.rollouts import (
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutLog,
+    RolloutOutcome,
+    RolloutRecord,
+    UnmigratedRolloutStorageError,
+)
 from finestore.rl.run_records import (
     ATTEMPTS_TABLE,
     METRICS_TABLE,
@@ -210,3 +218,14 @@ def test_evidence_digest_hashes_metrics_and_eval_rollout_attempts(tmp_path):
         assert attempt_evidence_digest(export, "a1") != with_eval
     finally:
         log.close()
+
+
+def test_evidence_digest_rejects_unmigrated_legacy_evaluations_table(tmp_path):
+    export = str(tmp_path / "legacy-rl")
+    _write(export, "a1", {1: {"loss": 0.5}})
+    with DataStore.open(run_records_root(export)) as store:
+        legacy = store.table("evaluations", primary_key=("id",), schema=pa.schema([("id", pa.string())]))
+        legacy.extend([{"id": "legacy-eval-1"}])
+
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluations"):
+        attempt_evidence_digest(export, "a1")

@@ -18,28 +18,7 @@ cell-level uncertainty table, FLOP table, rank tables, and uncontrolled and
 FLOP-controlled critical-difference figures. The output README records the
 common benchmark panel and tracker-snapshot hash.
 
-`sotopia_length_control/rank.py` reads every sealed SOTOPIA-hard cell and its
-episode summaries, computes normalized seven-dimension overall scores and the
-evaluated agent's emitted character count, then fits the campaign's
-AlpacaEval-style cohort GLM. It writes raw and length-controlled rankings plus
-the exact tracker hash, source archives, selected regularization strength,
-cross-validation losses, per-episode adjusted scores, and task-level SEM. Pass
-the immutable object-store destination with `--output-prefix`; the generated
-`tracker_updates.csv` maps each original archive to its durable regrade record.
-Goal achievement remains available in the source metrics but is not the default
-ranking outcome.
-
-Run the SOTOPIA report from the repository root in Harbor's environment, which
-provides the scorer and fitting dependencies. Replace the example tracker path
-and immutable output prefix with the inputs for the report:
-
-```bash
-uv run --project vendor/harbor --extra sotopia python \
-  experiments/evaluation/campaigns/eval-campaign-09-25-unlabeled/analysis/sotopia_length_control/rank.py \
-  --tracker tracker.md \
-  --output-dir /tmp/sotopia-length-control \
-  --output-prefix s3://bucket/immutable-prefix
-```
+*(Historical note: the campaign's `sotopia_length_control/rank.py` script depended on the retired `vendor/harbor` runtime and has been removed; reproducing it requires the historical Marin commit recorded in the campaign release document.)*
 
 Run the tournament before plotting. Both commands and their required inputs are
 specified in the campaign release document's “Reproduce the Snowball tournament

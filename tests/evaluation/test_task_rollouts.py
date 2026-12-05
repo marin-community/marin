@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import openai
+import pyarrow as pa
 import pytest
 from evalrecords.records import (
     CuratedRef,
@@ -37,6 +38,7 @@ from finestore.rl.rollouts import (
     ROLLOUT_CONVERSATIONS_TABLE,
     RolloutAttempt,
     RolloutRecord,
+    UnmigratedRolloutStorageError,
     iter_rollout_attempts,
     iter_rollouts,
     read_rollout_conversations,
@@ -2742,3 +2744,17 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
         (record.attempt.outcome.status.value, record.attempt.stop_reason, record.attempt.grades[0].score)
         for record in evidence
     } == {("graded", "stop", 1)}
+
+
+@pytest.mark.asyncio
+async def test_reuse_from_rejects_unmigrated_legacy_source_root(tmp_path, run_config):
+    corpus = publish_colors_corpus(tmp_path, "strict")
+    legacy_source = str(tmp_path / "legacy-source")
+    with DataStore.open(legacy_source) as store:
+        store.write_object(RUN_OBJECT, b'{"datasets": []}')
+        store.table("evaluation_attempts", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
+            [{"id": "0"}]
+        )
+    output = str(tmp_path / "regraded")
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts"):
+        await run_evaluation((corpus,), output, run_config, ScriptedModel({}), reuse_from=legacy_source)

@@ -4,6 +4,9 @@
 import json
 import math
 
+import pyarrow as pa
+import pytest
+from finestore.reader import ReadView
 from finestore.rl.rollouts import (
     ModelGeneration,
     RolloutAttempt,
@@ -16,9 +19,12 @@ from finestore.rl.rollouts import (
     RolloutTokenUsage,
     ScoredChoice,
     TaskInputRow,
+    UnmigratedRolloutStorageError,
+    create_rollout_tables,
     iter_rollout_attempts,
     iter_rollouts,
     model_turn_from_message,
+    require_rollout_storage,
     rollout_conversation,
     rollout_json,
     rollout_message,
@@ -26,6 +32,7 @@ from finestore.rl.rollouts import (
     rollout_message_to_dict,
 )
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.store import DataStore
 from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from rltypes.rollouts import ChatMessage, ConversationRecord, ModelTurn, RolloutStep, TokenUsage, Transition
 
@@ -165,3 +172,30 @@ def test_rollout_log_round_trips_unified_eval_and_likelihood_attempts(tmp_path) 
     restored_turn = model_turn_from_message(restored_record.conversations[0].messages[1])
     assert restored_turn.prompt_token_ids == ()
     assert restored_turn.stop_reason == "stop"
+
+
+@pytest.mark.parametrize("legacy_table", ["evaluations", "evaluation_attempts", "samples"])
+def test_require_rollout_storage_rejects_legacy_tables(tmp_path, legacy_table: str) -> None:
+    root = str(tmp_path / legacy_table)
+    with DataStore.open(root) as store:
+        table = store.table(legacy_table, primary_key=("id",), schema=pa.schema([("id", pa.string())]))
+        table.extend([{"id": "1"}])
+    with pytest.raises(UnmigratedRolloutStorageError, match=legacy_table):
+        require_rollout_storage(ReadView(root))
+
+
+def test_require_rollout_storage_rejects_run_descriptor_without_rollout_attempts_and_accepts_empty_canonical(
+    tmp_path,
+) -> None:
+    legacy_root = str(tmp_path / "run-without-rollouts")
+    with DataStore.open(legacy_root) as store:
+        store.write_object("evaluation/run.json", b'{"datasets": []}')
+    with pytest.raises(UnmigratedRolloutStorageError, match="rollout_attempts"):
+        require_rollout_storage(ReadView(legacy_root))
+
+    canonical_root = str(tmp_path / "empty-canonical")
+    with DataStore.open(canonical_root) as store:
+        with store.transaction() as tx:
+            tx.write_object("evaluation/run.json", b'{"datasets": []}')
+            create_rollout_tables(tx)
+    require_rollout_storage(ReadView(canonical_root))

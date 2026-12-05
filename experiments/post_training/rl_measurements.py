@@ -20,7 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from finestore.reader import ReadView
 from finestore.rl.rl_progress import Comparison, ComparisonRole, EvaluationScore, Invariant
-from finestore.rl.rollouts import read_rollout_attempts
+from finestore.rl.rollouts import read_rollout_attempts, require_rollout_storage
 from finestore.rl.run_records import (
     AttemptRecord,
     LineageEntry,
@@ -209,6 +209,7 @@ def read_answers(
     record, launch = _selected_evaluation_record(run_output, launch, attempt)
     prefix = native_prefix(launch, evaluation.name)
     view = ReadView(run_records_root(launch.export_root))
+    require_rollout_storage(view)
     rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
     if not rollouts:
         raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")

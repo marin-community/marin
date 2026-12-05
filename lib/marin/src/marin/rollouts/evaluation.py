@@ -39,10 +39,12 @@ from finestore.rl.rollouts import (
     RolloutTokenUsage,
     ScoredChoice,
     TaskInputRow,
+    create_rollout_tables,
     model_turn_from_message,
     read_rollout_attempts,
     read_rollout_conversations,
     register_rollout_tables,
+    require_rollout_storage,
     rollout_conversation,
     rollout_failure,
     rollout_grade,
@@ -509,6 +511,7 @@ class _StoredResponses:
 
     def __init__(self, root: str, benchmarks: Collection[str], model: ModelIdentity):
         self._reader = ReadView(root)
+        require_rollout_storage(self._reader)
         saved = self._reader.read_blob(RUN_OBJECT)
         if saved is None:
             raise ValueError(f"No evaluation run is stored in {root}")
@@ -1177,8 +1180,6 @@ def _grading_outage(grade: GradeResult) -> bool:
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
-    if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
-        return {}
     return terminal_rollout_attempts(reader)
 
 
@@ -1272,7 +1273,9 @@ async def run_evaluation(
         ],
     }
     identity = run_identity(run)
-    previous = ReadView(output).read_blob(RUN_OBJECT)
+    previous_view = ReadView(output)
+    require_rollout_storage(previous_view)
+    previous = previous_view.read_blob(RUN_OBJECT)
     previous_run = json.loads(previous) if previous is not None else None
     if previous_run is not None and run_identity(previous_run) != identity:
         raise ValueError("Resume requires the identical model, corpora, protocol, selection and run settings")
@@ -1284,17 +1287,22 @@ async def run_evaluation(
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="evaluation-writer") as executor,
     ):
         writer = _EvaluationWriter(store, executor)
+        reader = store.read_view()
+        latest = _latest_attempts(reader)
+        existing_tables = set(reader.table_names())
+
+        def init_run(transaction: Transaction) -> None:
+            transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
+            if ROLLOUT_ATTEMPTS_TABLE not in existing_tables and ROLLOUT_CONVERSATIONS_TABLE not in existing_tables:
+                create_rollout_tables(transaction)
+
+        await writer.commit(init_run)
         register_rollout_tables(store)
         store.table(
             SELECTIONS_TABLE,
             schema=arrow_schema(Selection),
             primary_key=("dataset", "source_row"),
             schema_version=1,
-        )
-        reader = store.read_view()
-        latest = _latest_attempts(reader)
-        await writer.commit(
-            lambda transaction: transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
         )
 
         queue: asyncio.Queue[tuple[EvaluationCase, EvaluationProtocol, Selection, int, int, ModelTurn | None] | None] = (

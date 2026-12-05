@@ -36,6 +36,7 @@ from evalrecords.rollout_results import (
     RUN_OBJECT,
     SCORED_OUTCOMES,
     _benchmark_summary,
+    _rollout_metric_weights,
     _TrialOutcome,
     benchmark_scores,
     upgraded_protocol,
@@ -71,9 +72,13 @@ from finestore.rl.rollouts import (
     ScoredChoice,
     TaskInputRow,
     read_rollout_attempts,
+    require_rollout_storage,
+    rollout_failure,
+    rollout_grade,
     rollout_json,
     rollout_message,
     rollout_message_from_dict,
+    select_latest_attempts,
 )
 from finestore.rl.run_records import ATTEMPTS_TABLE as RL_ATTEMPTS_TABLE
 from finestore.rl.run_records import EVAL_ONLY_STEP, METRICS_TABLE, RUN_RECORDS_SUBDIRECTORY, AttemptRow, MetricRow
@@ -94,7 +99,7 @@ from rigging.filesystem.cluster_config import (
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
 from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.rollouts import ToolCall
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
@@ -497,34 +502,48 @@ def _task_grade(status: Outcome, score: float | None, passed: bool | None, **kwa
 def _build_failure(
     raw_failure: Any, *, diagnostics: Any = None, fallback_exception: str | None = None
 ) -> RolloutFailure | None:
-    if isinstance(raw_failure, Mapping):
-        ident = ErrorIdentity.model_validate(raw_failure)
-        merged = dict(ident.diagnostics)
-        if isinstance(diagnostics, Mapping):
-            merged.update(diagnostics)
-        elif diagnostics is not None:
-            merged["failure_evidence"] = diagnostics
-        return RolloutFailure(
-            exception_type=ident.exception_type,
-            category=ident.category,
-            cause_type=ident.cause_type,
-            operation=ident.operation,
-            provider_status_code=ident.provider_status_code,
-            retry_disposition=ident.retry_disposition,
-            diagnostics_json=rollout_json(merged) if merged else None,
-        )
-    if not fallback_exception:
-        return None
-    payload = (
+    extra = (
         diagnostics
         if isinstance(diagnostics, Mapping)
         else ({"failure_evidence": diagnostics} if diagnostics is not None else None)
     )
-    return RolloutFailure(
-        exception_type=fallback_exception,
-        category=ErrorCategory.INFRASTRUCTURE,
-        retry_disposition=RetryDisposition.TRANSIENT,
-        diagnostics_json=rollout_json(payload) if payload else None,
+    if isinstance(raw_failure, Mapping):
+        return rollout_failure(ErrorIdentity.model_validate(raw_failure), extra_diagnostics=extra)
+    if not fallback_exception:
+        return None
+    return rollout_failure(
+        ErrorIdentity(
+            exception_type=fallback_exception,
+            category=ErrorCategory.INFRASTRUCTURE,
+            retry_disposition=RetryDisposition.TRANSIENT,
+        ),
+        extra_diagnostics=extra,
+    )
+
+
+def _grade_result_from_dict(raw_grade: Mapping[str, Any], *, fallback_status: Outcome) -> GradeResult:
+    """Parse a legacy serialized ``GradeResult`` mapping into a typed ``GradeResult``."""
+    reward = raw_grade.get("reward") if "reward" in raw_grade else raw_grade.get("score")
+    raw_detail: Any = raw_grade.get("detail")
+    raw_failure = raw_grade.get("failure")
+    raw_process = raw_grade.get("process")
+    raw_diag = raw_grade.get("diagnostics")
+    score_min = raw_grade.get("score_min")
+    score_max = raw_grade.get("score_max")
+    setup_seconds = raw_grade.get("verifier_setup_seconds")
+    return GradeResult(
+        status=_coerce_outcome(raw_grade.get("status") or fallback_status),
+        reward=None if reward is None else float(reward),
+        error=raw_grade.get("error") if "error" in raw_grade else raw_grade.get("reason"),
+        detail=dict(raw_detail) if isinstance(raw_detail, Mapping) else raw_detail,
+        passed=raw_grade.get("passed"),
+        diagnostics=dict(raw_diag) if isinstance(raw_diag, Mapping) else {},
+        failure=GradingFailure(raw_failure) if raw_failure else None,
+        score_min=0.0 if score_min is None else float(score_min),
+        score_max=1.0 if score_max is None else float(score_max),
+        verifier_setup_seconds=0.0 if setup_seconds is None else float(setup_seconds),
+        duration_seconds=raw_grade.get("duration_seconds"),
+        process=GraderProcess.model_validate(raw_process) if raw_process else None,
     )
 
 
@@ -724,6 +743,7 @@ def _publish_migrated_root(
                     source_root, prefix_join(destination, "legacy_parquets"), files=parquet_files
                 )
             resolved_backup = destination
+    require_rollout_storage(ReadView(target_root))
     if source_sealed:
         with DataStore.open(target_root, writer_id=MIGRATION_WRITER_ID) as store:
             store.seal()
@@ -776,14 +796,14 @@ def _curated_grades(
             )
         ]
     if raw_grade is not None:
-        g_score = raw_grade.get("reward") if "reward" in raw_grade else raw_grade.get("score")
-        g_detail = raw_grade.get("detail")
+        grade = _grade_result_from_dict(raw_grade, fallback_status=outcome_status)
+        g_detail = grade.detail
         extracted: Any = g_detail.get("extracted") if isinstance(g_detail, Mapping) else None
         if extracted is None:
             extracted = sample.get("extracted")
         if extracted is not None and not isinstance(extracted, str):
             extracted = json.dumps(extracted, allow_nan=False)
-        diag = dict(raw_grade.get("diagnostics") or {})
+        extra_diag: dict[str, Any] = {}
         steps = _as_mapping(raw_convs[0]).get("steps") or () if len(raw_convs) == 1 else ()
         meta = _as_mapping(_as_mapping(steps[0]).get("turn")).get("metadata") or {} if len(steps) == 1 else {}
         if (
@@ -793,35 +813,27 @@ def _curated_grades(
                 else meta.get("evaluation_raw_message")
             )
         ) is not None:
-            diag["evaluation_raw_message"] = raw_msg
+            extra_diag["evaluation_raw_message"] = raw_msg
         if (req_sha := raw_blob.get("evaluation_request_sha256") or meta.get("evaluation_request_sha256")) is not None:
-            diag["evaluation_request_sha256"] = req_sha
+            extra_diag["evaluation_request_sha256"] = req_sha
         elif (rec_req := raw_blob.get("evaluation_request") or meta.get("evaluation_request")) is not None:
-            diag["evaluation_request_sha256"] = canonical_sha256(rec_req)
+            extra_diag["evaluation_request_sha256"] = canonical_sha256(rec_req)
         if raw_blob.get("reused_response_from_retry") is not None:
-            diag["reused_response_from_retry"] = raw_blob["reused_response_from_retry"]
+            extra_diag["reused_response_from_retry"] = raw_blob["reused_response_from_retry"]
         method = (
             str(s_grade["method"])
             if s_grade and s_grade.get("method")
             else f"taskcompendium:{_as_mapping(_as_mapping(raw_blob.get('task')).get('grader')).get('kind', 'grader')}"
         )
         return [
-            _task_grade(
-                _coerce_outcome(raw_grade.get("status") or outcome_status),
-                g_score,
-                raw_grade.get("passed"),
-                score_min=None if g_score is None else raw_grade.get("score_min"),
-                score_max=None if g_score is None else raw_grade.get("score_max"),
-                failure=GradingFailure(raw_grade["failure"]) if raw_grade.get("failure") else None,
-                reason=raw_grade.get("error") if "error" in raw_grade else raw_grade.get("reason"),
+            rollout_grade(
+                grade,
+                GraderSource.TASK_GRADING,
                 method=method,
                 metric=protocol.primary_metric,
                 extracted=extracted,
                 metric_weights=_extract_weights(g_detail),
-                detail_json=None if g_detail is None else rollout_json(g_detail),
-                diagnostics_json=rollout_json(diag) if diag else None,
-                duration_seconds=raw_grade.get("duration_seconds"),
-                process=GraderProcess.model_validate(raw_grade["process"]) if raw_grade.get("process") else None,
+                extra_diagnostics=extra_diag or None,
             )
         ]
     if s_grade is not None:
@@ -1005,6 +1017,47 @@ def _convert_curated_attempt(
     )
 
 
+def _curated_scores_from_trials(
+    view: ReadView | LegacyReadView,
+    run_doc: Mapping[str, Any],
+    trials: dict[tuple[str, str, int], _TrialOutcome],
+) -> dict[str, tuple[TaskCoverage, dict[str, float]]]:
+    selected: defaultdict[str, set[str]] = defaultdict(set)
+    for row in view.iter_rows(SELECTIONS_TABLE):
+        if row.get("status") == "selected":
+            selected[str(row["dataset"])].add(str(row["source_row"]))
+    by_bench: defaultdict[str, list[tuple[Mapping[str, Any], EvaluationProtocol]]] = defaultdict(list)
+    for entry in run_doc.get("datasets", ()):
+        proto = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
+        by_bench[proto.benchmark].append((entry, proto))
+
+    results: dict[str, tuple[TaskCoverage, dict[str, float]]] = {}
+    for name, entries in by_bench.items():
+        proto, datasets = entries[0][1], [str(e["dataset"]) for e, _ in entries]
+        primary = next(m for m in proto.metrics if m.name == proto.primary_metric)
+        bench_trials = [t for t in trials.values() if t.dataset in datasets]
+        errors: defaultdict[str, int] = defaultdict(int)
+        scored = correct = 0
+        for t in bench_trials:
+            if t.outcome not in SCORED_OUTCOMES:
+                errors[t.outcome or "unfinished"] += 1
+            elif (val := t.metrics.get(primary.name, t.primary_score)) is None:
+                errors["ungraded"] += 1
+            else:
+                scored, correct = scored + 1, correct + int(val == 1)
+        attempted = sum(len(selected[str(e["dataset"])]) * p.trials.count for e, p in entries)
+        errors["unfinished"] += max(0, attempted - len(bench_trials))
+        cov = TaskCoverage(
+            n_benchmark=sum(int(e["manifest"]["rows"]) * p.trials.count for e, p in entries),
+            n_attempted=attempted,
+            n_scored=scored,
+            n_correct=correct if primary.kind == "binary" else None,
+            errors={k: v for k, v in errors.items() if v},
+        )
+        results[name] = (cov, _benchmark_summary(proto, datasets, trials, view.root))
+    return results
+
+
 def _legacy_curated_scores(
     source_view: ReadView | LegacyReadView, run_doc: Mapping[str, Any]
 ) -> dict[str, tuple[TaskCoverage, dict[str, float]]] | None:
@@ -1012,7 +1065,11 @@ def _legacy_curated_scores(
     tables = set(source_view.table_names())
     if SELECTIONS_TABLE not in tables:
         return None
-    if ROLLOUT_ATTEMPTS_TABLE in tables and LEGACY_ATTEMPTS_TABLE not in tables and isinstance(source_view, ReadView):
+    if (
+        ROLLOUT_ATTEMPTS_TABLE in tables
+        and not (tables & set(_CURATED_SUPERSEDED))
+        and isinstance(source_view, ReadView)
+    ):
         return {name: (s.coverage, s.metrics) for name, s in benchmark_scores(source_view).items()}
     if LEGACY_ATTEMPTS_TABLE not in tables:
         return None
@@ -1053,40 +1110,7 @@ def _legacy_curated_scores(
             groups=dict(_as_mapping(_loads_json(s.get("doc"))).get("groups") or {}),
         )
 
-    selected: defaultdict[str, set[str]] = defaultdict(set)
-    for row in source_view.iter_rows(SELECTIONS_TABLE):
-        if row.get("status") == "selected":
-            selected[str(row["dataset"])].add(str(row["source_row"]))
-    by_bench: defaultdict[str, list[tuple[Mapping[str, Any], EvaluationProtocol]]] = defaultdict(list)
-    for entry in run_doc.get("datasets", ()):
-        proto = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
-        by_bench[proto.benchmark].append((entry, proto))
-
-    results: dict[str, tuple[TaskCoverage, dict[str, float]]] = {}
-    for name, entries in by_bench.items():
-        proto, datasets = entries[0][1], [str(e["dataset"]) for e, _ in entries]
-        primary = next(m for m in proto.metrics if m.name == proto.primary_metric)
-        bench_trials = [t for t in trials.values() if t.dataset in datasets]
-        errors: defaultdict[str, int] = defaultdict(int)
-        scored = correct = 0
-        for t in bench_trials:
-            if t.outcome not in SCORED_OUTCOMES:
-                errors[t.outcome or "unfinished"] += 1
-            elif (val := t.metrics.get(primary.name, t.primary_score)) is None:
-                errors["ungraded"] += 1
-            else:
-                scored, correct = scored + 1, correct + int(val == 1)
-        attempted = sum(len(selected[str(e["dataset"])]) * p.trials.count for e, p in entries)
-        errors["unfinished"] += max(0, attempted - len(bench_trials))
-        cov = TaskCoverage(
-            n_benchmark=sum(int(e["manifest"]["rows"]) * p.trials.count for e, p in entries),
-            n_attempted=attempted,
-            n_scored=scored,
-            n_correct=correct if primary.kind == "binary" else None,
-            errors={k: v for k, v in errors.items() if v},
-        )
-        results[name] = (cov, _benchmark_summary(proto, datasets, trials, source_view.root))
-    return results
+    return _curated_scores_from_trials(source_view, run_doc, trials)
 
 
 def migrate_curated_eval_root(
@@ -1161,10 +1185,11 @@ def migrate_curated_eval_root(
                 attempts.append(att)
                 conversations.extend(convs)
 
-    def _verify_curated(target_view: ReadView, _: dict[tuple[str, str], RolloutAttempt]) -> None:
+    def _verify_curated(target_view: ReadView, actual_by_key: dict[tuple[str, str], RolloutAttempt]) -> None:
         if (post_run := target_view.read_blob(RUN_OBJECT)) is None:
             raise MigrationValidationError(f"target curated archive {dst!r} is missing {RUN_OBJECT}")
-        for entry in json.loads(post_run).get("datasets", ()):
+        post_run_doc = json.loads(post_run)
+        for entry in post_run_doc.get("datasets", ()):
             proto = entry.get("protocol") or {}
             if (
                 proto.get("schema_version", EVALUATION_SCHEMA_VERSION) < EVALUATION_SCHEMA_VERSION
@@ -1172,17 +1197,36 @@ def migrate_curated_eval_root(
             ):
                 raise MigrationValidationError(f"target curated archive {dst!r} has un-upgraded protocol")
         if expected_scores is not None:
-            target_scores = benchmark_scores(target_view)
+            if set(target_view.table_names()) & set(_CURATED_SUPERSEDED):
+                # In-place verification runs before superseded tables are dropped.
+                latest_trials = {
+                    (a.input_row.uri, a.input_row.identity, a.repetition_index): _TrialOutcome(
+                        dataset=a.input_row.uri,
+                        source_row=a.input_row.identity,
+                        trial=a.repetition_index,
+                        outcome=a.outcome.status.value,
+                        stop_reason=a.stop_reason,
+                        metrics={metric.name: metric.value for metric in a.metrics},
+                        primary_score=a.outcome.reward,
+                        metric_weights=_rollout_metric_weights(a),
+                        groups=dict(a.groups or {}),
+                    )
+                    for a in select_latest_attempts(actual_by_key.values())
+                    if a.input_row is not None and a.input_row.identity is not None
+                }
+                target_scores = _curated_scores_from_trials(target_view, post_run_doc, latest_trials)
+            else:
+                target_scores = {name: (s.coverage, s.metrics) for name, s in benchmark_scores(target_view).items()}
             if set(expected_scores) != set(target_scores):
                 raise MigrationValidationError(f"benchmark set mismatch in {dst!r}")
             for name, (exp_cov, exp_metrics) in expected_scores.items():
-                act = target_scores[name]
-                if act.coverage != exp_cov or set(act.metrics) != set(exp_metrics):
+                act_cov, act_metrics = target_scores[name]
+                if act_cov != exp_cov or set(act_metrics) != set(exp_metrics):
                     raise MigrationValidationError(f"score metadata mismatch for {name!r} in {dst!r}")
                 for m_name, exp_val in exp_metrics.items():
-                    if not _scores_close(exp_val, act.metrics[m_name]):
+                    if not _scores_close(exp_val, act_metrics[m_name]):
                         raise MigrationValidationError(
-                            f"metric {name}.{m_name} mismatch: {exp_val} != {act.metrics[m_name]}"
+                            f"metric {name}.{m_name} mismatch: {exp_val} != {act_metrics[m_name]}"
                         )
 
     sel_meta = TableMetadata(primary_key=("dataset", "source_row"), schema_version=1)
