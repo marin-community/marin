@@ -50,8 +50,8 @@ class NativeComposer:
     """Serve ``rl_gate.run_skyrl_cpu`` calls for the native configuration module from one process.
 
     Each call replaces the worker's ``os.environ`` with the environment a fresh process
-    would get. Other commands, and tests that replace ``rl_gate.run_skyrl_cpu``
-    themselves, keep the original subprocess path.
+    would get. The adapter calls a supplied ``on_poll`` once after waiting for the reply.
+    Other commands run in a fresh subprocess.
     """
 
     def __init__(self):
