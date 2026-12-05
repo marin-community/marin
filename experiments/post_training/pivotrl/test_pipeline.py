@@ -69,7 +69,7 @@ def component(family: Family) -> str:
     return next(item.path for item in COMPONENTS if item.family is family)
 
 
-def published_tasks(root: str) -> dict[str, TaskSpec]:
+def published_tasks(root: str) -> dict[str | None, TaskSpec]:
     """Published tasks by the text of their first message."""
     return {case.task.context.events[0].content: case.task for case in evaluation_cases(root)}
 
