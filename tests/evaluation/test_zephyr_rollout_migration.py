@@ -1654,6 +1654,7 @@ def _clear_evaldash_caches() -> None:
         evaldash_samples._rollout_task_cache,
         evaldash_samples._artifact_cache,
         evaldash_samples._discovery_cache,
+        evaldash_samples._view_cache,
     ):
         with cache._lock:
             cache._entries.clear()
@@ -2103,7 +2104,18 @@ def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
     before_tree = _snapshot_tree(harbor_root)
     _clear_evaldash_caches()
 
-    # Pre-migration EvalDash must serve identical tasks, rows, trajectory, verifier logs, and Sotopia summary.
+    convert_calls = 0
+    orig_convert = legacy_read.convert_legacy_eval_archive
+
+    def _counting_convert(*args: Any, **kwargs: Any):
+        nonlocal convert_calls
+        convert_calls += 1
+        return orig_convert(*args, **kwargs)
+
+    monkeypatch.setattr(legacy_read, "convert_legacy_eval_archive", _counting_convert)
+
+    # Pre-migration EvalDash must serve identical tasks, rows, trajectory, verifier logs, and Sotopia summary,
+    # converting the legacy root only once across discovery, paging, and all artifact requests.
     pre_tasks = evaldash_samples.list_sample_tasks(str(harbor_root))
     pre_pages = {
         t.task: evaldash_samples.fetch_samples(str(harbor_root), t.task, offset=0, limit=50, correct="all")
@@ -2121,22 +2133,13 @@ def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
     assert pre_traj.available and pre_stdout.text == "pytest: 5 passed\n"
     assert pre_stderr.text == "warning: deprecations\n"
     assert json.loads(pre_summary.text or "{}") == sotopia_summary
+    assert convert_calls == 1
 
     # Verify LegacyRolloutView is rejected by write guards and memoizes conversion across repeated per-attempt calls.
     legacy_view = open_rollout_view(str(harbor_root))
     assert isinstance(legacy_view, legacy_read.LegacyRolloutView)
     with pytest.raises(UnmigratedRolloutStorageError):
         require_rollout_storage(legacy_view)
-
-    convert_calls = 0
-    orig_convert = legacy_read.convert_legacy_eval_archive
-
-    def _counting_convert(*args: Any, **kwargs: Any):
-        nonlocal convert_calls
-        convert_calls += 1
-        return orig_convert(*args, **kwargs)
-
-    monkeypatch.setattr(legacy_read, "convert_legacy_eval_archive", _counting_convert)
 
     memoized_view = open_rollout_view(str(harbor_root))
     attempts = list(read_rollout_attempts(memoized_view))
@@ -2145,7 +2148,7 @@ def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
         assert read_rollout_attempt(memoized_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id) == att
         convs = list(read_rollout_conversations(memoized_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id))
         assert len(convs) == 1
-    assert convert_calls == 1
+    assert convert_calls == 2
 
     # Raw ReadView passed directly to rollouts.py also gets memoized in the WeakKeyDictionary cache.
     raw_view = ReadView(str(harbor_root))
@@ -2153,12 +2156,12 @@ def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
     for att in raw_attempts:
         convs = list(read_rollout_conversations(raw_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id))
         assert len(convs) == 1
-    assert convert_calls == 2
+    assert convert_calls == 3
 
     # iter_rollouts on a legacy root also converts only once.
     records = list(iter_rollouts(str(harbor_root), attempt_id=attempts[0].attempt_id))
     assert len(records) == 2
-    assert convert_calls == 3
+    assert convert_calls == 4
 
     monkeypatch.setattr(legacy_read, "convert_legacy_eval_archive", orig_convert)
     assert _snapshot_tree(harbor_root) == before_tree
@@ -2189,3 +2192,106 @@ def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
     assert pre_stdout == post_stdout
     assert pre_stderr == post_stderr
     assert pre_summary == post_summary
+
+
+def test_legacy_rl_eval_reads_skip_training_attempts_and_conversations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rl_records = tmp_path / "rl_scoped" / "run-records"
+    attempt_id = "rl-scoped-attempt"
+    eval_name = "eval/"
+    with DataStore.open(str(rl_records)) as store:
+        register_run_tables(store)
+        register_rollout_tables(store)
+        update_attempt(store, AttemptRecord(run_id="rl-run", attempt_id=attempt_id, evaluation_storage_version=1))
+        store.table(
+            LEGACY_EVALUATIONS_TABLE,
+            primary_key=("attempt_id", "evaluation", "step", "task_id"),
+            schema=_LEGACY_RL_EVALUATIONS_SCHEMA,
+        ).extend(
+            [
+                {
+                    "attempt_id": attempt_id,
+                    "step": 10,
+                    "evaluation": eval_name,
+                    "panel_name": "heldout",
+                    "panel_version": "v1",
+                    "task_id": "task-1",
+                    "data_source": "math",
+                    "strata": TaskStrata(family="math", aai_category="math", agentic=False).model_dump(),
+                    "task_digest": "dig-1",
+                    "score": 1.0,
+                    "outcome": "verified",
+                    "error_type": None,
+                    "answers": [
+                        {
+                            "ordinal": 0,
+                            "native_uid": "uid-1",
+                            "optimization_reward": 1.0,
+                            "verifier_score": 1.0,
+                            "raw_verifier_score": 1.0,
+                            "score_min": 0.0,
+                            "score_max": 1.0,
+                            "verification_status": "verified",
+                            "passed": True,
+                            "outcome": "verified",
+                            "error_type": None,
+                            "error_treatment": None,
+                            "response_token_count": 4,
+                            "rollout_id": None,
+                        }
+                    ],
+                    "legacy_agentic": None,
+                }
+            ]
+        )
+        train_v1 = RolloutAttempt(
+            schema_version=1,
+            attempt_id=attempt_id,
+            rollout_id="train-0",
+            phase="train",
+            policy_step=1,
+            group_id="g1",
+            repetition_index=0,
+            retry_index=0,
+            task_id="task-1",
+            native_uid="uid-1",
+            harness="math_env",
+            outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        )
+        train_conv = RolloutConversation(
+            attempt_id=attempt_id,
+            rollout_id="train-0",
+            conversation_index=0,
+            messages=[rollout_message(RolloutChatMessage(role="user", content="train prompt"))],
+        )
+        with store.transaction() as tx:
+            tx.table(ROLLOUT_ATTEMPTS_TABLE).add(train_v1.model_dump())
+            tx.table(ROLLOUT_CONVERSATIONS_TABLE).add(train_conv.model_dump())
+
+    raw = ReadView(str(rl_records))
+    scanned_tables: list[tuple[str, Any]] = []
+    orig_iter_rows = raw.iter_rows
+
+    def _recording_iter_rows(table: str, *, columns: Any = None, where: Any = None):
+        scanned_tables.append((table, where))
+        return orig_iter_rows(table, columns=columns, where=where)
+
+    monkeypatch.setattr(raw, "iter_rows", _recording_iter_rows)
+    view = legacy_read.LegacyRolloutView.from_view(raw)
+
+    eval_attempts = list(read_rollout_attempts(view, attempt_id=attempt_id, phase="eval", evaluation=eval_name))
+    assert len(eval_attempts) == 1
+    assert eval_attempts[0].phase == "eval"
+    # Must push attempt_id and phase=="eval" down and never scan training rollout_conversations.
+    assert not any(table == ROLLOUT_CONVERSATIONS_TABLE for table, _ in scanned_tables)
+    att_scans = [where for table, where in scanned_tables if table == ROLLOUT_ATTEMPTS_TABLE]
+    assert att_scans and all(("phase", "==", "eval") in (w or []) for w in att_scans)
+    eval_scans = [where for table, where in scanned_tables if table == LEGACY_EVALUATIONS_TABLE]
+    assert eval_scans and all(("attempt_id", "==", attempt_id) in (w or []) for w in eval_scans)
+
+    # Second eval read on the same view hits the memoized slice without re-scanning anything.
+    before_second = len(scanned_tables)
+    again = list(read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"))
+    assert len(again) == len(eval_attempts)
+    assert len(scanned_tables) == before_second

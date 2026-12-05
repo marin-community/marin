@@ -1308,11 +1308,18 @@ def _upgrade_existing_rl_attempt(
 
 def convert_rl_archive(
     view: RolloutView,
+    *,
+    attempt_id: str | None = None,
+    include_train: bool = True,
+    include_conversations: bool = True,
 ) -> tuple[list[RolloutAttempt], list[RolloutConversation], list[dict[str, Any]]]:
     """Convert legacy RL ``evaluations`` + ``evaluation_traces`` + v1 ``rollout_attempts`` into canonical v2 rows."""
     tables = set(view.table_names())
+    aid_where: list[tuple[str, str, object]] | None = (
+        [("attempt_id", "==", attempt_id)] if attempt_id is not None else None
+    )
     eval_rows = (
-        [normalize_eval_task_row(r) for r in view.iter_rows(LEGACY_EVALUATIONS_TABLE)]
+        [normalize_eval_task_row(r) for r in view.iter_rows(LEGACY_EVALUATIONS_TABLE, where=aid_where)]
         if LEGACY_EVALUATIONS_TABLE in tables
         else []
     )
@@ -1320,7 +1327,7 @@ def convert_rl_archive(
     traces_by_task: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
     traces_by_uid: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
     if LEGACY_EVALUATION_TRACES_TABLE in tables:
-        for raw_t in view.iter_rows(LEGACY_EVALUATION_TRACES_TABLE):
+        for raw_t in view.iter_rows(LEGACY_EVALUATION_TRACES_TABLE, where=aid_where):
             t = strip_system_columns(raw_t)
             if isinstance(v := t.get("verification"), Mapping):
                 st = v.get("status")
@@ -1350,11 +1357,48 @@ def convert_rl_archive(
                 ans,
             )
 
+    raw_attempts: list[RolloutAttempt] = []
+    if ROLLOUT_ATTEMPTS_TABLE in tables:
+        att_where: list[tuple[str, str, object]] = list(aid_where or ())
+        if not include_train:
+            att_where.append(("phase", "==", "eval"))
+        raw_attempts = [
+            RolloutAttempt.model_validate(strip_system_columns(raw_a))
+            for raw_a in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=att_where or None)
+        ]
+
     existing_convs: dict[tuple[str, str], list[RolloutConversation]] = defaultdict(list)
-    if ROLLOUT_CONVERSATIONS_TABLE in tables:
-        for raw_c in view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE):
-            c = RolloutConversation.model_validate(strip_system_columns(raw_c))
-            existing_convs[(c.attempt_id, c.rollout_id)].append(c)
+    if ROLLOUT_CONVERSATIONS_TABLE in tables and raw_attempts:
+        if include_conversations and include_train:
+            for raw_c in view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=aid_where):
+                c = RolloutConversation.model_validate(strip_system_columns(raw_c))
+                existing_convs[(c.attempt_id, c.rollout_id)].append(c)
+        else:
+            needed_keys: list[tuple[str, str]] = []
+            for att in raw_attempts:
+                if include_conversations:
+                    needed_keys.append((att.attempt_id, att.rollout_id))
+                    continue
+                if att.usage is not None:
+                    continue
+                coords = (
+                    (att.attempt_id, att.evaluation, att.evaluation_step, att.task_id, att.repetition_index)
+                    if att.evaluation is not None and att.evaluation_step is not None
+                    else None
+                )
+                matched = eval_by_rid.get((att.attempt_id, att.rollout_id)) or (
+                    eval_by_coords.get(coords) if coords else None
+                )
+                if matched is not None and matched[1].get("response_token_count") is not None:
+                    continue
+                needed_keys.append((att.attempt_id, att.rollout_id))
+            for aid_k, rid_k in needed_keys:
+                for raw_c in view.iter_rows(
+                    ROLLOUT_CONVERSATIONS_TABLE,
+                    where=[("attempt_id", "==", aid_k), ("rollout_id", "==", rid_k)],
+                ):
+                    c = RolloutConversation.model_validate(strip_system_columns(raw_c))
+                    existing_convs[(c.attempt_id, c.rollout_id)].append(c)
         for cs in existing_convs.values():
             cs.sort(key=lambda item: item.conversation_index)
 
@@ -1363,25 +1407,22 @@ def convert_rl_archive(
     covered_rids: set[tuple[str, str]] = set()
     covered_coords: set[tuple[str, str, int, str, int]] = set()
 
-    if ROLLOUT_ATTEMPTS_TABLE in tables:
-        for raw_a in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE):
-            att = RolloutAttempt.model_validate(strip_system_columns(raw_a))
-            convs = existing_convs.get((att.attempt_id, att.rollout_id), [])
-            coords = (
-                (att.attempt_id, att.evaluation, att.evaluation_step, att.task_id, att.repetition_index)
-                if att.evaluation is not None and att.evaluation_step is not None
-                else None
-            )
-            matched = eval_by_rid.get((att.attempt_id, att.rollout_id)) or (
-                eval_by_coords.get(coords) if coords else None
-            )
-            upgraded = _upgrade_existing_rl_attempt(
-                att, convs, matched_eval=matched, fallback_task=task_by_id.get((att.attempt_id, att.task_id))
-            )
-            covered_rids.add((upgraded.attempt_id, upgraded.rollout_id))
-            if upgraded.phase == "eval" and coords is not None:
-                covered_coords.add(coords)
-            migrated_attempts.append(upgraded)
+    for att in raw_attempts:
+        convs = existing_convs.get((att.attempt_id, att.rollout_id), [])
+        coords = (
+            (att.attempt_id, att.evaluation, att.evaluation_step, att.task_id, att.repetition_index)
+            if att.evaluation is not None and att.evaluation_step is not None
+            else None
+        )
+        matched = eval_by_rid.get((att.attempt_id, att.rollout_id)) or (eval_by_coords.get(coords) if coords else None)
+        upgraded = _upgrade_existing_rl_attempt(
+            att, convs, matched_eval=matched, fallback_task=task_by_id.get((att.attempt_id, att.task_id))
+        )
+        covered_rids.add((upgraded.attempt_id, upgraded.rollout_id))
+        if upgraded.phase == "eval" and coords is not None:
+            covered_coords.add(coords)
+        migrated_attempts.append(upgraded)
+        if include_conversations:
             migrated_convs.extend(convs)
 
     for tr in eval_rows:
@@ -1399,7 +1440,7 @@ def convert_rl_archive(
             traces = traces_by_task.get(coords) or traces_by_uid.get((aid, ev, st, ans["native_uid"], ord_i)) or ()
             att, conv = _convert_rl_eval_answer(tr, ans, traces)
             migrated_attempts.append(att)
-            if conv is not None:
+            if include_conversations and conv is not None:
                 migrated_convs.append(conv)
 
     return migrated_attempts, migrated_convs, eval_rows
@@ -1436,8 +1477,55 @@ def _read_artifact_source(source: StoragePath | bytes) -> bytes | None:
         return None
 
 
+@dataclass(frozen=True)
+class _RolloutIndex:
+    attempt_rows: list[dict[str, Any]]
+    attempts_by_key: dict[tuple[str, str], dict[str, Any]]
+    attempts_by_eval: dict[str | None, list[dict[str, Any]]]
+    attempts_by_attempt: dict[str, list[dict[str, Any]]]
+    conversation_rows: list[dict[str, Any]]
+    conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]]
+    conversations_by_attempt: dict[str, list[dict[str, Any]]]
+    conversations_by_key: dict[tuple[str, str, int], dict[str, Any]]
+
+
+def _build_rollout_index(attempts: list[RolloutAttempt], conversations: list[RolloutConversation]) -> _RolloutIndex:
+    attempts = sorted(attempts, key=lambda item: (item.attempt_id, item.rollout_id))
+    conversations = sorted(conversations, key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
+
+    attempt_rows = [item.model_dump() for item in attempts]
+    attempts_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    attempts_by_eval: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+    attempts_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in attempt_rows:
+        attempts_by_key[(row["attempt_id"], row["rollout_id"])] = row
+        attempts_by_eval[row.get("evaluation")].append(row)
+        attempts_by_attempt[row["attempt_id"]].append(row)
+
+    conversation_rows = [item.model_dump() for item in conversations]
+    conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    conversations_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    conversations_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for row in conversation_rows:
+        aid, rid, idx = row["attempt_id"], row["rollout_id"], row["conversation_index"]
+        conversations_by_rollout[(aid, rid)].append(row)
+        conversations_by_attempt[aid].append(row)
+        conversations_by_key[(aid, rid, idx)] = row
+
+    return _RolloutIndex(
+        attempt_rows=attempt_rows,
+        attempts_by_key=attempts_by_key,
+        attempts_by_eval=dict(attempts_by_eval),
+        attempts_by_attempt=dict(attempts_by_attempt),
+        conversation_rows=conversation_rows,
+        conversations_by_rollout=dict(conversations_by_rollout),
+        conversations_by_attempt=dict(conversations_by_attempt),
+        conversations_by_key=conversations_by_key,
+    )
+
+
 class LegacyRolloutView:
-    """Read-only RolloutView that converts an unmigrated archive once in memory and serves indexed canonical queries."""
+    """Read-only RolloutView that converts an unmigrated archive in memory and serves indexed canonical queries."""
 
     def __init__(
         self,
@@ -1452,15 +1540,8 @@ class LegacyRolloutView:
         self._raw_ref = _raw_ref
         self._loose_files = loose_files
         self._lock = threading.Lock()
-        self._loaded = False
-        self._attempt_rows: list[dict[str, Any]] = []
-        self._attempts_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        self._attempts_by_eval: dict[str | None, list[dict[str, Any]]] = {}
-        self._attempts_by_attempt: dict[str, list[dict[str, Any]]] = {}
-        self._conversation_rows: list[dict[str, Any]] = []
-        self._conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        self._conversations_by_attempt: dict[str, list[dict[str, Any]]] = {}
-        self._conversations_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self._index: _RolloutIndex | None = None
+        self._rl_slices: dict[tuple[str | None, bool, bool], _RolloutIndex] = {}
         self._artifact_sources: dict[str, StoragePath | bytes] = {}
 
     @classmethod
@@ -1480,6 +1561,14 @@ class LegacyRolloutView:
                 raise RuntimeError(f"Underlying view for {self.root!r} was garbage-collected")
             return view
         return None
+
+    def _is_rl_root(self) -> bool:
+        if self._loose_files:
+            return False
+        raw = self._underlying
+        if raw is None:
+            return False
+        return bool(set(raw.table_names()) & {LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE})
 
     def _legacy_tables(self) -> tuple[str, ...]:
         if self._loose_files:
@@ -1529,48 +1618,75 @@ class LegacyRolloutView:
         )
         return attempts, conversations, {}
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
+    def _ensure_loaded(self) -> _RolloutIndex:
+        if self._index is not None:
+            return self._index
         with self._lock:
-            if self._loaded:
-                return
+            if self._index is not None:
+                return self._index
             _warn_legacy_read_once(self.root, self._legacy_tables())
             attempts, conversations, artifact_sources = self._materialize()
-            attempts.sort(key=lambda item: (item.attempt_id, item.rollout_id))
-            conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-
-            attempt_rows = [item.model_dump() for item in attempts]
-            attempts_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-            attempts_by_eval: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
-            attempts_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for row in attempt_rows:
-                attempts_by_key[(row["attempt_id"], row["rollout_id"])] = row
-                attempts_by_eval[row.get("evaluation")].append(row)
-                attempts_by_attempt[row["attempt_id"]].append(row)
-
-            conversation_rows = [item.model_dump() for item in conversations]
-            conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-            conversations_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            conversations_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
-            for row in conversation_rows:
-                aid, rid, idx = row["attempt_id"], row["rollout_id"], row["conversation_index"]
-                conversations_by_rollout[(aid, rid)].append(row)
-                conversations_by_attempt[aid].append(row)
-                conversations_by_key[(aid, rid, idx)] = row
-
-            self._attempt_rows = attempt_rows
-            self._attempts_by_key = attempts_by_key
-            self._attempts_by_eval = dict(attempts_by_eval)
-            self._attempts_by_attempt = dict(attempts_by_attempt)
-            self._conversation_rows = conversation_rows
-            self._conversations_by_rollout = dict(conversations_by_rollout)
-            self._conversations_by_attempt = dict(conversations_by_attempt)
-            self._conversations_by_key = conversations_by_key
+            self._index = _build_rollout_index(attempts, conversations)
             self._artifact_sources = artifact_sources
-            self._loaded = True
+            return self._index
 
-    def _select_rows(self, table: str, where: list[tuple[str, str, object]] | None) -> list[dict[str, Any]]:
+    def _rl_index_for(
+        self,
+        *,
+        attempt_id: str | None,
+        include_train: bool,
+        include_conversations: bool,
+    ) -> _RolloutIndex:
+        with self._lock:
+            for (cached_aid, cached_train, cached_convs), index in self._rl_slices.items():
+                if (
+                    (cached_aid is None or cached_aid == attempt_id)
+                    and (cached_train or not include_train)
+                    and (cached_convs or not include_conversations)
+                ):
+                    return index
+            raw = self._underlying
+            if raw is None:
+                return _build_rollout_index([], [])
+            _warn_legacy_read_once(self.root, self._legacy_tables())
+            attempts, conversations, _ = convert_rl_archive(
+                raw,
+                attempt_id=attempt_id,
+                include_train=include_train,
+                include_conversations=include_conversations,
+            )
+            index = _build_rollout_index(attempts, conversations)
+            self._rl_slices[(attempt_id, include_train, include_conversations)] = index
+            return index
+
+    def _index_for_query(self, table: str, where: Sequence[tuple[str, str, object]] | None) -> _RolloutIndex:
+        if not self._is_rl_root():
+            return self._ensure_loaded()
+        eq: dict[str, object] = {}
+        if where:
+            for col, op, val in where:
+                if op == "==":
+                    eq.setdefault(col, val)
+        aid = eq.get("attempt_id") if isinstance(eq.get("attempt_id"), str) else None
+        phase = eq.get("phase") if isinstance(eq.get("phase"), str) else None
+        include_conversations = table == ROLLOUT_CONVERSATIONS_TABLE
+        include_train = phase != "eval"
+        if include_conversations:
+            # Check if a single rollout belongs to eval before loading training transcripts.
+            rid = eq.get("rollout_id") if isinstance(eq.get("rollout_id"), str) else None
+            if rid is not None:
+                eval_attempts = self._rl_index_for(attempt_id=aid, include_train=False, include_conversations=False)
+                if aid is not None and (aid, rid) in eval_attempts.attempts_by_key:
+                    include_train = False
+        return self._rl_index_for(
+            attempt_id=aid,
+            include_train=include_train,
+            include_conversations=include_conversations,
+        )
+
+    def _select_rows(
+        self, index: _RolloutIndex, table: str, where: list[tuple[str, str, object]] | None
+    ) -> list[dict[str, Any]]:
         eq: dict[str, object] = {}
         if where:
             for col, op, val in where:
@@ -1580,28 +1696,28 @@ class LegacyRolloutView:
             aid = eq.get("attempt_id")
             rid = eq.get("rollout_id")
             if isinstance(aid, str) and isinstance(rid, str):
-                row = self._attempts_by_key.get((aid, rid))
+                row = index.attempts_by_key.get((aid, rid))
                 candidates: Sequence[dict[str, Any]] = (row,) if row is not None else ()
             elif "evaluation" in eq and (eq["evaluation"] is None or isinstance(eq["evaluation"], str)):
                 ev = eq["evaluation"]
-                candidates = self._attempts_by_eval.get(ev if isinstance(ev, str) else None, ())
+                candidates = index.attempts_by_eval.get(ev if isinstance(ev, str) else None, ())
             elif isinstance(aid, str):
-                candidates = self._attempts_by_attempt.get(aid, ())
+                candidates = index.attempts_by_attempt.get(aid, ())
             else:
-                candidates = self._attempt_rows
+                candidates = index.attempt_rows
         else:
             aid = eq.get("attempt_id")
             rid = eq.get("rollout_id")
             idx = eq.get("conversation_index")
             if isinstance(aid, str) and isinstance(rid, str) and isinstance(idx, int):
-                row = self._conversations_by_key.get((aid, rid, idx))
+                row = index.conversations_by_key.get((aid, rid, idx))
                 candidates = (row,) if row is not None else ()
             elif isinstance(aid, str) and isinstance(rid, str):
-                candidates = self._conversations_by_rollout.get((aid, rid), ())
+                candidates = index.conversations_by_rollout.get((aid, rid), ())
             elif isinstance(aid, str):
-                candidates = self._conversations_by_attempt.get(aid, ())
+                candidates = index.conversations_by_attempt.get(aid, ())
             else:
-                candidates = self._conversation_rows
+                candidates = index.conversation_rows
         if not where:
             return list(candidates)
         return [row for row in candidates if _matches_where(row, where)]
@@ -1614,13 +1730,13 @@ class LegacyRolloutView:
 
     def list_shards(self, table: str) -> list[Any]:
         if table == ROLLOUT_ATTEMPTS_TABLE:
-            self._ensure_loaded()
-            if not self._attempt_rows:
+            index = self._index_for_query(table, None)
+            if not index.attempt_rows:
                 return []
             return list(self._loose_files) if self._loose_files else ["in-memory"]
         if table == ROLLOUT_CONVERSATIONS_TABLE:
-            self._ensure_loaded()
-            return ["in-memory"] if self._conversation_rows else []
+            index = self._index_for_query(table, None)
+            return ["in-memory"] if index.conversation_rows else []
         raw = self._underlying
         return list(raw.list_shards(table)) if raw is not None else []
 
@@ -1632,11 +1748,11 @@ class LegacyRolloutView:
         where: list[tuple[str, str, object]] | None = None,
     ) -> pa.Table | None:
         if table in (ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE):
-            self._ensure_loaded()
-            all_rows = self._attempt_rows if table == ROLLOUT_ATTEMPTS_TABLE else self._conversation_rows
+            index = self._index_for_query(table, where)
+            all_rows = index.attempt_rows if table == ROLLOUT_ATTEMPTS_TABLE else index.conversation_rows
             if not all_rows:
                 return None
-            matched = self._select_rows(table, where)
+            matched = self._select_rows(index, table, where)
             full_schema = _ATTEMPT_SCHEMA if table == ROLLOUT_ATTEMPTS_TABLE else _CONVERSATION_SCHEMA
             if columns is not None:
                 selected = [c for c in columns if c in full_schema.names]
@@ -1655,8 +1771,8 @@ class LegacyRolloutView:
         where: list[tuple[str, str, object]] | None = None,
     ) -> Generator[dict, None, None]:
         if table in (ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE):
-            self._ensure_loaded()
-            matched = self._select_rows(table, where)
+            index = self._index_for_query(table, where)
+            matched = self._select_rows(index, table, where)
             if columns is None:
                 for row in matched:
                     yield dict(row)
@@ -1671,20 +1787,22 @@ class LegacyRolloutView:
 
     def point(self, table: str, **keys: Any) -> dict | None:
         if table == ROLLOUT_ATTEMPTS_TABLE:
-            self._ensure_loaded()
+            where = [(k, "==", v) for k, v in keys.items()]
+            index = self._index_for_query(table, where)
             if set(keys) == {"attempt_id", "rollout_id"}:
-                row = self._attempts_by_key.get((keys["attempt_id"], keys["rollout_id"]))
+                row = index.attempts_by_key.get((keys["attempt_id"], keys["rollout_id"]))
                 return dict(row) if row is not None else None
-            matched = self._select_rows(table, [(k, "==", v) for k, v in keys.items()])
+            matched = self._select_rows(index, table, where)
             return dict(matched[0]) if matched else None
         if table == ROLLOUT_CONVERSATIONS_TABLE:
-            self._ensure_loaded()
+            where = [(k, "==", v) for k, v in keys.items()]
+            index = self._index_for_query(table, where)
             if set(keys) == {"attempt_id", "rollout_id", "conversation_index"}:
-                row = self._conversations_by_key.get(
+                row = index.conversations_by_key.get(
                     (keys["attempt_id"], keys["rollout_id"], keys["conversation_index"])
                 )
                 return dict(row) if row is not None else None
-            matched = self._select_rows(table, [(k, "==", v) for k, v in keys.items()])
+            matched = self._select_rows(index, table, where)
             return dict(matched[0]) if matched else None
         raw = self._underlying
         return raw.point(table, **keys) if raw is not None else None

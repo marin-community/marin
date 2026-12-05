@@ -219,6 +219,16 @@ class _TtlCache(Generic[T]):
 _rollout_task_cache: _TtlCache[tuple[RolloutAttempt, ...]] = _TtlCache(CACHE_TTL)
 _artifact_cache: _TtlCache[ArtifactResponse] = _TtlCache(CACHE_TTL)
 _discovery_cache: _TtlCache[tuple[int, tuple[str, ...]]] = _TtlCache(CACHE_TTL)
+_view_cache: _TtlCache[RolloutView] = _TtlCache(CACHE_TTL)
+
+
+def _rollout_view(results_path: str) -> RolloutView:
+    cached = _view_cache.get(results_path)
+    if cached is not None:
+        return cached
+    view = open_rollout_view(results_path)
+    _view_cache.put(results_path, view)
+    return view
 
 
 # --------------------------------------------------------------------------------------------------
@@ -231,7 +241,7 @@ def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
     cached = _discovery_cache.get(results_path)
     if cached is not None:
         return cached
-    reader = open_rollout_view(results_path)
+    reader = _rollout_view(results_path)
     result = rollout_evaluations(reader)
     _discovery_cache.put(results_path, result)
     return result
@@ -243,7 +253,7 @@ def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt
     cached = _rollout_task_cache.get(key)
     if cached is not None:
         return cached
-    reader = open_rollout_view(results_path)
+    reader = _rollout_view(results_path)
     if not has_rollout_storage(reader):
         return ()
     result = tuple(latest_rollout_attempts(reader, evaluation=task))
@@ -477,7 +487,7 @@ def _fetch_rollout_samples(
     else:
         indices = list(range(len(attempts)))
     page_indices = indices[offset : offset + limit]
-    reader = open_rollout_view(results_path)
+    reader = _rollout_view(results_path)
     page = [
         _sample_row_from_rollout(
             reader,
@@ -615,7 +625,7 @@ def _unavailable_artifact(
 def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
     """Resolve a ``finestore://`` reference to decoded text from the run's blobs table."""
     try:
-        reader = open_rollout_view(results_path)
+        reader = _rollout_view(results_path)
         raw = reader.resolve(uri)
     except Exception as exc:
         logger.info("archive artifact resolve failed for %s: %s", uri, exc)
@@ -644,7 +654,7 @@ def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> 
     if not sep or not attempt_id or not rollout_id:
         return _unavailable_artifact(uri, "invalid rollout conversation reference")
     try:
-        reader = open_rollout_view(results_path)
+        reader = _rollout_view(results_path)
         if not has_rollout_storage(reader):
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
         conversations = list(read_rollout_conversations(reader, attempt_id=attempt_id, rollout_id=rollout_id))
