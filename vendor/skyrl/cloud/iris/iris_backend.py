@@ -596,7 +596,7 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
         )
         for field in credential_fields:
             key_env = OmegaConf.select(config, field)
-            if key_env is not None:
+            if key_env:
                 value = os.environ.get(key_env)
                 if not value:
                     raise ValueError(f"Missing credential environment variable: {key_env}")

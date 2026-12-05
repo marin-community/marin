@@ -91,22 +91,27 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
         launcher.config_task_environment(config)
 
 
-def test_loop_judge_endpoint_credential_is_forwarded_for_training(monkeypatch):
+@pytest.mark.parametrize("key_env", ["", "JUDGE_LOOP_KEY"])
+def test_loop_judge_endpoint_credential_selection(monkeypatch, key_env):
     """The judge endpoint names its credential by env var, outside the task sessions."""
     config = OmegaConf.create(
         {
             "runtime": {"entrypoint": "train", "task_env": {}},
             "skyrl": {
                 "generator": {
-                    "loop_judge": {"enabled": True, "judge_endpoint": {"api_key_env": "JUDGE_LOOP_KEY"}}
+                    "loop_judge": {"enabled": bool(key_env), "judge_endpoint": {"api_key_env": key_env}}
                 },
             },
         },
     )
     serialized = OmegaConf.to_yaml(config)
     monkeypatch.setenv("JUDGE_LOOP_KEY", "judge-credential")
-    assert launcher.config_task_environment(config) == {"JUDGE_LOOP_KEY": "judge-credential"}
+    expected = {"JUDGE_LOOP_KEY": "judge-credential"} if key_env else {}
+    assert launcher.config_task_environment(config) == expected
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_LOOP_KEY")
-    with pytest.raises(ValueError, match="JUDGE_LOOP_KEY"):
-        launcher.config_task_environment(config)
+    if key_env:
+        with pytest.raises(ValueError, match="JUDGE_LOOP_KEY"):
+            launcher.config_task_environment(config)
+    else:
+        assert launcher.config_task_environment(config) == {}
