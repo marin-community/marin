@@ -1862,39 +1862,34 @@ def test_gang_teardown_strips_kueue_finalizer(kueue_provider, k8s):
 def test_gang_resubmit_uses_distinct_pod_group_and_preserves_new_workload(kueue_provider, k8s):
     """Resubmitting a coscheduled job at attempt_id=0 stamps a fresh pod-group-name via
     pod_group_uid; reaping the previous gang deletes only the old Kueue Workload."""
-    old_reqs = [
-        make_run_req(
-            f"/gang/task/{i}",
-            attempt_id=0,
-            num_tasks=2,
-            coscheduling_group_by="leafgroup",
-            attempt_uid=f"aaaa00000000000{i}",
-            pod_group_uid="aaaa000000000000",
-        )
-        for i in range(2)
-    ]
-    kueue_provider.sync(make_batch(tasks_to_run=old_reqs))
+
+    def _gang_reqs(uid_prefix: str) -> list[job_pb2.RunTaskRequest]:
+        group_uid = f"{uid_prefix}0"
+        return [
+            make_run_req(
+                f"/gang/task/{i}",
+                attempt_id=0,
+                num_tasks=2,
+                coscheduling_group_by="leafgroup",
+                attempt_uid=f"{uid_prefix}{i}",
+                pod_group_uid=group_uid,
+            )
+            for i in range(2)
+        ]
+
+    old_prefix = "aaaa00000000000"
+    new_prefix = "bbbb00000000000"
+    kueue_provider.sync(make_batch(tasks_to_run=_gang_reqs(old_prefix)))
 
     old_pods = k8s.list_json(K8sResource.PODS, labels=_MANAGED_POD_LABELS)
     old_group = old_pods[0]["metadata"]["labels"][_KUEUE_POD_GROUP_NAME]
     old_names = {p["metadata"]["name"] for p in old_pods}
     k8s.seed_resource(K8sResource.WORKLOADS, old_group, {"kind": "Workload", "metadata": {"name": old_group}})
 
-    new_reqs = [
-        make_run_req(
-            f"/gang/task/{i}",
-            attempt_id=0,
-            num_tasks=2,
-            coscheduling_group_by="leafgroup",
-            attempt_uid=f"bbbb00000000000{i}",
-            pod_group_uid="bbbb000000000000",
-        )
-        for i in range(2)
-    ]
-    new_group = old_group.replace("aaaa000000000000", "bbbb000000000000")
+    new_group = old_group.replace(f"{old_prefix}0", f"{new_prefix}0")
     k8s.seed_resource(K8sResource.WORKLOADS, new_group, {"kind": "Workload", "metadata": {"name": new_group}})
 
-    kueue_provider.sync(make_batch(tasks_to_run=new_reqs))
+    kueue_provider.sync(make_batch(tasks_to_run=_gang_reqs(new_prefix)))
 
     surviving = k8s.list_json(K8sResource.PODS, labels=_MANAGED_POD_LABELS)
     surviving_names = {p["metadata"]["name"] for p in surviving}

@@ -305,19 +305,33 @@ def test_register_terminal_task_raises(state):
     assert excinfo.value.code is Code.FAILED_PRECONDITION
 
 
+def _dispatch_single_task_job(state, name: str) -> tuple[JobName, JobName, str]:
+    """Submit ``name`` and dispatch attempt 0, returning ``(job_id, task_id, attempt_uid)``."""
+    task_id = submit_job(state, name, make_job_request(name))[0].task_id
+    job_id = task_id.parent
+    assert job_id is not None
+    with state._db.transaction() as cur:
+        batch = dispatch.drain_for_dispatch(cur)
+    uid = next(req.attempt_uid for req in batch.tasks_to_run if req.task_id == task_id.to_wire())
+    assert uid
+    return job_id, task_id, uid
+
+
+def _replace_and_dispatch_job(state, name: str, job_id: JobName) -> str:
+    """Cancel, remove, and resubmit ``name``, returning the replacement attempt 0's UID."""
+    with state._db.transaction() as cur:
+        ops.job.cancel(cur, job_id=job_id, reason="cancelled")
+        ops.job.remove_finished(cur, job_id)
+    _, _, new_uid = _dispatch_single_task_job(state, name)
+    return new_uid
+
+
 def test_register_rejects_stale_attempt_uid_after_job_resubmit(state):
     """A zombie pod from a cancelled incarnation (same task_id and attempt_id=0, older
     attempt_uid) cannot overwrite the replacement incarnation's endpoint, while legacy
     clients omitting attempt_uid remain accepted."""
     svc = _service(state)
-    tasks_v1 = submit_job(state, "svc-job", make_job_request("svc-job"))
-    task_id = tasks_v1[0].task_id
-    job_id = task_id.parent
-    assert job_id is not None
-    with state._db.transaction() as cur:
-        batch_v1 = dispatch.drain_for_dispatch(cur)
-    old_uid = batch_v1.tasks_to_run[0].attempt_uid
-    assert old_uid
+    job_id, task_id, old_uid = _dispatch_single_task_job(state, "svc-job")
 
     svc.register_endpoint(
         _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid=old_uid, address="old:1"),
@@ -325,15 +339,7 @@ def test_register_rejects_stale_attempt_uid_after_job_resubmit(state):
     )
     assert svc.resolve_endpoint("/test-user/svc-job") == "old:1"
 
-    # Cancel, remove, and resubmit under the same job name -> attempt_id resets to 0 with a new uid.
-    with state._db.transaction() as cur:
-        ops.job.cancel(cur, job_id=job_id, reason="cancelled")
-        ops.job.remove_finished(cur, job_id)
-    submit_job(state, "svc-job", make_job_request("svc-job"))
-    with state._db.transaction() as cur:
-        batch_v2 = dispatch.drain_for_dispatch(cur)
-    new_uid = batch_v2.tasks_to_run[0].attempt_uid
-    assert new_uid
+    new_uid = _replace_and_dispatch_job(state, "svc-job", job_id)
     assert new_uid != old_uid
 
     svc.register_endpoint(
@@ -342,7 +348,6 @@ def test_register_rejects_stale_attempt_uid_after_job_resubmit(state):
     )
     assert svc.resolve_endpoint("/test-user/svc-job") == "new:2"
 
-    # Zombie re-registration with stale attempt_uid must fail and leave the live endpoint intact.
     with pytest.raises(ConnectError) as excinfo:
         svc.register_endpoint(
             _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid=old_uid, address="old:1"),
@@ -686,14 +691,7 @@ def test_start_then_close_stops_the_renewer(state):
 def test_endpoint_client_propagates_attempt_uid_and_renewer_stops_on_stale(state):
     """EndpointClient forwards attempt_uid on RegisterEndpointRequest, and the renewer
     stops retrying once the controller rejects a superseded attempt with FAILED_PRECONDITION."""
-    tasks_v1 = submit_job(state, "renew-job", make_job_request("renew-job"))
-    task_id = tasks_v1[0].task_id
-    job_id = task_id.parent
-    assert job_id is not None
-    with state._db.transaction() as cur:
-        batch_v1 = dispatch.drain_for_dispatch(cur)
-    old_uid = batch_v1.tasks_to_run[0].attempt_uid
-    assert old_uid
+    job_id, task_id, old_uid = _dispatch_single_task_job(state, "renew-job")
 
     svc = _service(state)
     stub = _ServiceStub(svc)
@@ -708,13 +706,7 @@ def test_endpoint_client_propagates_attempt_uid_and_renewer_stops_on_stale(state
     assert stub.registered[0].attempt_uid == old_uid
     endpoint_client.close()
 
-    # Replace the job so old_uid becomes stale while attempt_id resets to 0.
-    with state._db.transaction() as cur:
-        ops.job.cancel(cur, job_id=job_id, reason="cancelled")
-        ops.job.remove_finished(cur, job_id)
-    submit_job(state, "renew-job", make_job_request("renew-job"))
-    with state._db.transaction() as cur:
-        dispatch.drain_for_dispatch(cur)
+    _replace_and_dispatch_job(state, "renew-job", job_id)
 
     renew_stub = _ServiceStub(svc)
     renewer = EndpointLeaseRenewer(renew_stub.register_endpoint)
@@ -736,6 +728,5 @@ def test_endpoint_client_propagates_attempt_uid_and_renewer_stops_on_stale(state
     renewer.tick(now=due)
     assert len(renew_stub.registered) == 1
 
-    # Subsequent ticks must not retry the permanently rejected lease.
     renewer.tick(now=due.add(Duration.from_hours(1)))
     assert len(renew_stub.registered) == 1

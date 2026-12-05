@@ -406,14 +406,9 @@ def _job_path(task_id: JobName) -> str:
 def _pod_group_name(task_id: JobName, attempt_id: int, pod_group_uid: str = "") -> str:
     """Kueue pod-group-name shared by every sibling of a coscheduled gang.
 
-    Keyed by the job (parent path) so all siblings join one group, by
-    ``attempt_id`` as the retry generation key, and by ``pod_group_uid``
-    (rank 0's ``attempt_uid``) as the incarnation key. A full-gang requeue
-    bumps every sibling's attempt in lockstep (drain_for_dispatch promotes the
-    gang all-or-none), and a job resubmit reuses ``attempt_id=0`` with a fresh
-    ``pod_group_uid`` so Kueue never merges or deletes a new incarnation's
-    Workload alongside a lingering previous run. Empty ``pod_group_uid`` keeps
-    the pre-uid name for callers predating this field.
+    Keyed by the job parent path, ``attempt_id``, and optional ``pod_group_uid``
+    so each gang retry and job incarnation gets a distinct Workload name. Empty
+    ``pod_group_uid`` keeps the legacy name for callers predating this field.
     """
     uid_part = f"-{pod_group_uid}" if pod_group_uid else ""
     return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}{uid_part}"
@@ -2808,9 +2803,9 @@ class K8sTaskProvider:
 
         Kill targets are derived here, not buffered in the controller: any
         managed task pod whose name is not in the desired pod-name set
-        (``tasks_to_run`` union ``running_tasks``) is deleted on this tick.
-        Producing transitions only need to update ``tasks.state``; the next
-        sync sees the diff.
+        (``tasks_to_run`` union ``running_tasks``) is deleted on the next
+        cluster scan. Producing transitions only need to update ``tasks.state``;
+        the scan sees the diff.
 
         New-pod application runs every tick so dispatch stays responsive; the
         cluster-wide kubectl scans (pod list, stray-pod GC, pod poll, node
@@ -2869,26 +2864,7 @@ class K8sTaskProvider:
             field_selector=_ACTIVE_PODS_FIELD_SELECTOR,
         )
 
-        pods_by_name: dict[str, dict] = {pod.get("metadata", {}).get("name", ""): pod for pod in managed_pods}
-        desired_pod_names: set[str] = set()
-        for run_req in request.tasks_to_run:
-            desired_pod_names.add(_pod_name(JobName.from_wire(run_req.task_id), run_req.attempt_id, run_req.attempt_uid))
-        for entry in request.running_tasks:
-            desired_pod_names.add(_pod_name(entry.task_id, entry.attempt_id, entry.attempt_uid))
-            # Retain a pre-uid legacy pod only when lookup resolves to it (not
-            # dispatched by this process and no uid-named pod exists).
-            matched_name, matched_pod = self._lookup_entry_pod(pods_by_name, entry)
-            if matched_pod is not None:
-                desired_pod_names.add(matched_name)
-        self._delete_stray_pods(managed_pods, desired_pod_names)
-        active_attempt_keys = {
-            _dispatched_attempt_key(run_req.task_id, run_req.attempt_id, run_req.attempt_uid)
-            for run_req in request.tasks_to_run
-        } | {
-            _dispatched_attempt_key(entry.task_id.to_wire(), entry.attempt_id, entry.attempt_uid)
-            for entry in request.running_tasks
-        }
-        self._dispatched_attempts.intersection_update(active_attempt_keys)
+        self._reconcile_desired_pods(request, managed_pods)
 
         # Fetched before polling so a still-Pending pod's status_message can carry the
         # Kueue admission verdict (why a gated pod is not being admitted). Tolerates an
@@ -3186,20 +3162,33 @@ class K8sTaskProvider:
             }
         )
 
+    def _reconcile_desired_pods(self, request: DirectReconcileRequest, managed_pods: list[dict]) -> None:
+        """Delete stray pods outside the desired attempt set and prune dispatch history."""
+        pods_by_name: dict[str, dict] = {pod.get("metadata", {}).get("name", ""): pod for pod in managed_pods}
+        desired_pod_names: set[str] = set()
+        for run_req in request.tasks_to_run:
+            desired_pod_names.add(_pod_name(JobName.from_wire(run_req.task_id), run_req.attempt_id, run_req.attempt_uid))
+        for entry in request.running_tasks:
+            desired_pod_names.add(_pod_name(entry.task_id, entry.attempt_id, entry.attempt_uid))
+            matched_name, matched_pod = self._lookup_entry_pod(pods_by_name, entry)
+            if matched_pod is not None:
+                desired_pod_names.add(matched_name)
+        self._delete_stray_pods(managed_pods, desired_pod_names)
+        active_attempt_keys = {
+            _dispatched_attempt_key(run_req.task_id, run_req.attempt_id, run_req.attempt_uid)
+            for run_req in request.tasks_to_run
+        } | {
+            _dispatched_attempt_key(entry.task_id.to_wire(), entry.attempt_id, entry.attempt_uid)
+            for entry in request.running_tasks
+        }
+        self._dispatched_attempts.intersection_update(active_attempt_keys)
+
     def _delete_stray_pods(self, cached_pods: list[dict], desired_pod_names: set[str]) -> None:
-        """Delete managed task pods not in ``desired_pod_names``.
+        """Delete managed task pods absent from ``desired_pod_names``.
 
-        Stray = the controller no longer wants this attempt incarnation running
-        (task is terminal in ``tasks``, rolled to a newer attempt, or replaced
-        by a resubmission with a fresh ``attempt_uid``). Matching on expected
-        pod name distinguishes incarnations while remaining compatible with
-        running pods created before ``iris.attempt_uid`` was added as a pod
-        label.
-
-        ConfigMaps and PDBs are cleaned up by the periodic GC pass
-        (_gc_terminal_resources) to avoid listing all configmaps/PDBs on
-        every sync cycle — which was an O(total_resources) scan on the hot
-        path.
+        Releases Kueue gang reservations for deleted gang pods without deleting
+        any Workload still referenced by a kept pod. ConfigMaps and PDBs are
+        cleaned up by ``_gc_terminal_resources``.
         """
         stray_pod_names: list[str] = []
         stray_pod_groups: set[str] = set()
