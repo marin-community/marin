@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
+from playwright.sync_api import sync_playwright
+
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProbeReport,
+    PlaywrightSmokeReport,
     StaticAssetReport,
 )
 
@@ -116,4 +119,54 @@ class HttpApiProber:
             routes_checked=checked,
             available_sources=available_sources,
             errors=errors,
+        )
+
+
+class HeadlessPlaywrightSmokeRunner:
+    """Runs headless Chromium across the 4 Atlas routes, asserting zero HTTP/JS/banner errors."""
+
+    def __init__(self, *, timeout_ms: int = 15_000) -> None:
+        self._timeout_ms = timeout_ms
+
+    def run_smoke(self, *, base_url: str, routes: Sequence[str]) -> PlaywrightSmokeReport:
+        http_errors: list[str] = []
+        js_errors: list[str] = []
+        error_banners: list[str] = []
+        row_counts: dict[str, int] = {}
+        verified: list[str] = []
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.on(
+                    "response",
+                    lambda resp: (http_errors.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None),
+                )
+                page.on(
+                    "console",
+                    lambda msg: js_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda err: js_errors.append(str(err)))
+
+                for route in routes:
+                    url = f"{base_url.rstrip('/')}{route}"
+                    resp = page.goto(url, wait_until="networkidle", timeout=self._timeout_ms)
+                    if resp is None or resp.status >= 400:
+                        http_errors.append(f"{resp.status if resp else 'no-response'} {url}")
+                    banners = page.locator("[data-atlas-error]").all_inner_texts()
+                    error_banners.extend(b.strip() for b in banners if b.strip())
+                    row_counts[route] = page.locator("tbody tr").count()
+                    verified.append(route)
+            finally:
+                browser.close()
+
+        ok = not http_errors and not js_errors and not error_banners and all(c > 0 for c in row_counts.values())
+        return PlaywrightSmokeReport(
+            ok=ok,
+            routes_verified=verified,
+            row_counts=row_counts,
+            http_errors=http_errors,
+            js_errors=js_errors,
+            error_banners=error_banners,
         )

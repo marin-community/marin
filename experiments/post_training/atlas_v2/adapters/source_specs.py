@@ -17,6 +17,7 @@ from experiments.post_training.atlas_v2.models import (
     UpstreamHost,
     UpstreamPin,
 )
+from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources
 
 
@@ -68,7 +69,7 @@ def _infer_grader_type(decl: dict[str, Any]) -> GraderType:
     return GraderType.RULE_BASED
 
 
-def convert_rl_data_source(source: Any, *, spec_commit_sha: str) -> RLSource:
+def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
     """Convert one origin/main RlDataSource into a canonical Atlas v2 RLSource."""
     decl = source.declaration.model_dump(mode="json")
     info = source.info
@@ -77,7 +78,7 @@ def convert_rl_data_source(source: Any, *, spec_commit_sha: str) -> RLSource:
     pipeline = decl.get("pipeline") if isinstance(decl.get("pipeline"), dict) else {}
     repo = str(decl.get("dataset_id") or pipeline.get("source") or source_id)
     revision = str(decl.get("dataset_revision") or pipeline.get("revision") or "unpinned")
-    subpath = str(info.subset) if getattr(info, "subset", None) else None
+    subpath = str(info.subset) if info.subset else None
 
     upstream = UpstreamPin(
         host=_infer_host(decl.get("url")),
@@ -86,14 +87,14 @@ def convert_rl_data_source(source: Any, *, spec_commit_sha: str) -> RLSource:
         subpath=subpath,
     )
 
-    task_format = str(info.task_format.value) if getattr(info, "task_format", None) is not None else None
-    converter_name = str(pipeline.get("name") or getattr(source, "name", source_id))
+    task_format = str(info.task_format.value) if info.task_format is not None else None
+    converter_name = str(pipeline.get("name") or source.name or source_id)
     converter_version = str(pipeline.get("version") or "unversioned")
     converter_config: dict[str, Any] = {
         "files": list(pipeline.get("files") or []),
-        "build_path": str(getattr(info, "build_path", "")),
+        "build_path": str(info.build_path),
         "task_format": task_format,
-        "config_type": type(source.config).__name__ if getattr(source, "config", None) is not None else None,
+        "config_type": type(source.config).__name__ if source.config is not None else None,
     }
     converter = ConverterSpec(
         name=converter_name,
@@ -129,6 +130,14 @@ def convert_rl_data_source(source: Any, *, spec_commit_sha: str) -> RLSource:
         intended_use=intended_use,
         env_spec=env_spec,
     )
+
+
+def extract_declaration_spdx_licenses(source: RlDataSource[Any]) -> tuple[str, ...]:
+    """Extract SPDX license identifiers from a real origin/main RlDataSource declaration."""
+    decl = source.declaration.model_dump(mode="json")
+    tags = decl.get("tags") or []
+    found = [str(t).split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
+    return tuple(found)
 
 
 def load_origin_main_sources(

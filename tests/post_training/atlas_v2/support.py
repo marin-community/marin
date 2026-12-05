@@ -164,7 +164,7 @@ class FakeStaticAssetValidator:
 
 class FakeEphemeralServerFactory:
     @contextmanager
-    def start(self, *, db_dsn: str, pinned_load_id: str) -> Iterator[str]:
+    def start(self, *, pinned_load_id: str) -> Iterator[str]:
         yield f"http://127.0.0.1:18080/{pinned_load_id[:8]}"
 
 

@@ -210,7 +210,7 @@ def _run_one_stage(
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.CONVERT:
         return run_convert(
@@ -220,7 +220,7 @@ def _run_one_stage(
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.DEDUP:
         return run_dedup(
@@ -231,7 +231,7 @@ def _run_one_stage(
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
             dedup_version=deps.dedup_version,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.BUILD_ENV:
         return run_build_env(
@@ -244,7 +244,7 @@ def _run_one_stage(
             stage_commit_sha=ctx.stage_commit_sha,
             build_mode=source.modes.build_mode,
             push_ghcr=deps.push_ghcr,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.RUNTIME_CHECK:
         return run_runtime_check(
@@ -257,7 +257,7 @@ def _run_one_stage(
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
             runtime_mode=source.modes.runtime_mode,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.QC_REVIEW:
         return run_qc_review(
@@ -270,7 +270,7 @@ def _run_one_stage(
             stage_commit_sha=ctx.stage_commit_sha,
             qc_tier=source.modes.qc_tier,
             qc_mode=source.modes.qc_mode,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.DECONTAMINATE:
         return run_decontaminate(
@@ -282,7 +282,7 @@ def _run_one_stage(
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
             decontam_mode=source.modes.decontam_mode,
-            storage_root=deps.storage_root,
+            storage_root=ctx.storage_root,
         )
     if stage == StageName.COMMIT_DB:
         return run_commit_db(
@@ -307,7 +307,7 @@ def run_source_pipeline(
     stage_commit_sha: str,
     main_commit_sha: str,
     on_main: bool = True,
-    stop_before_commit: bool = False,
+    stop_after: StageName = StageName.COMMIT_DB,
 ) -> SourceRunOutcome:
     """Run the unified single-loop pipeline for one source from its earliest missing valid stage."""
     ctx = RunContext(
@@ -318,7 +318,8 @@ def run_source_pipeline(
         on_main=on_main,
         storage_root=deps.storage_root,
     )
-    target_stages = PER_SOURCE_STAGES[:-1] if stop_before_commit else PER_SOURCE_STAGES
+    stop_idx = PER_SOURCE_STAGES.index(stop_after)
+    target_stages = PER_SOURCE_STAGES[: stop_idx + 1]
     executed: list[StageName] = []
     infra_block: PendingInfraBlock | None = None
 
@@ -362,7 +363,7 @@ def run_batch_pipeline(
     stage_commit_sha: str,
     main_commit_sha: str,
     on_main: bool = True,
-    stop_before_commit: bool = False,
+    stop_after: StageName = StageName.COMMIT_DB,
 ) -> BatchRunOutcome:
     """Execute Stage 0 spec_sync + unified per-source loop + end-of-run Infra Action List."""
     effective_run_id = run_id or uuid4()
@@ -379,7 +380,7 @@ def run_batch_pipeline(
             stage_commit_sha=stage_commit_sha,
             main_commit_sha=main_commit_sha,
             on_main=on_main,
-            stop_before_commit=stop_before_commit,
+            stop_after=stop_after,
         )
         for source in specs
     ]

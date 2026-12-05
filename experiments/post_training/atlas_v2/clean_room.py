@@ -18,9 +18,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from marina.client import DEFAULT_MARINA_URL, applet_query
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ConverterSpec,
     GraderSpec,
@@ -203,12 +205,12 @@ def _map_grader_type(raw: str | None) -> GraderType:
     return GraderType.RULE_BASED
 
 
-def fetch_live_v49_reference(
+def fetch_live_catalog_reference(
     *,
     marina_url: str = DEFAULT_MARINA_URL,
     applet_id: str = LIVE_ATLAS_APPLET_ID,
 ) -> list[LiveSourceSnapshot]:
-    """Read-only SELECT of all sources from live Atlas v49 Postgres via Marina."""
+    """Read-only SELECT of all sources from live Atlas Postgres via Marina."""
     query = applet_query(marina_url, applet_id)
     result = query(
         """
@@ -354,18 +356,19 @@ def _commit_clean_room_stage_receipt(
                 tx.release_source_lock(lock)
             return
 
-        tasks_uri = f"s3://marin-us-east-02a/marin/rl-data/atlas/deduped/{sid_slug}/{rev[:12]}/tasks.parquet"
+        root = StoragePath.parse(DEFAULT_STORAGE_ROOT)
+        tasks_uri = str(root / "deduped" / sid_slug / rev[:12] / "tasks.parquet")
         tasks_sha = sha256_json({"source_id": source.source_id, "rev": rev, "tasks": snapshot.task_count})
         output_by_stage: dict[StageName, dict[str, Any]] = {
             StageName.ARCHIVE: {
                 "disposition": "pass",
                 "resolved_revision": rev,
-                "manifest_uri": f"s3://marin-us-east-02a/marin/rl-data/atlas/raw/{sid_slug}/{rev}/manifest.json",
+                "manifest_uri": str(root / "raw" / sid_slug / rev / "manifest.json"),
                 "manifest_sha256": sha256_json({"manifest": source.source_id, "rev": rev}),
             },
             StageName.CONVERT: {
                 "disposition": "pass",
-                "converted_uri": f"s3://marin-us-east-02a/marin/rl-data/atlas/converted/{sid_slug}/converted.parquet",
+                "converted_uri": str(root / "converted" / sid_slug / "converted.parquet"),
                 "converted_sha256": sha256_json({"converted": source.source_id, "rev": rev}),
                 "converted_rows": snapshot.task_count,
             },
@@ -624,13 +627,73 @@ def recreate_catalog_clean_room(
     )
 
 
+def _audit_source_receipts(
+    db: AtlasDb,
+    *,
+    sid: str,
+    live: LiveSourceSnapshot,
+    rec_status: SourceStatus,
+) -> list[str]:
+    """Verify per-source stage receipt invariants for Available, Excluded, and Pending sources."""
+    errors: list[str] = []
+    receipts = db.get_valid_receipts(sid)
+    if rec_status == SourceStatus.AVAILABLE:
+        missing_stages = [s.value for s in PER_SOURCE_STAGES if s not in receipts]
+        if missing_stages:
+            errors.append(f"{sid} (Available) missing valid receipts: {missing_stages}")
+    elif rec_status == SourceStatus.EXCLUDED:
+        if live.primary_exclusion_reason is not None:
+            expected_stage = resolve_exclusion_stage(live.primary_exclusion_reason)
+            if expected_stage not in receipts:
+                errors.append(f"{sid} (Excluded) missing failing receipt at {expected_stage.value}")
+            else:
+                disp = receipts[expected_stage].output_ref.get("disposition")
+                if disp not in ("ban", "unresolved", "failed"):
+                    errors.append(f"{sid} (Excluded) receipt at {expected_stage.value} has disposition={disp!r}")
+            stage_idx = PER_SOURCE_STAGES.index(expected_stage)
+            downstream_present = [s.value for s in PER_SOURCE_STAGES[stage_idx + 1 :] if s in receipts]
+            if downstream_present:
+                errors.append(
+                    f"{sid} (Excluded at {expected_stage.value}) has unexpected downstream receipts: "
+                    f"{downstream_present}"
+                )
+    elif rec_status == SourceStatus.PENDING:
+        if StageName.COMMIT_DB in receipts:
+            errors.append(f"{sid} (Pending) must not have a valid commit_db receipt")
+    return errors
+
+
+def _audit_snapshot_counts(
+    db: AtlasDb,
+    *,
+    load_id: str,
+    rec_counts: Counter[str],
+) -> list[str]:
+    """Verify snapshot_db receipt counts match the registry status distribution."""
+    errors: list[str] = []
+    snap_receipt = db.get_valid_release_receipt(load_id=load_id, stage=ReleaseStageName.SNAPSHOT_DB)
+    if snap_receipt is None:
+        errors.append(f"missing valid snapshot_db receipt for load_id={load_id}")
+        return errors
+    out = snap_receipt.output_ref
+    for status_enum, key in (
+        (SourceStatus.AVAILABLE, "available_sources"),
+        (SourceStatus.PENDING, "pending_sources"),
+        (SourceStatus.EXCLUDED, "excluded_sources"),
+        (SourceStatus.DEPRECATED, "deprecated_sources"),
+    ):
+        if int(out.get(key, -1)) != rec_counts[status_enum.value]:
+            errors.append(f"snapshot_db {key}={out.get(key)} != registry count={rec_counts[status_enum.value]}")
+    return errors
+
+
 def verify_clean_room_parity(
     *,
     db: AtlasDb,
     reference: Sequence[LiveSourceSnapshot],
     load_id: str,
 ) -> ParityReport:
-    """Verify 100% status/exclusion parity against live v49 and audit all Atlas v2 invariants."""
+    """Verify 100% status/exclusion parity against live Atlas and audit all Atlas v2 invariants."""
     live_by_id = {s.source_id: s for s in reference}
     recreated_rows = db.list_registry_rows()
     rec_by_id = {r.source_id: r for r in recreated_rows}
@@ -661,54 +724,14 @@ def verify_clean_room_parity(
                 f"{sid}: replacement_source_id live={live.replacement_source_id!r} "
                 f"vs recreated={rec.replacement_source_id!r}"
             )
-
-        receipts = db.get_valid_receipts(sid)
-        if rec.status == SourceStatus.AVAILABLE:
-            missing_stages = [s.value for s in PER_SOURCE_STAGES if s not in receipts]
-            if missing_stages:
-                invariant_errors.append(f"{sid} (Available) missing valid receipts: {missing_stages}")
-        elif rec.status == SourceStatus.EXCLUDED:
-            if live.primary_exclusion_reason is not None:
-                expected_stage = resolve_exclusion_stage(live.primary_exclusion_reason)
-                if expected_stage not in receipts:
-                    invariant_errors.append(f"{sid} (Excluded) missing failing receipt at {expected_stage.value}")
-                else:
-                    disp = receipts[expected_stage].output_ref.get("disposition")
-                    if disp not in ("ban", "unresolved", "failed"):
-                        invariant_errors.append(
-                            f"{sid} (Excluded) receipt at {expected_stage.value} has disposition={disp!r}"
-                        )
-                stage_idx = PER_SOURCE_STAGES.index(expected_stage)
-                downstream_present = [s.value for s in PER_SOURCE_STAGES[stage_idx + 1 :] if s in receipts]
-                if downstream_present:
-                    invariant_errors.append(
-                        f"{sid} (Excluded at {expected_stage.value}) has unexpected downstream receipts: "
-                        f"{downstream_present}"
-                    )
-        elif rec.status == SourceStatus.PENDING:
-            if StageName.COMMIT_DB in receipts:
-                invariant_errors.append(f"{sid} (Pending) must not have a valid commit_db receipt")
+        invariant_errors.extend(_audit_source_receipts(db, sid=sid, live=live, rec_status=rec.status))
 
     src_locks, rel_locks = db.count_active_locks()
     if src_locks != 0 or rel_locks != 0:
         invariant_errors.append(f"dangling locks remaining: source_locks={src_locks}, release_locks={rel_locks}")
 
-    snap_receipt = db.get_valid_release_receipt(load_id=load_id, stage=ReleaseStageName.SNAPSHOT_DB)
-    if snap_receipt is None:
-        invariant_errors.append(f"missing valid snapshot_db receipt for load_id={load_id}")
-    else:
-        rec_counts = Counter(r.status.value for r in recreated_rows)
-        out = snap_receipt.output_ref
-        for status_enum, key in (
-            (SourceStatus.AVAILABLE, "available_sources"),
-            (SourceStatus.PENDING, "pending_sources"),
-            (SourceStatus.EXCLUDED, "excluded_sources"),
-            (SourceStatus.DEPRECATED, "deprecated_sources"),
-        ):
-            if int(out.get(key, -1)) != rec_counts[status_enum.value]:
-                invariant_errors.append(
-                    f"snapshot_db {key}={out.get(key)} != registry count={rec_counts[status_enum.value]}"
-                )
+    rec_counts = Counter(r.status.value for r in recreated_rows)
+    invariant_errors.extend(_audit_snapshot_counts(db, load_id=load_id, rec_counts=rec_counts))
 
     live_status_counts = dict(sorted(Counter(s.status.value for s in reference).items()))
     recreated_status_counts = dict(sorted(Counter(r.status.value for r in recreated_rows).items()))

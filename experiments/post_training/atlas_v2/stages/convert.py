@@ -15,6 +15,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
+    DOWNSTREAM_CASCADE,
     GraderType,
     PrerequisiteMissingError,
     RLSource,
@@ -248,14 +249,7 @@ def run_convert(
             tx.revoke_downstream_if_output_changed(
                 source_id=source.source_id,
                 by_stage=StageName.CONVERT,
-                stages=(
-                    StageName.DEDUP,
-                    StageName.BUILD_ENV,
-                    StageName.RUNTIME_CHECK,
-                    StageName.QC_REVIEW,
-                    StageName.DECONTAMINATE,
-                    StageName.COMMIT_DB,
-                ),
+                stages=DOWNSTREAM_CASCADE[StageName.CONVERT],
                 output_key="converted_sha256",
                 new_value=converted_sha256,
             )

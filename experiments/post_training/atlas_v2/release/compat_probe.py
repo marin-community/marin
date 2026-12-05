@@ -57,7 +57,7 @@ class StaticAssetValidator(Protocol):
 class EphemeralServerFactory(Protocol):
     """Starts an ephemeral Atlas server pinned to a staged load_id."""
 
-    def start(self, *, db_dsn: str, pinned_load_id: str) -> AbstractContextManager[str]: ...
+    def start(self, *, pinned_load_id: str) -> AbstractContextManager[str]: ...
 
 
 class ApiProber(Protocol):
@@ -107,7 +107,7 @@ def run_compat_probe(
             raise CompatProbeFailedError(f"static asset validation failed: {asset_report.errors}")
 
         live_counts = db.get_current_live_counts()
-        with server_factory.start(db_dsn=db.connection_dsn, pinned_load_id=load_id) as base_url:
+        with server_factory.start(pinned_load_id=load_id) as base_url:
             api_report = api_prober.probe(base_url=base_url, live_counts=live_counts)
             browser_report = playwright.run_smoke(base_url=base_url, routes=PLAYWRIGHT_ROUTES)
 

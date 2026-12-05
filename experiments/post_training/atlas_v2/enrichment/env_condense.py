@@ -31,6 +31,7 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
     run_commit_db,
 )
 from experiments.post_training.atlas_v2.stages.dedup import (
+    DedupOutput,
     dedup_fingerprint_and_tag,
     normalize_prompt,
 )
@@ -91,62 +92,30 @@ def verify_condensed_subset_integrity(
             raise IntegrityError(f"Child task {child.task_id!r} modified grader contract (forbidden in env_condense)")
 
 
-def run_env_condense(
+def _inherit_and_stage_child_receipts(
     *,
     db: AtlasDb,
-    store: ObjectStore,
-    env_builder: EnvBuilder,
-    runtime_runner: RuntimeControlRunner,
-    triage_judge: FailureTriageJudge,
     parent_source_id: str,
+    parent_receipts: dict[StageName, StageReceipt],
     child_source: RLSource,
     condensed_tasks: Sequence[TaskSpec],
-    main_commit_sha: str,
+    dedup_out: DedupOutput,
+    tasks_uri: str,
+    tasks_sha256: str,
+    fp_uri: str,
+    fp_sha256: str,
     stage_commit_sha: str,
-    run_id: UUID | None = None,
-    iris_job_id: str | None = None,
-    git_ancestor_fn: GitAncestorFn = git_is_ancestor,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
-) -> EnvCondenseResult:
-    """Fork an Available parent with condensed Dockerfiles, inheriting 1/2/7/8 and running fresh 5/6/9."""
-    effective_run_id = run_id or uuid4()
-
-    parent_row = db.get_registry_row(parent_source_id)
-    if parent_row is None or parent_row.status != SourceStatus.AVAILABLE:
-        raise PrerequisiteMissingError(f"Parent source {parent_source_id!r} must be Available")
-
-    parent_receipts = db.get_valid_receipts(parent_source_id)
-    required_parent = (*INHERITED_STAGES, StageName.DEDUP, StageName.COMMIT_DB)
-    missing = [s.value for s in required_parent if s not in parent_receipts]
-    if missing:
-        raise PrerequisiteMissingError(f"Parent {parent_source_id!r} missing valid receipts: {missing}")
-
-    parent_commit_out = parent_receipts[StageName.COMMIT_DB].output_ref
-    parent_raw = store.read_parquet_verified(
-        str(parent_commit_out["final_tasks_uri"]),
-        expected_sha256=str(parent_commit_out["final_tasks_sha256"]),
-    )
-    parent_tasks = [TaskSpec.from_row(r) for r in parent_raw]
-    verify_condensed_subset_integrity(parent_tasks=parent_tasks, child_tasks=condensed_tasks)
-
-    dedup_out = dedup_fingerprint_and_tag(list(condensed_tasks))
-    out_prefix = str(
-        StoragePath.parse(storage_root) / "deduped" / slug(child_source.source_id) / "condensed" / str(effective_run_id)
-    )
-    tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "tasks.parquet"),
-        [t.to_row() for t in dedup_out.unique_tasks],
-    )
-    fp_uri, fp_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "fingerprints.parquet"),
-        [fp.to_row() for fp in dedup_out.fingerprints],
-    )
+    main_commit_sha: str,
+    run_id: UUID,
+    iris_job_id: str | None,
+    git_ancestor_fn: GitAncestorFn,
+) -> None:
+    """Atomically register the derived child source and record inherited + condensed dedup receipts."""
     meta = dedup_out.metadata
-
     with db.stage_lease(
         source_id=child_source.source_id,
         stage=StageName.DEDUP,
-        run_id=effective_run_id,
+        run_id=run_id,
         iris_job_id=iris_job_id,
         ttl=300,
     ) as lock:
@@ -216,6 +185,75 @@ def run_env_condense(
                 },
             )
             tx.release_source_lock(lock)
+
+
+def run_env_condense(
+    *,
+    db: AtlasDb,
+    store: ObjectStore,
+    env_builder: EnvBuilder,
+    runtime_runner: RuntimeControlRunner,
+    triage_judge: FailureTriageJudge,
+    parent_source_id: str,
+    child_source: RLSource,
+    condensed_tasks: Sequence[TaskSpec],
+    main_commit_sha: str,
+    stage_commit_sha: str,
+    run_id: UUID | None = None,
+    iris_job_id: str | None = None,
+    git_ancestor_fn: GitAncestorFn = git_is_ancestor,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
+) -> EnvCondenseResult:
+    """Fork an Available parent with condensed Dockerfiles, inheriting 1/2/7/8 and running fresh 5/6/9."""
+    effective_run_id = run_id or uuid4()
+
+    parent_row = db.get_registry_row(parent_source_id)
+    if parent_row is None or parent_row.status != SourceStatus.AVAILABLE:
+        raise PrerequisiteMissingError(f"Parent source {parent_source_id!r} must be Available")
+
+    parent_receipts = db.get_valid_receipts(parent_source_id)
+    required_parent = (*INHERITED_STAGES, StageName.DEDUP, StageName.COMMIT_DB)
+    missing = [s.value for s in required_parent if s not in parent_receipts]
+    if missing:
+        raise PrerequisiteMissingError(f"Parent {parent_source_id!r} missing valid receipts: {missing}")
+
+    parent_commit_out = parent_receipts[StageName.COMMIT_DB].output_ref
+    parent_raw = store.read_parquet_verified(
+        str(parent_commit_out["final_tasks_uri"]),
+        expected_sha256=str(parent_commit_out["final_tasks_sha256"]),
+    )
+    parent_tasks = [TaskSpec.from_row(r) for r in parent_raw]
+    verify_condensed_subset_integrity(parent_tasks=parent_tasks, child_tasks=condensed_tasks)
+
+    dedup_out = dedup_fingerprint_and_tag(list(condensed_tasks))
+    out_prefix = str(
+        StoragePath.parse(storage_root) / "deduped" / slug(child_source.source_id) / "condensed" / str(effective_run_id)
+    )
+    tasks_uri, tasks_sha256 = store.write_parquet_immutable(
+        prefix_join(out_prefix, "tasks.parquet"),
+        [t.to_row() for t in dedup_out.unique_tasks],
+    )
+    fp_uri, fp_sha256 = store.write_parquet_immutable(
+        prefix_join(out_prefix, "fingerprints.parquet"),
+        [fp.to_row() for fp in dedup_out.fingerprints],
+    )
+    _inherit_and_stage_child_receipts(
+        db=db,
+        parent_source_id=parent_source_id,
+        parent_receipts=parent_receipts,
+        child_source=child_source,
+        condensed_tasks=condensed_tasks,
+        dedup_out=dedup_out,
+        tasks_uri=tasks_uri,
+        tasks_sha256=tasks_sha256,
+        fp_uri=fp_uri,
+        fp_sha256=fp_sha256,
+        stage_commit_sha=stage_commit_sha,
+        main_commit_sha=main_commit_sha,
+        run_id=effective_run_id,
+        iris_job_id=iris_job_id,
+        git_ancestor_fn=git_ancestor_fn,
+    )
 
     env_receipt = run_build_env(
         db=db,

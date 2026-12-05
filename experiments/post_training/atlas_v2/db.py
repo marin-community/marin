@@ -4,6 +4,7 @@
 """Unified SQLAlchemy Core database layer for Atlas v2 (SQLite and PostgreSQL)."""
 
 import json
+import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -72,6 +73,9 @@ SCHEMA_SQL_PATH = Path(__file__).with_name("schema.sql")
 # ---------------------------------------------------------------------------
 # Single Canonical SQLAlchemy Core Schema (works on both SQLite & PostgreSQL)
 # ---------------------------------------------------------------------------
+
+
+logger = logging.getLogger(__name__)
 
 
 def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
@@ -577,13 +581,6 @@ class AtlasDb(Protocol):
     def get_registry_digests(self, source_ids: Sequence[str]) -> dict[str, RegistryDigests]: ...
 
     def lookup_repackager_origin(self, source_id: str, upstream_repo: str) -> UpstreamPin | None: ...
-
-    def register_repackager_origin(
-        self,
-        source_id: str,
-        upstream_repo: str,
-        origin: UpstreamPin,
-    ) -> None: ...
 
     def list_ingest_action_items(self, run_id: UUID) -> list[InfraActionItem]: ...
 
@@ -1374,6 +1371,7 @@ class SqlAtlasDb:
                 try:
                     self.renew_source_lock(lock, ttl=ttl)
                 except LockHeldError:
+                    logger.warning("Lost source lease for %s during stage %s heartbeat", source_id, stage.value)
                     return
 
         thread = threading.Thread(target=_beat, daemon=True)
@@ -1505,26 +1503,6 @@ class SqlAtlasDb:
                     host=UpstreamHost(row["origin_host"]),
                     repo=str(row["origin_repo"]),
                     revision=str(row["origin_revision"]),
-                )
-
-    def register_repackager_origin(
-        self,
-        source_id: str,
-        upstream_repo: str,
-        origin: UpstreamPin,
-    ) -> None:
-        t = TABLES["repackager"]
-        with self._mutex:
-            with self._engine.begin() as conn:
-                conn.execute(delete(t).where(and_(t.c.source_id == source_id, t.c.upstream_repo == upstream_repo)))
-                conn.execute(
-                    insert(t).values(
-                        source_id=source_id,
-                        upstream_repo=upstream_repo,
-                        origin_host=origin.host.value,
-                        origin_repo=origin.repo,
-                        origin_revision=origin.revision,
-                    )
                 )
 
     def list_ingest_action_items(self, run_id: UUID) -> list[InfraActionItem]:
@@ -1699,7 +1677,7 @@ def commit_stage_exclusion(
     output_ref: Mapping[str, Any],
     exclusion_reason: str,
 ) -> StageReceipt:
-    """Shared atomic exclusion helper used by Stages 2, 3, 5, 6, and 8."""
+    """Atomically record a failed stage receipt, mark the source Excluded, and release its lock."""
     with db.transaction() as tx:
         receipt = tx.insert_stage_receipt(
             source_id=source_id,

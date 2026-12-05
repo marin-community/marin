@@ -15,6 +15,7 @@ from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusio
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STARTUP_TIMEOUT,
     DEFAULT_STORAGE_ROOT,
+    DOWNSTREAM_CASCADE,
     ExecutionMode,
     PrerequisiteMissingError,
     StageName,
@@ -115,13 +116,20 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[idx]
 
 
+@dataclass(frozen=True)
+class _PartitionedEnvBuilds:
+    all_results: list[EnvBuildResult]
+    ready: list[EnvBuildResult]
+    failed: list[EnvBuildResult]
+
+
 def _build_and_partition_envs(
     unique_envs: list[UniqueEnvSpec],
     *,
     builder: EnvBuilder,
     build_mode: ExecutionMode,
     push_ghcr: bool,
-) -> tuple[list[EnvBuildResult], list[EnvBuildResult], list[EnvBuildResult]]:
+) -> _PartitionedEnvBuilds:
     static_ok: list[UniqueEnvSpec] = []
     static_failed: list[EnvBuildResult] = []
     for env in unique_envs:
@@ -165,7 +173,7 @@ def _build_and_partition_envs(
     all_results = [*build_results, *static_failed]
     ready = [r for r in build_results if r.status == "ready"]
     failed = [r for r in all_results if r.status != "ready"]
-    return all_results, ready, failed
+    return _PartitionedEnvBuilds(all_results=all_results, ready=ready, failed=failed)
 
 
 def run_build_env(
@@ -230,12 +238,13 @@ def run_build_env(
                 tx.release_source_lock(lock)
             return receipt
 
-        all_results, ready, failed = _build_and_partition_envs(
+        partitioned = _build_and_partition_envs(
             unique_envs,
             builder=builder,
             build_mode=build_mode,
             push_ghcr=push_ghcr,
         )
+        all_results, ready, failed = partitioned.all_results, partitioned.ready, partitioned.failed
         ready_digests = {r.env_digest for r in ready}
         dropped_task_ids = sorted(
             t.task_id for t in tasks if t.env_digest is not None and t.env_digest not in ready_digests
@@ -296,7 +305,7 @@ def run_build_env(
             tx.revoke_downstream_if_output_changed(
                 source_id=source_id,
                 by_stage=StageName.BUILD_ENV,
-                stages=(StageName.RUNTIME_CHECK, StageName.DECONTAMINATE, StageName.COMMIT_DB),
+                stages=DOWNSTREAM_CASCADE[StageName.BUILD_ENV],
                 output_key="env_builds_sha256",
                 new_value=builds_sha256,
             )

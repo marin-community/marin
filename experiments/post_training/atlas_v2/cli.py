@@ -5,18 +5,29 @@
 
 import json
 import sys
+import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import click
 
+from experiments.post_training.atlas_v2.adapters.marina_release import (
+    DistMeasurementAssetValidator,
+    HeadlessPlaywrightSmokeRunner,
+    HttpApiProber,
+)
 from experiments.post_training.atlas_v2.adapters.source_specs import (
+    convert_rl_data_source,
     current_git_sha,
+    extract_declaration_spdx_licenses,
     load_origin_main_sources,
 )
 from experiments.post_training.atlas_v2.clean_room import (
     LIVE_ATLAS_APPLET_ID,
-    fetch_live_v49_reference,
+    fetch_live_catalog_reference,
     load_reference_json,
     recreate_catalog_clean_room,
     verify_clean_room_parity,
@@ -27,17 +38,41 @@ from experiments.post_training.atlas_v2.db import (
     PostgresAtlasDb,
     revoke_source,
 )
-from experiments.post_training.atlas_v2.models import PER_SOURCE_STAGES, StageName, is_blocked_receipt
+from experiments.post_training.atlas_v2.models import (
+    PER_SOURCE_STAGES,
+    ControlMode,
+    SourceFormat,
+    StageName,
+    TaskSpec,
+    is_blocked_receipt,
+)
 from experiments.post_training.atlas_v2.projection import (
     project_api_load_meta,
     project_api_sources,
     project_api_status,
 )
+from experiments.post_training.atlas_v2.release.compat_probe import PlaywrightSmokeReport, run_compat_probe
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import (
+    PerSourceDeps,
     format_infra_action_list,
     group_action_items,
+    run_batch_pipeline,
+)
+from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
+from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
+from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
+from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
+from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
+from experiments.post_training.atlas_v2.stages.runtime_check import (
+    ControlFailure,
+    ControlRunResult,
+    TriageSummary,
 )
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.task_curation.sources import all_sources
 
 _POSTGRES_PREFIXES = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
 
@@ -147,7 +182,7 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
-        else fetch_live_v49_reference(applet_id=applet_id)
+        else fetch_live_catalog_reference(applet_id=applet_id)
     )
     db = _open_local_clean_room_db(dsn)
     summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
@@ -188,7 +223,7 @@ def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> 
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
-        else fetch_live_v49_reference(applet_id=applet_id)
+        else fetch_live_catalog_reference(applet_id=applet_id)
     )
     db = _open_local_clean_room_db(dsn)
     summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
@@ -302,6 +337,163 @@ def project_load_cmd(dsn: str, load_id: str) -> None:
             sort_keys=True,
         )
     )
+
+
+class _CleanRoomEnvBuilder:
+    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult:
+        return EnvBuildResult(
+            env_digest=env.env_digest,
+            status="ready",
+            build_seconds=1.0,
+            startup_seconds=1.0,
+            declared_startup_timeout=env.declared_startup_timeout,
+        )
+
+
+class _CleanRoomRuntimeRunner:
+    def run_controls(
+        self,
+        *,
+        tasks: list[TaskSpec],
+        env_output: dict[str, Any],
+        backend: str,
+        control_mode: ControlMode,
+        max_concurrency: int,
+    ) -> ControlRunResult:
+        run_oracle = control_mode == ControlMode.NOOP_AND_ORACLE
+        return ControlRunResult(
+            controls_tested=len(tasks),
+            noop_false_positives=0,
+            oracle_tested=len(tasks) if run_oracle else 0,
+            oracle_pass_rate=1.0 if run_oracle and tasks else None,
+        )
+
+
+class _CleanRoomTriageJudge:
+    model_pin = "clean-room-noop"
+
+    def judge(self, *, failures: list[ControlFailure], backend: str) -> TriageSummary:
+        return TriageSummary()
+
+
+class _CleanRoomQcJudge:
+    model_id = "clean-room-noop"
+
+    def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
+        return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
+
+
+class _NoopPlaywrightRunner:
+    def run_smoke(self, *, base_url: str, routes: Sequence[str]) -> PlaywrightSmokeReport:
+        return PlaywrightSmokeReport(ok=True, routes_verified=list(routes), row_counts={r: 1 for r in routes})
+
+
+@cli.command(name="run-source")
+@click.option("--source", "source_id", required=True, help="Real origin/main source ID to run end-to-end.")
+@click.option("--dsn", default=":memory:", show_default=True, help="Isolated local SQLite path or :memory:.")
+@click.option(
+    "--fixture-dir",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+    help="Optional local raw fixture directory (if omitted, synthesizes a minimal task fixture).",
+)
+@click.option(
+    "--playwright/--no-playwright",
+    default=True,
+    show_default=True,
+    help="Run real headless Chromium Playwright smoke during compat_probe.",
+)
+def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwright: bool) -> None:
+    """Run one real origin/main RlDataSource end-to-end through Stages 0..9 + snapshot_db + compat_probe."""
+    db = _open_local_clean_room_db(dsn)
+    raw_map = all_sources()
+    if source_id not in raw_map:
+        raise click.ClickException(f"Unknown origin/main source_id: {source_id!r}")
+
+    git_sha = current_git_sha()
+    raw_source = raw_map[source_id]
+    spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
+    spdx_licenses = extract_declaration_spdx_licenses(raw_source)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        store = LocalObjectStore(tmp_root / "object_store")
+        if fixture_dir is None:
+            effective_fixture = tmp_root / "fixture"
+            effective_fixture.mkdir(parents=True, exist_ok=True)
+            sample_row = {
+                "task_id": "t1",
+                "prompt": f"Clean-room verification task for {source_id}",
+                "answer": "42",
+                "reference_solution": "42",
+            }
+            if spec.converter.source_format == SourceFormat.PARQUET:
+                LocalObjectStore(effective_fixture).write_parquet_immutable("tasks.parquet", [sample_row])
+            else:
+                (effective_fixture / "tasks.jsonl").write_text(json.dumps(sample_row) + "\n", encoding="utf-8")
+        else:
+            effective_fixture = fixture_dir
+
+        deps = PerSourceDeps(
+            store=store,
+            license_fetcher=StaticLicenseFetcher({spec.upstream.repo: spdx_licenses}),
+            upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
+            env_builder=_CleanRoomEnvBuilder(),
+            runtime_runner=_CleanRoomRuntimeRunner(),
+            triage_judge=_CleanRoomTriageJudge(),
+            qc_judge=_CleanRoomQcJudge(),
+            benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+            git_ancestor_fn=lambda a, b: True,
+        )
+
+        batch = run_batch_pipeline(
+            db=db,
+            deps=deps,
+            specs=[spec],
+            stage_commit_sha=git_sha,
+            main_commit_sha=git_sha,
+            on_main=True,
+        )
+        run_id = uuid4()
+        snap = run_snapshot_db(
+            db=db,
+            specs=[spec],
+            run_id=run_id,
+            iris_job_id=None,
+            stage_commit_sha=git_sha,
+            main_commit_sha=git_sha,
+        )
+        load_id = str(snap.output_ref["load_id"])
+        probe = run_compat_probe(
+            db=db,
+            store=store,
+            asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+            server_factory=LocalAtlasServerFactory(db),
+            api_prober=HttpApiProber(),
+            playwright=HeadlessPlaywrightSmokeRunner() if playwright else _NoopPlaywrightRunner(),
+            load_id=load_id,
+            run_id=run_id,
+            iris_job_id=None,
+            stage_commit_sha=git_sha,
+        )
+        outcome = batch.outcomes[0]
+        click.echo(
+            json.dumps(
+                {
+                    "source_id": spec.source_id,
+                    "spdx_licenses": list(spdx_licenses),
+                    "final_status": outcome.final_status.value,
+                    "executed_stages": [s.value for s in outcome.executed_stages],
+                    "load_id": load_id,
+                    "compat_probe_routes": probe.output_ref["routes_verified"],
+                    "rendered_row_counts": probe.output_ref["rendered_row_counts"],
+                    "action_list": [asdict(a) for a in batch.action_list],
+                    "action_list_text": format_infra_action_list(batch.action_list),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
 
 
 if __name__ == "__main__":

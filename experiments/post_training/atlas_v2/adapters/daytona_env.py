@@ -76,6 +76,13 @@ class TaskGraderBackend(Protocol):
     def grade(self, *, task: TaskSpec, submission: str, backend: str) -> GradeExecutionResult: ...
 
 
+@dataclass(frozen=True)
+class _SingleTaskControlOutcome:
+    noop_false_positive: bool
+    oracle_passed: bool
+    failures: list[ControlFailure]
+
+
 class ConcurrentRuntimeControlExecutor:
     """Stage 6 RuntimeControlRunner executing no-op + oracle controls at 16-way concurrency."""
 
@@ -87,53 +94,51 @@ class ConcurrentRuntimeControlExecutor:
         task: TaskSpec,
         *,
         backend: str,
-        run_noop: bool,
-        run_oracle: bool,
-    ) -> tuple[bool, bool, list[ControlFailure]]:
+        control_mode: ControlMode,
+    ) -> _SingleTaskControlOutcome:
         noop_fp = False
         oracle_passed = False
         failures: list[ControlFailure] = []
 
-        if run_noop:
-            try:
-                res = self._grader.grade(task=task, submission="", backend=backend)
-                if res.exit_code != 0 or res.reward is None:
-                    failures.append(
-                        ControlFailure(
-                            task_id=task.task_id,
-                            control_kind="infra",
-                            reward=res.reward,
-                            exit_code=res.exit_code,
-                            stderr=res.stderr,
-                            traceback=res.traceback,
-                            backend_log=res.backend_log,
-                        )
-                    )
-                elif res.reward != 0.0:
-                    noop_fp = True
-                    failures.append(
-                        ControlFailure(
-                            task_id=task.task_id,
-                            control_kind="noop",
-                            reward=res.reward,
-                            exit_code=res.exit_code,
-                            stderr=res.stderr or f"no-op submission scored {res.reward} != 0.0",
-                            backend_log=res.backend_log,
-                        )
-                    )
-            except Exception as exc:
+        try:
+            res = self._grader.grade(task=task, submission="", backend=backend)
+            if res.exit_code != 0 or res.reward is None:
                 failures.append(
                     ControlFailure(
                         task_id=task.task_id,
                         control_kind="infra",
-                        reward=None,
-                        exit_code=-1,
-                        stderr=str(exc),
-                        traceback=repr(exc),
+                        reward=res.reward,
+                        exit_code=res.exit_code,
+                        stderr=res.stderr,
+                        traceback=res.traceback,
+                        backend_log=res.backend_log,
                     )
                 )
+            elif res.reward != 0.0:
+                noop_fp = True
+                failures.append(
+                    ControlFailure(
+                        task_id=task.task_id,
+                        control_kind="noop",
+                        reward=res.reward,
+                        exit_code=res.exit_code,
+                        stderr=res.stderr or f"no-op submission scored {res.reward} != 0.0",
+                        backend_log=res.backend_log,
+                    )
+                )
+        except Exception as exc:
+            failures.append(
+                ControlFailure(
+                    task_id=task.task_id,
+                    control_kind="infra",
+                    reward=None,
+                    exit_code=-1,
+                    stderr=str(exc),
+                    traceback=repr(exc),
+                )
+            )
 
-        if run_oracle and task.reference_solution is not None:
+        if control_mode == ControlMode.NOOP_AND_ORACLE and task.reference_solution is not None:
             try:
                 res = self._grader.grade(task=task, submission=task.reference_solution, backend=backend)
                 if res.exit_code != 0 or res.reward is None:
@@ -173,7 +178,11 @@ class ConcurrentRuntimeControlExecutor:
                     )
                 )
 
-        return noop_fp, oracle_passed, failures
+        return _SingleTaskControlOutcome(
+            noop_false_positive=noop_fp,
+            oracle_passed=oracle_passed,
+            failures=failures,
+        )
 
     def run_controls(
         self,
@@ -184,8 +193,6 @@ class ConcurrentRuntimeControlExecutor:
         control_mode: ControlMode,
         max_concurrency: int,
     ) -> ControlRunResult:
-        run_noop = True
-        run_oracle = control_mode == ControlMode.NOOP_AND_ORACLE
         if not tasks:
             return ControlRunResult(
                 controls_tested=0,
@@ -199,15 +206,17 @@ class ConcurrentRuntimeControlExecutor:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             outcomes = list(
                 pool.map(
-                    lambda t: self._run_one(t, backend=backend, run_noop=run_noop, run_oracle=run_oracle),
+                    lambda t: self._run_one(t, backend=backend, control_mode=control_mode),
                     tasks,
                 )
             )
 
-        noop_fps = sum(1 for fp, _, _ in outcomes if fp)
-        oracle_eligible = [t for t in tasks if run_oracle and t.reference_solution is not None]
-        oracle_passed = sum(1 for _, ok, _ in outcomes if ok)
-        all_failures = [f for _, _, flist in outcomes for f in flist]
+        noop_fps = sum(1 for o in outcomes if o.noop_false_positive)
+        oracle_eligible = [
+            t for t in tasks if control_mode == ControlMode.NOOP_AND_ORACLE and t.reference_solution is not None
+        ]
+        oracle_passed = sum(1 for o in outcomes if o.oracle_passed)
+        all_failures = [f for o in outcomes for f in o.failures]
         oracle_pass_rate = (oracle_passed / len(oracle_eligible)) if oracle_eligible else None
 
         return ControlRunResult(

@@ -15,6 +15,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
+    DOWNSTREAM_CASCADE,
     IntegrityError,
     PrerequisiteMissingError,
     RLSource,
@@ -188,15 +189,7 @@ def run_archive(
             tx.revoke_downstream_if_output_changed(
                 source_id=source.source_id,
                 by_stage=StageName.ARCHIVE,
-                stages=(
-                    StageName.CONVERT,
-                    StageName.DEDUP,
-                    StageName.BUILD_ENV,
-                    StageName.RUNTIME_CHECK,
-                    StageName.QC_REVIEW,
-                    StageName.DECONTAMINATE,
-                    StageName.COMMIT_DB,
-                ),
+                stages=DOWNSTREAM_CASCADE[StageName.ARCHIVE],
                 output_key="resolved_revision",
                 new_value=resolved_rev,
             )

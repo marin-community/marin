@@ -3,6 +3,7 @@
 
 """Minimal read-only HTTP preview server for Atlas v2 compat_probe and local inspection."""
 
+import html
 import json
 import threading
 from collections.abc import Iterator
@@ -41,6 +42,18 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_html(self, title: str, rows: list[tuple[str, str]]) -> None:
+            tr_html = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows)
+            doc = (
+                f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title></head>"
+                f"<body><h1>{html.escape(title)}</h1><table><tbody>{tr_html}</tbody></table></body></html>"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(doc)))
+            self.end_headers()
+            self.wfile.write(doc)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             route = parsed.path
@@ -57,6 +70,22 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                 return
 
             try:
+                if route == "/":
+                    sources = project_api_sources(db, load_id)["sources"]
+                    rows = [(str(s["id"]), str(s["status"])) for s in sources] or [("load_id", load_id)]
+                    self._send_html("RL Data Atlas", rows)
+                    return
+                if route == "/status.html":
+                    status_payload = project_api_status(db, load_id)
+                    rows = [(k, str(v)) for k, v in status_payload["status_counts"].items()]
+                    self._send_html("Atlas Status", rows)
+                    return
+                if route == "/difficulty.html":
+                    self._send_html("Atlas Difficulty", [("load_id", load_id)])
+                    return
+                if route == "/curriculum.html":
+                    self._send_html("Atlas Curriculum", [("load_id", load_id)])
+                    return
                 if route == "/api/load-meta":
                     self._send_json(200, project_api_load_meta(db, load_id))
                     return
@@ -115,7 +144,7 @@ class LocalAtlasServerFactory:
         self._db = db
 
     @contextmanager
-    def start(self, *, db_dsn: str, pinned_load_id: str) -> Iterator[str]:
+    def start(self, *, pinned_load_id: str) -> Iterator[str]:
         server = AtlasPreviewServer(self._db, pinned_load_id=pinned_load_id)
         base_url = server.start()
         try:

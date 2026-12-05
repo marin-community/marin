@@ -42,31 +42,20 @@ class ObjectStore(Protocol):
     def read_parquet_verified(self, uri: str, expected_sha256: str) -> list[dict[str, Any]]: ...
 
 
-class LocalObjectStore:
-    """Local-directory ObjectStore enforcing write-once immutability and SHA-256 verification."""
+class BaseObjectStore:
+    """Shared JSON/Parquet serialization and SHA-256 verification over raw byte I/O."""
 
-    def __init__(self, root: Path) -> None:
-        self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
+    def _read_raw_if_exists(self, uri: str) -> bytes | None:
+        raise NotImplementedError
 
-    def _resolve(self, uri: str) -> Path:
-        stripped = uri
-        for prefix in ("s3://", "gs://", "file://"):
-            if stripped.startswith(prefix):
-                stripped = stripped[len(prefix) :]
-                break
-        rel = Path(stripped.lstrip("/"))
-        target = (self._root / rel).resolve()
-        root_resolved = self._root.resolve()
-        if not target.is_relative_to(root_resolved):
-            raise IntegrityError(f"URI escapes store root: {uri}")
-        return target
+    def _write_raw(self, uri: str, data: bytes) -> None:
+        raise NotImplementedError
 
     def exists_with_sha256(self, uri: str, expected_sha256: str) -> bool:
-        path = self._resolve(uri)
-        if not path.is_file():
+        data = self._read_raw_if_exists(uri)
+        if data is None:
             return False
-        return sha256_bytes(path.read_bytes()) == expected_sha256
+        return sha256_bytes(data) == expected_sha256
 
     def write_bytes_immutable(
         self,
@@ -77,21 +66,19 @@ class LocalObjectStore:
         digest = sha256_bytes(data)
         if expected_sha256 is not None and digest != expected_sha256:
             raise IntegrityError(f"Digest mismatch writing {uri}: expected {expected_sha256}, got {digest}")
-        path = self._resolve(uri)
-        if path.exists():
-            existing_digest = sha256_bytes(path.read_bytes())
+        existing = self._read_raw_if_exists(uri)
+        if existing is not None:
+            existing_digest = sha256_bytes(existing)
             if existing_digest == digest:
                 return uri, digest
             raise IntegrityError(f"Immutable object conflict at {uri}: existing={existing_digest}, new={digest}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        self._write_raw(uri, data)
         return uri, digest
 
     def read_bytes_verified(self, uri: str, expected_sha256: str) -> bytes:
-        path = self._resolve(uri)
-        if not path.is_file():
+        data = self._read_raw_if_exists(uri)
+        if data is None:
             raise IntegrityError(f"Object not found: {uri}")
-        data = path.read_bytes()
         digest = sha256_bytes(data)
         if digest != expected_sha256:
             raise IntegrityError(f"Read integrity failure for {uri}: expected {expected_sha256}, got {digest}")
@@ -122,3 +109,35 @@ class LocalObjectStore:
         data = self.read_bytes_verified(uri, expected_sha256)
         table = pq.read_table(io.BytesIO(data))
         return table.to_pylist()
+
+
+class LocalObjectStore(BaseObjectStore):
+    """Local-directory ObjectStore enforcing write-once immutability and SHA-256 verification."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._root.mkdir(parents=True, exist_ok=True)
+
+    def _resolve(self, uri: str) -> Path:
+        stripped = uri
+        for prefix in ("s3://", "gs://", "file://"):
+            if stripped.startswith(prefix):
+                stripped = stripped[len(prefix) :]
+                break
+        rel = Path(stripped.lstrip("/"))
+        target = (self._root / rel).resolve()
+        root_resolved = self._root.resolve()
+        if not target.is_relative_to(root_resolved):
+            raise IntegrityError(f"URI escapes store root: {uri}")
+        return target
+
+    def _read_raw_if_exists(self, uri: str) -> bytes | None:
+        path = self._resolve(uri)
+        if not path.is_file():
+            return None
+        return path.read_bytes()
+
+    def _write_raw(self, uri: str, data: bytes) -> None:
+        path = self._resolve(uri)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)

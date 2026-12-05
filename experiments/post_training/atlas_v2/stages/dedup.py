@@ -13,6 +13,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
+    DOWNSTREAM_CASCADE,
     BackendType,
     GraderType,
     PrerequisiteMissingError,
@@ -219,13 +220,7 @@ def run_dedup(
             tx.revoke_downstream_if_output_changed(
                 source_id=source_id,
                 by_stage=StageName.DEDUP,
-                stages=(
-                    StageName.BUILD_ENV,
-                    StageName.RUNTIME_CHECK,
-                    StageName.QC_REVIEW,
-                    StageName.DECONTAMINATE,
-                    StageName.COMMIT_DB,
-                ),
+                stages=DOWNSTREAM_CASCADE[StageName.DEDUP],
                 output_key="tasks_sha256",
                 new_value=tasks_sha256,
             )

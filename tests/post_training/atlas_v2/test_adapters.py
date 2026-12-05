@@ -112,7 +112,7 @@ def test_real_origin_main_source_conversion_and_spec_sync_idempotency(
 
 
 def test_s3_object_store_immutability_and_verified_roundtrip(tmp_path: Path) -> None:
-    store = S3ObjectStore(configure_coreweave=False)
+    store = S3ObjectStore()
     json_uri = f"file://{tmp_path}/manifest.json"
     uri, digest = store.write_json_immutable(json_uri, {"files": 2, "ok": True})
     assert store.exists_with_sha256(uri, digest)
