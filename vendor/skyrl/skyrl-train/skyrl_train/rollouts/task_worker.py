@@ -24,7 +24,6 @@ from rigging.task_errors import (
     CONTEXT_LENGTH_EXCEEDED_ERROR,
     ENVIRONMENT_START_TIMEOUT_ERROR,
     TRIAL_TIMEOUT_ERROR,
-    VERIFIER_RUNTIME_ERROR,
     VERIFIER_TIMEOUT_ERROR,
     ErrorCategory,
     ErrorIdentity,
@@ -217,6 +216,7 @@ async def _model_turn(
 
 
 _ERROR_STOP_REASON = "error"
+_EXCEPTION_MESSAGE_DIAGNOSTIC = "exception_message"
 
 
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
@@ -250,10 +250,6 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
     elif isinstance(error, ContextWindowExceeded):
         exception_type = CONTEXT_LENGTH_EXCEEDED_ERROR
         diagnostics["error_category"] = "context_overflow"
-    elif interruption.operation in {RolloutOperation.START, RolloutOperation.PREPARE} and not isinstance(
-        error, PromptTokenizationError
-    ):
-        exception_type = VERIFIER_RUNTIME_ERROR
     elif isinstance(error, ModelServerError):
         if error.category == "context_overflow":
             exception_type = CONTEXT_LENGTH_EXCEEDED_ERROR
@@ -282,13 +278,21 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
         else provider_failure.model_copy(update={"operation": operation})
     )
     exception_type, diagnostics = _failure_diagnostics(error, interruption)
+    category = error_category(exception_type, categories=ERROR_CATEGORIES)
+    if (
+        interruption.operation in {RolloutOperation.START, RolloutOperation.PREPARE}
+        and exception_type == type(error).__name__
+    ):
+        diagnostics[_EXCEPTION_MESSAGE_DIAGNOSTIC] = redact_string(str(error))
+        if category == ErrorCategory.UNKNOWN:
+            category = ErrorCategory.INFRASTRUCTURE
     disposition = failure.retry_disposition
     if disposition is not RetryDisposition.PERMANENT and isinstance(error, TimeoutError):
         disposition = retry_disposition_from_record(exception_type, None, failure.provider_status_code)
     return failure.model_copy(
         update={
             "exception_type": exception_type,
-            "category": error_category(exception_type, categories=ERROR_CATEGORIES),
+            "category": category,
             "diagnostics": diagnostics,
             "cause_type": failure.cause_type
             or (failure.exception_type if exception_type != failure.exception_type else None),
@@ -329,9 +333,11 @@ def _failed_rollout(
         grade = fold_grades([step.transition.grade for step in rollout.steps if step.transition.grade is not None])
     grade = replace(grade, diagnostics={**interruption.grade.diagnostics, **grade.diagnostics})
     detail = exception_type
-    if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
-        cause = error.__cause__
-        detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
+    if isinstance(error, MachineOperationFailed):
+        if (cause := error.__cause__) is not None:
+            detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
+    elif message := failure.diagnostics.get(_EXCEPTION_MESSAGE_DIAGNOSTIC):
+        detail = f"{exception_type}: {message}"
     logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
     return replace(
         rollout,
