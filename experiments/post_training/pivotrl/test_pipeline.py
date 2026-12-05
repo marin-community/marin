@@ -4,6 +4,7 @@
 import asyncio
 import io
 import json
+import socket
 import uuid
 
 import pytest
@@ -203,3 +204,17 @@ def test_a_pass_stops_when_a_server_stops_answering(monkeypatch):
     assert asyncio.run(pipeline._run_while_answering(endless_pass(), servers)) is False
     assert cancelled.is_set()
     assert asyncio.run(pipeline._run_while_answering(finished_pass(), [("http://up", "k")])) is True
+
+
+def test_a_slow_server_counts_as_answering_and_a_refused_one_does_not():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        silent = f"http://127.0.0.1:{listener.getsockname()[1]}/v1"
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            refused = f"http://127.0.0.1:{closed.getsockname()[1]}/v1"
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(pipeline, "SERVER_CHECK_TIMEOUT", 0.2)
+            assert pipeline._answers(silent, "k")
+            assert not pipeline._answers(refused, "k")

@@ -46,7 +46,7 @@ from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute, executio
 from marin.inference.iris import remote_inference
 from marin.inference.types import OpenAIEndpoint
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig
-from openai import APIError, OpenAI
+from openai import APIError, APITimeoutError, OpenAI
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -457,9 +457,13 @@ async def _run_while_answering(work: Coroutine[Any, Any, None], servers: list[tu
 
 
 def _answers(base_url: str, api_key: str) -> bool:
+    """Whether the server is still there; a busy server may answer slowly, but a lost one refuses connections."""
     try:
         with OpenAI(base_url=base_url, api_key=api_key, timeout=SERVER_CHECK_TIMEOUT, max_retries=2) as client:
             client.models.list()
+    except APITimeoutError:
+        logger.info("%s is slow to answer; treating it as busy", base_url)
+        return True
     except APIError as error:
         logger.warning("%s does not answer: %s", base_url, error)
         return False
