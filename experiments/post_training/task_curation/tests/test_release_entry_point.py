@@ -16,7 +16,6 @@ from google.oauth2.credentials import Credentials
 from marin.execution import lazy
 from rigging.filesystem.step_status import read_step_status
 from rigging.secrets import forwarded_secrets
-from rigging.timing import Duration
 
 from experiments.post_training.task_curation.release_stages import __main__ as entry_point
 from experiments.post_training.task_curation.release_stages import graph as release_graph_module
@@ -214,15 +213,15 @@ def test_resubmission_is_the_same_submit_command(tmp_path, plan_document, monkey
     assert captured == {"cluster": "cw-us-east-02a"}
 
 
-def test_root_job_submission_carries_the_three_day_launcher_timeout(tmp_path, plan_document, monkeypatch):
-    """The root launcher's execution deadline is generous: three days by default.
+def test_root_job_submission_carries_no_execution_deadline(tmp_path, plan_document, monkeypatch):
+    """The root launcher leaves the execution timeout unset; Iris enforces no deadline.
 
-    Regression: the .1815 v11 root died of "Execution timeout exceeded" at
-    exactly 24h with its embed child at 82.2% (the release's long pole is a
-    miss-heavy CPU embed that runs ~a day on its own). Iris enforces no
-    deadline of its own when the submitter leaves the timeout unset, so the
-    launcher's constant is the only cap; it must cover the whole graph plus
-    retries. Standing rule: launchers get generous timeouts, 3 days default.
+    Ruling (2026-12-04): no artificial timeouts on jobs. The .1815 v11 root
+    died of "Execution timeout exceeded" at exactly 24h with its embed child at
+    82.2% (832,718 of 1,012,630 texts done) — the launcher's own
+    _ROOT_JOB_TIMEOUT_HOURS was the only bound on the whole graph. The root now
+    carries no execution deadline at all: retries and preemption caps bound the
+    job's failure behavior, not a wall-clock kill.
     """
     plan = entry_point.load_plan(plan_document)
     captured = {}
@@ -277,7 +276,7 @@ def test_root_job_submission_carries_the_three_day_launcher_timeout(tmp_path, pl
         job_name="fixture-root",
     )
     assert entry_point._submit_root(submission) == 0
-    assert captured["timeout"].to_seconds() == Duration.from_hours(72).to_seconds()
+    assert "timeout" not in captured
 
 
 def test_submit_consistency_check_accepts_a_plan_carrying_the_ruled_deferrals(tmp_path, monkeypatch, capsys):

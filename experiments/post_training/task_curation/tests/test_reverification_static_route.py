@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 from finestore.rl.curation import NoOracleExecutabilityPolicy
-from rigging.timing import Duration
 from taskcompendium.identity import task_spec_json
 from taskcompendium.models import DockerBuildContext, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
@@ -232,7 +231,6 @@ def test_registered_correction_submits_only_its_bound_request_and_landed_driver(
     assert selected is plan
     assert specification.name == "registered-correction"
     assert specification.references["static-route-request-ref.json"] == request
-    assert specification.timeout == Duration.from_hours(1)
     assert specification.secrets == ()
     driver = json.loads((tmp_path / "drivers" / ("c" * 40 + ".json")).read_text())
     assert driver["revision"] == "c" * 40 and driver["code"] == archive.model_dump(mode="json")

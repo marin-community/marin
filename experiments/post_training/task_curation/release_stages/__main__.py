@@ -476,7 +476,6 @@ def _submit_census_route_correction(args, execution, reference) -> int:
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"route-correction-inputs.ref.json": reference},
             command=(
@@ -588,7 +587,6 @@ def mode_identity_overlap_refresh(args) -> int:
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="64GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"identity-overlap-inputs.ref.json": reference},
             command=(
@@ -662,7 +660,6 @@ def _submit_exact_identity(args, inputs: exact_identity.ExactIdentityInputs, ref
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"exact-identity-inputs.ref.json": reference},
             command=(
@@ -883,7 +880,6 @@ def _cpu_worker_spec(
         resources=ResourceSpec(
             cpu=64 if action == "run-shard" else 8, memory="256GiB" if action == "run-shard" else "32GiB", disk="200GiB"
         ),
-        timeout=Duration.from_hours(6 if action == "run-shard" else 2),
         command=command,
         references={"cpu-embedding.ref.json": reference},
         secrets=(),
@@ -1019,7 +1015,6 @@ def mode_embedding_execution(args) -> int:
     specification = WorkerSubmission(
         name=args.job_name,
         resources=resources,
-        timeout=Duration.from_hours(1 if parity else 2),
         secrets=(),
         extras=("gpu",) if parity else (),
         references=references,
@@ -1146,13 +1141,6 @@ _ROOT_JOB_MAX_RETRIES_PREEMPTION = 8
 # The cumulative failed-attempt cap: interruption retries (preemption, node loss, a
 # killed hung root) burn it before the root fails with the node's error.
 _ROOT_JOB_MAX_TASK_FAILURES = 6
-# The root launcher's own execution deadline. The root job embeds the release's
-# long pole (the CPU embed child runs ~24h miss-heavy; a GPU parity path runs
-# hours), and Iris enforces no deadline of its own when this is unset, so the
-# cap must cover the whole graph including retries. Standing rule: launchers
-# get generous timeouts, 3 days by default. The .1815 v11 root died at exactly
-# 24h with its embed child at 82.2% (832,718 of 1,012,630 texts done).
-_ROOT_JOB_TIMEOUT_HOURS = 72
 
 
 def _plan_argument(plan_path: Path | str) -> str:
@@ -1385,11 +1373,6 @@ def _submit_root(args) -> int:
                     ),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
-                    timeout=(
-                        Duration.from_seconds(gpu_embedding_sizing().timeout_s)
-                        if stages == ("embed",)
-                        else Duration.from_hours(_ROOT_JOB_TIMEOUT_HOURS)
-                    ),
                     max_retries_failure=_ROOT_JOB_MAX_RETRIES_FAILURE,
                     max_retries_preemption=_ROOT_JOB_MAX_RETRIES_PREEMPTION,
                     max_task_failures=_ROOT_JOB_MAX_TASK_FAILURES,
