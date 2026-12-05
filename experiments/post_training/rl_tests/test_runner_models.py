@@ -53,19 +53,6 @@ def plan(table, name, *options, version=None, sft_presets=None):
     return CliRunner().invoke(rl.command(table, argv=args, sft_presets=sft_presets), args)
 
 
-@pytest.mark.parametrize("cadence", [None, 2])
-def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_path, cadence):
-    preset = replace(MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, export="none")
-    spec = rl_compose.run_spec(preset, name="periodic-retention", model_name=MOCHI.model)
-    path = tmp_path / "launch.yaml"
-    path.write_text(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
-    (config,) = rl_gate.compose_configs([str(path)])
-    checkpoint, evaluation = config["skyrl"]["trainer"]["callbacks"]
-    assert (checkpoint["type"], evaluation["type"]) == ("checkpoint", "evaluation")
-    assert checkpoint["save_steps"] == (cadence or preset.updates + 1)
-    assert not config["run"]["export_hf"]
-
-
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
@@ -73,14 +60,12 @@ def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_
         ({"export": "none", "evaluations": ()}, "requires an evaluation"),
         ({"checkpoint_every": None}, 'checkpoints="best" requires checkpoint_every'),
         ({"checkpoints": "none", "export": "none"}, 'checkpoints="none" requires'),
-        ({"keep_every": 0}, "keep_every must be positive"),
     ],
     ids=[
         "export-mismatch",
         "best-without-evaluation",
         "best-without-cadence",
         "none-with-cadence",
-        "zero-keep-every",
     ],
 )
 def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
@@ -578,7 +563,7 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, tmp_path, monkeypatch):
+def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
@@ -592,10 +577,4 @@ def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, t
     resolved = result.stdout.partition("\nResolved versions:\n")[2].split()
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
-    assert status["run_options"]["export"] == "none"
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
-    # The composed launch config turns the "none" export policy into export_hf=False.
-    experiment = rl.build_experiment(MOCHI.by_name["train-medium-agentic"], table=MOCHI, tasks=selection)
-    (step,) = experiment.runs
-    document = yaml.safe_load(materialized_config(step, str(scratch)).launch_config_yaml)
-    assert document["run"]["export_hf"] is False

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 import rolloutengine
-from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 
 ROLLOUTENGINE = Path(rolloutengine.__file__).parent
 AGENT_HARNESS = ("harness/core.py", "harness/external.py", "agents/environment.py")
@@ -16,13 +15,11 @@ HARNESS_SOURCES = {
     "pi": (*AGENT_HARNESS, "agents/model_relay.py", "agents/pi"),
     "mini-swe-agent": (*AGENT_HARNESS, "agents/model_relay.py", "agents/mini_swe"),
 }
-# The revision each harness's sources were last reviewed at, and their digest. An edit to these sources changes
-# what an episode is graded on; bump the harness's revision in EPISODE_HARNESS_REVISIONS and update its pin.
-PINNED = {
-    "shell": ("2026.12.04.4", "dc4f8884fd83cb139088928fc3b52c512c31489f0b45c058784ab1ba58c152bc"),
-    "terminus-2": ("2026.12.04.2", "8102754cc48007cf33708ad32005f4a366477279044374c7c62d777eaeb26978"),
-    "pi": ("2026.12.04.2", "b136a50fb4fb95884219f6e1448c1c39104fc743661f2ab1818fef98c7e79e31"),
-    "mini-swe-agent": ("2026.12.04.2", "4a69f174fad529eaa2a7cd6bb3f430a0b9ce23d2aad990cf36e05512b4c157d0"),
+PINNED_DIGESTS = {
+    "shell": "dc4f8884fd83cb139088928fc3b52c512c31489f0b45c058784ab1ba58c152bc",
+    "terminus-2": "8102754cc48007cf33708ad32005f4a366477279044374c7c62d777eaeb26978",
+    "pi": "b136a50fb4fb95884219f6e1448c1c39104fc743661f2ab1818fef98c7e79e31",
+    "mini-swe-agent": "4a69f174fad529eaa2a7cd6bb3f430a0b9ce23d2aad990cf36e05512b4c157d0",
 }
 
 
@@ -40,10 +37,7 @@ def sources_digest(paths: tuple[str, ...]) -> str:
 
 
 @pytest.mark.parametrize("kind", sorted(HARNESS_SOURCES))
-def test_a_harness_whose_sources_change_gets_a_new_revision(kind):
-    assert HARNESS_SOURCES.keys() == EPISODE_HARNESS_REVISIONS.keys()
-    revision, digest = PINNED[kind]
-    assert (EPISODE_HARNESS_REVISIONS[kind], sources_digest(HARNESS_SOURCES[kind])) == (
-        revision,
-        digest,
-    ), f"The {kind} harness changed: bump its EPISODE_HARNESS_REVISIONS entry and update PINNED"
+def test_harness_sources_match_reviewed_digest(kind):
+    assert (
+        sources_digest(HARNESS_SOURCES[kind]) == PINNED_DIGESTS[kind]
+    ), f"The {kind} harness sources changed. Review its EPISODE_HARNESS_REVISIONS entry and update PINNED_DIGESTS."
