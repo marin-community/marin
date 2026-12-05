@@ -7,15 +7,7 @@ import json
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
-from verifyit.spec import (
-    ExactSpec,
-    JsonSchemaSpec,
-    McqSpec,
-    NumericSpec,
-    PivotToolCallSpec,
-    PredictedActionSpec,
-    TerminusSpec,
-)
+from verifyit.spec import ExactSpec, FunctionCallSpec, JsonSchemaSpec, McqSpec, NumericSpec, TerminusSpec
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -106,7 +98,7 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     if task.environment_requirements != EnvironmentRequirements():
         return [CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required")]
 
-    if isinstance(verifier, PredictedActionSpec | PivotToolCallSpec):
+    if isinstance(verifier, FunctionCallSpec):
         return _action_checks(task, verifier)
     if isinstance(verifier, TerminusSpec):
         return answer_checks(
@@ -178,7 +170,7 @@ def terminus_reply(keystrokes: tuple[str, ...], task_complete: bool) -> str:
     return json.dumps({"analysis": "", "plan": "", "commands": commands, "task_complete": task_complete})
 
 
-def _action_checks(task: TaskSpec, verifier: PredictedActionSpec | PivotToolCallSpec) -> list[CheckResult]:
+def _action_checks(task: TaskSpec, verifier: FunctionCallSpec) -> list[CheckResult]:
     calls = tuple(
         ConversationToolCall(call_id=f"control-{index}", name=call.name, arguments=call.arguments)
         for index, call in enumerate(verifier.expected_calls)

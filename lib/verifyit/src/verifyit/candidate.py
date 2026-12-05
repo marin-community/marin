@@ -30,10 +30,9 @@ from verifyit.spec import (
     MODE_DESCRIPTORS,
     EmptyOutputPolicy,
     FunctionCall,
+    FunctionCallSpec,
     JsonSchemaSpec,
     Mode,
-    PivotToolCallSpec,
-    PredictedActionSpec,
     ReasoningMarkupSpec,
     Spec,
     StructuredExactSpec,
@@ -82,7 +81,7 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
     grader = getattr(mode_module(mode), entrypoints.grade)
     if isinstance(spec, StructuredExactSpec):
         return grader(spec, candidate)
-    if isinstance(spec, PredictedActionSpec | PivotToolCallSpec):
+    if isinstance(spec, FunctionCallSpec):
         if not isinstance(candidate, tuple) or not all(isinstance(call, FunctionCall) for call in candidate):
             raise TypeError(f"{mode} grades a tuple of function calls")
         return grader(spec, candidate)

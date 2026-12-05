@@ -14,9 +14,8 @@ from typing import Any
 
 from verifyit.spec import (
     ExactSpec,
+    FunctionCallSpec,
     JudgeSpec,
-    PivotToolCallSpec,
-    PredictedActionSpec,
     ReasoningMarkupSpec,
     Spec,
     StructuredExactSpec,
@@ -140,7 +139,7 @@ def accepted_submission_types(verifier: Spec) -> tuple[type[Submission], ...]:
     """Declare the submissions a verifyit mode can grade."""
     if isinstance(verifier, StructuredExactSpec):
         return (JsonSubmission, StateSubmission)
-    if isinstance(verifier, PredictedActionSpec | PivotToolCallSpec | UnsolvableSpec):
+    if isinstance(verifier, FunctionCallSpec | UnsolvableSpec):
         return (ActionSubmission,)
     if isinstance(verifier, JudgeSpec | ReasoningMarkupSpec):
         return (TextSubmission, ActionSubmission)
