@@ -288,7 +288,7 @@ def test_iris_worker_cli_dry_run_captures_env_job_id(tmp_path: Path) -> None:
         env={"IRIS_JOB_ID": "iris-env-42"},
     )
     assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
+    payload = json.loads(res.stdout)
     assert payload["iris_job_id"] == "iris-env-42"
     assert payload["source_statuses"] == {"AI-MO:numina_math": "Available"}
     assert len(payload["executed_stages"]["AI-MO:numina_math"]) == 9

@@ -165,7 +165,7 @@ def test_cli_run_source_end_to_end() -> None:
     runner = CliRunner()
     res = runner.invoke(cli, ["run-source", "--source", "AI-MO:numina_math", "--no-playwright"])
     assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
+    payload = json.loads(res.stdout)
     assert payload["source_id"] == "AI-MO:numina_math"
     assert payload["final_status"] == "Available"
     assert len(payload["executed_stages"]) == 9
