@@ -5,12 +5,12 @@
 
 The stages write immutable, versioned roots under ``ARTIFACT_ROOT``:
 
-1. ``prepare`` reads every #116 component, keeps the first copy of each prompt and teacher action, and writes
-   the candidates that convert into deterministically graded tasks as per-family JSONL parts, with a summary of
-   every exclusion.
+1. ``prepare`` reads every marin-community/marin-logbooks#116 component, keeps the first copy of each prompt
+   and teacher action, and writes the candidates of one target kind (native actions graded deterministically,
+   or text replies a judge grades) as per-family JSONL parts, with a summary of every exclusion.
 2. ``publish`` turns each part into a curated evaluation corpus whose protocol sets the sampling and trial count.
 3. ``sample`` submits a CPU orchestrator that serves Mochi from its catalog entry and runs the curated driver on
-   the corpora. Each result root is a FineStore archive in Chris's curated-evaluation format; attempts resume.
+   the corpora. Each result root is a FineStore archive that ``marin.rollouts.evaluation`` writes; attempts resume.
 
 Pass rates and pivot selection read the archives and never resample.
 """
@@ -46,7 +46,7 @@ from marin.inference.iris import remote_inference
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.evaluation.corpus import chat_item
+from taskcompendium.evaluation.corpus import MANIFEST_FILENAME, chat_item
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
@@ -82,7 +82,7 @@ from experiments.post_training.pivotrl.candidates import (
     message_task,
     target_kind,
 )
-from experiments.post_training.pivotrl.pass_rates import CandidatePassRate, archive_pass_rates
+from experiments.post_training.pivotrl.pass_rates import BENCHMARK_PREFIX, CandidatePassRate, archive_pass_rates
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,7 @@ ARTIFACT_ROOT = "s3://marin-us-east-08a/pivotrl"
 PREPARE_VERSION = "2026.12.05.2"
 PART_ROWS = 20_000
 SUMMARY_FILE = "summary.json"
+PART_GLOB = "part-*"
 FAMILY_FIELD = "pivot_family"
 COMPONENT_FIELD = "pivot_component"
 
@@ -153,7 +154,7 @@ class _PartWriter:
     def write(self, row: dict) -> None:
         if self.rows % PART_ROWS == 0:
             self.close()
-            self._handle = (self.root / f"part-{self.parts:05d}.jsonl.zst").open("wb").open()
+            self._handle = (self.root / f"{part_name(self.parts)}.jsonl.zst").open("wb").open()
             self._stream = io.TextIOWrapper(
                 zstandard.ZstdCompressor(level=10).stream_writer(self._handle), encoding="utf-8"
             )
@@ -169,6 +170,10 @@ class _PartWriter:
             self._handle = None
 
 
+def part_name(index: int) -> str:
+    return f"part-{index:05d}"
+
+
 class Targets(StrEnum):
     """Which teacher turns ``prepare`` keeps: native actions graded deterministically, or judged messages."""
 
@@ -181,8 +186,10 @@ VALIDATION_JUDGE = "validation-judge"
 
 
 def prepare(source: str, output: str, targets: Targets) -> PreparationSummary:
-    """Deduplicate the #116 candidates under ``source`` by prompt and action; write those of ``targets`` that convert
-    as family parts."""
+    """Deduplicate the reconstruction candidates under ``source`` by prompt and action.
+
+    Writes those of ``targets`` that convert as family parts.
+    """
     root = StoragePath(output)
     if (root / SUMMARY_FILE).exists():
         raise FileExistsError(f"Candidates already prepared: {output}")
@@ -252,7 +259,7 @@ def convert_candidate(row: RawRow, _context: ConversionContext, *, judge_model: 
 def family_protocol(family: Family, trials: int) -> EvaluationProtocol:
     names = METRICS[family]
     return EvaluationProtocol(
-        benchmark=f"pivotrl-{family.value}",
+        benchmark=f"{BENCHMARK_PREFIX}{family.value}",
         version=PREPARE_VERSION,
         operation="chat_generation",
         sampling=SAMPLING,
@@ -276,9 +283,9 @@ def publish(
 
     Judged message families name their ``judge_model`` in every task's grader.
     """
-    name = f"part-{part:05d}"
+    name = part_name(part)
     recipe = SourceRecipe(
-        name=f"pivotrl-{family.value}",
+        name=f"{BENCHMARK_PREFIX}{family.value}",
         version=PREPARE_VERSION,
         source=SourceFiles(f"pivotrl/{family.value}", PREPARE_VERSION, (f"{name}.jsonl.zst",), SourceFormat.JSONL),
         convert=partial(convert_candidate, judge_model=judge_model),
@@ -286,13 +293,13 @@ def publish(
         controls=None,
         intended_use=IntendedUse.EVAL,
     )
-    root = f"{output}/{family.value}/{name}"
+    root = str(StoragePath(output) / family.value / name)
     publish_evaluation_corpus(
         recipe,
         family_protocol(family, trials),
         partial(chat_item, response_selection="final_only"),
         context,
-        f"{prepared}/{family.value}",
+        str(StoragePath(prepared) / family.value),
         root,
     )
     return root
@@ -306,7 +313,6 @@ class SamplingRun:
     output: str
     priority_band: int
     source_limit: int | None = None
-    instances: int = 1
 
 
 def run_sampling(run: SamplingRun) -> None:
@@ -325,7 +331,6 @@ def run_sampling(run: SamplingRun) -> None:
         accelerator,
         env_vars=env,
         priority=run.priority_band,
-        instances=run.instances,
     )
     settings = CuratedSettings(
         max_tokens=SAMPLING.max_tokens,
@@ -360,7 +365,7 @@ def run_sampling(run: SamplingRun) -> None:
 
 
 def dataset_family(dataset: str) -> Family:
-    return Family(dataset.rstrip("/").split("/")[-2])
+    return Family(StoragePath(dataset).parent.name)
 
 
 def archive_root(output: str, dataset: str) -> str:
@@ -368,8 +373,8 @@ def archive_root(output: str, dataset: str) -> str:
 
     evaldash loads a benchmark's samples table whole, so each corpus keeps its own archive.
     """
-    part = dataset.rstrip("/").split("/")[-1]
-    return f"{output}/{dataset_family(dataset).value}/{part}"
+    corpus = StoragePath(dataset)
+    return str(StoragePath(output) / corpus.parent.name / corpus.name)
 
 
 @click.group()
@@ -401,13 +406,13 @@ def publish_command(prepared: str, output: str, families: tuple[str, ...], trial
         max_workers=4,
         resources=ResourceConfig(cpu=2, ram="16g"),
         coordinator_resources=ResourceConfig(cpu=2, ram="8g"),
-        chunk_storage_prefix=f"{output}/chunks",
+        chunk_storage_prefix=str(StoragePath(output) / "chunks"),
         name="pivotrl-corpora",
     ) as context:
         for family in families or tuple(summary["parts"]):
             for part in range(summary["parts"][family]):
-                root = f"{output}/{family}/part-{part:05d}"
-                if (StoragePath(root) / "evaluation_manifest.json").exists():
+                root = StoragePath(output) / family / part_name(part)
+                if (root / MANIFEST_FILENAME).exists():
                     click.echo(f"exists {root}")
                     continue
                 click.echo(publish(prepared, output, Family(family), part, trials, context, judge_model))
@@ -454,7 +459,7 @@ def pass_rate_table(rates: list[CandidatePassRate]) -> pa.Table:
             "family": [rate.family for rate in rates],
             "doc_id": [rate.doc_id for rate in rates],
             "source_row": [rate.source_row for rate in rates],
-            "total": pa.array([rate.total for rate in rates], pa.int32()),
+            "scored": pa.array([rate.scored for rate in rates], pa.int32()),
             "passed": pa.array([rate.passed for rate in rates], pa.int32()),
             "unscored": pa.array([rate.unscored for rate in rates], pa.int32()),
             "pass_rate": pa.array([rate.pass_rate for rate in rates], pa.float64()),
@@ -470,7 +475,7 @@ def pass_rate_table(rates: list[CandidatePassRate]) -> pa.Table:
 @click.option("--samples", required=True, help="Root of the per-corpus sampling archives.")
 @click.option("--output", required=True, help="Directory for one pass_rates parquet per family.")
 def pass_rates_command(samples: str, output: str) -> None:
-    archives = sorted(str(path) for path in (StoragePath(samples) / "*" / "part-*").glob())
+    archives = sorted(str(path) for path in (StoragePath(samples) / "*" / PART_GLOB).glob())
     by_family: dict[str, list[CandidatePassRate]] = {}
     for archive in archives:
         rates = archive_pass_rates(archive)
@@ -481,7 +486,7 @@ def pass_rates_command(samples: str, output: str) -> None:
         path = StoragePath(output) / f"{family}.parquet"
         with path.open("wb") as handle:
             pq.write_table(pass_rate_table(rates), handle)
-        mixed = sum(0 < rate.passed < rate.total for rate in rates)
+        mixed = sum(0 < rate.passed < rate.scored for rate in rates)
         click.echo(f"{family}: {len(rates)} candidates, {mixed} with mixed results -> {path}")
 
 

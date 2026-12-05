@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""PivotRL teacher-turn candidates from the logbooks #116 reconstruction, as single-turn TaskSpecs.
+"""PivotRL teacher-turn candidates from the marin-community/marin-logbooks#116 reconstruction, as single-turn TaskSpecs.
 
 Each candidate is one teacher turn of an NVIDIA Nemotron pivot trajectory: the conversation before the turn and the
 teacher's action. SWE, function-calling and conversational candidates use NeMo Gym's Responses layout
@@ -50,7 +50,7 @@ from verifyit.spec import FunctionCall as CandidateCall
 from verifyit.terminus_reply import parse_terminus_reply
 
 CANDIDATES_ROOT = "s3://marin-us-east-02a/experiments/pivot-reconstruction/2026-12-03"
-"""The logbooks #116 v4 reconstruction: one candidate per teacher turn, target filters applied."""
+"""The marin-community/marin-logbooks#116 v4 reconstruction: one candidate per teacher turn, target filters applied."""
 
 CANDIDATE_FILES = "candidates-*.jsonl.zst"
 
@@ -69,13 +69,14 @@ class Family(StrEnum):
 DETERMINISTIC_FAMILIES = (Family.SWE, Family.TERMINAL, Family.TOOLCALL, Family.CONVERSATIONAL)
 MESSAGE_FAMILIES = {Family.TOOLCALL: Family.TOOLCALL_MESSAGE, Family.CONVERSATIONAL: Family.CONVERSATIONAL_MESSAGE}
 """The judged family of each component family whose teachers sometimes reply with a message."""
+TASK_TAGS = ("eval", "pivotrl-candidate")
 MESSAGE_QUESTION = "Write the assistant's next reply in this conversation."
 JUDGE_REQUEST_TIMEOUT = 120.0
 
 
 @dataclass(frozen=True)
 class Component:
-    """One #116 component directory and the upstream release it reconstructs."""
+    """One reconstruction component directory and the upstream release it reconstructs."""
 
     path: str
     family: Family
@@ -181,7 +182,7 @@ def _terminus_task(row: dict[str, Any], task_id: str, source: Source) -> TaskSpe
             TerminusSpec(expected_keystrokes=expected.keystrokes, expected_task_complete=expected.task_complete)
         ).grader,
         source=source,
-        tags=("eval", "pivotrl-candidate"),
+        tags=TASK_TAGS,
     )
 
 
@@ -228,13 +229,12 @@ def message_task(row: dict[str, Any], family: Family, task_id: str, source: Sour
         answer_format=FinalAction(require_call=False, max_calls=1 if prefix.parallel is False else None),
         grader=verifyit_package(spec).grader,
         source=source,
-        tags=("eval", "pivotrl-candidate", "judge"),
+        tags=(*TASK_TAGS, "judge"),
     )
 
 
 @dataclass(frozen=True)
 class _RequestPrefix:
-    request: dict[str, Any]
     functions: tuple[FunctionDefinition, ...]
     events: tuple[TextMessage | AssistantToolCalls | ToolResult, ...]
     tool_choice: str | None
@@ -257,7 +257,7 @@ def _request_prefix(row: dict[str, Any]) -> _RequestPrefix:
     if tool_choice not in (None, "auto", "required"):
         raise ValueError(f"unsupported source tool_choice: {tool_choice!r}")
     return _RequestPrefix(
-        request, request_functions(request), request_events(request), tool_choice, request.get("parallel_tool_calls")
+        request_functions(request), request_events(request), tool_choice, request.get("parallel_tool_calls")
     )
 
 
@@ -286,5 +286,5 @@ def _function_call_task(row: dict[str, Any], family: Family, task_id: str, sourc
         answer_format=FinalAction(require_call=tool_choice == "required", max_calls=1 if parallel is False else None),
         grader=verifyit_package(spec).grader,
         source=source,
-        tags=("eval", "pivotrl-candidate"),
+        tags=TASK_TAGS,
     )

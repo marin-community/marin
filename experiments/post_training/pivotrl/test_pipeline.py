@@ -44,7 +44,7 @@ def function_call_row(prompt: str, *, items=None, action=None, parallel=True, **
             **settings,
         },
         "expected_action": action or {"type": "function_call", "name": "grep", "arguments": '{"pattern": "bug"}'},
-        # #116 candidate ids differ across components, so they never identify a repeated candidate.
+        # Reconstruction candidate ids differ across components, so they never identify a repeated candidate.
         "pivot_reconstruction": {"candidate_id": uuid.uuid4().hex},
     }
 
@@ -152,7 +152,7 @@ def test_published_candidates_grade_the_teacher_action(prepared, tmp_path):
     assert swe_tasks.keys() == {"swe-1", "shared"}
     swe = swe_tasks["swe-1"]
     assert grade(swe, grep) == (Outcome.GRADED, 1.0)
-    # NeMo's SWE argument match accepts any multi-word string; exact matching does not.
+    # A different argument value fails the SWE grader's primary NeMo argument match.
     assert grade(swe, other) == (Outcome.GRADED, 0.0)
     [tool] = published_tasks(roots[Family.TOOLCALL]).values()
     assert [type(event).__name__ for event in tool.context.events] == ["TextMessage", "AssistantToolCalls", "ToolResult"]

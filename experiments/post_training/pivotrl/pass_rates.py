@@ -26,14 +26,14 @@ class CandidatePassRate:
     family: str
     doc_id: str
     source_row: str
-    total: int = 0
+    scored: int = 0
     passed: int = 0
     unscored: int = 0
     metric_passes: dict[str, int] = field(default_factory=dict)
 
     @property
     def pass_rate(self) -> float | None:
-        return self.passed / self.total if self.total else None
+        return self.passed / self.scored if self.scored else None
 
 
 def archive_pass_rates(archive: str) -> list[CandidatePassRate]:
@@ -54,7 +54,7 @@ def archive_pass_rates(archive: str) -> list[CandidatePassRate]:
         if score is None:
             rate.unscored += 1
             continue
-        rate.total += 1
+        rate.scored += 1
         rate.passed += score == 1
         for name, value in sample["metrics"] or ():
             passes[doc_id][name] += value == 1
