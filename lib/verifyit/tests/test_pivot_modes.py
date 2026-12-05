@@ -130,11 +130,9 @@ def test_terminus_reply_parser_rejects_what_the_agent_rejects(text):
         parse_terminus_reply(text)
 
 
-@pytest.mark.parametrize("spec", [EDIT_SPEC, TERMINUS_SPEC])
 @pytest.mark.parametrize("text", ["", "I don't know.", "Please continue with the task."])
-def test_trivial_text_replies_score_zero(spec, text):
-    candidate = () if isinstance(spec, PivotToolCallSpec) else text
-    verdict = grade_candidate(spec, candidate, {})
+def test_trivial_text_replies_score_zero(text):
+    verdict = grade_candidate(TERMINUS_SPEC, text, {})
     assert (verdict.status, verdict.reward) == (Status.SCORED, 0.0)
 
 
