@@ -5,6 +5,7 @@ import dataclasses
 import json
 import math
 
+import draccus
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -14,9 +15,11 @@ import optax
 import pytest
 from jax.sharding import AxisType, Mesh, reshard
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
+from levanter.data.text.datasets import DatasetComponent, DirectDatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.examples import GrugLmExample
 from levanter.testing.devices import use_cpu_devices, use_test_devices
+from marin.execution.artifact import Artifact
+from marin.execution.lazy import ArtifactStep, StepContext
 
 from experiments.grug.moe_hero_ep import model
 from experiments.grug.moe_hero_ep.expert_placement import (
@@ -29,6 +32,7 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     SFT_COMPONENT_PREFIX,
     SFT_POOLED_COMPONENT,
     SftStore,
+    _prepared_data_config,
     one_epoch_weight_stages,
     plan_sft_mixture,
     sft_components,
@@ -46,6 +50,7 @@ from experiments.grug.moe_hero_ep.train import (
     reseed_special_token_columns,
     scale_special_token_updates,
 )
+from experiments.sft.launcher import PreparedData
 
 _FP32 = jmp.get_policy("params=float32,compute=float32,output=float32")
 
@@ -458,3 +463,29 @@ def test_restore_places_only_the_source_and_trusts_only_a_matching_record(tmp_pa
             _place_restored_experts(state, placement, loaded_checkpoint=other_save)
         with pytest.raises(ValueError, match="this run uses no expert placement"):
             _place_restored_experts(state, None, loaded_checkpoint=placed_save)
+
+
+def _mochi_prepared_data(tmp_path, train_weights):
+    names = {name for _, weights in train_weights for name in weights}
+    components = {name: DatasetComponent(source=UrlDatasetSourceConfig(train_urls=[])) for name in names}
+    manifest = LmDataConfig(
+        tokenizer="tokenizer", auto_build_caches=False, components=components, train_weights=train_weights
+    )
+    (tmp_path / "data.json").write_text(json.dumps(draccus.encode(manifest)))
+    step = ArtifactStep.adopt("documents/sft-mixes/fixture", "2026.01.01", str(tmp_path), kind=Artifact, read_only=True)
+    ctx = StepContext.for_run(str(tmp_path / "out"), str(tmp_path), deps=(step,))
+    return _prepared_data_config(ctx, PreparedData(step, "data.json", "tokenizer"), 393491)
+
+
+def test_mochi_prepared_data_collapses_identical_weight_stages(tmp_path):
+    # The stage steps are counted at the manifest's batch size, which is not Mochi's.
+    weights = {"sft/a": 0.9, "pretrain/b": 0.1}
+    config = _mochi_prepared_data(tmp_path, [(0, weights), (250, weights), (500, weights)])
+
+    assert config.train_weights == weights
+    assert config.mixture_start_step == 393491
+
+
+def test_mochi_prepared_data_rejects_differing_weight_stages(tmp_path):
+    with pytest.raises(ValueError, match="stages differ"):
+        _mochi_prepared_data(tmp_path, [(0, {"sft/a": 0.9, "pretrain/b": 0.1}), (250, {"sft/a": 1.0})])

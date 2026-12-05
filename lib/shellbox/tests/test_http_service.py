@@ -17,6 +17,7 @@ from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, HttpServiceEnded, serve_http
 from shellbox.machine import Command, DockerImage, MachineSpec, NetworkPolicy, Result
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 
 GUEST_HTTP_REQUEST = """
@@ -33,7 +34,7 @@ finally:
 """
 
 
-class ProcessMachine:
+class ProcessMachine(ShellboxProcessMachine):
     """Exercise the exec/transfer boundary with local child processes."""
 
     def __init__(self):
