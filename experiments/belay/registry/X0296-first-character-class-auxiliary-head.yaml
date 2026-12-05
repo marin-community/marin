@@ -20,7 +20,8 @@ trials:
   batch: X0296
   date: '2026-12-05'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0296
-  wandb: []
+  wandb:
+  - belay-X0296v1-seed0
   settings:
     char_class_target_offset: '1'
   commit: d4ca91e40e
