@@ -1,0 +1,160 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+
+import pytest
+from taskcompendium.models import (
+    AnswerType,
+    CommandSemantics,
+    ConversationInput,
+    EnvironmentRequirements,
+    FinalAction,
+    NoGrader,
+    PlainText,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+    TextMessage,
+    judge_spec,
+)
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.submission import render_instruction
+from verifyit.judge_contract import validated_judge_spec
+
+from experiments.post_training.task_curation.datasets import terminus_pivot_v2 as v2
+
+CONTEXT = ConversionContext(
+    inputs={},
+    grader_environment=EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        packages_lock="tests://fixtures/terminus-judge-packages.lock",
+    ),
+)
+HISTORY = "New Terminal Output:\n\n$ cat /app/report.log\nline 1: ok\nline 2: FAILED checksum\n$ "
+REFERENCE = {
+    "analysis": "The checksum failed for record 2.",
+    "plan": "Rerun the report.",
+    "commands": [{"keystrokes": "python3 report.py\n", "duration": 1.0}],
+    "task_complete": False,
+}
+ACTION_JSON = json.dumps(REFERENCE)
+TOOL_REPLY = json.dumps({"type": "function_call", "name": "next_action", "arguments": ACTION_JSON})
+PROSE_REPLY = "The report format looks correct."
+
+
+def source_row(*history: TextMessage, reference=REFERENCE) -> RawRow:
+    task = TaskSpec(
+        id="terminal-pivot-fixture",
+        source=Source(
+            dataset="fixture/terminal-pivot", revision="fixture", row="tasks.parquet:0", importer_revision="fixture"
+        ),
+        context=ConversationInput(
+            events=(TextMessage(role="user", content="Read /app/report.log and fix the pipeline."), *history)
+        ),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=NoGrader(reason="The fixture records the oracle action only."),
+        resources=ResourceGroups(oracle=(inline_resource("solution/reference.json", json.dumps(reference).encode()),)),
+    )
+    serialized = task.model_dump_json()
+    return RawRow(
+        id=task.id,
+        source=task.source,
+        data={"task_spec": serialized, "task_sha256": hashlib.sha256(serialized.encode()).hexdigest()},
+    )
+
+
+@pytest.fixture
+def converted_task() -> TaskSpec:
+    result = v2.convert(source_row(TextMessage(role="user", content=HISTORY)), CONTEXT)
+    assert isinstance(result, NormalizedTask), result
+    return result.task
+
+
+def test_conversion_advertises_one_final_action_contract(converted_task):
+    assert converted_task.answer_type == AnswerType.NATIVE_ACTION
+    assert converted_task.answer_format == FinalAction(require_call=False, max_calls=1)
+    (tool,) = converted_task.final_tools
+    assert tool.name == "next_action"
+    assert tool.parameters["properties"]["commands"]["type"] == "array"
+    assert "Give your answer as plain text." not in render_instruction(converted_task)
+
+
+def test_conversion_carries_reference_and_version_into_the_judge_task(converted_task):
+    spec = judge_spec(converted_task.grader)
+    assert spec is not None
+    assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}
+    assert json.loads(spec.references[0]) == REFERENCE
+    assert converted_task.labels["grader_version"] == "terminus-action-judge-v2"
+    assert "terminus-action-judge-v2" in converted_task.tags
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        pytest.param(f"<|start_think|>Check the report.\n{ACTION_JSON}", ACTION_JSON, id="unclosed-reasoning"),
+        pytest.param(
+            '<|start_think|>Example format: {"analysis": "example"}<|end_think|>\n' + ACTION_JSON + "<|eot_id|>",
+            ACTION_JSON,
+            id="closed-reasoning",
+        ),
+        pytest.param(TOOL_REPLY, TOOL_REPLY, id="tool-envelope"),
+        pytest.param(PROSE_REPLY, PROSE_REPLY, id="prose"),
+    ],
+)
+def test_candidate_text_sent_to_judge(converted_task, reply, expected):
+    spec = judge_spec(converted_task.grader)
+    assert spec is not None
+    for step in validated_judge_spec(spec).candidate_steps:
+        reply = step(reply)
+    assert reply == expected
+
+
+def test_wait_reference_rows_are_filtered():
+    wait_reference = {"analysis": "Still running.", "plan": "Wait.", "commands": [], "task_complete": False}
+    row = source_row(TextMessage(role="user", content=HISTORY), reference=wait_reference)
+    result = v2.convert(row, CONTEXT)
+    assert isinstance(result, ImportRejection)
+    assert result.kind == ImportFailureKind.UNSUPPORTED
+    assert result.reason == "filtered_wait_reference"
+
+
+def test_leaked_prefix_rows_are_filtered():
+    row = source_row(
+        TextMessage(role="assistant", content='{"commands": [], "task_complete": true}'),
+        TextMessage(role="user", content=HISTORY),
+    )
+    result = v2.convert(row, CONTEXT)
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "filtered_leak_prefix"
+
+
+def test_unterminated_final_state_is_filtered_and_unexecuted_echo_is_kept():
+    stuck = source_row(TextMessage(role="user", content='New Terminal Output:\n\npython3 -c "\n\n'))
+    rejected = v2.convert(stuck, CONTEXT)
+    assert isinstance(rejected, ImportRejection)
+    assert rejected.reason == "filtered_degenerate_final_state"
+
+    pending = source_row(TextMessage(role="user", content="New Terminal Output:\n\ngrep -r key /opt/ 2>/dev/null\n\n"))
+    assert isinstance(v2.convert(pending, CONTEXT), NormalizedTask)
+
+
+def test_row_hash_is_verified_before_conversion():
+    source = source_row(TextMessage(role="user", content=HISTORY))
+    row = RawRow(id=source.id, source=source.source, data={**source.data, "task_sha256": "0" * 64})
+    result = v2.convert(row, CONTEXT)
+    assert isinstance(result, ImportRejection)
+    assert result.kind == ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == "row_hash_mismatch"
+
+
+def test_controls_submit_the_reference_and_a_wait(converted_task):
+    golden = v2.golden_reply(converted_task)
+    negative = v2.negative_reply(converted_task)
+    assert json.loads(golden.event.content) == REFERENCE
+    assert json.loads(negative.event.content)["commands"] == []
