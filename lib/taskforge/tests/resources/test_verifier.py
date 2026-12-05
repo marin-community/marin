@@ -329,7 +329,7 @@ async def test_slow_verifier_cleanup_preserves_the_verifier_timeout(monkeypatch:
         with pytest.raises(GradedRolloutInterrupted) as interrupted:
             await pool.rollouts.run_task(spec, twelve)
         assert interrupted.value.operation is RolloutOperation.GRADE
-        assert interrupted.value.grade.failure is GradingFailure.TIMEOUT
+        assert interrupted.value.grade.failure is GradingFailure.VERIFIER_DEADLINE
         assert factory.machines[0].closed
     finally:
         await pool.close()
