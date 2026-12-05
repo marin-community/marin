@@ -19,12 +19,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from types import MappingProxyType
 from typing import Protocol
 from urllib.parse import urlparse
 
 import requests
 from iris.cluster.log_highlights import extract_failure_highlights
+from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
 from iris.runtime import telemetry as runtime_telemetry
 from prometheus_client.core import Metric as PrometheusMetric
 from rigging import telemetry
@@ -48,6 +48,7 @@ from marin.inference.config import (
     VLLM_METRIC_PREFIX,
     WORKER_PYTHON_VERSION,
     InferenceModelConfig,
+    UpstreamVllmNightly,
     VllmCompilationCacheMode,
     VllmRouterConfig,
     normalize_vllm_option,
@@ -107,33 +108,48 @@ if nvrtc.is_file() and not nvrtc_link.exists():
     nvrtc_link.symlink_to(nvrtc.name)
 os.environ["CUDA_HOME"] = str(cuda_home)
 os.environ["PATH"] = os.pathsep.join((str(nvcc.parent), os.environ["PATH"]))
-os.execvp(sys.argv[1], sys.argv[1:])
 """
-# The flashinfer-python each CUDA vLLM build requires, read from its wheel metadata. Without the
-# matching flashinfer-cubin wheel, every worker downloads kernels on first use, and workers on one
-# node wait at most 30 s on FlashInfer's per-file lock before failing startup. The wheel puts every
-# kernel on disk instead. Add an entry when bumping VLLM_GPU_RELEASE or DEFAULT_CUDA_VLLM_VERSION;
-# other vLLM versions keep FlashInfer's on-demand download.
-FLASHINFER_VERSION_BY_VLLM = MappingProxyType(
-    {
-        "0.0.0.dev20261118+marin.47a8e415bff1.cu132": "0.6.18.post1",
-        "0.34.0": "0.7.3",
-    }
-)
-_FLASHINFER_RELEASE_URL = "https://github.com/flashinfer-ai/flashinfer/releases/download"
+_CUDA_EXEC = """os.execvp(sys.argv[1], sys.argv[1:])
+"""
+# A pip-installed vLLM (upstream or the Marin fork wheel) leaves FlashInfer's precompiled kernels to be
+# downloaded file by file on first use, and every worker contends for each file's lock (30 s, then startup
+# fails). Upstream installs instead add the flashinfer-cubin wheel matching the installed FlashInfer, which
+# FlashInfer reads its kernels from. The wheel is installed once per FlashInfer version into a node-cache
+# directory and put on PYTHONPATH before vLLM starts.
+_FLASHINFER_CUBIN_INDEX = "https://flashinfer.ai/whl/flashinfer-cubin/"
+_FLASHINFER_CUBIN_CACHE_SUBDIR = "flashinfer-cubin"
 
 
-@functools.cache
-def _flashinfer_cubin_requirement(vllm_version: str) -> str | None:
-    version = FLASHINFER_VERSION_BY_VLLM.get(vllm_version)
-    if version is None:
-        logger.warning(
-            "No FlashInfer pin for vLLM %s; DP workers will download FlashInfer kernels at startup "
-            "and can fail on its 30 s lock. Add the pin to FLASHINFER_VERSION_BY_VLLM.",
-            vllm_version,
+def _flashinfer_cubin_bootstrap(cache_root: str) -> str:
+    return f"""\
+import shutil
+import subprocess
+import tempfile
+
+flashinfer_version = importlib.metadata.version("flashinfer-python")
+cubin_root = Path({cache_root!r})
+cubin_site = cubin_root / flashinfer_version
+if not cubin_site.is_dir():
+    cubin_root.mkdir(parents=True, exist_ok=True)
+    staging = tempfile.mkdtemp(dir=cubin_root)
+    try:
+        subprocess.run(
+            [
+                "uv", "pip", "install", "--no-deps", "--python", sys.executable, "--target", staging,
+                "--find-links", {_FLASHINFER_CUBIN_INDEX!r}, f"flashinfer-cubin=={{flashinfer_version}}",
+            ],
+            check=True,
         )
-        return None
-    return f"flashinfer-cubin @ {_FLASHINFER_RELEASE_URL}/v{version}/flashinfer_cubin-{version}-py3-none-any.whl"
+        os.rename(staging, cubin_site)
+    except OSError:
+        # Another task on this node installed the same version first.
+        if not cubin_site.is_dir():
+            raise
+    finally:
+        # A failed install, or a copy that lost the rename to another task, stays out of the node cache.
+        shutil.rmtree(staging, ignore_errors=True)
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(cubin_site), os.environ.get("PYTHONPATH"))))
+"""
 
 
 _PYTHON_FILE_BOOTSTRAP = """\
@@ -238,7 +254,6 @@ class _CudaVllmInstall:
     toolchain_version: str
     torch_install_args: tuple[str, ...]
     executable: str
-    flashinfer_cubin_requirement: str | None
     executable_args: tuple[str, ...] = ()
 
 
@@ -252,7 +267,9 @@ class IsolatedCudaVllm:
 
     source: VllmType = VllmType.UPSTREAM
     version: str | None = None
-    """Exact PyPI pin; required for ``UPSTREAM`` and ignored for ``MARIN_FORK``."""
+    """Exact version pin; required for ``UPSTREAM`` and ignored for ``MARIN_FORK``."""
+    nightly: UpstreamVllmNightly | None = None
+    """Per-commit wheel index and CUDA build for an unreleased upstream ``version``."""
     extra_requirements: tuple[str, ...] = ()
     """Pinned vLLM plugins installed into the same isolated CUDA environment."""
     # Match the workspace interpreter so cloudpickled entrypoints stay compatible.
@@ -263,6 +280,8 @@ class IsolatedCudaVllm:
     def __post_init__(self) -> None:
         if self.source is VllmType.UPSTREAM and not self.version:
             raise ValueError("IsolatedCudaVllm(UPSTREAM) requires an explicit vLLM version.")
+        if self.nightly is not None and self.source is not VllmType.UPSTREAM:
+            raise ValueError("a vLLM nightly pin requires upstream vLLM")
 
     def _install(self) -> _CudaVllmInstall:
         if self.source is VllmType.MARIN_FORK:
@@ -282,7 +301,6 @@ class IsolatedCudaVllm:
                     "unsafe-best-match",
                 ),
                 executable="python",
-                flashinfer_cubin_requirement=_flashinfer_cubin_requirement(self.release.version),
                 executable_args=(
                     "-c",
                     _PYTHON_FILE_BOOTSTRAP,
@@ -290,14 +308,20 @@ class IsolatedCudaVllm:
                     provenance,
                 ),
             )
+        torch_backend = _UPSTREAM_CUDA_TORCH_BACKEND if self.nightly is None else self.nightly.torch_backend
+        # A nightly's index is consulted before PyPI, so the pinned dev version resolves from it.
+        index_args = () if self.nightly is None else ("--extra-index-url", self.nightly.index_url)
         return _CudaVllmInstall(
             requirement=f"vllm[runai]=={self.version}",
             streamer_requirement="runai-model-streamer[s3]==0.17.1",
-            torch_backend=_UPSTREAM_CUDA_TORCH_BACKEND,
-            toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[_UPSTREAM_CUDA_TORCH_BACKEND],
-            torch_install_args=("--torch-backend", _UPSTREAM_CUDA_TORCH_BACKEND),
+            torch_backend=torch_backend,
+            toolchain_version=(
+                CUDA_TOOLCHAIN_VERSION_BY_BACKEND[torch_backend]
+                if self.nightly is None
+                else self.nightly.cuda_toolchain_version
+            ),
+            torch_install_args=(*index_args, "--torch-backend", torch_backend),
             executable="vllm",
-            flashinfer_cubin_requirement=_flashinfer_cubin_requirement(self.version),
         )
 
     def command(self) -> list[str]:
@@ -315,17 +339,17 @@ class IsolatedCudaVllm:
         for package in _CUDA_TOOLCHAIN_PACKAGES:
             requirement = f"{package}=={install.toolchain_version}"
             command.extend(("--with", requirement))
-        if install.flashinfer_cubin_requirement is not None:
-            command.extend(("--with", install.flashinfer_cubin_requirement))
         for requirement in self.extra_requirements:
             command.extend(("--with", requirement))
         command.extend(("--python", self.python_version))
         command.extend(install.torch_install_args)
+        cache_root = SCRATCH_CACHE_PATH if os.path.isdir(SCRATCH_CACHE_PATH) else tempfile.gettempdir()
+        flashinfer_bootstrap = _flashinfer_cubin_bootstrap(f"{cache_root}/{_FLASHINFER_CUBIN_CACHE_SUBDIR}")
         command.extend(
             (
                 "python",
                 "-c",
-                _CUDA_NVCC_BOOTSTRAP,
+                _CUDA_NVCC_BOOTSTRAP + flashinfer_bootstrap + _CUDA_EXEC,
                 install.executable,
                 *install.executable_args,
             )
