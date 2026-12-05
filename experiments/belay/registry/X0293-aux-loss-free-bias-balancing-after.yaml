@@ -33,7 +33,8 @@ trials:
   batch: X0293
   date: '2026-12-05'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0293
-  wandb: []
+  wandb:
+  - belay-X0293v2-seed0
   settings:
     aux_free_bias_rate: '0.005'
   commit: 68e23e3e52
