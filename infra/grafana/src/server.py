@@ -24,6 +24,7 @@ Routes, grouped by source (cluster is a path segment where it applies):
     GET /finelog/{cluster}/v1/jobs/overview       five namespace-bounded Jobs sources
     GET /finelog/{cluster}/v1/vllm/overview       bounded per-job/run vLLM telemetry
     GET /finelog/{cluster}/v1/zephyr/overview     bounded ranked shuffle snapshot
+    GET /finelog/{cluster}/v1/serving/overview    per-job vLLM serve load and served volume
     GET /finelog/marin/fleet_health              hub query health + k8s mirror readiness
     GET /finelog/{cluster}/alerts/query          alert SQL; no data when Finelog is unavailable
     GET /finelog/marin/relay_status              direct regional relay heartbeats
@@ -175,6 +176,7 @@ from segment_backlog import (
     segment_backlog_unavailable_rows,
     table_segment_rows,
 )
+from serving_observability import serving_overview_dataset
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -788,6 +790,15 @@ def create_app(
             "Zephyr overview",
             lambda params, start_ms, end_ms: zephyr_overview_dataset(
                 _require(params, "execution_id"), _require(params, "stage_name"), start_ms, end_ms
+            ),
+        )
+
+    def serving_overview(request: Request) -> JSONResponse:
+        return dashboard_dataset_response(
+            request,
+            "Serving overview",
+            lambda params, start_ms, end_ms: serving_overview_dataset(
+                _csv_values(params, "jobs"), start_ms, end_ms, int(_require(params, "bucket_ms"))
             ),
         )
 
@@ -1556,6 +1567,7 @@ def create_app(
             Route("/finelog/{cluster}/v1/training/overview", training_overview),
             Route("/finelog/{cluster}/v1/vllm/overview", vllm_overview),
             Route("/finelog/{cluster}/v1/zephyr/overview", zephyr_overview),
+            Route("/finelog/{cluster}/v1/serving/overview", serving_overview),
             Route("/finelog/{cluster}/v1/rl/producers", rl_producers),
             Route(f"/finelog/{FINELOG_HUB_CLUSTER}/fleet_health", finelog_fleet_health),
             Route(f"/finelog/{FINELOG_HUB_CLUSTER}/relay_status", finelog_relay_status),
