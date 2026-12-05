@@ -11,9 +11,11 @@
 4. ``pass-rates`` reads the archives and writes per-candidate pass rates to one Parquet file per family.
 """
 
+import asyncio
 import io
 import json
 import logging
+import time
 import uuid
 from collections import Counter
 from contextlib import ExitStack
@@ -38,8 +40,11 @@ from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_config_for_model
-from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute_with_retries, execution_config
+from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute, execution_config, pass_wait
 from marin.inference.iris import remote_inference
+from marin.inference.types import OpenAIEndpoint
+from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig
+from openai import APIError, OpenAI
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -98,6 +103,9 @@ TRIAL_SEED = 20261205
 JUDGE_MODEL = "qwen3.5-122b-a10b-fp8"
 """The curated evaluations' hosted judge; it grades the message families and is served beside each Mochi server."""
 JUDGE_ACCELERATOR = "GB200x4"
+SERVER_STARTS = 8
+"""Fresh servers a sampling job starts before it gives up on preemptions."""
+SERVER_CHECK_TIMEOUT = 60.0
 # Mochi's one-turn RL sampling (experiments/post_training/mochi_rl.py), so pass rates describe the policy RL trains.
 SAMPLING = Sampling(
     temperature=0.7,
@@ -313,7 +321,12 @@ class SamplingRun:
 
 
 def run_sampling(run: SamplingRun) -> None:
-    """Serve Mochi and run the curated driver in this process; the driver resumes from stored attempts."""
+    """Serve Mochi and run the curated driver in this process; the driver resumes from stored attempts.
+
+    Servers run at preemptible priority. A rescheduled server listens at a new address, so every request to the old
+    one fails at once; when a pass ends with infrastructure failures and a server no longer answers, the job starts
+    fresh servers and resumes.
+    """
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     configure_coreweave_s3()
@@ -323,12 +336,7 @@ def run_sampling(run: SamplingRun) -> None:
     env.pop("MARIN_PREFIX", None)
     # No capability origin: the orchestrator runs in the serving cluster and reaches the server directly. The public
     # capability proxy would carry every request, and it limits all servers together.
-    config = inference_config_for_model(
-        model,
-        accelerator,
-        env_vars=env,
-        priority=run.priority_band,
-    )
+    config = inference_config_for_model(model, accelerator, env_vars=env, priority=run.priority_band)
     settings = CuratedSettings(
         max_tokens=SAMPLING.max_tokens,
         source_limit=run.source_limit,
@@ -336,45 +344,85 @@ def run_sampling(run: SamplingRun) -> None:
         concurrency=SAMPLING_CONCURRENCY,
         task_evidence=TaskEvidence.REFERENCE,
     )
-    judged = [dataset for dataset in run.datasets if dataset_family(dataset) in MESSAGE_FAMILIES.values()]
-    with ExitStack() as stack:
-        session = stack.enter_context(remote_inference(config))
-        connection = None
-        identity = None
-        if judged:
-            judge = judge_model_config()
-            judge_config = inference_config_for_model(
-                judge,
-                MARIN_EVAL_HARDWARE.select(judge, Platform.GPU, JUDGE_ACCELERATOR),
-                env_vars=env,
-                priority=run.priority_band,
-                api_model=JUDGE_MODEL,
-            )
-            judge_endpoint = stack.enter_context(remote_inference(judge_config)).model.endpoint
-            connection = JudgeConnection(judge_endpoint.base_url, judge_endpoint.api_key or "local-judge")
-            assert judge.revision is not None
-            identity = JudgeIdentity(
-                deployment=JUDGE_MODEL, models={JUDGE_MODEL: judge.revision}, default_model=JUDGE_MODEL
-            )
-        endpoint = session.model.endpoint
-        evaluation = execution_config(runtime_config(model, settings, session))
-        for dataset in run.datasets:
-            output = archive_root(run.output, dataset)
-            logger.info("sampling %s into %s", dataset, output)
-            # Only judged corpora record the judge: it is part of a run's scoring identity, and deterministic archives
-            # resume.
-            dataset_config = evaluation
-            if dataset in judged:
-                dataset_config = evaluation.model_copy(update={"judge": identity})
-            execute_with_retries(
-                (dataset,),
-                output,
-                dataset_config,
-                endpoint.base_url,
-                endpoint.api_key or "local-endpoint",
-                connection if dataset in judged else None,
-                max_attempts=DEFAULT_MAX_ATTEMPTS,
-            )
+    judged = any(dataset_family(dataset) in MESSAGE_FAMILIES.values() for dataset in run.datasets)
+    pending = list(run.datasets)
+    for _ in range(SERVER_STARTS):
+        with ExitStack() as stack:
+            session = stack.enter_context(remote_inference(config))
+            judge = _start_judge(stack, env, run.priority_band) if judged else None
+            evaluation = execution_config(runtime_config(model, settings, session))
+            pending = _sample_while_served(pending, run.output, evaluation, session.model.endpoint, judge)
+        if not pending:
+            return
+        logger.warning("a server stopped answering; starting fresh servers for %d corpora", len(pending))
+    raise RuntimeError(f"Servers stopped answering {SERVER_STARTS} times; {len(pending)} corpora remain")
+
+
+@dataclass(frozen=True)
+class _Judge:
+    connection: JudgeConnection
+    identity: JudgeIdentity
+
+
+def _start_judge(stack: ExitStack, env: dict[str, str], priority_band: int) -> _Judge:
+    judge = judge_model_config()
+    judge_config = inference_config_for_model(
+        judge,
+        MARIN_EVAL_HARDWARE.select(judge, Platform.GPU, JUDGE_ACCELERATOR),
+        env_vars=env,
+        priority=priority_band,
+        api_model=JUDGE_MODEL,
+    )
+    endpoint = stack.enter_context(remote_inference(judge_config)).model.endpoint
+    assert judge.revision is not None
+    return _Judge(
+        JudgeConnection(endpoint.base_url, endpoint.api_key or "local-judge"),
+        JudgeIdentity(deployment=JUDGE_MODEL, models={JUDGE_MODEL: judge.revision}, default_model=JUDGE_MODEL),
+    )
+
+
+def _sample_while_served(
+    pending: list[str], output: str, evaluation: EvaluationRunConfig, endpoint: OpenAIEndpoint, judge: _Judge | None
+) -> list[str]:
+    """Sample corpora in order until all finish or a server stops answering; return the corpora left."""
+    api_key = endpoint.api_key or "local-endpoint"
+    pending = list(pending)
+    while pending:
+        dataset = pending[0]
+        is_judged = dataset_family(dataset) in MESSAGE_FAMILIES.values()
+        # Only judged corpora record the judge: it is part of a run's scoring identity, and deterministic archives
+        # resume.
+        config = evaluation.model_copy(update={"judge": judge.identity}) if is_judged and judge else evaluation
+        connection = judge.connection if is_judged and judge else None
+        archive = archive_root(output, dataset)
+        for passes_left in reversed(range(DEFAULT_MAX_ATTEMPTS)):
+            logger.info("sampling %s into %s", dataset, archive)
+            try:
+                asyncio.run(execute((dataset,), archive, config, endpoint.base_url, api_key, connection))
+                break
+            except EvaluationInfrastructureError as failure:
+                servers = [(endpoint.base_url, api_key)]
+                if connection is not None:
+                    servers.append((connection.base_url, connection.api_key))
+                if not all(_answers(url, key) for url, key in servers):
+                    return pending
+                if not passes_left:
+                    raise
+                wait = pass_wait(failure)
+                logger.warning("%s; resuming in %.0f seconds, %d passes left", failure, wait, passes_left)
+                time.sleep(wait)
+        pending.pop(0)
+    return pending
+
+
+def _answers(base_url: str, api_key: str) -> bool:
+    try:
+        with OpenAI(base_url=base_url, api_key=api_key, timeout=SERVER_CHECK_TIMEOUT, max_retries=2) as client:
+            client.models.list()
+    except APIError as error:
+        logger.warning("%s does not answer: %s", base_url, error)
+        return False
+    return True
 
 
 def judge_model_config() -> ModelConfig:
