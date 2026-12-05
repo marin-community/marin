@@ -19,9 +19,9 @@ from verifyit.reasoning_markup import COMPLETED_STOP_REASON, ReasoningReply
 from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
+    FunctionCallSpec,
     JudgeSpec,
     NumericSpec,
-    PredictedActionSpec,
     ReasoningMarkupSpec,
     Spec,
     StructuredExactSpec,
@@ -140,7 +140,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
     match verifier, submission:
         case StructuredExactSpec(), JsonSubmission(value=value) | StateSubmission(value=value):
             return value
-        case PredictedActionSpec(), ActionSubmission(message=final):
+        case spec, ActionSubmission(message=final) if isinstance(spec, FunctionCallSpec):
             if not isinstance(final, AssistantToolCalls):
                 return ()
             return tuple(CandidateCall(call.name, call.object_arguments()) for call in final.calls)
@@ -150,7 +150,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
             if not isinstance(value, str):
                 raise SubmissionFailure("Text verifier requires a string JSON value")
             return value
-        case StructuredExactSpec() | PredictedActionSpec(), _:
+        case spec, _ if isinstance(spec, StructuredExactSpec | FunctionCallSpec):
             raise TypeError(f"{type(verifier).__name__} cannot grade a {type(submission).__name__}")
         case _, TextSubmission(value=value):
             return value

@@ -105,13 +105,18 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     TrialPolicy,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
+    AssistantToolCalls,
     ConversationInput,
+    ConversationToolCall,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
+    FinalAction,
+    FunctionDefinition,
     GraderMachine,
     RewardFile,
     RewardFileFormat,
@@ -119,6 +124,7 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    ToolResult,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -129,7 +135,9 @@ from verifyit.spec import (
     ExactSpec,
     JudgeCompletionPolicy,
     JudgeSpec,
+    PredictedActionSpec,
 )
+from verifyit.spec import FunctionCall as CandidateCall
 from zephyr.context import ZephyrContext
 
 CORPUS_TRIAL_SEED = 7
@@ -322,6 +330,99 @@ async def test_malformed_model_tool_arguments_score_zero_without_cancelling_othe
         raw["conversations"][0]["steps"][0]["turn"]["message"]["tool_calls"][0]["function"]["arguments"]
         == malformed_arguments
     )
+
+
+LOOKUP = FunctionDefinition(
+    name="lookup",
+    description="Look up a key.",
+    parameters={"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]},
+)
+
+
+def convert_next_action(row: RawRow, _context: ConversionContext):
+    expected = PredictedActionSpec(expected_calls=(CandidateCall("lookup", {"key": row.data["key"]}),))
+    return TaskSpec(
+        id=row.id,
+        context=ConversationInput(
+            events=(
+                TextMessage(role="user", content=f"Find {row.data['key']}."),
+                AssistantToolCalls(calls=(ConversationToolCall(call_id="c0", name="lookup", arguments={"key": "z"}),)),
+                ToolResult(call_id="c0", content="no match"),
+            )
+        ),
+        environment_requirements=EnvironmentRequirements(),
+        final_tools=(LOOKUP,),
+        answer_type=AnswerType.NATIVE_ACTION,
+        answer_format=FinalAction(require_call=True, max_calls=1),
+        grader=verifyit_package(expected).grader,
+        source=row.source,
+        tags=("eval",),
+    )
+
+
+@pytest.mark.asyncio
+async def test_final_action_generation_advertises_final_tools_and_archives_the_submitted_call(tmp_path, run_config):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "rows.jsonl").write_text("".join(json.dumps({"key": key}) + "\n" for key in ("a", "b")))
+    recipe = SourceRecipe(
+        name="next-action",
+        version="1",
+        source=SourceFiles("next-action", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
+        convert=convert_next_action,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    protocol = EvaluationProtocol(
+        benchmark="next-action",
+        version="1",
+        operation="chat_generation",
+        sampling=Sampling(temperature=0.7, top_p=1, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
+        trials=TrialPolicy(count=1, seed=CORPUS_TRIAL_SEED),
+        metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
+        primary_metric="accuracy",
+        summary=SummaryKind.MEAN,
+    )
+    corpus = str(tmp_path / "corpus")
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe, protocol, partial(chat_item, response_selection="final_only"), context, str(source), corpus
+            )
+    finally:
+        client.shutdown()
+    requests = []
+
+    async def model(request):
+        requests.append(request)
+        call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": '{"key": "a"}'}}
+        return ModelTurn(
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            (),
+            (),
+            None,
+            "tool_calls",
+            usage=TokenUsage(5, 2),
+        )
+
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, run_config, model)
+
+    assert {request.messages[0]["content"] for request in requests} == {"Find a.", "Find b."}
+    assert all(request.options["tools"][0]["function"]["name"] == "lookup" for request in requests)
+    assert all(
+        (request.options["tool_choice"], request.options["parallel_tool_calls"]) == ("required", False)
+        for request in requests
+    )
+    samples = sorted(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE), key=lambda row: -row["grading"]["score"])
+    assert [row["grading"]["score"] for row in samples] == [1.0, 0.0]
+    [archived] = json.loads(samples[0]["extracted"])
+    assert archived["function"] == {"name": "lookup", "arguments": '{"key": "a"}'}
+    _user, earlier, _result = samples[0]["prompt_messages"]
+    [earlier_call] = json.loads(earlier["content"])
+    assert (earlier["role"], earlier_call["function"]["name"]) == ("assistant", "lookup")
 
 
 @pytest.mark.asyncio
