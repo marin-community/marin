@@ -354,7 +354,7 @@ def run_sampling(run: SamplingRun) -> None:
             connection = JudgeConnection(judge_endpoint.base_url, judge_endpoint.api_key or "local-judge")
             assert judge.revision is not None
             identity = JudgeIdentity(
-                deployment=JUDGE_MODEL, models={judge.location: judge.revision}, default_model=JUDGE_MODEL
+                deployment=JUDGE_MODEL, models={JUDGE_MODEL: judge.revision}, default_model=JUDGE_MODEL
             )
         endpoint = session.model.endpoint
         evaluation = execution_config(runtime_config(model, settings, session))
