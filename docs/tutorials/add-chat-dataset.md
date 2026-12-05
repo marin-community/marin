@@ -100,7 +100,11 @@ Parquet writer and `normalize_chat_source(output_schema=...)`.
 Store source-message training flags as `source_train_turns`. This field is
 provenance; rendering does not apply it as a loss mask. Reasoning and final text
 can become separate output messages, so a training mask must be aligned with
-the rendered output before it is used.
+the rendered output before it is used. Store the aligned flags as
+`train_messages`, one boolean per output message (see
+`train_messages_from_source` in `nemotron_sft_v3.py`). A
+`ChatLmDatasetFormat(train_messages_field="train_messages")` keeps assistant
+messages flagged `False` in context and excludes them from the loss.
 
 ## 3. Register the source
 
