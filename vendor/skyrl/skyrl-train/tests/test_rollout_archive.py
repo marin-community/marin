@@ -457,15 +457,15 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     task_row = task_input(lowered_task(task, verifier=True))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
-    deadline = GradeResult(Outcome.INFRA_ERROR, None, failure=GradingFailure.VERIFIER_DEADLINE)
+    deadline_grade = GradeResult(Outcome.INFRA_ERROR, None, failure=GradingFailure.VERIFIER_DEADLINE)
     peer = replace(
         completed,
         rollout=replace(
             rollout,
             rollout_id="peer",
             outputs={},
-            grade=deadline,
-            task_grade=(TaskGradeSource.TASK_GRADING, deadline),
+            grade=deadline_grade,
+            task_grade=(TaskGradeSource.TASK_GRADING, deadline_grade),
             grade_from_group=False,
         ),
         trajectory_id=TrajectoryID("group", 1),
