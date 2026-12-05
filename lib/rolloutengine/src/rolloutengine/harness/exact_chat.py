@@ -10,7 +10,7 @@ from taskcompendium.direct_chat import unsupported_direct_chat_features
 from taskcompendium.models import CONVERSATION_ANSWERS, FinalAction, TaskSpec
 from taskcompendium.submission import conversation_messages
 
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
@@ -18,7 +18,7 @@ EXACT_CHAT_HARNESS = "exact_chat"
 
 
 @dataclass(frozen=True)
-class ExactChatHarness:
+class ExactChatHarness(Harness):
     """Generate one reply from the original task conversation.
 
     For final-action tasks, shell prompt options override caller options. The
