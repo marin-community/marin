@@ -12,9 +12,10 @@ import re
 import statistics
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import cast
@@ -69,7 +70,11 @@ GATE_REVISION = "2026.11.25"
 CONTROL_COUNT = 5
 GATE_REPORT_FILENAME = "gate_report.json"
 GATE_MARKDOWN_FILENAME = "gate_report.md"
+LAUNCH_COMPOSE_TIMEOUT_OPTION = "--compose-timeout"
+DEFAULT_LAUNCH_COMPOSE_TIMEOUT = 600
+_NATIVE_COMPARISON_COMPOSE_TIMEOUT = 120
 _NATIVE_PREPARATION_TIMEOUT = 300
+_NATIVE_PROGRESS_INTERVAL = 30
 _NATIVE_CONFIG_MODULE = "cloud.iris.config_cli"
 _NATIVE_ERROR = "native configuration cannot be composed"
 
@@ -791,7 +796,29 @@ def _native_diagnostic(
     return redact_string("".join(char for char in context if char.isprintable()))[:400]
 
 
-def _native_config(operation: str, *args: str):
+class _NativeComposeTimeout(InvalidComparison):
+    """The native compose subprocess exceeded its deadline."""
+
+
+def _native_progress_reporter(
+    progress: Path, operation: str, started: float, emit: Callable[[str], None]
+) -> Callable[[], None]:
+    last_stage = ""
+    last_report = started
+
+    def report_stage() -> None:
+        nonlocal last_stage, last_report
+        stage = progress.read_text().strip() if progress.exists() else operation
+        now = monotonic()
+        if stage != last_stage or now - last_report >= _NATIVE_PROGRESS_INTERVAL:
+            emit(f"{stage} ({now - started:.1f} s elapsed)")
+            last_stage, last_report = stage, now
+
+    report_stage()
+    return report_stage
+
+
+def _native_config(operation: str, *args: str, timeout: float, report_progress: Callable[[str], None] | None):
     checkout = skyrl_project_root()
     preparation = "Prepare SkyRL CPU environment"
     started = monotonic()
@@ -807,11 +834,17 @@ def _native_config(operation: str, *args: str):
         command = [str(interpreter), "-I", "-m", _NATIVE_CONFIG_MODULE]
         command += ["--checkout", str(checkout), "--progress-file", str(progress), *args]
         started = monotonic()
+        on_poll = (
+            _native_progress_reporter(progress, operation, started, report_progress)
+            if report_progress is not None
+            else None
+        )
         try:
-            result = run_skyrl_cpu(command, timeout=120)
+            result = run_skyrl_cpu(command, timeout=timeout, on_poll=on_poll)
             result.check_returncode()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-            raise InvalidComparison(
+            failure = _NativeComposeTimeout if isinstance(error, subprocess.TimeoutExpired) else InvalidComparison
+            raise failure(
                 f"{_NATIVE_ERROR}: {operation} after {monotonic() - started:.2f} s. "
                 f"{_native_diagnostic(error, progress)}"
             ) from error
@@ -822,10 +855,24 @@ def _native_config(operation: str, *args: str):
             raise InvalidComparison(f"{_NATIVE_ERROR}: {operation} returned invalid JSON") from error
 
 
-def compose_configs(paths: Sequence[str], *, validate_driver: bool = False) -> list[dict]:
+def compose_configs(
+    paths: Sequence[str],
+    *,
+    validate_driver: bool = False,
+    timeout: float = _NATIVE_COMPARISON_COMPOSE_TIMEOUT,
+    report_progress: Callable[[str], None] | None = None,
+) -> list[dict]:
     """Compose launch files and optionally check the driver configuration in SkyRL's CPU environment."""
     options = ("--validate-driver",) if validate_driver else ()
-    configs = _native_config("Compose native launch configurations", "compose", *options, "--", *paths)
+    configs = _native_config(
+        "Compose native launch configurations",
+        "compose",
+        *options,
+        "--",
+        *paths,
+        timeout=timeout,
+        report_progress=report_progress,
+    )
     if (
         not isinstance(configs, list)
         or len(configs) != len(paths)
@@ -836,7 +883,12 @@ def compose_configs(paths: Sequence[str], *, validate_driver: bool = False) -> l
 
 
 def validated_preset_config(
-    preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyRLRun], inputs: RunInputs
+    preset: presets.Preset,
+    spec: SkyRLSpec,
+    step: ArtifactStep[SkyRLRun],
+    inputs: RunInputs,
+    *,
+    compose_timeout: int,
 ) -> dict:
     """Validate a planned launch and return ``compose_preset(preset, inputs)``.
 
@@ -860,7 +912,17 @@ def validated_preset_config(
         (nominal,) = _write_preset_launches(root, preset, (inputs,))
         # One native process composes both documents, so a plan imports SkyRL once. The driver
         # check also covers the nominal document: same preset and inputs, other names.
-        _, nominal_config = compose_configs([str(launch), nominal], validate_driver=True)
+        try:
+            _, nominal_config = compose_configs(
+                [str(launch), nominal],
+                validate_driver=True,
+                timeout=compose_timeout,
+                report_progress=partial(click.echo, err=True),
+            )
+        except _NativeComposeTimeout as error:
+            raise InvalidComparison(
+                f"{error} Increase {LAUNCH_COMPOSE_TIMEOUT_OPTION} SECONDS to allow more time."
+            ) from error
     return nominal_config
 
 

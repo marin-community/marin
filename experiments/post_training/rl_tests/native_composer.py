@@ -14,7 +14,7 @@ the progress file and maps failures. Modules and global state persist between ca
 import json
 import select
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from marin.rl.skyrl import skyrl_cpu_environment
 
@@ -50,8 +50,8 @@ class NativeComposer:
     """Serve ``rl_gate.run_skyrl_cpu`` calls for the native configuration module from one process.
 
     Each call replaces the worker's ``os.environ`` with the environment a fresh process
-    would get. Other commands, and tests that replace ``rl_gate.run_skyrl_cpu``
-    themselves, keep the original subprocess path.
+    would get. The adapter calls a supplied ``on_poll`` once after waiting for the reply.
+    Other commands run in a fresh subprocess.
     """
 
     def __init__(self):
@@ -60,17 +60,25 @@ class NativeComposer:
         self._interpreter: str | None = None
 
     def run_skyrl_cpu(
-        self, command: list[str], *, env_vars: Mapping[str, str] | None = None, timeout: float | None = None, **kwargs
+        self,
+        command: list[str],
+        *,
+        env_vars: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        on_poll: Callable[[], None] | None = None,
+        **kwargs,
     ) -> subprocess.CompletedProcess[str]:
         interpreter, *options = command[:4]
         if options != ["-I", "-m", gate._NATIVE_CONFIG_MODULE] or kwargs:
-            return self._run_skyrl_cpu(command, env_vars=env_vars, timeout=timeout, **kwargs)
+            return self._run_skyrl_cpu(command, env_vars=env_vars, timeout=timeout, on_poll=on_poll, **kwargs)
         process = self._worker(interpreter)
         assert process.stdin is not None and process.stdout is not None
         request = {"module": gate._NATIVE_CONFIG_MODULE, "args": command[4:], "env": skyrl_cpu_environment(env_vars)}
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
         ready, _, _ = select.select([process.stdout], [], [], timeout)
+        if on_poll is not None:
+            on_poll()
         if not ready:
             self.close()
             raise subprocess.TimeoutExpired(command, timeout)
