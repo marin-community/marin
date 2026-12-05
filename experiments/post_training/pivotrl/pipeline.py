@@ -253,7 +253,7 @@ def publish(prepared: str, output: str, family: Family, part: int, trials: int, 
 
 @dataclass(frozen=True)
 class SamplingRun:
-    """Corpora sampled on one Mochi server, and the archive root their attempts go to."""
+    """Corpora sampled in turn on one Mochi server; each writes its own archive under ``output``."""
 
     datasets: tuple[str, ...]
     output: str
@@ -289,15 +289,27 @@ def run_sampling(run: SamplingRun) -> None:
     with remote_inference(config) as session:
         endpoint = session.model.endpoint
         evaluation = execution_config(runtime_config(model, settings, session))
-        execute_with_retries(
-            run.datasets,
-            run.output,
-            evaluation,
-            endpoint.base_url,
-            endpoint.api_key or "local-endpoint",
-            None,
-            max_attempts=DEFAULT_MAX_ATTEMPTS,
-        )
+        for dataset in run.datasets:
+            output = archive_root(run.output, dataset)
+            logger.info("sampling %s into %s", dataset, output)
+            execute_with_retries(
+                (dataset,),
+                output,
+                evaluation,
+                endpoint.base_url,
+                endpoint.api_key or "local-endpoint",
+                None,
+                max_attempts=DEFAULT_MAX_ATTEMPTS,
+            )
+
+
+def archive_root(output: str, dataset: str) -> str:
+    """The archive of one corpus: its family and part under ``output``.
+
+    evaldash loads a benchmark's samples table whole, so each corpus keeps its own archive.
+    """
+    family, part = dataset.rstrip("/").split("/")[-2:]
+    return f"{output}/{family}/{part}"
 
 
 @click.group()
@@ -341,7 +353,7 @@ def publish_command(prepared: str, output: str, families: tuple[str, ...], trial
 
 @cli.command("sample")
 @click.option("--dataset", "datasets", multiple=True, required=True, help="Published corpus root; repeatable.")
-@click.option("--output", required=True, help="FineStore archive root; an existing root resumes.")
+@click.option("--output", required=True, help="Root of the per-corpus FineStore archives; an existing archive resumes.")
 @click.option("--priority", type=click.Choice(["production", "interactive", "batch"]), default="interactive")
 @click.option("--source-limit", type=int, default=None, help="Sample only the first N items of each corpus.")
 @click.option("--job-name", default=None)
