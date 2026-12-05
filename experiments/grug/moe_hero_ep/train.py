@@ -1001,6 +1001,16 @@ def _tree_to_memory_kind(tree, memory_kind: str):
     return jax.tree.map(_move, tree)
 
 
+def _tree_to_device_after(tree, value):
+    """Move a pinned-host tree to the device once `value` exists.
+
+    The copies read nothing the rest of the step computes, so without the barrier the scheduler is free to start
+    one before the backward pass, where its device buffer stays allocated through the step's memory peak.
+    """
+    _, tree = jax.lax.optimization_barrier((value, tree))
+    return _tree_to_memory_kind(tree, "device")
+
+
 def initial_state(
     model_config: GrugModelConfig,
     *,
@@ -1259,11 +1269,14 @@ def _make_train_step(
             grads = clip.grads
             metrics[GRAD_NORM_METRIC] = clip.pre_clip_norm
             metrics[GRAD_CLIPPED_METRIC] = clip.clipped.astype(jnp.float32)
-        opt_state_in = _tree_to_memory_kind(state.opt_state, "device") if offload_opt_state else state.opt_state
+        # The state copies wait for the gradient norm, a scalar that needs the whole backward pass. Waiting for the
+        # gradients themselves would materialize their fp32 casts, which XLA otherwise fuses into each reader.
+        grad_norm = metrics[GRAD_NORM_METRIC]
+        opt_state_in = _tree_to_device_after(state.opt_state, grad_norm) if offload_opt_state else state.opt_state
         if master_param_mode == MasterParamMode.FP32_PINNED_HOST:
             if state.master_params is None:
                 raise ValueError("master_params must be initialized for an FP32 pinned-host master.")
-            master_params_in = _tree_to_memory_kind(state.master_params, "device")
+            master_params_in = _tree_to_device_after(state.master_params, grad_norm)
             master_params_in = apply_qb_betas(master_params_in, state.pending_qb_betas)
             master_grads = _FP32_POLICY.cast_to_param(grads)
             updates, opt_state = optimizer.update(master_grads, opt_state_in, master_params_in)
