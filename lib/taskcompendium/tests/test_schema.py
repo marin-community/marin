@@ -417,7 +417,7 @@ def test_schema_0_30_payloads_upgrade_to_grader_placements():
     original = json.loads(payloads["script-collect"])["grader"]
     assert isinstance(script, ScriptGrader) and script.placement.model_dump(mode="json") == {
         "kind": "grader_machine",
-        "environment": original["environment"],
+        "environment": {**original["environment"], "readiness": None, "services": []},
         # A 0.30 collect command has no deadline of its own; the grader's limit bounds it.
         "collect": [{**command, "timeout": None} for command in original["collect"]],
         "artifacts": original["artifacts"],
