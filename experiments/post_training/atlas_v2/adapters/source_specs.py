@@ -132,12 +132,16 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     )
 
 
+def extract_spdx_licenses_from_tags(tags: Sequence[object]) -> tuple[str, ...]:
+    """Extract SPDX license identifiers from ``license:<spdx>`` declaration tags."""
+    return tuple(str(t).split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:"))
+
+
 def extract_declaration_spdx_licenses(source: RlDataSource[Any]) -> tuple[str, ...]:
     """Extract SPDX license identifiers from a real origin/main RlDataSource declaration."""
     decl = source.declaration.model_dump(mode="json")
     tags = decl.get("tags") or []
-    found = [str(t).split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
-    return tuple(found)
+    return extract_spdx_licenses_from_tags(tags) if isinstance(tags, list) else ()
 
 
 def load_origin_main_sources(

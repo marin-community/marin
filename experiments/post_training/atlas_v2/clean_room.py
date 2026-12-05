@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 from marina.client import DEFAULT_MARINA_URL, applet_query
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.atlas_v2.adapters.source_specs import extract_spdx_licenses_from_tags
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
@@ -52,7 +53,7 @@ from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 LIVE_ATLAS_APPLET_ID = "c9742a15-fb46-4d56-bc88-aa916351ebd3"
 CLEAN_ROOM_COMMIT_SHA = "c1ea400000000000000000000000000000000001"
 
-# Authoritative mapping from every live v49 and Atlas v2 exclusion reason
+# Authoritative mapping from every live catalog and Atlas v2 exclusion reason
 # to the exact Atlas v2 stage that enforces that gate.
 EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     # Stage 1: license_check (license & upstream access eligibility)
@@ -92,7 +93,7 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
 
 @dataclass(frozen=True)
 class LiveSourceSnapshot:
-    """Typed read-only projection of one source from live v49 atlas_source_registry."""
+    """Typed read-only projection of one source from live atlas_source_registry."""
 
     source_id: str
     status: SourceStatus
@@ -188,8 +189,8 @@ def resolve_pending_hold_stage(snapshot: LiveSourceSnapshot) -> StageName | None
 def _extract_spdx_from_tags(tags: Any) -> tuple[str, ...]:
     if not isinstance(tags, list):
         return ("Apache-2.0",)
-    found = [str(t).split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
-    return tuple(found) if found else ("Apache-2.0",)
+    found = extract_spdx_licenses_from_tags(tags)
+    return found if found else ("Apache-2.0",)
 
 
 def _map_grader_type(raw: str | None) -> GraderType:

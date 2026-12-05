@@ -28,6 +28,7 @@ class DaytonaBuildOutcome:
     ok: bool
     build_seconds: float
     startup_seconds: float
+    snapshot_name: str | None = None
     ghcr_uri: str | None = None
     error: str | None = None
 
@@ -128,11 +129,12 @@ class DaytonaSdkBuildBackend:
                             ok=True,
                             build_seconds=build_seconds,
                             startup_seconds=startup_seconds,
-                            ghcr_uri=f"daytona://{snapshot_name}",
+                            snapshot_name=snapshot_name,
+                            ghcr_uri=None,
                         )
                     finally:
                         await client.delete(sandbox)
-            except Exception as exc:
+            except RuntimeError as exc:
                 elapsed = max(0.0, self._clock() - t0)
                 return DaytonaBuildOutcome(
                     ok=False,

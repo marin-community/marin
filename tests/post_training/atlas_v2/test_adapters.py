@@ -480,7 +480,8 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
     assert outcome.ok is True
     assert outcome.build_seconds == 12.5
     assert outcome.startup_seconds == 3.0
-    assert outcome.ghcr_uri == "daytona://shellbox-test-snap"
+    assert outcome.snapshot_name == "shellbox-test-snap"
+    assert outcome.ghcr_uri is None
     assert fake_client.created == ["shellbox-test-snap"]
     assert fake_client.deleted == ["sbx-shellbox-test-snap"]
 
