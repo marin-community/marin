@@ -9,7 +9,7 @@ from typing import Any
 from rltypes.execution import ExecutionLimits
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, is_text_message
 
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt
 
 ASSISTANT_PREFIX_HARNESS = "assistant_prefix"
@@ -29,7 +29,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
 
 
 @dataclass(frozen=True)
-class AssistantPrefixHarness:
+class AssistantPrefixHarness(Harness):
     """Continue the final assistant message once, retaining raw text for grading."""
 
     context_recovery = ContextRecovery.NEVER

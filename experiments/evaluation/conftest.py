@@ -12,7 +12,7 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from huggingface_hub import HfApi
 from rltypes.execution import ExecutionLimits
-from shellbox.machine import MachineResources, NetworkPolicy
+from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
@@ -80,7 +80,8 @@ def coreweave_credentials(monkeypatch):
 
 def convert_answer(row: RawRow, _context: ConversionContext) -> TaskSpec:
     task = answer_task(row, prompt=row.data["prompt"], spec=ExactSpec(expected=("red",)))
-    return task.model_copy(update={"tags": ("eval",), "default_resources": MachineResources(network=NetworkPolicy.DENY)})
+    environment = task.environment_requirements.model_copy(update={"network": NetworkPolicy.DENY})
+    return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
 
 
 def episode_item(task: TaskSpec, *, agent: AgentEpisode = AGENT) -> EvaluationItem:

@@ -12,26 +12,26 @@ from rltypes.rollouts import ChatMessage
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
 from skyrl_gym.rollout_specs import is_shell_harness
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
-from marinskyrl.agent_harnesses import PI_HARNESS
 from skyrl_train.task_inputs import TaskInput, task_messages
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
-    GraderMachine,
-    CommandSemantics,
     EnvironmentRequirements,
+    GraderMachine,
     ResourceGroups,
     ScriptGrader,
     Source,
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
-from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, machine_runtime, text_task
+from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, text_task
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 
@@ -39,8 +39,8 @@ from transformers import PreTrainedTokenizerFast
 class LocalAdmissionFactory:
     backend = Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        check_local_environment(requirements, spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return matches_local_environment(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError(f"Admission must not acquire a machine: {spec}")
@@ -66,19 +66,18 @@ FACTORIES = {
 }
 
 
-def test_a_dataset_machine_attaches_only_to_rows_that_need_one(tmp_path: Path):
+def test_a_machine_is_requested_only_for_rows_that_need_one(tmp_path: Path):
     shell = text_task("shell-task", source="probes").model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
     output = text_task("output-task", source="probes").model_copy(update={"output_paths": ("/workspace/answer.txt",)})
     reply = text_task("reply-task", source="probes")
-    runtime = machine_runtime("shellsim")
-    inputs = _load(tmp_path, (shell, output, reply), task_machine_by_dataset={"probes": runtime.model_dump()})
+    inputs = _load(tmp_path, (shell, output, reply))
     loaded = [item.spec for item in inputs]
-    assert [spec.task_machine for spec in loaded] == [runtime, runtime, None]
+    assert [spec.task_machine is not None for spec in loaded] == [True, True, False]
     for spec in (loaded[0], loaded[2]):
-        validate_spec(spec, {"shellsim": ShellSimMachineFactory()})
+        validate_spec(spec, ShellboxContext((ShellSimMachineFactory(),)))
 
 
-def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path):
+def test_mixed_dataset_leaves_placement_to_the_worker_deployment(tmp_path: Path):
     simulated = text_task("simulated-task", source="mixed").model_copy(
         update={"environment_requirements": SHELL_ENVIRONMENT}
     )
@@ -86,19 +85,14 @@ def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path
         update={"environment_requirements": NATIVE_ENVIRONMENT}
     )
     reply = text_task("reply-task", source="mixed")
-    shellsim, daytona = machine_runtime("shellsim"), machine_runtime("daytona")
-    inputs = _load(
-        tmp_path,
-        (simulated, linux, reply),
-        task_machine_by_command_semantics={
-            CommandSemantics.SHELL_SIMULATOR.value: shellsim.model_dump(),
-            CommandSemantics.LINUX_PROCESS.value: daytona.model_dump(),
-        },
-    )
+    inputs = _load(tmp_path, (simulated, linux, reply), linux_task_resources={"cpus": 1, "storage_mb": 10240})
     loaded = [item.spec for item in inputs]
-    assert [spec.task_machine for spec in loaded] == [shellsim, daytona, None]
-    for spec in loaded:
-        validate_spec(spec, {"shellsim": ShellSimMachineFactory(), **FACTORIES})
+    assert loaded[0].task_machine.cpus is None and loaded[0].task_machine.storage_mb is None
+    assert (loaded[1].task_machine.cpus, loaded[1].task_machine.storage_mb) == (1, 10240)
+    validate_spec(loaded[0], ShellboxContext((ShellSimMachineFactory(),)))
+    validate_spec(loaded[1], ShellboxContext((FACTORIES["daytona"],)))
+    validate_spec(loaded[1], ShellboxContext((DockerMachineFactory(),)))
+    validate_spec(loaded[2], ShellboxContext())
 
 
 def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_path: Path):
@@ -153,7 +147,7 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     assert is_shell_harness(loaded[0].harness)
     assert loaded[1].harness == ASSISTANT_PREFIX_HARNESS
     for spec in loaded:
-        validate_spec(spec, FACTORIES)
+        validate_spec(spec, ShellboxContext(FACTORIES.values()))
 
 
 def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):
@@ -175,4 +169,4 @@ def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):
 
     assert task_messages(spec)[-1] == {"role": "assistant", "content": '{"a":[1'}
     assert spec.harness == ASSISTANT_PREFIX_HARNESS
-    validate_spec(spec, {})
+    validate_spec(spec, ShellboxContext())

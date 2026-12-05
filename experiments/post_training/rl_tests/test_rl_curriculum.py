@@ -12,9 +12,9 @@ from finestore.rl.strata import TaskStrata
 from marin.execution.lazy import ArtifactStep, materialized_config, run
 from marin.experiment.cli import graph_handles
 from rltypes.rollouts import ChatMessage
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     PlainText,

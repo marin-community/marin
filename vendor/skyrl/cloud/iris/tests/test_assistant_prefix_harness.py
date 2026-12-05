@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from rltypes.task_errors import RetrySettings
 import pytest
+from shellbox.context import ShellboxContext
 from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import assistant_prefix_prompt
 from rolloutengine.models import RolloutContractError
@@ -148,7 +149,7 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
         config,
         WholeTaskProjection(config, WorkerTokenizer()),
         DirectModelClient(Engine()),
-        {},
+        ShellboxContext(),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=30,
     )
@@ -222,7 +223,7 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
         config,
         WholeTaskProjection(config, WorkerTokenizer()),
         DirectModelClient(Engine()),
-        {},
+        ShellboxContext(),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=30,
     )
@@ -276,7 +277,7 @@ async def test_a_malformed_turn_is_rejected_or_penalized_by_reward_shaping(
         config,
         WholeTaskProjection(config, WorkerTokenizer()),
         Client(),
-        {},
+        ShellboxContext(),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=30,
     )

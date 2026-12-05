@@ -29,20 +29,19 @@ import pyarrow.parquet as pq
 import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
 from rltypes.rollouts import ChatMessage
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
-    InlineFile,
     PlainText,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
     Source,
-    TaskResource,
     TaskSpec,
 )
 from tomlkit.items import Table

@@ -7,6 +7,7 @@ import json
 
 from pydantic import TypeAdapter
 from rltypes.rollouts import ChatMessage
+from shellbox.image import TaskResource
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.json_objects import unique_object
 from verifyit.spec import StructureClosureSpec
@@ -14,7 +15,7 @@ from verifyit.spec import StructureClosureSpec
 from taskcompendium.chat import chat_input
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import Source, TaskResource, TaskSpec
+from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.models import ImportRejection, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 

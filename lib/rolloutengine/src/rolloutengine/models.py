@@ -21,7 +21,7 @@ from rltypes.rollouts import (
     RolloutOperation,
     TokenUsage,
 )
-from shellbox.machine import MachineResources, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -347,34 +347,6 @@ TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
 
 
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    backend: str = Field(min_length=1)
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-    user: str | None
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
-
-    def with_resources(self, resources: MachineResources) -> "MachineRuntimeSpec":
-        """Apply task-level resource and network overrides onto this machine runtime."""
-        return self.model_copy(
-            update={
-                "network": resources.network,
-                "cpus": self.cpus if resources.cpus is None else resources.cpus,
-                "memory_mb": self.memory_mb if resources.memory_mb is None else resources.memory_mb,
-                "storage_mb": self.storage_mb if resources.storage_mb is None else resources.storage_mb,
-                "gpus": resources.gpus,
-            }
-        )
-
-
 class TaskRolloutSpec(BaseModel):
     """An unchanged task definition and the choices that run it.
 
@@ -401,6 +373,29 @@ class TaskRolloutSpec(BaseModel):
         if value.cleanup_timeout is None:
             raise ValueError("TaskRolloutSpec.limits.cleanup_timeout must be explicit")
         return value
+
+    @classmethod
+    def from_artifact(cls, document: str) -> "TaskRolloutSpec":
+        """Read a lowered rollout, including published rows that carry a legacy backend and user."""
+        payload = json.loads(document)
+        for role in ("task_machine", "verifier_machine"):
+            runtime = payload.get(role)
+            if not isinstance(runtime, dict):
+                continue
+            runtime.pop("backend", None)
+            user = runtime.pop("user", None)
+            if user is None:
+                continue
+            task = payload["task"]
+            environment = (
+                task.setdefault("environment_requirements", {})
+                if role == "task_machine"
+                else task["grader"]["placement"]["environment"]
+            )
+            if environment.get("execution_user") not in (None, user):
+                raise ValueError(f"{role} user conflicts with its declared execution user")
+            environment["execution_user"] = user
+        return cls.model_validate(payload)
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

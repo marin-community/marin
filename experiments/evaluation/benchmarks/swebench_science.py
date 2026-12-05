@@ -19,7 +19,8 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage
-from shellbox.machine import MachineResources, NetworkPolicy
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.spec import AgentEpisode, PiAgent
 from taskcompendium.importers.harbor.package import (
     AGENT_CAPABILITIES,
@@ -32,17 +33,14 @@ from taskcompendium.importers.harbor.sources import LoweredSource, extend_source
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
-    InlineFile,
     PlainText,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
     TaskSpec,
     VerifierArtifact,
     VerifierCommand,
@@ -117,6 +115,10 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
             docker_image=solver.docker_image,
             docker_build=solver.docker_build,
             working_directory=solver.workdir,
+            network=NetworkPolicy.DENY,
+            cpus=solver_env["cpus"],
+            memory_mb=solver_env["memory_mb"],
+            storage_mb=SOLVER_DISK_MB,
             setup_commands=(LOG_DIRECTORIES,),
             environment_variables={**solver_env.get("env", {}), **agent.get("env", {})},
         ),
@@ -157,12 +159,6 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
         default_limits=ExecutionLimits(
             total_turn_timeout=agent["timeout_sec"],
             verifier_timeout=verifier["timeout_sec"],
-        ),
-        default_resources=MachineResources(
-            cpus=solver_env["cpus"],
-            memory_mb=solver_env["memory_mb"],
-            storage_mb=SOLVER_DISK_MB,
-            network=NetworkPolicy.DENY,
         ),
         tags=("eval",),
         labels={"harbor_path": directory.name},

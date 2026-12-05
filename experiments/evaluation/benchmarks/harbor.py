@@ -5,7 +5,7 @@
 
 A declaration pins a package source, a grading rule, the agent and its token limits.
 ``taskcompendium.importers.harbor`` lowers each package's timeouts, resources and network policy
-to the task's ``default_limits`` and ``default_resources``. A source's ``JobSettings`` can
+to the task's ``default_limits`` and ``environment_requirements``. A source's ``JobSettings`` can
 override package timeouts and storage and install agents such as Pi. The checked-in
 ``harbor_images/<lock>.json`` pins container images across rebuilds. Datasets whose
 packages name the same images share a lock. Refresh a lock after changing a source revision::
@@ -24,7 +24,6 @@ from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rltypes.execution import ExecutionLimits
-from shellbox.machine import MachineResources
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeAgent,
@@ -38,7 +37,7 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.harbor.config import HarborTaskConfig, UnsupportedHarborFeature, read_task_config
+from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digests
 from taskcompendium.importers.harbor.package import (
     GradingRule,
@@ -47,7 +46,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
-from taskcompendium.models import TaskSpec, grader_environment
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -130,21 +129,6 @@ def package_tests(_directory: Path) -> GradingRule:
     return PackageTests()
 
 
-def require_agent_sized_verifier(config: HarborTaskConfig, resources: MachineResources | None) -> None:
-    """Reject a package whose separate verifier is larger than its agent's machine.
-
-    A curated run gives the grader's machine the agent's size, so it would undersize such a verifier.
-    """
-    verifier = config.verifier.environment
-    if verifier is None:
-        return
-    for field in ("cpus", "memory_mb", "storage_mb"):
-        needed = getattr(verifier, field)
-        given = None if resources is None else getattr(resources, field)
-        if needed is not None and (given is None or needed > given):
-            raise UnsupportedHarborFeature(f"the verifier's {field} {needed} exceeds the agent's {given}")
-
-
 @dataclass(frozen=True)
 class HarborConversion:
     """Lower one package row, after ``edits`` and as ``job`` runs it, with its grading rule and locked image digests."""
@@ -172,10 +156,6 @@ class HarborConversion:
                     image_digests=self.image_digests,
                     job=job,
                 )
-                # Compare against the agent size after job overrides. Answer-file grading uses no verifier machine.
-                if grader_environment(task.grader) is not None:
-                    config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
-                    require_agent_sized_verifier(config, task.default_resources)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         return task.model_copy(update={"tags": ("eval",)})

@@ -8,16 +8,15 @@ import subprocess
 
 import pytest
 from rltypes.rollouts import ChatMessage
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
-    InlineFile,
     NoGrader,
     PlainText,
     ResourceGroups,
     Source,
-    TaskResource,
     TaskSpec,
 )
 

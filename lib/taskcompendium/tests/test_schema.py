@@ -9,14 +9,14 @@ import json
 import pytest
 from pydantic import ValidationError
 from rltypes.rollouts import ChatMessage, ToolCall
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from verifyit.spec import ExactSpec, JudgeSpec
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,

@@ -8,11 +8,11 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 from rltypes.rollouts import ChatMessage
+from shellbox.image import TaskResource
 
 from taskcompendium.models import (
     GradingAttempt,
     StateSubmission,
-    TaskResource,
     decode_json_value,
 )
 from taskcompendium.runtime.resources import resource_bytes

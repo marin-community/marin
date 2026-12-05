@@ -9,20 +9,20 @@ import pyarrow.parquet as pq
 from finestore.rl.strata import MembershipState, SelectionDefinition, SelectionTaskRow
 from finestore.schema import arrow_schema
 from rltypes.rollouts import ChatMessage
-from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec
+from rolloutengine.models import TaskRolloutSpec
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec
-from shellbox.machine import NetworkPolicy
+from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     Source,
     TaskSpec,
 )
-from taskcompendium.identity import canonical_sha256
-from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata
 
 SHELL_ENVIRONMENT = EnvironmentRequirements(
     command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
@@ -83,15 +83,13 @@ def task_input(
     )
 
 
-def machine_runtime(backend: str) -> MachineRuntimeSpec:
+def machine_runtime() -> MachineRuntimeSpec:
     return MachineRuntimeSpec(
-        backend=backend,
         network=NetworkPolicy.DENY,
         cpus=None,
         memory_mb=None,
         storage_mb=None,
         gpus=0,
-        user=None,
         startup_timeout=5,
         cleanup_timeout=5,
     )
@@ -128,13 +126,13 @@ def lowered_task(
     session_name: str = "shellbox",
     *,
     max_turns: int = 2,
-    backend: str | None = None,
-    verifier_backend: str | None = None,
+    machine: bool = False,
+    verifier: bool = False,
     **limits,
 ) -> TaskRolloutSpec:
     return rollout_spec(
         task,
         session_spec(session_name, max_turns=max_turns, **limits),
-        task_machine=None if backend is None else machine_runtime(backend),
-        verifier_machine=None if verifier_backend is None else machine_runtime(verifier_backend),
+        task_machine=machine_runtime() if machine else None,
+        verifier_machine=machine_runtime() if verifier else None,
     )

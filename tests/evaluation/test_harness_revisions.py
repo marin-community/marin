@@ -19,10 +19,10 @@ HARNESS_SOURCES = {
 # The revision each harness's sources were last reviewed at, and their digest. An edit to these sources changes
 # what an episode is graded on; bump the harness's revision in EPISODE_HARNESS_REVISIONS and update its pin.
 PINNED = {
-    "shell": ("2026.12.04.1", "c07b663f702452965c0b9c3ca3ed98b5b93cdceb86fea396bb6890e1c85f7496"),
-    "terminus-2": ("2026.12.04.1", "5018674d420e8ff2651a3eab2ce02f49870b0a7c8050169036c9d02b8c014db7"),
-    "pi": ("2026.12.04.1", "6942ae9b88136624d63104854fd6551ede4aba829fc24a7b160afd3c0486317c"),
-    "mini-swe-agent": ("2026.12.04.1", "5eff4cb8eff1a19422a7a1d08d3359cf64dc5ec91de9dc9501d33128dda62b16"),
+    "shell": ("2026.12.04.2", "8dae91f6fd85e00bc74585107ba9f438cff04b5f6ff26e3c39772a415dbfe3da"),
+    "terminus-2": ("2026.12.04.2", "0b3907b802c48b5a2a131071488ad902fbbd99f388c0ece7ef3cb612d06a8670"),
+    "pi": ("2026.12.04.2", "8773a7d48432a306f99fb1b968ad418a316743c717a3323753571a4558894bbd"),
+    "mini-swe-agent": ("2026.12.04.2", "37ad3171f1d2b4c726ddfb79884820bd45000b4f3080d244530690c04efd9f72"),
 }
 
 

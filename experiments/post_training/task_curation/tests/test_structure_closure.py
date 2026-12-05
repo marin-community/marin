@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from rltypes.rollouts import ChatMessage
-from taskcompendium.models import TaskResource
+from shellbox.image import TaskResource
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, IntendedUse

@@ -23,18 +23,19 @@ from dataclasses import dataclass, replace
 import pytest
 from rltypes.grading import GradeResult
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import matches_local_environment
+from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import (
     Backend,
     DockerImage,
-    ExecutionRequirements,
     HostImage,
     MachineSpec,
 )
+from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import (
     EnvironmentRequirements,
     GradingAttempt,
-    TaskResource,
     TaskSpec,
     grader_environment,
 )
@@ -55,11 +56,10 @@ class LocalGraderFactory:
     backend: Backend
     image: str = LOCAL_GRADER_IMAGE
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         if self.backend == Backend.LOCAL:
-            check_local_environment(requirements, spec)
-            return
-        DockerMachineFactory().check_environment(requirements, spec)
+            return matches_local_environment(spec)
+        return DockerMachineFactory().matches(spec)
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
         return await DockerMachineFactory().create(replace(spec, source=DockerImage(self.image)))
@@ -76,13 +76,21 @@ class LocalGraderMachines:
     def identity(self) -> dict:
         return {"backend": Backend.DOCKER.value, "image": self.image}
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[LocalGraderFactory, MachineSpec]:
-        if environment.packages_lock is not None:
-            return LocalGraderFactory(Backend.LOCAL, self.image), MachineSpec(HostImage(), memory_mb=memory_mb)
-        assert environment.docker_image is not None
-        return LocalGraderFactory(Backend.DOCKER, self.image), MachineSpec(
-            DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
+    def context(self) -> ShellboxContext:
+        return ShellboxContext(
+            (
+                LocalGraderFactory(Backend.LOCAL, self.image),
+                LocalGraderFactory(Backend.DOCKER, self.image),
+            )
         )
+
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
+        if environment.packages_lock is not None:
+            spec = MachineSpec(HostImage(), memory_mb=memory_mb)
+        else:
+            assert environment.docker_image is not None
+            spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus)
+        return apply_machine_requirements(environment, spec)
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:
@@ -105,7 +113,7 @@ def grade(
         attempt = GradingAttempt((*task.context, FILE_SUBMISSION_MESSAGE), dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
-    return asyncio.run(sandbox_grade(task, attempt, *machines.machine(environment, memory_mb)))
+    return asyncio.run(sandbox_grade(task, attempt, machines.context(), machines.machine_spec(environment, memory_mb)))
 
 
 def with_verifier_file(task: TaskSpec, replacement: TaskResource) -> TaskSpec:

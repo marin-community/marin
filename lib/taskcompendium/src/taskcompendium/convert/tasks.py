@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from rltypes.rollouts import ChatMessage
+from shellbox.image import TaskResource
 from verifyit.spec import PytestSpec, Spec
 
 from taskcompendium.convert.answers import evidence_resource
@@ -19,7 +20,6 @@ from taskcompendium.models import (
     GraderMachine,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
 )
 from taskcompendium.pipeline.models import RawRow

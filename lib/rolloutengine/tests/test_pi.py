@@ -16,10 +16,12 @@ import httpx
 import openai
 import pytest
 from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall
+from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
-from shellbox.machine import Command, ExitReason, Result
+from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
-from taskcompendium.models import ProviderRequirement
+from taskcompendium.models import EnvironmentRequirements, ProviderRequirement
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
@@ -38,6 +40,7 @@ from rolloutengine.agents.pi.agent import (
     mcp_servers,
     pi_harness,
 )
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
     TOTAL_TURN_TIMEOUT_STOP_REASON,
@@ -45,6 +48,7 @@ from rolloutengine.models import (
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
+    TaskRolloutSpec,
     TraceMode,
 )
 from rolloutengine.recorder import harness_rollout
@@ -52,6 +56,7 @@ from rolloutengine.test_support import (
     REPLAY_MODEL,
     ReplayEndpoint,
     arithmetic_task,
+    machine_runtime,
     recorded_requests,
     replay_rollout,
     replay_scenarios,
@@ -275,6 +280,28 @@ async def unavailable_tokenizer(payload: dict[str, Any]) -> Any:
     raise AssertionError("This request does not tokenize")
 
 
+def test_pi_requires_a_machine_that_can_run_its_process_relay():
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=f"example.invalid/pi@sha256:{'1' * 64}"
+    )
+    spec = TaskRolloutSpec(
+        task=task(environment_requirements=environment),
+        harness="pi",
+        task_machine=machine_runtime(),
+        verifier_machine=None,
+        limits=rollout_limits(),
+    )
+    options = PiOptions(
+        model=MODEL, thinking_format=PiThinkingFormat.CHAT_TEMPLATE, max_input_tokens=2048, max_output_tokens=256
+    )
+    harnesses = {"pi": pi_harness(options, unavailable_tokenizer)}
+    iris = ShellboxConfig(order=(Backend.IRIS,)).context()
+    with pytest.raises(UnsupportedMachineSpec):
+        RolloutEngine(iris, harnesses).check(spec)
+    docker = ShellboxConfig(order=(Backend.DOCKER,)).context()
+    RolloutEngine(docker, harnesses).check(spec)
+
+
 def turn(
     message: ChatMessage,
     stop_reason: str = "stop",
@@ -390,7 +417,7 @@ def available_port() -> int:
 
 
 @dataclass
-class SimulatedPiMachine:
+class SimulatedPiMachine(ShellboxProcessMachine):
     """A task machine whose image has Pi 0.87.0, and whose Pi sends one streamed chat request through the relay.
 
     The relay's guest listener runs as a local process, so the simulated Pi reaches it at the relay port. With

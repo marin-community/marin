@@ -15,11 +15,11 @@ import re
 from dataclasses import replace
 
 from rltypes.rollouts import ChatMessage
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
