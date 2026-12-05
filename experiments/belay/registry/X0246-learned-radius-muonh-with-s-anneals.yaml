@@ -11,7 +11,7 @@ intake:
   author: WhenWen
   approved_by: WhenWen (trusted)
 code_commits:
-- 6109d186de48acab989453032ce63935c6c0b860
+- 3d0a8783b6efc1ca2da1cca2a6592ceef59af90d
 trials:
 - id: t001
   variant: learned-radius MuonH + s(t)^2 head and late-matrix anneal

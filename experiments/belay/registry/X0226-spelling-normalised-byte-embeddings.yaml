@@ -14,7 +14,7 @@ intake:
   author: armorfaye
   approved_by: ClassicLarry
 code_commits:
-- 1a21f950481b6645cefb5affc6f4977aa54de5e8
+- df4e72700d349b41380c85cd96f2bfb63870d8f4
 trials:
 - id: t001
   variant: space/case-normalised byte rows on input embeddings

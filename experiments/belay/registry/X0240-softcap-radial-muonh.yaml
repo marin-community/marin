@@ -11,7 +11,7 @@ intake:
   author: WhenWen
   approved_by: WhenWen (trusted)
 code_commits:
-- 931d94816e43ecd448e6cec260e021064b6b3bc0
+- b9f9973d69c164adb31c5af5200cd46f37665071
 trials:
 - id: t001
   variant: softcap radial MuonH, cap c=2

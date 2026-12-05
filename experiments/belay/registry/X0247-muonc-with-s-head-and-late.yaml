@@ -11,7 +11,7 @@ intake:
   author: WhenWen
   approved_by: WhenWen (trusted)
 code_commits:
-- 43cba9ad203f90fceb113f0c320f87de9dc56b12
+- 84c7fb1b5c0844dd0698d487a201693971d5b3b6
 trials:
 - id: t001
   variant: MuonC lambda 0.2 + s(t)^2 head and late-matrix anneal

@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- ff2946d7ad731e42d3b87d2429d458a6321e875e
+- 96db4cbbf855b01d4d6205c0fbf30709b3bdea0f
 trials:
 - id: t001
   variant: X0245 with router/embed AdamC decay 0.3
