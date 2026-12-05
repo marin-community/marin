@@ -15,9 +15,11 @@ import hashlib
 import json
 import logging
 import math
+import re
 import threading
+import weakref
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,11 +32,14 @@ from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.rollouts import ToolCall
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 
-from finestore.layout import FormatVersionError, SystemColumns, parse_uri
+from finestore.layout import BlobTables, FormatVersionError, SystemColumns, build_uri, parse_uri
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
+    _ATTEMPT_SCHEMA,
+    _CONVERSATION_SCHEMA,
     LEGACY_ROLLOUT_TABLES,
+    ROLLOUT_ARTIFACTS_PREFIX,
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATIONS_TABLE,
     ModelGeneration,
@@ -46,7 +51,6 @@ from finestore.rl.rollouts import (
     RolloutMessage,
     RolloutMetric,
     RolloutOutcome,
-    RolloutPhase,
     RolloutTokenUsage,
     RolloutView,
     ScoredChoice,
@@ -86,6 +90,8 @@ _FILTER_PRIORITY = ("flexible-extract",)
 _KIND_MC = "multiple_choice"
 _KIND_AGENTIC = "agentic"
 _ARCHIVE_URI_PREFIX = "finestore://"
+_HARBOR_EXTRA_RELPATHS = ("verifier/test-stdout.txt", "verifier/test-stderr.txt", "agent/sotopia-summary.json")
+_HARBOR_ATTEMPT_RELPATH_RE = re.compile(r"^[^/]+/attempts/[0-9]{3,}$")
 _SYSTEM_COLUMNS = frozenset(column.value for column in SystemColumns)
 _LEGACY_STATUS_MAP = {"verified": Outcome.GRADED.value, "error": Outcome.INFRA_ERROR.value}
 _EXTRA_LEGACY_OUTCOMES = {
@@ -132,110 +138,10 @@ def legacy_sample_files(results_path: str) -> tuple[LegacySampleFile, ...]:
     return tuple(sorted(files, key=lambda item: item.source))
 
 
-class LooseSamplesView:
-    """Read-only view for historical directories holding loose ``samples_*.parquet`` files."""
-
-    def __init__(self, root: str, files: tuple[LegacySampleFile, ...]) -> None:
-        self.root = root
-        self.files = files
-
-    def table_names(self) -> tuple[str, ...]:
-        return ()
-
-    def list_shards(self, table: str) -> list[Any]:
-        del table
-        return []
-
-    def scan(
-        self,
-        table: str,
-        *,
-        columns: Sequence[str] | None = None,
-        where: list[tuple[str, str, object]] | None = None,
-    ) -> pa.Table | None:
-        del table, columns, where
-        return None
-
-    def iter_rows(
-        self,
-        table: str,
-        *,
-        columns: Sequence[str] | None = None,
-        where: list[tuple[str, str, object]] | None = None,
-    ) -> Generator[dict, None, None]:
-        del table, columns, where
-        return
-        yield  # pragma: no cover
-
-    def point(self, table: str, **keys: Any) -> dict | None:
-        del table, keys
-        return None
-
-    def read_blob(self, name: str) -> bytes | None:
-        del name
-        return None
-
-    def read_blobs(self, names: Sequence[str]) -> dict[str, bytes]:
-        del names
-        return {}
-
-    def blob_metadata(self, name: str) -> dict[str, object] | None:
-        del name
-        return None
-
-    def resolve(self, uri: str) -> bytes | None:
-        ref = parse_uri(uri)
-        if ref is None:
-            raise ValueError(f"not a finestore:// reference: {uri!r}")
-        return None
-
-    def is_sealed(self) -> bool:
-        return True
-
-
-def open_legacy_compatible_view(root: str) -> ReadView | LegacyReadView | LooseSamplesView:
-    """Open a v2 ReadView, falling back to format-v1 LegacyReadView or LooseSamplesView for loose parquets."""
-    try:
-        view = ReadView(root)
-    except FormatVersionError as exc:
-        if exc.found != LEGACY_READ_FORMAT_VERSION:
-            raise
-        return LegacyReadView(root)
-    if view.token is None and not view.table_names():
-        path = StoragePath(root)
-        if path.exists():
-            files = legacy_sample_files(root)
-            if files:
-                return LooseSamplesView(root, files)
-    return view
-
-
-def has_legacy_rollout_storage(view: RolloutView) -> bool:
-    """Return True when ``view`` holds unmigrated legacy evaluation or RL rollout data."""
-    if isinstance(view, LooseSamplesView):
-        return bool(view.files)
-    tables = set(view.table_names())
-    if tables & LEGACY_ROLLOUT_TABLES:
-        return True
-    return ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None
-
-
-def _legacy_warning_tables(view: RolloutView) -> tuple[str, ...]:
-    if isinstance(view, LooseSamplesView):
-        return (f"{LEGACY_SAMPLES_PREFIX}*{LEGACY_SAMPLES_SUFFIX}",)
-    tables = set(view.table_names())
-    if legacy := sorted(tables & LEGACY_ROLLOUT_TABLES):
-        return tuple(legacy)
-    if ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None:
-        return (EVALUATION_RUN_OBJECT,)
-    return ()
-
-
-def _warn_legacy_read_once(view: RolloutView) -> None:
-    legacy_tables = _legacy_warning_tables(view)
+def _warn_legacy_read_once(root: str, legacy_tables: tuple[str, ...]) -> None:
     if not legacy_tables:
         return
-    key = (view.root, legacy_tables)
+    key = (root, legacy_tables)
     with _warned_lock:
         if key in _warned_legacy_roots:
             return
@@ -244,7 +150,7 @@ def _warn_legacy_read_once(view: RolloutView) -> None:
         _warned_legacy_roots[key] = None
     logger.warning(
         "Reading unmigrated legacy rollout storage in memory: root=%s tables=%s",
-        view.root,
+        root,
         list(legacy_tables),
     )
 
@@ -823,12 +729,10 @@ def convert_curated_attempt(
     )
 
 
-def _curated_samples_map(
-    view: RolloutView, tables: set[str], *, where: list[tuple[str, str, object]] | None = None
-) -> dict[tuple[str, str], dict[str, Any]]:
+def _curated_samples_map(view: RolloutView, tables: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
     if LEGACY_SAMPLES_TABLE not in tables:
         return {}
-    tbl = view.scan(LEGACY_SAMPLES_TABLE, where=where)
+    tbl = view.scan(LEGACY_SAMPLES_TABLE)
     if tbl is None:
         return {}
     samples_by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -843,22 +747,8 @@ def convert_curated_archive(
     *,
     upgraded_run: Mapping[str, Any] | None = None,
     selection_ordinal: Mapping[tuple[str, str], int | None] | None = None,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
 ) -> tuple[list[RolloutAttempt], list[RolloutConversation]]:
     """Convert a legacy curated evaluation archive into canonical attempts and conversations."""
-    if phase is not None and phase != "eval":
-        return [], []
-    if evaluation_step is not None and evaluation_step != _EVAL_ONLY_STEP:
-        return [], []
-    if policy_step is not None:
-        return [], []
     tables = set(view.table_names())
     if LEGACY_ATTEMPTS_TABLE not in tables:
         return [], []
@@ -869,33 +759,16 @@ def convert_curated_archive(
         upgraded_run, _ = upgrade_run_doc(json.loads(raw_run))
 
     run_attempt_id = curated_run_attempt_id(upgraded_run)
-    if attempt_id is not None and attempt_id != run_attempt_id:
-        return [], []
     protocols = {
         entry["dataset"]: entry["protocol"]
         for entry in upgraded_run.get("datasets", ())
         if isinstance(entry, Mapping) and "dataset" in entry and "protocol" in entry
     }
-    matching_rows: list[dict[str, Any]] = []
-    for row in view.iter_rows(LEGACY_ATTEMPTS_TABLE):
-        if row.get("phase") != "finished":
-            continue
-        dataset = str(row["dataset"])
-        protocol = protocols.get(dataset)
-        if protocol is None:
-            continue
-        if evaluation is not None and str(protocol["benchmark"]) != evaluation:
-            continue
-        row_task_id = str(row["task_id"])
-        if task_id is not None and row_task_id != task_id:
-            continue
-        source_row = str(row["source_row"])
-        if group_id is not None and f"{dataset}:{source_row}" != group_id:
-            continue
-        rid = f"{dataset}/{source_row}/{int(row['trial'])}/{int(row['retry'])}"
-        if rollout_id is not None and rid != rollout_id:
-            continue
-        matching_rows.append(dict(row))
+    matching_rows = [
+        dict(row)
+        for row in view.iter_rows(LEGACY_ATTEMPTS_TABLE)
+        if row.get("phase") == "finished" and str(row["dataset"]) in protocols
+    ]
     if not matching_rows:
         return [], []
 
@@ -908,10 +781,7 @@ def convert_curated_archive(
             if EVALUATION_SELECTIONS_TABLE in tables
             else {}
         )
-    sample_where: list[tuple[str, str, object]] | None = None
-    if len(matching_rows) == 1:
-        sample_where = [("doc_id", "==", str(matching_rows[0]["task_id"]))]
-    samples_by_key = _curated_samples_map(view, tables, where=sample_where)
+    samples_by_key = _curated_samples_map(view, tables)
     blob_names = [str(row["result_blob"]) for row in matching_rows if row.get("result_blob")]
     blobs = view.read_blobs(blob_names) if blob_names else {}
 
@@ -931,79 +801,6 @@ def convert_curated_archive(
         attempts.append(att)
         conversations.extend(convs)
     return attempts, conversations
-
-
-def _read_curated_conversations(
-    view: RolloutView, *, attempt_id: str | None = None, rollout_id: str | None = None
-) -> list[RolloutConversation]:
-    """Decode only the matching curated attempt blob(s) when reading conversations."""
-    tables = set(view.table_names())
-    if LEGACY_ATTEMPTS_TABLE not in tables:
-        return []
-    raw_run = view.read_blob(EVALUATION_RUN_OBJECT)
-    if raw_run is None:
-        return []
-    upgraded_run, _ = upgrade_run_doc(json.loads(raw_run))
-    run_attempt_id = curated_run_attempt_id(upgraded_run)
-    if attempt_id is not None and attempt_id != run_attempt_id:
-        return []
-    protocols = {
-        entry["dataset"]: entry["protocol"]
-        for entry in upgraded_run.get("datasets", ())
-        if isinstance(entry, Mapping) and "dataset" in entry and "protocol" in entry
-    }
-    matching_rows: list[tuple[dict[str, Any], str]] = []
-    for row in view.iter_rows(LEGACY_ATTEMPTS_TABLE):
-        if row.get("phase") != "finished":
-            continue
-        dataset = str(row["dataset"])
-        if dataset not in protocols:
-            continue
-        rid = f"{dataset}/{row['source_row']}/{int(row['trial'])}/{int(row['retry'])}"
-        if rollout_id is not None and rid != rollout_id:
-            continue
-        matching_rows.append((dict(row), rid))
-    if not matching_rows:
-        return []
-
-    blob_names = [str(row["result_blob"]) for row, _ in matching_rows if row.get("result_blob")]
-    blobs = view.read_blobs(blob_names) if blob_names else {}
-    decoded_blobs: list[Mapping[str, Any]] = [
-        json.loads(blobs[str(row["result_blob"])]) if row.get("result_blob") and str(row["result_blob"]) in blobs else {}
-        for row, _ in matching_rows
-    ]
-    needs_samples = any(not isinstance(raw_blob.get("conversations"), list) for raw_blob in decoded_blobs)
-    samples_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    if needs_samples:
-        sample_where = [("doc_id", "==", str(matching_rows[0][0]["task_id"]))] if len(matching_rows) == 1 else None
-        samples_by_key = _curated_samples_map(view, tables, where=sample_where)
-
-    conversations: list[RolloutConversation] = []
-    for (row, rid), raw_blob in zip(matching_rows, decoded_blobs, strict=True):
-        protocol = protocols[str(row["dataset"])]
-        sample = samples_by_key.get((f"{row['dataset']}/{row['trial']}/{row['retry']}", str(row["task_id"])), {})
-        is_likelihood = (
-            ("scores" in raw_blob and "conversations" not in raw_blob)
-            or protocol.get("operation") in ("choice_likelihood", "continuation_likelihood")
-            or sample.get("kind") == _KIND_MC
-        )
-        raw_stop = row.get("stop_reason") if row.get("stop_reason") is not None else raw_blob.get("stop_reason")
-        stop_reason = str(raw_stop) if raw_stop is not None else None
-        explicit_usage = _token_usage(row.get("prompt_tokens"), row.get("completion_tokens"))
-        conversations.extend(
-            _curated_conversations(
-                row,
-                attempt_id=run_attempt_id,
-                rollout_id=rid,
-                raw_blob=raw_blob,
-                sample=sample,
-                is_likelihood=is_likelihood,
-                stop_reason=stop_reason,
-                explicit_usage=explicit_usage,
-            )
-        )
-    conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-    return conversations
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1071,11 +868,63 @@ def conversation_from_atif(
     return conv, usage
 
 
+def discover_harbor_artifacts(
+    source_root: str,
+    trial_id: str,
+    trajectory_uri: str | None,
+    *,
+    attempt_id: str,
+    rollout_id: str,
+    raw_trajectory: bytes | None,
+    harbor_jobs: Sequence[StoragePath] | None = None,
+) -> tuple[list[RolloutArtifact], dict[str, StoragePath | bytes]]:
+    """Discover read-only Harbor artifact sources for one trial without copying bytes into FineStore."""
+    attempt_dir: StoragePath | None = None
+    if trial_id:
+        if harbor_jobs is None:
+            jobs_dir = StoragePath(source_root) / "harbor_jobs"
+            harbor_jobs = tuple(jobs_dir.ls()) if jobs_dir.isdir() else ()
+        candidates: list[StoragePath] = []
+        for job in harbor_jobs:
+            t_dir = job / trial_id
+            if (res_file := t_dir / "result.json").exists():
+                sel = json.loads(res_file.read_text()).get("trial_relpath")
+                if isinstance(sel, str) and _HARBOR_ATTEMPT_RELPATH_RE.fullmatch(sel):
+                    candidates.append(job / sel)
+            elif t_dir.isdir():
+                candidates.append(t_dir)
+        if len(candidates) == 1:
+            attempt_dir = candidates[0]
+    if attempt_dir is None and trajectory_uri and not trajectory_uri.startswith(_ARCHIVE_URI_PREFIX):
+        tp = StoragePath(trajectory_uri)
+        if tp.name == "trajectory.json" and tp.parent.name == "agent":
+            attempt_dir = tp.parent.parent
+
+    entries: list[tuple[str, StoragePath | bytes, int]] = (
+        [("agent/trajectory.json", raw_trajectory, len(raw_trajectory))] if raw_trajectory is not None else []
+    )
+    if attempt_dir is not None:
+        for rel in _HARBOR_EXTRA_RELPATHS:
+            fp = attempt_dir / rel
+            if fp.exists():
+                entries.append((rel, fp, fp.size()))
+
+    artifacts: list[RolloutArtifact] = []
+    sources: dict[str, StoragePath | bytes] = {}
+    for rel, source, size_bytes in entries:
+        blob_name = f"{ROLLOUT_ARTIFACTS_PREFIX}/{attempt_id}/{rollout_id}/{rel}"
+        sources[blob_name] = source
+        artifacts.append(
+            RolloutArtifact(path=rel, uri=build_uri(BlobTables.DESCRIPTORS, blob_name), size_bytes=size_bytes)
+        )
+    return artifacts, sources
+
+
 def read_legacy_eval_samples(
     source_root: str,
     source_view: RolloutView | None,
     *,
-    evaluation: str | None = None,
+    parquet_files: tuple[LegacySampleFile, ...] | None = None,
 ) -> tuple[list[tuple[dict[str, Any], str, str]], tuple[LegacySampleFile, ...]]:
     """Read legacy ``samples`` table rows or loose ``samples_*.parquet`` files."""
 
@@ -1095,23 +944,16 @@ def read_legacy_eval_samples(
     def _unpack(raw_rows: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str, str]]:
         rows_out: list[tuple[dict[str, Any], str, str]] = []
         for raw in raw_rows:
-            if evaluation is not None and str(raw.get("task")) != evaluation:
-                continue
             sample = {**strip_system_columns(raw), "metrics": finite_metrics(raw.get("metrics"))}
             tid = str(sample.get(LEGACY_TRIAL_ID_COLUMN) or "") or _trial_from_uri(sample)
             flt = str(sample.get(LEGACY_FILTER_COLUMN) or _as_mapping(sample.get("grading")).get("filter") or "")
             rows_out.append((sample, tid, flt))
         return rows_out
 
-    if (
-        source_view is not None
-        and not isinstance(source_view, LooseSamplesView)
-        and LEGACY_SAMPLES_TABLE in set(source_view.table_names())
-    ):
-        where: list[tuple[str, str, object]] | None = [("task", "==", evaluation)] if evaluation is not None else None
-        tbl = source_view.scan(LEGACY_SAMPLES_TABLE, where=where)
+    if source_view is not None and LEGACY_SAMPLES_TABLE in set(source_view.table_names()):
+        tbl = source_view.scan(LEGACY_SAMPLES_TABLE)
         return (_unpack(tbl.to_pylist(maps_as_pydicts="strict")) if tbl is not None else []), ()
-    parquets = source_view.files if isinstance(source_view, LooseSamplesView) else legacy_sample_files(source_root)
+    parquets = parquet_files if parquet_files is not None else legacy_sample_files(source_root)
     rows: list[tuple[dict[str, Any], str, str]] = []
     for item in parquets:
         with StoragePath(item.source).open("rb") as handle:
@@ -1148,33 +990,17 @@ def convert_legacy_eval_archive(
     source_root: str,
     source_view: RolloutView | None,
     *,
-    harvest_artifacts: (
-        Callable[[str, str | None, str, str, bytes | None], tuple[list[RolloutArtifact], dict[str, bytes]]] | None
-    ) = None,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
-) -> tuple[list[RolloutAttempt], list[RolloutConversation], tuple[LegacySampleFile, ...], dict[str, bytes]]:
+    parquet_files: tuple[LegacySampleFile, ...] | None = None,
+) -> tuple[
+    list[RolloutAttempt], list[RolloutConversation], tuple[LegacySampleFile, ...], dict[str, StoragePath | bytes]
+]:
     """Convert legacy lm-eval / Evalchemy / Harbor samples into canonical rollout attempts and conversations."""
     src = str(StoragePath(source_root))
     legacy_attempt_id = f"legacy-{hashlib.sha256(src.encode()).hexdigest()[:16]}"
-    if phase is not None and phase != "eval":
-        return [], [], (), {}
-    if evaluation_step is not None and evaluation_step != _EVAL_ONLY_STEP:
-        return [], [], (), {}
-    if policy_step is not None:
-        return [], [], (), {}
-    if attempt_id is not None and attempt_id != legacy_attempt_id:
-        return [], [], (), {}
 
-    source_rows, parquet_files = read_legacy_eval_samples(src, source_view, evaluation=evaluation)
+    source_rows, resolved_parquets = read_legacy_eval_samples(src, source_view, parquet_files=parquet_files)
     if not source_rows:
-        return [], [], parquet_files, {}
+        return [], [], resolved_parquets, {}
 
     grouped: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     trials_by_doc: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -1185,20 +1011,13 @@ def convert_legacy_eval_archive(
 
     attempts: list[RolloutAttempt] = []
     conversations: list[RolloutConversation] = []
-    all_blobs: dict[str, bytes] = {}
+    artifact_sources: dict[str, StoragePath | bytes] = {}
+    harbor_jobs: tuple[StoragePath, ...] | None = None
 
     for (task, doc_id, tid), by_filter in sorted(grouped.items()):
-        if evaluation is not None and task != evaluation:
-            continue
-        if task_id is not None and doc_id != task_id:
-            continue
-        if group_id is not None and f"{task}:{doc_id}" != group_id:
-            continue
         ordinals = {t: i for i, t in enumerate(sorted(trials_by_doc[(task, doc_id)]))}
         rep_index = int(tid) if tid.isdigit() else ordinals[tid]
         rid = f"{task}/{doc_id}/{tid}" if tid else f"{task}/{doc_id}/{rep_index}"
-        if rollout_id is not None and rid != rollout_id:
-            continue
 
         non_empty = sorted(f for f in by_filter if f)
         chosen = (
@@ -1232,11 +1051,19 @@ def convert_legacy_eval_archive(
                         logger.warning("legacy trajectory missing while reading: %s", traj_uri)
                 if raw_traj is not None and isinstance(doc := _loads_json(raw_traj.decode(errors="replace")), Mapping):
                     conv, usage = conversation_from_atif(doc, attempt_id=legacy_attempt_id, rollout_id=rid)
-            if harvest_artifacts is not None:
-                artifacts, item_blobs = harvest_artifacts(
-                    tid, rep.get("trajectory_uri"), legacy_attempt_id, rid, raw_traj
-                )
-                all_blobs.update(item_blobs)
+            if harbor_jobs is None:
+                jobs_dir = StoragePath(src) / "harbor_jobs"
+                harbor_jobs = tuple(jobs_dir.ls()) if jobs_dir.isdir() else ()
+            artifacts, item_sources = discover_harbor_artifacts(
+                src,
+                tid,
+                rep.get("trajectory_uri"),
+                attempt_id=legacy_attempt_id,
+                rollout_id=rid,
+                raw_trajectory=raw_traj,
+                harbor_jobs=harbor_jobs,
+            )
+            artifact_sources.update(item_sources)
         else:
             conv = _single_conversation(legacy_attempt_id, rid, _messages_from_sample(rep))
 
@@ -1274,7 +1101,7 @@ def convert_legacy_eval_archive(
         if conv is not None:
             conversations.append(conv)
 
-    return attempts, conversations, parquet_files, all_blobs
+    return attempts, conversations, resolved_parquets, artifact_sources
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1479,73 +1306,21 @@ def _upgrade_existing_rl_attempt(
     return attempt.model_copy(update=updates)
 
 
-def _matches_attempt_filters(
-    attempt: RolloutAttempt,
-    *,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
-) -> bool:
-    if attempt_id is not None and attempt.attempt_id != attempt_id:
-        return False
-    if group_id is not None and attempt.group_id != group_id:
-        return False
-    if phase is not None and attempt.phase != phase:
-        return False
-    if evaluation is not None and attempt.evaluation != evaluation:
-        return False
-    if evaluation_step is not None and attempt.evaluation_step != evaluation_step:
-        return False
-    if policy_step is not None and attempt.policy_step != policy_step:
-        return False
-    if task_id is not None and attempt.task_id != task_id:
-        return False
-    if rollout_id is not None and attempt.rollout_id != rollout_id:
-        return False
-    return True
-
-
 def convert_rl_archive(
     view: RolloutView,
-    *,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
 ) -> tuple[list[RolloutAttempt], list[RolloutConversation], list[dict[str, Any]]]:
     """Convert legacy RL ``evaluations`` + ``evaluation_traces`` + v1 ``rollout_attempts`` into canonical v2 rows."""
     tables = set(view.table_names())
-    eval_where: list[tuple[str, str, object]] = []
-    if attempt_id is not None:
-        eval_where.append(("attempt_id", "==", attempt_id))
-    if task_id is not None:
-        eval_where.append(("task_id", "==", task_id))
     eval_rows = (
-        [normalize_eval_task_row(r) for r in view.iter_rows(LEGACY_EVALUATIONS_TABLE, where=eval_where or None)]
+        [normalize_eval_task_row(r) for r in view.iter_rows(LEGACY_EVALUATIONS_TABLE)]
         if LEGACY_EVALUATIONS_TABLE in tables
         else []
     )
 
     traces_by_task: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
     traces_by_uid: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
-    if phase != "train" and LEGACY_EVALUATION_TRACES_TABLE in tables:
-        trace_where: list[tuple[str, str, object]] = []
-        if attempt_id is not None:
-            trace_where.append(("attempt_id", "==", attempt_id))
-        if evaluation is not None:
-            trace_where.append(("evaluation", "==", evaluation))
-        if evaluation_step is not None:
-            trace_where.append(("step", "==", evaluation_step))
-        for raw_t in view.iter_rows(LEGACY_EVALUATION_TRACES_TABLE, where=trace_where or None):
+    if LEGACY_EVALUATION_TRACES_TABLE in tables:
+        for raw_t in view.iter_rows(LEGACY_EVALUATION_TRACES_TABLE):
             t = strip_system_columns(raw_t)
             if isinstance(v := t.get("verification"), Mapping):
                 st = v.get("status")
@@ -1577,10 +1352,7 @@ def convert_rl_archive(
 
     existing_convs: dict[tuple[str, str], list[RolloutConversation]] = defaultdict(list)
     if ROLLOUT_CONVERSATIONS_TABLE in tables:
-        conv_where: list[tuple[str, str, object]] = []
-        if attempt_id is not None:
-            conv_where.append(("attempt_id", "==", attempt_id))
-        for raw_c in view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=conv_where or None):
+        for raw_c in view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE):
             c = RolloutConversation.model_validate(strip_system_columns(raw_c))
             existing_convs[(c.attempt_id, c.rollout_id)].append(c)
         for cs in existing_convs.values():
@@ -1592,19 +1364,7 @@ def convert_rl_archive(
     covered_coords: set[tuple[str, str, int, str, int]] = set()
 
     if ROLLOUT_ATTEMPTS_TABLE in tables:
-        att_where: list[tuple[str, str, object]] = []
-        for col, val in (
-            ("attempt_id", attempt_id),
-            ("group_id", group_id),
-            ("phase", phase),
-            ("evaluation", evaluation),
-            ("evaluation_step", evaluation_step),
-            ("policy_step", policy_step),
-            ("task_id", task_id),
-        ):
-            if val is not None:
-                att_where.append((col, "==", val))
-        for raw_a in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=att_where or None):
+        for raw_a in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE):
             att = RolloutAttempt.model_validate(strip_system_columns(raw_a))
             convs = existing_convs.get((att.attempt_id, att.rollout_id), [])
             coords = (
@@ -1621,300 +1381,383 @@ def convert_rl_archive(
             covered_rids.add((upgraded.attempt_id, upgraded.rollout_id))
             if upgraded.phase == "eval" and coords is not None:
                 covered_coords.add(coords)
-            if _matches_attempt_filters(
-                upgraded,
-                attempt_id=attempt_id,
-                group_id=group_id,
-                phase=phase,
-                evaluation=evaluation,
-                evaluation_step=evaluation_step,
-                policy_step=policy_step,
-                task_id=task_id,
-                rollout_id=rollout_id,
-            ):
-                migrated_attempts.append(upgraded)
-                migrated_convs.extend(convs)
+            migrated_attempts.append(upgraded)
+            migrated_convs.extend(convs)
 
-    if phase != "train" and policy_step is None:
-        for tr in eval_rows:
-            aid, ev, st, tid = tr["attempt_id"], tr["evaluation"], int(tr["step"]), tr["task_id"]
-            if evaluation is not None and ev != evaluation:
+    for tr in eval_rows:
+        aid, ev, st, tid = tr["attempt_id"], tr["evaluation"], int(tr["step"]), tr["task_id"]
+        for ans in tr["answers"]:
+            ord_i = int(ans["ordinal"])
+            coords = (aid, ev, st, tid, ord_i)
+            if (
+                ans.get("rollout_id") is not None and (aid, ans["rollout_id"]) in covered_rids
+            ) or coords in covered_coords:
                 continue
-            if evaluation_step is not None and st != evaluation_step:
-                continue
-            if group_id is not None and f"{ev}:{tid}" != group_id:
-                continue
-            for ans in tr["answers"]:
-                ord_i = int(ans["ordinal"])
-                coords = (aid, ev, st, tid, ord_i)
-                if (
-                    ans.get("rollout_id") is not None and (aid, ans["rollout_id"]) in covered_rids
-                ) or coords in covered_coords:
-                    continue
-                rid = ans.get("rollout_id") or f"eval/{ev}/{st}/{tid}/{ord_i}"
-                covered_rids.add((aid, rid))
-                covered_coords.add(coords)
-                if rollout_id is not None and rid != rollout_id:
-                    continue
-                traces = traces_by_task.get(coords) or traces_by_uid.get((aid, ev, st, ans["native_uid"], ord_i)) or ()
-                att, conv = _convert_rl_eval_answer(tr, ans, traces)
-                migrated_attempts.append(att)
-                if conv is not None:
-                    migrated_convs.append(conv)
+            rid = ans.get("rollout_id") or f"eval/{ev}/{st}/{tid}/{ord_i}"
+            covered_rids.add((aid, rid))
+            covered_coords.add(coords)
+            traces = traces_by_task.get(coords) or traces_by_uid.get((aid, ev, st, ans["native_uid"], ord_i)) or ()
+            att, conv = _convert_rl_eval_answer(tr, ans, traces)
+            migrated_attempts.append(att)
+            if conv is not None:
+                migrated_convs.append(conv)
 
     return migrated_attempts, migrated_convs, eval_rows
 
 
 # --------------------------------------------------------------------------------------------------
-# Filtered read entry points used by finestore.rl.rollouts
+# 4. Memoized read-only LegacyRolloutView
 # --------------------------------------------------------------------------------------------------
 
 
-def _passthrough_attempts(
-    view: RolloutView,
-    *,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
-) -> list[RolloutAttempt]:
-    where: list[tuple[str, str, object]] = []
-    for col, val in (
-        ("attempt_id", attempt_id),
-        ("group_id", group_id),
-        ("phase", phase),
-        ("evaluation", evaluation),
-        ("evaluation_step", evaluation_step),
-        ("policy_step", policy_step),
-        ("task_id", task_id),
-        ("rollout_id", rollout_id),
-    ):
-        if val is not None:
-            where.append((col, "==", val))
-    return [RolloutAttempt.model_validate(row) for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where or None)]
+def _matches_where(row: Mapping[str, Any], where: Sequence[tuple[str, str, object]]) -> bool:
+    for column, op, value in where:
+        actual = row.get(column)
+        if op == "==":
+            if actual != value:
+                return False
+        elif op == "!=":
+            if actual == value:
+                return False
+        elif op == "in":
+            if not isinstance(value, Iterable) or actual not in value:
+                return False
+        else:
+            raise ValueError(f"unsupported filter op {op!r}; expected one of ['!=', '==', 'in']")
+    return True
 
 
-def _passthrough_conversations(
-    view: RolloutView, *, attempt_id: str | None = None, rollout_id: str | None = None
-) -> list[RolloutConversation]:
-    where: list[tuple[str, str, object]] = []
-    if attempt_id is not None:
-        where.append(("attempt_id", "==", attempt_id))
-    if rollout_id is not None:
-        where.append(("rollout_id", "==", rollout_id))
-    return [
-        RolloutConversation.model_validate(row)
-        for row in view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where or None)
-    ]
+def _read_artifact_source(source: StoragePath | bytes) -> bytes | None:
+    if isinstance(source, bytes):
+        return source
+    try:
+        return source.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
-def read_legacy_attempts(
-    view: RolloutView,
-    *,
-    attempt_id: str | None = None,
-    group_id: str | None = None,
-    phase: RolloutPhase | None = None,
-    evaluation: str | None = None,
-    evaluation_step: int | None = None,
-    policy_step: int | None = None,
-    task_id: str | None = None,
-    rollout_id: str | None = None,
-) -> list[RolloutAttempt]:
-    """Read and convert legacy rollout attempts in memory without writing to storage."""
-    _warn_legacy_read_once(view)
-    if isinstance(view, LooseSamplesView):
-        attempts, _, _, _ = convert_legacy_eval_archive(
-            view.root,
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-            rollout_id=rollout_id,
+class LegacyRolloutView:
+    """Read-only RolloutView that converts an unmigrated archive once in memory and serves indexed canonical queries."""
+
+    def __init__(
+        self,
+        root: str,
+        *,
+        raw_view: ReadView | LegacyReadView | None = None,
+        loose_files: tuple[LegacySampleFile, ...] = (),
+        _raw_ref: weakref.ref[ReadView | LegacyReadView] | None = None,
+    ) -> None:
+        self.root = root
+        self._raw = raw_view
+        self._raw_ref = _raw_ref
+        self._loose_files = loose_files
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._attempt_rows: list[dict[str, Any]] = []
+        self._attempts_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        self._attempts_by_eval: dict[str | None, list[dict[str, Any]]] = {}
+        self._attempts_by_attempt: dict[str, list[dict[str, Any]]] = {}
+        self._conversation_rows: list[dict[str, Any]] = []
+        self._conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._conversations_by_attempt: dict[str, list[dict[str, Any]]] = {}
+        self._conversations_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self._artifact_sources: dict[str, StoragePath | bytes] = {}
+
+    @classmethod
+    def from_view(cls, raw_view: ReadView | LegacyReadView, *, weak: bool = False) -> LegacyRolloutView:
+        """Wrap an already-open ``ReadView`` or ``LegacyReadView`` in a memoized ``LegacyRolloutView``."""
+        if weak:
+            return cls(raw_view.root, _raw_ref=weakref.ref(raw_view))
+        return cls(raw_view.root, raw_view=raw_view)
+
+    @property
+    def _underlying(self) -> ReadView | LegacyReadView | None:
+        if self._raw is not None:
+            return self._raw
+        if self._raw_ref is not None:
+            view = self._raw_ref()
+            if view is None:
+                raise RuntimeError(f"Underlying view for {self.root!r} was garbage-collected")
+            return view
+        return None
+
+    def _legacy_tables(self) -> tuple[str, ...]:
+        if self._loose_files:
+            return (f"{LEGACY_SAMPLES_PREFIX}*{LEGACY_SAMPLES_SUFFIX}",)
+        raw = self._underlying
+        if raw is None:
+            return ()
+        tables = set(raw.table_names())
+        if legacy := sorted(tables & LEGACY_ROLLOUT_TABLES):
+            return tuple(legacy)
+        if ROLLOUT_ATTEMPTS_TABLE not in tables and raw.blob_metadata(EVALUATION_RUN_OBJECT) is not None:
+            return (EVALUATION_RUN_OBJECT,)
+        return ()
+
+    def _materialize(
+        self,
+    ) -> tuple[list[RolloutAttempt], list[RolloutConversation], dict[str, StoragePath | bytes]]:
+        if self._loose_files:
+            attempts, conversations, _, artifact_sources = convert_legacy_eval_archive(
+                self.root, None, parquet_files=self._loose_files
+            )
+            return attempts, conversations, artifact_sources
+        raw = self._underlying
+        if raw is None:
+            return [], [], {}
+        tables = set(raw.table_names())
+        if tables & {LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE}:
+            attempts, conversations, _ = convert_rl_archive(raw)
+            return attempts, conversations, {}
+        if LEGACY_ATTEMPTS_TABLE in tables or (
+            ROLLOUT_ATTEMPTS_TABLE not in tables and raw.blob_metadata(EVALUATION_RUN_OBJECT) is not None
+        ):
+            attempts, conversations = convert_curated_archive(raw)
+            return attempts, conversations, {}
+        if LEGACY_SAMPLES_TABLE in tables and ROLLOUT_ATTEMPTS_TABLE not in tables:
+            attempts, conversations, _, artifact_sources = convert_legacy_eval_archive(self.root, raw)
+            return attempts, conversations, artifact_sources
+        attempts = (
+            [RolloutAttempt.model_validate(row) for row in raw.iter_rows(ROLLOUT_ATTEMPTS_TABLE)]
+            if ROLLOUT_ATTEMPTS_TABLE in tables
+            else []
         )
-        return attempts
+        conversations = (
+            [RolloutConversation.model_validate(row) for row in raw.iter_rows(ROLLOUT_CONVERSATIONS_TABLE)]
+            if ROLLOUT_CONVERSATIONS_TABLE in tables
+            else []
+        )
+        return attempts, conversations, {}
 
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
+            _warn_legacy_read_once(self.root, self._legacy_tables())
+            attempts, conversations, artifact_sources = self._materialize()
+            attempts.sort(key=lambda item: (item.attempt_id, item.rollout_id))
+            conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
+
+            attempt_rows = [item.model_dump() for item in attempts]
+            attempts_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+            attempts_by_eval: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+            attempts_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for row in attempt_rows:
+                attempts_by_key[(row["attempt_id"], row["rollout_id"])] = row
+                attempts_by_eval[row.get("evaluation")].append(row)
+                attempts_by_attempt[row["attempt_id"]].append(row)
+
+            conversation_rows = [item.model_dump() for item in conversations]
+            conversations_by_rollout: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+            conversations_by_attempt: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            conversations_by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
+            for row in conversation_rows:
+                aid, rid, idx = row["attempt_id"], row["rollout_id"], row["conversation_index"]
+                conversations_by_rollout[(aid, rid)].append(row)
+                conversations_by_attempt[aid].append(row)
+                conversations_by_key[(aid, rid, idx)] = row
+
+            self._attempt_rows = attempt_rows
+            self._attempts_by_key = attempts_by_key
+            self._attempts_by_eval = dict(attempts_by_eval)
+            self._attempts_by_attempt = dict(attempts_by_attempt)
+            self._conversation_rows = conversation_rows
+            self._conversations_by_rollout = dict(conversations_by_rollout)
+            self._conversations_by_attempt = dict(conversations_by_attempt)
+            self._conversations_by_key = conversations_by_key
+            self._artifact_sources = artifact_sources
+            self._loaded = True
+
+    def _select_rows(self, table: str, where: list[tuple[str, str, object]] | None) -> list[dict[str, Any]]:
+        eq: dict[str, object] = {}
+        if where:
+            for col, op, val in where:
+                if op == "==":
+                    eq.setdefault(col, val)
+        if table == ROLLOUT_ATTEMPTS_TABLE:
+            aid = eq.get("attempt_id")
+            rid = eq.get("rollout_id")
+            if isinstance(aid, str) and isinstance(rid, str):
+                row = self._attempts_by_key.get((aid, rid))
+                candidates: Sequence[dict[str, Any]] = (row,) if row is not None else ()
+            elif "evaluation" in eq and (eq["evaluation"] is None or isinstance(eq["evaluation"], str)):
+                ev = eq["evaluation"]
+                candidates = self._attempts_by_eval.get(ev if isinstance(ev, str) else None, ())
+            elif isinstance(aid, str):
+                candidates = self._attempts_by_attempt.get(aid, ())
+            else:
+                candidates = self._attempt_rows
+        else:
+            aid = eq.get("attempt_id")
+            rid = eq.get("rollout_id")
+            idx = eq.get("conversation_index")
+            if isinstance(aid, str) and isinstance(rid, str) and isinstance(idx, int):
+                row = self._conversations_by_key.get((aid, rid, idx))
+                candidates = (row,) if row is not None else ()
+            elif isinstance(aid, str) and isinstance(rid, str):
+                candidates = self._conversations_by_rollout.get((aid, rid), ())
+            elif isinstance(aid, str):
+                candidates = self._conversations_by_attempt.get(aid, ())
+            else:
+                candidates = self._conversation_rows
+        if not where:
+            return list(candidates)
+        return [row for row in candidates if _matches_where(row, where)]
+
+    def table_names(self) -> tuple[str, ...]:
+        raw = self._underlying
+        raw_tables = set(raw.table_names()) if raw is not None else set()
+        canonical = {ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE}
+        return tuple(sorted((raw_tables - LEGACY_ROLLOUT_TABLES) | canonical))
+
+    def list_shards(self, table: str) -> list[Any]:
+        if table == ROLLOUT_ATTEMPTS_TABLE:
+            self._ensure_loaded()
+            if not self._attempt_rows:
+                return []
+            return list(self._loose_files) if self._loose_files else ["in-memory"]
+        if table == ROLLOUT_CONVERSATIONS_TABLE:
+            self._ensure_loaded()
+            return ["in-memory"] if self._conversation_rows else []
+        raw = self._underlying
+        return list(raw.list_shards(table)) if raw is not None else []
+
+    def scan(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str] | None = None,
+        where: list[tuple[str, str, object]] | None = None,
+    ) -> pa.Table | None:
+        if table in (ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE):
+            self._ensure_loaded()
+            all_rows = self._attempt_rows if table == ROLLOUT_ATTEMPTS_TABLE else self._conversation_rows
+            if not all_rows:
+                return None
+            matched = self._select_rows(table, where)
+            full_schema = _ATTEMPT_SCHEMA if table == ROLLOUT_ATTEMPTS_TABLE else _CONVERSATION_SCHEMA
+            if columns is not None:
+                selected = [c for c in columns if c in full_schema.names]
+                schema = pa.schema([full_schema.field(c) for c in selected])
+                projected = [{c: row.get(c) for c in selected} for row in matched]
+                return pa.Table.from_pylist(projected, schema=schema)
+            return pa.Table.from_pylist(matched, schema=full_schema)
+        raw = self._underlying
+        return raw.scan(table, columns=columns, where=where) if raw is not None else None
+
+    def iter_rows(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str] | None = None,
+        where: list[tuple[str, str, object]] | None = None,
+    ) -> Generator[dict, None, None]:
+        if table in (ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE):
+            self._ensure_loaded()
+            matched = self._select_rows(table, where)
+            if columns is None:
+                for row in matched:
+                    yield dict(row)
+            else:
+                cols = tuple(columns)
+                for row in matched:
+                    yield {c: row[c] for c in cols if c in row}
+            return
+        raw = self._underlying
+        if raw is not None:
+            yield from raw.iter_rows(table, columns=columns, where=where)
+
+    def point(self, table: str, **keys: Any) -> dict | None:
+        if table == ROLLOUT_ATTEMPTS_TABLE:
+            self._ensure_loaded()
+            if set(keys) == {"attempt_id", "rollout_id"}:
+                row = self._attempts_by_key.get((keys["attempt_id"], keys["rollout_id"]))
+                return dict(row) if row is not None else None
+            matched = self._select_rows(table, [(k, "==", v) for k, v in keys.items()])
+            return dict(matched[0]) if matched else None
+        if table == ROLLOUT_CONVERSATIONS_TABLE:
+            self._ensure_loaded()
+            if set(keys) == {"attempt_id", "rollout_id", "conversation_index"}:
+                row = self._conversations_by_key.get(
+                    (keys["attempt_id"], keys["rollout_id"], keys["conversation_index"])
+                )
+                return dict(row) if row is not None else None
+            matched = self._select_rows(table, [(k, "==", v) for k, v in keys.items()])
+            return dict(matched[0]) if matched else None
+        raw = self._underlying
+        return raw.point(table, **keys) if raw is not None else None
+
+    def read_blob(self, name: str) -> bytes | None:
+        raw = self._underlying
+        if raw is not None and (data := raw.read_blob(name)) is not None:
+            return data
+        if name.startswith(f"{ROLLOUT_ARTIFACTS_PREFIX}/"):
+            self._ensure_loaded()
+            if (source := self._artifact_sources.get(name)) is not None:
+                return _read_artifact_source(source)
+        return None
+
+    def read_blobs(self, names: Sequence[str]) -> dict[str, bytes]:
+        raw = self._underlying
+        result = raw.read_blobs(names) if raw is not None else {}
+        missing_artifacts = [n for n in names if n not in result and n.startswith(f"{ROLLOUT_ARTIFACTS_PREFIX}/")]
+        if missing_artifacts:
+            self._ensure_loaded()
+            for name in missing_artifacts:
+                if (source := self._artifact_sources.get(name)) is not None and (
+                    data := _read_artifact_source(source)
+                ) is not None:
+                    result[name] = data
+        return result
+
+    def blob_metadata(self, name: str) -> dict[str, object] | None:
+        raw = self._underlying
+        if raw is not None and (meta := raw.blob_metadata(name)) is not None:
+            return meta
+        if name.startswith(f"{ROLLOUT_ARTIFACTS_PREFIX}/"):
+            self._ensure_loaded()
+            if name in self._artifact_sources:
+                return {}
+        return None
+
+    def resolve(self, uri: str) -> bytes | None:
+        ref = parse_uri(uri)
+        if ref is None:
+            raise ValueError(f"not a finestore:// reference: {uri!r}")
+        if ref.table != BlobTables.DESCRIPTORS:
+            raise ValueError(f"finestore:// resolution supports the blobs table only, got {ref.table!r}")
+        return self.read_blob(ref.key)
+
+    def is_sealed(self) -> bool:
+        raw = self._underlying
+        return raw.is_sealed() if raw is not None else True
+
+
+def has_legacy_rollout_storage(view: RolloutView) -> bool:
+    """Return True when ``view`` holds unmigrated legacy evaluation or RL rollout tables."""
+    if isinstance(view, LegacyRolloutView):
+        return False
     tables = set(view.table_names())
-    if tables & {LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE}:
-        attempts, _, _ = convert_rl_archive(
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-            rollout_id=rollout_id,
-        )
-        return attempts
-    if LEGACY_ATTEMPTS_TABLE in tables or (
-        ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None
-    ):
-        attempts, _ = convert_curated_archive(
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-            rollout_id=rollout_id,
-        )
-        return attempts
-    if LEGACY_SAMPLES_TABLE in tables and ROLLOUT_ATTEMPTS_TABLE not in tables:
-        attempts, _, _, _ = convert_legacy_eval_archive(
-            view.root,
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-            rollout_id=rollout_id,
-        )
-        return attempts
-    if ROLLOUT_ATTEMPTS_TABLE in tables:
-        return _passthrough_attempts(
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-            rollout_id=rollout_id,
-        )
-    return []
+    if tables & LEGACY_ROLLOUT_TABLES:
+        return True
+    return ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None
 
 
-def read_legacy_conversations(
-    view: RolloutView, *, attempt_id: str | None = None, rollout_id: str | None = None
-) -> list[RolloutConversation]:
-    """Read and convert legacy rollout conversations in memory without writing to storage."""
-    _warn_legacy_read_once(view)
-    if isinstance(view, LooseSamplesView):
-        _, conversations, _, _ = convert_legacy_eval_archive(
-            view.root, view, attempt_id=attempt_id, rollout_id=rollout_id
-        )
-        conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-        return conversations
-
-    tables = set(view.table_names())
-    if tables & {LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE}:
-        if rollout_id is not None and ROLLOUT_CONVERSATIONS_TABLE in tables:
-            direct = _passthrough_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id)
-            if direct:
-                direct.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-                return direct
-        _, conversations, _ = convert_rl_archive(view, attempt_id=attempt_id, rollout_id=rollout_id)
-        conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-        return conversations
-    if LEGACY_ATTEMPTS_TABLE in tables or (
-        ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None
-    ):
-        return _read_curated_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id)
-    if LEGACY_SAMPLES_TABLE in tables and ROLLOUT_ATTEMPTS_TABLE not in tables:
-        _, conversations, _, _ = convert_legacy_eval_archive(
-            view.root, view, attempt_id=attempt_id, rollout_id=rollout_id
-        )
-        conversations.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-        return conversations
-    if ROLLOUT_CONVERSATIONS_TABLE in tables:
-        direct = _passthrough_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id)
-        direct.sort(key=lambda item: (item.attempt_id, item.rollout_id, item.conversation_index))
-        return direct
-    return []
-
-
-def legacy_rollout_evaluations(view: RolloutView) -> tuple[int, tuple[str, ...]]:
-    """Return ``(shard_count, sorted_unique_evaluations)`` for unmigrated legacy storage."""
-    _warn_legacy_read_once(view)
-    if isinstance(view, LooseSamplesView):
-        tasks: set[str] = set()
-        for item in view.files:
-            with StoragePath(item.source).open("rb") as handle:
-                pf = pq.ParquetFile(handle)
-                if "task" in pf.schema_arrow.names:
-                    tbl = pf.read(columns=["task"])
-                    tasks.update(str(v) for v in tbl.column("task").to_pylist() if v is not None)
-        return len(view.files), tuple(sorted(tasks))
-
-    tables = set(view.table_names())
-    if tables & {LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE}:
-        shard_count = len(view.list_shards(LEGACY_EVALUATIONS_TABLE)) + len(view.list_shards(ROLLOUT_ATTEMPTS_TABLE))
-        evals: set[str] = set()
-        if LEGACY_EVALUATIONS_TABLE in tables:
-            tbl = view.scan(LEGACY_EVALUATIONS_TABLE, columns=["evaluation"])
-            if tbl is not None and tbl.num_rows:
-                evals.update(str(v) for v in tbl.column("evaluation").to_pylist() if v is not None)
-        if ROLLOUT_ATTEMPTS_TABLE in tables:
-            tbl = view.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
-            if tbl is not None and tbl.num_rows:
-                evals.update(str(v) for v in tbl.column("evaluation").to_pylist() if v is not None)
-        return shard_count, tuple(sorted(evals))
-
-    if LEGACY_ATTEMPTS_TABLE in tables or (
-        ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(EVALUATION_RUN_OBJECT) is not None
-    ):
-        if LEGACY_ATTEMPTS_TABLE not in tables:
-            return 0, ()
-        shard_count = len(view.list_shards(LEGACY_ATTEMPTS_TABLE))
-        if not shard_count:
-            return 0, ()
-        raw_run = view.read_blob(EVALUATION_RUN_OBJECT)
-        if raw_run is None:
-            return shard_count, ()
-        run_doc = json.loads(raw_run)
-        dataset_to_benchmark = {
-            str(entry["dataset"]): str(entry["protocol"]["benchmark"])
-            for entry in run_doc.get("datasets", ())
-            if isinstance(entry, Mapping)
-            and "dataset" in entry
-            and isinstance(entry.get("protocol"), Mapping)
-            and "benchmark" in entry["protocol"]
-        }
-        tbl = view.scan(LEGACY_ATTEMPTS_TABLE, columns=["dataset", "phase"])
-        benchmarks: set[str] = set()
-        if tbl is not None and tbl.num_rows:
-            for ds, ph in zip(tbl.column("dataset").to_pylist(), tbl.column("phase").to_pylist(), strict=True):
-                if ph == "finished" and str(ds) in dataset_to_benchmark:
-                    benchmarks.add(dataset_to_benchmark[str(ds)])
-        return shard_count, tuple(sorted(benchmarks))
-
-    if LEGACY_SAMPLES_TABLE in tables and ROLLOUT_ATTEMPTS_TABLE not in tables:
-        shard_count = len(view.list_shards(LEGACY_SAMPLES_TABLE))
-        if not shard_count:
-            return 0, ()
-        tbl = view.scan(LEGACY_SAMPLES_TABLE, columns=["task"])
-        sample_tasks = (
-            tuple(sorted({str(v) for v in tbl.column("task").to_pylist() if v is not None}))
-            if tbl is not None and tbl.num_rows and "task" in tbl.column_names
-            else ()
-        )
-        return shard_count, sample_tasks
-
-    if ROLLOUT_ATTEMPTS_TABLE in tables:
-        shard_count = len(view.list_shards(ROLLOUT_ATTEMPTS_TABLE))
-        if not shard_count:
-            return 0, ()
-        tbl = view.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
-        canonical_tasks = (
-            tuple(sorted({str(v) for v in tbl.column("evaluation").to_pylist() if v is not None}))
-            if tbl is not None and tbl.num_rows
-            else ()
-        )
-        return shard_count, canonical_tasks
-
-    return 0, ()
+def open_legacy_compatible_view(root: str) -> ReadView | LegacyReadView | LegacyRolloutView:
+    """Open a canonical ReadView, wrapping unmigrated v2, format-v1, or loose-parquet roots in LegacyRolloutView."""
+    try:
+        view: ReadView | LegacyReadView = ReadView(root)
+    except FormatVersionError as exc:
+        if exc.found != LEGACY_READ_FORMAT_VERSION:
+            raise
+        raw_v1 = LegacyReadView(root)
+        return LegacyRolloutView.from_view(raw_v1) if has_legacy_rollout_storage(raw_v1) else raw_v1
+    if view.token is None and not view.table_names():
+        path = StoragePath(root)
+        if path.exists() and (files := legacy_sample_files(root)):
+            return LegacyRolloutView(root, loose_files=files)
+    if has_legacy_rollout_storage(view):
+        return LegacyRolloutView.from_view(view)
+    return view

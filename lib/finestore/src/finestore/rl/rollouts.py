@@ -6,12 +6,14 @@
 import json
 import math
 import re
+import threading
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import groupby
 from operator import itemgetter
 from typing import Any, Literal, Protocol
+from weakref import WeakKeyDictionary
 
 import pyarrow as pa
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError, field_validator
@@ -31,6 +33,7 @@ from rltypes.rollouts import (
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 
 from finestore.layout import OnConflict, TableMetadata
+from finestore.migrations import LegacyReadView
 from finestore.reader import ReadView
 from finestore.rl.strata import TaskEvaluationIdentity
 from finestore.schema import arrow_schema
@@ -49,7 +52,7 @@ RolloutPhase = Literal["train", "eval"]
 
 
 class RolloutView(Protocol):
-    """Read-only archive surface satisfied by ReadView, LegacyReadView, and LooseSamplesView."""
+    """Read-only archive surface satisfied by ReadView, LegacyReadView, and LegacyRolloutView."""
 
     root: str
 
@@ -90,10 +93,14 @@ class UnmigratedRolloutStorageError(ValueError):
     """Raised when a FineStore archive holds unmigrated legacy evaluation or RL rollout tables."""
 
 
-def require_rollout_storage(view: ReadView) -> None:
+def require_rollout_storage(view: RolloutView) -> None:
     """Reject unmigrated legacy evaluation or RL roots instead of silently returning empty or v1 rows."""
-    tables = set(view.table_names())
     cmd = f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {view.root}"
+    if not isinstance(view, ReadView):
+        raise UnmigratedRolloutStorageError(
+            f"Unmigrated legacy rollout view ({type(view).__name__}) for {view.root}; run `{cmd}` first."
+        )
+    tables = set(view.table_names())
     if legacy := sorted(tables & LEGACY_ROLLOUT_TABLES):
         raise UnmigratedRolloutStorageError(
             f"Unmigrated legacy storage tables {legacy} found in {view.root}; run `{cmd}` first."
@@ -111,6 +118,28 @@ def _legacy_read():
     return legacy_read
 
 
+_LEGACY_VIEW_CACHE: WeakKeyDictionary[ReadView | LegacyReadView, RolloutView] = WeakKeyDictionary()
+_LEGACY_VIEW_CACHE_LOCK = threading.Lock()
+
+
+def _canonical_view(view: RolloutView) -> RolloutView:
+    """Return a canonical RolloutView, memoizing a read-only adapter for legacy ReadView/LegacyReadView inputs."""
+    if not isinstance(view, ReadView | LegacyReadView):
+        return view
+    tables = set(view.table_names())
+    is_legacy = bool(tables & LEGACY_ROLLOUT_TABLES) or (
+        ROLLOUT_ATTEMPTS_TABLE not in tables and view.blob_metadata(_EVALUATION_RUN_OBJECT) is not None
+    )
+    if not is_legacy:
+        return view
+    with _LEGACY_VIEW_CACHE_LOCK:
+        cached = _LEGACY_VIEW_CACHE.get(view)
+        if cached is None:
+            cached = _legacy_read().LegacyRolloutView.from_view(view, weak=True)
+            _LEGACY_VIEW_CACHE[view] = cached
+        return cached
+
+
 def open_rollout_view(root: str) -> RolloutView:
     """Open a read-only rollout view supporting canonical v2, format-v1, and legacy loose-parquet roots."""
     return _legacy_read().open_legacy_compatible_view(root)
@@ -118,20 +147,19 @@ def open_rollout_view(root: str) -> RolloutView:
 
 def has_rollout_storage(view: RolloutView) -> bool:
     """Return True if ``view`` contains canonical or legacy-convertible rollout storage."""
-    return ROLLOUT_ATTEMPTS_TABLE in view.table_names() or _legacy_read().has_legacy_rollout_storage(view)
+    canonical = _canonical_view(view)
+    return ROLLOUT_ATTEMPTS_TABLE in canonical.table_names()
 
 
 def rollout_evaluations(view: RolloutView) -> tuple[int, tuple[str, ...]]:
     """Return ``(shard_count, sorted_unique_evaluations)`` for one rollout view."""
-    legacy_read = _legacy_read()
-    if legacy_read.has_legacy_rollout_storage(view):
-        return legacy_read.legacy_rollout_evaluations(view)
-    if ROLLOUT_ATTEMPTS_TABLE not in view.table_names():
+    canonical = _canonical_view(view)
+    if ROLLOUT_ATTEMPTS_TABLE not in canonical.table_names():
         return 0, ()
-    shard_count = len(view.list_shards(ROLLOUT_ATTEMPTS_TABLE))
+    shard_count = len(canonical.list_shards(ROLLOUT_ATTEMPTS_TABLE))
     if not shard_count:
         return 0, ()
-    table = view.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
+    table = canonical.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
     if table is None or not table.num_rows:
         return shard_count, ()
     tasks = tuple(sorted({value for value in table.column("evaluation").to_pylist() if value is not None}))
@@ -741,11 +769,8 @@ def _conversation_rows(view: RolloutView, attempt_id: str, rollout_id: str | Non
 
 def read_rollout_attempt(view: RolloutView, *, attempt_id: str, rollout_id: str) -> RolloutAttempt | None:
     """Look up one rollout attempt by primary key from one pinned view."""
-    legacy_read = _legacy_read()
-    if legacy_read.has_legacy_rollout_storage(view):
-        matches = legacy_read.read_legacy_attempts(view, attempt_id=attempt_id, rollout_id=rollout_id)
-        return matches[0] if matches else None
-    row = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+    canonical = _canonical_view(view)
+    row = canonical.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else RolloutAttempt.model_validate(row)
 
 
@@ -761,19 +786,7 @@ def read_rollout_attempts(
     task_id: str | None = None,
 ) -> Iterator[RolloutAttempt]:
     """Scan rollout attempt metadata from one pinned FineStore view without loading conversations."""
-    legacy_read = _legacy_read()
-    if legacy_read.has_legacy_rollout_storage(view):
-        yield from legacy_read.read_legacy_attempts(
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-        )
-        return
+    canonical = _canonical_view(view)
     where = _attempt_filters(
         attempt_id=attempt_id,
         group_id=group_id,
@@ -783,7 +796,7 @@ def read_rollout_attempts(
         policy_step=policy_step,
         task_id=task_id,
     )
-    for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where):
+    for row in canonical.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where):
         yield RolloutAttempt.model_validate(row)
 
 
@@ -861,11 +874,8 @@ def read_rollout_conversations(
     view: RolloutView, *, attempt_id: str, rollout_id: str | None = None
 ) -> Iterator[RolloutConversation]:
     """Read conversation rows from one pinned FineStore view in rollout and conversation order."""
-    legacy_read = _legacy_read()
-    if legacy_read.has_legacy_rollout_storage(view):
-        yield from legacy_read.read_legacy_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id)
-        return
-    for row in _conversation_rows(view, attempt_id, rollout_id):
+    canonical = _canonical_view(view)
+    for row in _conversation_rows(canonical, attempt_id, rollout_id):
         yield RolloutConversation.model_validate(row)
 
 
@@ -880,13 +890,7 @@ def read_rollout_conversation(
     records_uri: str, *, attempt_id: str, rollout_id: str, conversation_index: int
 ) -> RolloutConversation | None:
     """Look up one conversation without loading its siblings."""
-    legacy_read = _legacy_read()
     view = open_rollout_view(records_uri)
-    if legacy_read.has_legacy_rollout_storage(view):
-        for conv in legacy_read.read_legacy_conversations(view, attempt_id=attempt_id, rollout_id=rollout_id):
-            if conv.conversation_index == conversation_index:
-                return conv
-        return None
     row = view.point(
         ROLLOUT_CONVERSATIONS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=conversation_index
     )
@@ -906,19 +910,6 @@ def iter_rollouts(
 ) -> Iterator[RolloutRecord]:
     """Scan rollout records from one pinned FineStore view."""
     view = open_rollout_view(records_uri)
-    if _legacy_read().has_legacy_rollout_storage(view):
-        for attempt in read_rollout_attempts(
-            view,
-            attempt_id=attempt_id,
-            group_id=group_id,
-            phase=phase,
-            evaluation=evaluation,
-            evaluation_step=evaluation_step,
-            policy_step=policy_step,
-            task_id=task_id,
-        ):
-            yield _assemble_rollout(view, attempt)
-        return
     where = _attempt_filters(
         attempt_id=attempt_id,
         group_id=group_id,

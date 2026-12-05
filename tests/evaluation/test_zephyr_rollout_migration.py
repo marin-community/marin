@@ -38,10 +38,14 @@ from finestore.rl.rollouts import (
     RolloutConversation,
     RolloutGrade,
     RolloutOutcome,
+    UnmigratedRolloutStorageError,
+    iter_rollouts,
     open_rollout_view,
+    read_rollout_attempt,
     read_rollout_attempts,
     read_rollout_conversations,
     register_rollout_tables,
+    require_rollout_storage,
     rollout_failure,
     rollout_grade,
     rollout_message,
@@ -2025,3 +2029,163 @@ def test_in_memory_legacy_reads_match_post_migration_across_all_shapes(
     assert pre_rl_train == post_rl_train
     assert pre_rl_answers == post_rl_answers
     assert pre_rl_convs == post_rl_convs
+
+
+def test_in_memory_harbor_artifacts_parity_and_single_conversion_memoization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MARIN_TEMP_PREFIX", str(tmp_path / "backups"))
+
+    harbor_root = tmp_path / "harbor_eval" / "results"
+    trial_id = "sotopia-trial-99"
+    attempt_dir = harbor_root / "harbor_jobs" / "job_2026" / trial_id / "attempts" / "001"
+    (attempt_dir / "verifier").mkdir(parents=True)
+    (attempt_dir / "agent").mkdir(parents=True)
+    (harbor_root / "harbor_jobs" / "job_2026" / trial_id / "result.json").write_text(
+        json.dumps({"trial_relpath": f"{trial_id}/attempts/001"})
+    )
+    (attempt_dir / "verifier" / "test-stdout.txt").write_text("pytest: 5 passed\n")
+    (attempt_dir / "verifier" / "test-stderr.txt").write_text("warning: deprecations\n")
+    sotopia_summary = {"goal_score": 1.0, "turns": 3}
+    (attempt_dir / "agent" / "sotopia-summary.json").write_text(json.dumps(sotopia_summary))
+    trajectory_file = attempt_dir / "agent" / "trajectory.json"
+    trajectory_payload = {
+        "schema_version": "ATIF-v1.2",
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "Solve the coding issue."},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "model_name": "agent-v2",
+                "message": "Running tests.",
+                "tool_calls": [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"cmd": "pytest"}}],
+                "observation": {"results": [{"source_call_id": "call-1", "content": "5 passed"}]},
+                "metrics": {"prompt_tokens": 40, "completion_tokens": 15},
+                "annotations": {"stop_reason": "stop"},
+            },
+        ],
+    }
+    trajectory_file.write_text(json.dumps(trajectory_payload))
+
+    with DataStore.open(str(harbor_root), writer_id="legacy-harbor") as store:
+        store.table(
+            LEGACY_SAMPLES_TABLE,
+            schema=_LEGACY_SAMPLES_SCHEMA,
+            primary_key=("task", "doc_id", "trial_id", "filter"),
+            schema_version=4,
+        ).extend(
+            [
+                _legacy_sample_row(
+                    task="sotopia-hard-harbor",
+                    doc_id="s1",
+                    kind=SampleKind.AGENTIC,
+                    trial_id=trial_id,
+                    trajectory_uri=str(trajectory_file),
+                    grading={"method": "harbor:verifier", "metric": "reward", "score": 1.0, "passed": True},
+                    metrics={"reward": 1.0},
+                    correct=True,
+                ),
+                _legacy_sample_row(
+                    task="gsm8k",
+                    doc_id="g1",
+                    kind=SampleKind.GENERATION,
+                    prompt_text="2+2?",
+                    output="4",
+                    extracted="4",
+                    target_text="4",
+                    grading={"method": "lm-eval:exact", "metric": "exact_match", "score": 1.0, "passed": True},
+                    metrics={"exact_match": 1.0},
+                    correct=True,
+                ),
+            ]
+        )
+
+    before_tree = _snapshot_tree(harbor_root)
+    _clear_evaldash_caches()
+
+    # Pre-migration EvalDash must serve identical tasks, rows, trajectory, verifier logs, and Sotopia summary.
+    pre_tasks = evaldash_samples.list_sample_tasks(str(harbor_root))
+    pre_pages = {
+        t.task: evaldash_samples.fetch_samples(str(harbor_root), t.task, offset=0, limit=50, correct="all")
+        for t in pre_tasks.tasks
+    }
+    [pre_harbor_row] = pre_pages["sotopia-hard-harbor"].rows
+    assert pre_harbor_row.trajectory_uri is not None
+    assert pre_harbor_row.verifier_uris is not None
+    assert pre_harbor_row.summary_uri is not None
+
+    pre_traj = evaldash_samples.fetch_artifact(str(harbor_root), pre_harbor_row.trajectory_uri)
+    pre_stdout = evaldash_samples.fetch_artifact(str(harbor_root), pre_harbor_row.verifier_uris.stdout)
+    pre_stderr = evaldash_samples.fetch_artifact(str(harbor_root), pre_harbor_row.verifier_uris.stderr)
+    pre_summary = evaldash_samples.fetch_artifact(str(harbor_root), pre_harbor_row.summary_uri)
+    assert pre_traj.available and pre_stdout.text == "pytest: 5 passed\n"
+    assert pre_stderr.text == "warning: deprecations\n"
+    assert json.loads(pre_summary.text or "{}") == sotopia_summary
+
+    # Verify LegacyRolloutView is rejected by write guards and memoizes conversion across repeated per-attempt calls.
+    legacy_view = open_rollout_view(str(harbor_root))
+    assert isinstance(legacy_view, legacy_read.LegacyRolloutView)
+    with pytest.raises(UnmigratedRolloutStorageError):
+        require_rollout_storage(legacy_view)
+
+    convert_calls = 0
+    orig_convert = legacy_read.convert_legacy_eval_archive
+
+    def _counting_convert(*args: Any, **kwargs: Any):
+        nonlocal convert_calls
+        convert_calls += 1
+        return orig_convert(*args, **kwargs)
+
+    monkeypatch.setattr(legacy_read, "convert_legacy_eval_archive", _counting_convert)
+
+    memoized_view = open_rollout_view(str(harbor_root))
+    attempts = list(read_rollout_attempts(memoized_view))
+    assert len(attempts) == 2
+    for att in attempts:
+        assert read_rollout_attempt(memoized_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id) == att
+        convs = list(read_rollout_conversations(memoized_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id))
+        assert len(convs) == 1
+    assert convert_calls == 1
+
+    # Raw ReadView passed directly to rollouts.py also gets memoized in the WeakKeyDictionary cache.
+    raw_view = ReadView(str(harbor_root))
+    raw_attempts = list(read_rollout_attempts(raw_view))
+    for att in raw_attempts:
+        convs = list(read_rollout_conversations(raw_view, attempt_id=att.attempt_id, rollout_id=att.rollout_id))
+        assert len(convs) == 1
+    assert convert_calls == 2
+
+    # iter_rollouts on a legacy root also converts only once.
+    records = list(iter_rollouts(str(harbor_root), attempt_id=attempts[0].attempt_id))
+    assert len(records) == 2
+    assert convert_calls == 3
+
+    monkeypatch.setattr(legacy_read, "convert_legacy_eval_archive", orig_convert)
+    assert _snapshot_tree(harbor_root) == before_tree
+
+    # Migrate in-place and assert byte-for-byte EvalDash parity with pre-migration reads.
+    report = migration.migrate_legacy_eval_root(str(harbor_root), str(harbor_root))
+    assert report.status is MigrationStatus.MIGRATED
+    _clear_evaldash_caches()
+
+    post_tasks = evaldash_samples.list_sample_tasks(str(harbor_root))
+    post_pages = {
+        t.task: evaldash_samples.fetch_samples(str(harbor_root), t.task, offset=0, limit=50, correct="all")
+        for t in post_tasks.tasks
+    }
+    [post_harbor_row] = post_pages["sotopia-hard-harbor"].rows
+    assert post_harbor_row.trajectory_uri is not None
+    assert post_harbor_row.verifier_uris is not None
+    assert post_harbor_row.summary_uri is not None
+
+    post_traj = evaldash_samples.fetch_artifact(str(harbor_root), post_harbor_row.trajectory_uri)
+    post_stdout = evaldash_samples.fetch_artifact(str(harbor_root), post_harbor_row.verifier_uris.stdout)
+    post_stderr = evaldash_samples.fetch_artifact(str(harbor_root), post_harbor_row.verifier_uris.stderr)
+    post_summary = evaldash_samples.fetch_artifact(str(harbor_root), post_harbor_row.summary_uri)
+
+    assert [t.task for t in pre_tasks.tasks] == [t.task for t in post_tasks.tasks]
+    assert pre_pages == post_pages
+    assert pre_traj == post_traj
+    assert pre_stdout == post_stdout
+    assert pre_stderr == post_stderr
+    assert pre_summary == post_summary

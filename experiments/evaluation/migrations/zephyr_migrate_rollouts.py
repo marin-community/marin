@@ -16,7 +16,6 @@ import functools
 import json
 import logging
 import math
-import re
 import tempfile
 import uuid
 from collections import Counter, defaultdict
@@ -45,7 +44,6 @@ from finestore.layout import (
     OnConflict,
     TableMetadata,
     TableNameConflict,
-    build_uri,
 )
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView, archive_format_version, migrate
 from finestore.reader import ReadView
@@ -75,7 +73,6 @@ from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATION_KEY,
     ROLLOUT_CONVERSATIONS_TABLE,
-    RolloutArtifact,
     RolloutAttempt,
     RolloutConversation,
     read_rollout_attempts,
@@ -120,10 +117,7 @@ _LEGACY_EXPORTED_CONSTANTS = (
     LEGACY_SAMPLES_PREFIX,
     LEGACY_SAMPLES_SUFFIX,
 )
-_ARCHIVE_URI_PREFIX = "finestore://"
 _OBJECT_CHECKSUM_KEYS = ("md5Hash", "md5", "ETag", "etag", "checksum")
-_HARBOR_EXTRA_RELPATHS = ("verifier/test-stdout.txt", "verifier/test-stderr.txt", "agent/sotopia-summary.json")
-_HARBOR_ATTEMPT_RELPATH_RE = re.compile(r"^[^/]+/attempts/[0-9]{3,}$")
 _LEGACY_EVAL_SUPERSEDED = (LEGACY_SAMPLES_TABLE, LEGACY_STEPS_TABLE, LEGACY_ROLLOUTS_TABLE)
 _CURATED_SUPERSEDED = (LEGACY_ATTEMPTS_TABLE, *_LEGACY_EVAL_SUPERSEDED)
 _RL_SUPERSEDED = (LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE)
@@ -718,46 +712,6 @@ def migrate_curated_eval_root(
 # 2. Legacy eval root migration (lm-eval / Evalchemy / Harbor)
 
 
-def _collect_harbor_artifacts(
-    source_root: str,
-    trial_id: str,
-    trajectory_uri: str | None,
-    *,
-    attempt_id: str,
-    rollout_id: str,
-    raw_trajectory: bytes | None,
-) -> tuple[list[RolloutArtifact], dict[str, bytes]]:
-    attempt_dir: StoragePath | None = None
-    if trial_id and (jobs_dir := StoragePath(source_root) / "harbor_jobs").isdir():
-        candidates = []
-        for job in jobs_dir.ls():
-            t_dir = job / trial_id
-            if (res_file := t_dir / "result.json").exists():
-                sel = json.loads(res_file.read_text()).get("trial_relpath")
-                if isinstance(sel, str) and _HARBOR_ATTEMPT_RELPATH_RE.fullmatch(sel):
-                    candidates.append(job / sel)
-            elif t_dir.isdir():
-                candidates.append(t_dir)
-        if len(candidates) == 1:
-            attempt_dir = candidates[0]
-    if attempt_dir is None and trajectory_uri and not trajectory_uri.startswith(_ARCHIVE_URI_PREFIX):
-        tp = StoragePath(trajectory_uri)
-        if tp.name == "trajectory.json" and tp.parent.name == "agent":
-            attempt_dir = tp.parent.parent
-
-    files: list[tuple[str, bytes]] = [("agent/trajectory.json", raw_trajectory)] if raw_trajectory is not None else []
-    if attempt_dir is not None:
-        files.extend((rel, fp.read_bytes()) for rel in _HARBOR_EXTRA_RELPATHS if (fp := attempt_dir / rel).exists())
-    artifacts, blobs = [], {}
-    for rel, data in files:
-        blob_name = f"rollout-artifacts/{attempt_id}/{rollout_id}/{rel}"
-        blobs[blob_name] = data
-        artifacts.append(
-            RolloutArtifact(path=rel, uri=build_uri(BlobTables.DESCRIPTORS, blob_name), size_bytes=len(data))
-        )
-    return artifacts, blobs
-
-
 def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefix: str | None = None) -> MigrationReport:
     """Migrate a historical lm-eval / Evalchemy / Harbor root into canonical rollout tables."""
     src, dst, in_place, source_view = _init_migration(source_root, target_root)
@@ -770,18 +724,12 @@ def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefi
     elif _has_canonical_rollouts(_open_read_view(dst)):
         return MigrationReport(MigrationKind.LEGACY_EVAL, src, dst, MigrationStatus.SKIPPED)
 
-    def _harvest(
-        trial_id: str, traj_uri: str | None, attempt_id: str, rollout_id: str, raw_traj: bytes | None
-    ) -> tuple[list[RolloutArtifact], dict[str, bytes]]:
-        return _collect_harbor_artifacts(
-            src, trial_id, traj_uri, attempt_id=attempt_id, rollout_id=rollout_id, raw_trajectory=raw_traj
-        )
-
-    attempts, conversations, parquet_files, all_blobs = convert_legacy_eval_archive(
-        src, source_view, harvest_artifacts=_harvest
-    )
+    attempts, conversations, parquet_files, artifact_sources = convert_legacy_eval_archive(src, source_view)
     if not attempts:
         return MigrationReport(MigrationKind.LEGACY_EVAL, src, dst, MigrationStatus.SKIPPED)
+    all_blobs = {
+        name: source if isinstance(source, bytes) else source.read_bytes() for name, source in artifact_sources.items()
+    }
 
     source_sealed = source_view.is_sealed() if source_view is not None else True
 
