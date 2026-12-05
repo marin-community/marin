@@ -17,6 +17,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 
 from iris.cluster.types import EndpointAccess, TaskAttempt
@@ -46,6 +48,9 @@ _LIST_TIMEOUT_MS = 10_000
 # Short deadline for the best-effort unregisters on close() so an unreachable
 # controller can't stall shutdown; the lease expires on its own regardless.
 _CLOSE_TIMEOUT_MS = 5_000
+# Controller rejection codes that are permanent for a given attempt incarnation
+# (the task is gone, terminal, or superseded by a newer attempt/resubmit).
+_PERMANENT_RENEWAL_ERRORS = frozenset({Code.FAILED_PRECONDITION, Code.NOT_FOUND})
 
 RegisterFn = Callable[
     [controller_pb2.Controller.RegisterEndpointRequest],
@@ -102,6 +107,7 @@ class EndpointClient:
         task_attempt: TaskAttempt,
         metadata: dict[str, str] | None = None,
         access: int = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
+        attempt_uid: str | None = None,
     ) -> str:
         """Register an endpoint and renew its lease until ``unregister`` or ``close``.
 
@@ -115,6 +121,7 @@ class EndpointClient:
             address=address,
             task_id=task_attempt.task_id.to_wire(),
             attempt_id=task_attempt.attempt_id if task_attempt.attempt_id is not None else 0,
+            attempt_uid=attempt_uid or "",
             metadata=metadata or {},
             endpoint_id=endpoint_id,
             lease_duration=duration_to_proto(self._requested_lease),
@@ -289,6 +296,16 @@ class EndpointLeaseRenewer:
         try:
             response = self._register(lease.request)
         except Exception as e:
+            if isinstance(e, ConnectError) and e.code in _PERMANENT_RENEWAL_ERRORS:
+                logger.warning(
+                    "Stopping renewal for endpoint %s (%s): %s",
+                    lease.request.name,
+                    endpoint_id,
+                    e,
+                )
+                with self._cond:
+                    self._leases.pop(endpoint_id, None)
+                return
             delay = Duration.from_seconds(lease.retry.next_interval())
             logger.warning(
                 "Failed to renew endpoint lease %s (%s): %s; retrying in %.0fs",

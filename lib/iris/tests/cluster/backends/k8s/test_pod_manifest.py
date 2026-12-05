@@ -1804,13 +1804,23 @@ def test_is_not_coordinator_with_gpu():
 
 
 def test_build_pdb_manifest_selector_and_cleanup_labels():
-    """PDB selector targets task hash; labels include task hash for label-based cleanup."""
+    """PDB selector targets task hash when attempt_uid is empty; labels include task hash for cleanup."""
     request = make_run_req("/coord-job/0", num_tasks=1)
     _updates, resources = _dispatch(request, pod_config())
     pdb = resources[K8sResource.PDBS][0]
     pod_hash = resources[K8sResource.PODS][0]["metadata"]["labels"][_LABEL_TASK_HASH]
     assert pdb["spec"]["selector"]["matchLabels"][_LABEL_TASK_HASH] == pod_hash
     assert pdb["metadata"]["labels"][_LABEL_TASK_HASH] == pod_hash
+
+
+def test_build_pdb_manifest_selects_attempt_uid_when_present():
+    """When attempt_uid is set, the coordinator PDB selects iris.attempt_uid so a stale PDB
+    cannot match a resubmitted incarnation's pod."""
+    uid = "9222e7171583faca"
+    request = make_run_req("/coord-job/0", num_tasks=1, attempt_uid=uid)
+    _updates, resources = _dispatch(request, pod_config())
+    pdb = resources[K8sResource.PDBS][0]
+    assert pdb["spec"]["selector"]["matchLabels"] == {"iris.attempt_uid": uid}
 
 
 @pytest.mark.parametrize(
@@ -2087,6 +2097,19 @@ def test_pod_group_name_is_valid_label_value():
     long job path, since Kueue keys the Workload on this label."""
     name = _pod_group_name(JobName.from_wire("/some/long/job/task/0"), 7)
     assert len(name) <= 63
+
+
+def test_kueue_coscheduled_pod_requires_pod_group_uid():
+    """A coscheduled request missing pod_group_uid fails loudly instead of falling back to a shared name."""
+    req = make_run_req(
+        "/run/task/0",
+        attempt_id=0,
+        num_tasks=2,
+        coscheduling_group_by="leafgroup",
+        pod_group_uid="",
+    )
+    update = _rejected_dispatch(req, pod_config(local_queue="iris-lq"))
+    assert "pod_group_uid" in update.error
 
 
 def test_kueue_gang_drops_active_deadline_seconds():

@@ -617,10 +617,12 @@ class NamespacedEndpointRegistry:
         cluster: ClusterClient,
         namespace: Namespace,
         task_attempt: TaskAttempt,
+        attempt_uid: str | None = None,
     ):
         self._cluster = cluster
         self._namespace = namespace
         self._task_attempt = task_attempt
+        self._attempt_uid = attempt_uid
 
     def register(
         self,
@@ -651,6 +653,7 @@ class NamespacedEndpointRegistry:
             task_attempt=self._task_attempt,
             metadata=metadata,
             access=access,
+            attempt_uid=self._attempt_uid,
         )
 
     def unregister(self, endpoint_id: str) -> None:
@@ -1423,6 +1426,7 @@ class IrisContext:
 
     job_id: JobName | None
     task_attempt: TaskAttempt | None = None
+    attempt_uid: str | None = None
     worker_id: str | None = None
     client: "IrisClient | None" = None
     ports: dict[str, int] | None = None
@@ -1449,6 +1453,7 @@ class IrisContext:
             self.client._cluster_client,
             self.namespace,
             self.task_attempt,
+            attempt_uid=self.attempt_uid,
         )
 
     @property
@@ -1522,6 +1527,7 @@ class IrisContext:
         return IrisContext(
             job_id=info.job_id,
             task_attempt=info.task_attempt,
+            attempt_uid=info.attempt_uid,
             worker_id=info.worker_id,
             client=client,
             ports=dict(info.ports),

@@ -905,6 +905,9 @@ def test_drain_promotes_coscheduled_gang_atomically(state):
     assert len(batch.tasks_to_run) == 4
     assert {r.task_id for r in batch.tasks_to_run} == {t.to_wire() for t in task_ids}
     assert {r.attempt_id for r in batch.tasks_to_run} == {0}, "siblings must share the generation"
+    rank0 = next(r for r in batch.tasks_to_run if r.task_id == task_ids[0].to_wire())
+    assert rank0.attempt_uid
+    assert {r.pod_group_uid for r in batch.tasks_to_run} == {rank0.attempt_uid}
     for r in batch.tasks_to_run:
         assert r.HasField("coscheduling")
         assert r.coscheduling.group_by == _GROUP
