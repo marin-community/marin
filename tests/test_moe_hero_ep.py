@@ -72,7 +72,7 @@ GPU_EXTRA_PYPROJECT = Path(__file__).resolve().parents[1] / "lib/marin/pyproject
     [(GrugMoeMuonHConfig(), "muonh"), (GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM), "adam")],
     ids=["default", "adam"],
 )
-def test_bank_optimizer_routes_only_scanned_experts(config, bank_group):
+def test_bank_optimizer_routes_scanned_and_per_layer_experts(config, bank_group):
     matrix = jnp.ones((4, 8))
     bank = jnp.ones((2, 3, 4, 8))
     params = {
@@ -94,7 +94,7 @@ def test_bank_optimizer_routes_only_scanned_experts(config, bank_group):
             "gated_norm": {"weight": "muonh"},
             "router": "adam",
         },
-        "pipeline_block": {"expert_mlp": {"w_up": "muonh"}},
+        "pipeline_block": {"expert_mlp": {"w_up": bank_group}},
         "output_proj": "adamh",
         "token_embed": "adam",
     }

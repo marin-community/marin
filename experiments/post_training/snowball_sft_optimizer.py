@@ -5,13 +5,11 @@
 
 from dataclasses import dataclass
 
-import jax
 import optax
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.special_token_scale import SupportsTokenUpdateScale
-from levanter.utils.jax_utils import leaf_key_paths
 
-from experiments.grug.moe_hero_ep.optimizer import _EXPERT_BANK_SUFFIXES, BankOptimizer, GrugMoeMuonHConfig
+from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 
 
 def _scale_token_updates(token_ids: tuple[int, ...], multiplier: float) -> optax.GradientTransformation:
@@ -33,9 +31,6 @@ class SnowballSftMuonHConfig(GrugMoeMuonHConfig):
     would instead clip the muonh, adamh and adam groups separately. The multiplier applies to the
     finished update of the listed tokens' embedding rows and LM-head columns, after the learning
     rate.
-
-    Snowball stores each layer's routed expert bank as a separate 3-D leaf and stacks the layers only
-    in its forward pass, so ``bank_optimizer`` also routes those 3-D banks.
     """
 
     global_gradient_clip: float
@@ -57,15 +52,3 @@ class SnowballSftMuonHConfig(GrugMoeMuonHConfig):
             super().build(num_train_steps),
             _scale_token_updates(self.special_token_ids, self.special_token_multiplier),
         )
-
-    def create_mask(self, params):
-        mask = super().create_mask(params)
-        if self.bank_optimizer == BankOptimizer.MUONH:
-            return mask
-
-        def route_bank(group, param, path):
-            if param.ndim == 3 and path.lower().endswith(_EXPERT_BANK_SUFFIXES):
-                return self.bank_optimizer.value
-            return group
-
-        return jax.tree.map(route_bank, mask, params, leaf_key_paths(params))

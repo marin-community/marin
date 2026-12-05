@@ -238,7 +238,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``use_syrk`` routes the 4D expert-stack Newton-Schulz through QuACK's symmetric GEMM.
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
-    ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
+    ``bank_optimizer`` can send the routed expert banks to Adam, whether scanned (4-D) or stored
+    per layer (3-D).
     """
 
     adam_lr: float = 6e-4
@@ -351,7 +352,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if path_lower.endswith(".weight"):
                 return "adam"
             if hasattr(param, "ndim") and param.ndim in (2, 3, 4):
-                if param.ndim == 4 and path_lower.endswith(_EXPERT_BANK_SUFFIXES):
+                if param.ndim in (3, 4) and path_lower.endswith(_EXPERT_BANK_SUFFIXES):
                     return self.bank_optimizer.value
                 return "muonh"
             return "adam"
