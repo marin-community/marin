@@ -6,6 +6,8 @@
 import hashlib
 import json
 
+import pytest
+
 from taskcompendium.models import (
     CommandSemantics,
     DockerBuildContext,
@@ -16,10 +18,71 @@ from taskcompendium.models import (
     TaskSpec,
 )
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.pipeline.review import completion_body
-from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.pipeline.review import completion_body, review_payload
+from taskcompendium.runtime.resources import inline_resource, resource_bytes, resource_inventory, resource_signature
 
-from .pipeline_stages import SVAMP_RUBRIC, svamp_row_task
+from .pipeline_stages import SVAMP_RUBRIC, svamp_row_task, svamp_task
+
+
+@pytest.fixture
+def inventory_task() -> TaskSpec:
+    task = svamp_task("fixture", {"Body": "I have 2 apples.", "Question": "How many?", "Answer": "2"})
+    actor = DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM actor:1\n"),))
+    grader = DockerBuildContext(
+        files=(inline_resource("Dockerfile", b"FROM grader:1\n"), inline_resource("setup.sh", b"true\n"))
+    )
+    resources = ResourceGroups(
+        all=(inline_resource("data.json", b"[1, 2]"),),
+        worker=(inline_resource("notes.txt", b"hi"),),
+        oracle=(inline_resource("answer.txt", b"2"),),
+        verifier=(inline_resource("check.sh", b"exit 0\n").model_copy(update={"mode": "0755", "mtime_ns": 7}),),
+    )
+    semantics = CommandSemantics.LINUX_PROCESS
+    return task.model_copy(
+        update={
+            "resources": resources,
+            "environment_requirements": EnvironmentRequirements(command_semantics=semantics, docker_build=actor),
+            "grader": ScriptGrader(
+                environment=EnvironmentRequirements(command_semantics=semantics, docker_build=grader), argv=("true",)
+            ),
+        }
+    )
+
+
+def test_resource_inventory_lists_workspace_groups_before_build_inputs(inventory_task: TaskSpec) -> None:
+    inventory = [(role, resource.path) for role, resource in resource_inventory(inventory_task)]
+    assert inventory == [
+        ("all", "data.json"),
+        ("worker", "notes.txt"),
+        ("oracle", "answer.txt"),
+        ("verifier", "check.sh"),
+        ("actor_build", "Dockerfile"),
+        ("grader_build", "Dockerfile"),
+        ("grader_build", "setup.sh"),
+    ]
+
+
+def test_resource_signature_records_file_metadata_and_content(inventory_task: TaskSpec) -> None:
+    resource = inventory_task.resources.verifier[0]
+    assert resource_signature("verifier", resource, resource_bytes(resource)) == {
+        "role": "verifier",
+        "path": "check.sh",
+        "mode": "0755",
+        "mtime_ns": 7,
+        "sha256": hashlib.sha256(b"exit 0\n").hexdigest(),
+        "byte_count": 7,
+    }
+
+
+def test_review_manifest_changes_when_only_file_mode_changes(inventory_task: TaskSpec) -> None:
+    resource = inventory_task.resources.verifier[0].model_copy(update={"mode": "0644"})
+    resources = inventory_task.resources.model_copy(update={"verifier": (resource,)})
+    changed_task = inventory_task.model_copy(update={"resources": resources})
+
+    assert (
+        review_payload(changed_task)["resource_manifest"]["sha256"]
+        != review_payload(inventory_task)["resource_manifest"]["sha256"]
+    )
 
 
 def test_review_can_inspect_verifier_text_without_changing_task_bytes():

@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Inline resources used by the optional episode runtime."""
+"""Inline task files, their inventory, and their signatures."""
 
 import base64
 import hashlib
