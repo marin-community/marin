@@ -18,6 +18,7 @@ Pass rates and pivot selection read the archives and never resample.
 import io
 import json
 import logging
+import os
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -28,7 +29,7 @@ import click
 import pyarrow as pa
 import pyarrow.parquet as pq
 import zstandard
-from evalrecords.records import CuratedSettings, TaskEvidence
+from evalrecords.records import CuratedSettings, JudgeIdentity, TaskEvidence
 from fray.current_client import current_client
 from fray.types import ResourceConfig
 from iris.cli.connect import open_iris_client
@@ -58,6 +59,7 @@ from taskcompendium.models import Source
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_jsonl
 
@@ -65,6 +67,7 @@ from experiments.evaluation.cli import resolve_model_config
 from experiments.evaluation.curated import pinned_model
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
+from experiments.post_training.glm import DEFAULT_GLM_RELAY_JOB, GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve_glm_base_url
 from experiments.post_training.pivotrl.candidates import (
     CANDIDATE_FILES,
     CANDIDATES_ROOT,
@@ -95,6 +98,8 @@ COMPONENT_FIELD = "pivot_component"
 MODEL = "mochi-sft-step400407"
 TRIALS = 16
 TRIAL_SEED = 20261205
+GLM_JUDGE = JudgeIdentity(deployment=DEFAULT_GLM_RELAY_JOB, models={GLM_MODEL: GLM_MODEL}, default_model=GLM_MODEL)
+"""The judge of the message families: the shared GLM relay ``nemotron_ultra`` grading uses."""
 # Mochi's one-turn RL sampling (experiments/post_training/mochi_rl.py), so pass rates describe the policy RL trains.
 SAMPLING = Sampling(
     temperature=0.7,
@@ -329,21 +334,33 @@ def run_sampling(run: SamplingRun) -> None:
         concurrency=SAMPLING_CONCURRENCY,
         task_evidence=TaskEvidence.REFERENCE,
     )
+    judged = [dataset for dataset in run.datasets if dataset_family(dataset) in MESSAGE_FAMILIES.values()]
+    # Only judged corpora record the judge: it is part of a run's scoring identity, and deterministic archives resume.
+    connection = (
+        JudgeConnection(resolve_glm_base_url(DEFAULT_GLM_RELAY_JOB), os.environ[GLM_BULK_TOKEN_ENV]) if judged else None
+    )
     with remote_inference(config) as session:
         endpoint = session.model.endpoint
         evaluation = execution_config(runtime_config(model, settings, session))
         for dataset in run.datasets:
             output = archive_root(run.output, dataset)
             logger.info("sampling %s into %s", dataset, output)
+            dataset_config = evaluation
+            if dataset in judged:
+                dataset_config = evaluation.model_copy(update={"judge": GLM_JUDGE})
             execute_with_retries(
                 (dataset,),
                 output,
-                evaluation,
+                dataset_config,
                 endpoint.base_url,
                 endpoint.api_key or "local-endpoint",
-                None,
+                connection if dataset in judged else None,
                 max_attempts=DEFAULT_MAX_ATTEMPTS,
             )
+
+
+def dataset_family(dataset: str) -> Family:
+    return Family(dataset.rstrip("/").split("/")[-2])
 
 
 def archive_root(output: str, dataset: str) -> str:
@@ -351,8 +368,8 @@ def archive_root(output: str, dataset: str) -> str:
 
     evaldash loads a benchmark's samples table whole, so each corpus keeps its own archive.
     """
-    family, part = dataset.rstrip("/").split("/")[-2:]
-    return f"{output}/{family}/{part}"
+    part = dataset.rstrip("/").split("/")[-1]
+    return f"{output}/{dataset_family(dataset).value}/{part}"
 
 
 @click.group()
@@ -410,6 +427,8 @@ def sample_command(
     accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
     env = env_vars_from_keys(EVAL_ENV_KEYS)
     env.pop("MARIN_PREFIX", None)
+    if any(dataset_family(dataset) in MESSAGE_FAMILIES.values() for dataset in datasets):
+        env[GLM_BULK_TOKEN_ENV] = os.environ[GLM_BULK_TOKEN_ENV]
     with open_iris_client(cluster_name=EVALUATION_CONTROLLER_CLUSTER, workspace=find_project_root()) as client:
         job = client.submit(
             entrypoint=Entrypoint.from_callable(run_sampling, run),
