@@ -1,0 +1,13 @@
+experiment: X0295
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+    flags:
+    - --model-set
+    - next2_target_alpha=0.3
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
