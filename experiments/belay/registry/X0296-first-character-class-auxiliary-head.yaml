@@ -4,7 +4,7 @@ name: First-character class auxiliary head
 category: Output head and loss
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429646812
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 418d29ddb4655e5602be17bb33204b4c20022644
+trials:
+- id: t001
+  variant: first-char class head, char_class_target_offset=1
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0296
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0296
+  wandb: []
+  settings:
+    char_class_target_offset: '1'
+  commit: d4ca91e40e
+  priority: interactive
