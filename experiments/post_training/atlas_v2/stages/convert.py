@@ -5,8 +5,8 @@
 
 import io
 import json
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
 from uuid import UUID
 
 import pyarrow.parquet as pq
@@ -30,11 +30,17 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 CONVERT_LEASE_TTL = 600
 
 
-@dataclass(frozen=True)
-class ConvertStats:
-    raw_rows: int
-    converted_rows: int
-    no_grader_count: int
+class RowConverter(Protocol):
+    """Optional source-specific converter (e.g. origin/main CurationRecipe.convert)."""
+
+    def convert_rows(
+        self,
+        *,
+        source: RLSource,
+        raw_rows: Sequence[Mapping[str, Any]],
+        revision: str,
+        stage_commit_sha: str,
+    ) -> list[TaskSpec] | None: ...
 
 
 def _discover_matching_files(
@@ -130,6 +136,7 @@ def run_convert(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
+    row_converter: RowConverter | None = None,
     storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> StageReceipt:
     """Execute Stage 3 (convert) atomically for a single source."""
@@ -168,21 +175,12 @@ def run_convert(
                 exclusion_reason="empty-source",
             )
 
-        tasks: list[TaskSpec] = []
-        raw_rows = 0
-        no_grader_count = 0
-
+        all_raw_records: list[dict[str, Any]] = []
         for entry in discovered:
             raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
             relpath = str(entry["relpath"])
             try:
-                records = _parse_raw_records(raw_bytes, relpath, source.converter.source_format)
-                for rec in records:
-                    raw_rows += 1
-                    spec = _row_to_taskspec(rec, raw_rows - 1, source)
-                    if spec.grader_type == GraderType.NO_GRADER:
-                        no_grader_count += 1
-                    tasks.append(spec)
+                all_raw_records.extend(_parse_raw_records(raw_bytes, relpath, source.converter.source_format))
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 return commit_stage_exclusion(
                     db=db,
@@ -194,6 +192,37 @@ def run_convert(
                     output_ref={"error": str(exc)},
                     exclusion_reason="conversion-failed",
                 )
+
+        raw_rows = len(all_raw_records)
+        resolved_revision = str(arch.output_ref["resolved_revision"])
+        try:
+            delegated = (
+                row_converter.convert_rows(
+                    source=source,
+                    raw_rows=all_raw_records,
+                    revision=resolved_revision,
+                    stage_commit_sha=stage_commit_sha,
+                )
+                if row_converter is not None
+                else None
+            )
+            tasks = (
+                delegated
+                if delegated is not None
+                else [_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)]
+            )
+        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={"error": str(exc)},
+                exclusion_reason="conversion-failed",
+            )
+        no_grader_count = sum(1 for spec in tasks if spec.grader_type == GraderType.NO_GRADER)
 
         if not tasks:
             return commit_stage_exclusion(
@@ -218,7 +247,6 @@ def run_convert(
                 exclusion_reason="grader-missing",
             )
 
-        stats = ConvertStats(raw_rows=raw_rows, converted_rows=len(tasks), no_grader_count=no_grader_count)
         out_prefix = str(
             StoragePath.parse(storage_root)
             / "converted"
@@ -242,8 +270,8 @@ def run_convert(
                     "converted_uri": converted_uri,
                     "converted_sha256": converted_sha256,
                     "source_format": source.converter.source_format.value,
-                    "raw_rows": stats.raw_rows,
-                    "converted_rows": stats.converted_rows,
+                    "raw_rows": raw_rows,
+                    "converted_rows": len(tasks),
                 },
             )
             tx.revoke_downstream_if_output_changed(

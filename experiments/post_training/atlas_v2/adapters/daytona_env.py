@@ -84,7 +84,7 @@ class _SingleTaskControlOutcome:
 
 
 class ConcurrentRuntimeControlExecutor:
-    """Stage 6 RuntimeControlRunner executing no-op + oracle controls at 16-way concurrency."""
+    """Stage 6 RuntimeControlRunner executing no-op + oracle controls concurrently up to max_concurrency."""
 
     def __init__(self, grader_backend: TaskGraderBackend) -> None:
         self._grader = grader_backend

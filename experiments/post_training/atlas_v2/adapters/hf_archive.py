@@ -4,9 +4,9 @@
 """Concrete Stage 2 UpstreamFetcher adapter backed by huggingface_hub.HfApi."""
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from huggingface_hub import HfApi, hf_hub_download
 
@@ -24,6 +24,36 @@ _DEFAULT_SKIP_FILENAMES: frozenset[str] = frozenset({".gitattributes", ".DS_Stor
 type FileDownloader = Callable[[str, str, str], bytes]
 
 
+class HfLfsInfo(Protocol):
+    """Minimal LFS metadata protocol matching huggingface_hub BlobLfsInfo."""
+
+    @property
+    def sha256(self) -> str | None: ...
+
+
+class HfRepoSibling(Protocol):
+    """Minimal repo sibling protocol matching huggingface_hub RepoSibling."""
+
+    @property
+    def rfilename(self) -> str: ...
+
+    @property
+    def size(self) -> int | None: ...
+
+    @property
+    def lfs(self) -> HfLfsInfo | Mapping[str, object] | None: ...
+
+
+class HfDatasetInfo(Protocol):
+    """Minimal dataset info protocol matching huggingface_hub DatasetInfo."""
+
+    @property
+    def sha(self) -> str | None: ...
+
+    @property
+    def siblings(self) -> Sequence[HfRepoSibling] | None: ...
+
+
 class HfApiClient(Protocol):
     """Minimal Hugging Face Hub client surface needed by Stage 2 archive."""
 
@@ -33,7 +63,7 @@ class HfApiClient(Protocol):
         *,
         revision: str | None = None,
         files_metadata: bool = True,
-    ) -> Any: ...
+    ) -> HfDatasetInfo: ...
 
 
 def _default_hf_downloader(repo_id: str, filename: str, revision: str) -> bytes:
@@ -44,6 +74,15 @@ def _default_hf_downloader(repo_id: str, filename: str, revision: str) -> bytes:
         repo_type="dataset",
     )
     return Path(local_path).read_bytes()
+
+
+def _extract_lfs_sha256(lfs: HfLfsInfo | Mapping[str, object] | None) -> str | None:
+    if lfs is None:
+        return None
+    if isinstance(lfs, Mapping):
+        val = lfs.get("sha256")
+        return str(val).lower() if val is not None else None
+    return lfs.sha256.lower() if lfs.sha256 is not None else None
 
 
 class HuggingFaceUpstreamFetcher:
@@ -72,7 +111,7 @@ class HuggingFaceUpstreamFetcher:
 
         revision = None if upstream.revision in ("", "unpinned") else upstream.revision
         info = self._api.dataset_info(repo_id=upstream.repo, revision=revision, files_metadata=True)
-        resolved_sha = str(info.sha or "").strip().lower()
+        resolved_sha = (info.sha or "").strip().lower()
         if not _SHA40_RE.match(resolved_sha):
             raise IntegrityError(
                 f"Hugging Face dataset {upstream.repo!r}@{upstream.revision!r} did not resolve to a 40-char SHA: "
@@ -80,11 +119,11 @@ class HuggingFaceUpstreamFetcher:
             )
 
         subpath_prefix = upstream.subpath.strip("/") + "/" if upstream.subpath else None
-        siblings = sorted(info.siblings or [], key=lambda s: str(s.rfilename))
+        siblings = sorted(info.siblings or (), key=lambda s: s.rfilename)
 
-        selected: list[Any] = []
+        selected: list[HfRepoSibling] = []
         for sibling in siblings:
-            rfilename = str(sibling.rfilename)
+            rfilename = sibling.rfilename
             if Path(rfilename).name in _DEFAULT_SKIP_FILENAMES:
                 continue
             if subpath_prefix is not None and not rfilename.startswith(subpath_prefix):
@@ -97,14 +136,12 @@ class HuggingFaceUpstreamFetcher:
 
         files: list[RemoteFile] = []
         for sibling in selected:
-            rfilename = str(sibling.rfilename)
+            rfilename = sibling.rfilename
             relpath = rfilename[len(subpath_prefix) :] if subpath_prefix is not None else rfilename
             data = self._downloader(upstream.repo, rfilename, resolved_sha)
 
-            lfs = getattr(sibling, "lfs", None)
-            lfs_sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
-            expected_sha = str(lfs_sha).lower() if lfs_sha else sha256_bytes(data)
-            expected_size = int(sibling.size) if getattr(sibling, "size", None) is not None else len(data)
+            expected_sha = _extract_lfs_sha256(sibling.lfs) or sha256_bytes(data)
+            expected_size = sibling.size if sibling.size is not None else len(data)
 
             files.append(
                 RemoteFile(

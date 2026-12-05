@@ -1,11 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Clean-room Atlas v2 state-machine projection fixture and live v49 schema-parity harness.
+"""Clean-room Atlas v2 state-machine projection fixture and live catalog schema-parity harness.
 
-Projects recorded source statuses and exclusion claims from the live public Atlas v49
-Marina applet (`c9742a15-fb46-4d56-bc88-aa916351ebd3`, read-only SELECT) through the
-Atlas v2 stage-receipt state machine into an isolated local SQLite DB (never Postgres).
+Projects recorded source statuses and exclusion claims from the live public Atlas
+Marina applet (read-only SELECT) through the Atlas v2 stage-receipt state machine
+into an isolated local SQLite DB (never Postgres).
 """
 
 import json
@@ -511,8 +511,8 @@ def _replay_one_source(
         if pending_hold == stage:
             if stage == StageName.RUNTIME_CHECK:
                 sig = snapshot.pending_reasons[0] if snapshot.pending_reasons else "measurements-pending"
-                evidence_uri = (
-                    f"s3://marin-us-east-02a/marin/rl-data/atlas/runtime/{slug(source.source_id)}/{run_id}.json"
+                evidence_uri = str(
+                    StoragePath.parse(DEFAULT_STORAGE_ROOT) / "runtime" / slug(source.source_id) / f"{run_id}.json"
                 )
                 evidence_sha = sha256_json({"source_id": source.source_id, "sig": sig})
                 with db.transaction() as tx:

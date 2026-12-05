@@ -23,7 +23,7 @@ from taskcompendium.pipeline.models import ImportRejection, RawRow, Reply
 from taskcompendium.runtime.task_grading import grade_answer
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import GradeExecutionResult
-from experiments.post_training.atlas_v2.models import GraderType, TaskSpec
+from experiments.post_training.atlas_v2.models import GraderType, RLSource, TaskSpec
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
 
@@ -126,6 +126,31 @@ def convert_raw_rows_with_main_recipe(
         rejected_rows=sum(rejections.values()),
         rejection_reasons=dict(sorted(rejections.items())),
     )
+
+
+class MainRecipeRowConverter:
+    """Stage 3 RowConverter delegating to origin/main CurationRecipe.convert for registered sources."""
+
+    def __init__(self, raw_sources: Mapping[str, RlDataSource[Any]]) -> None:
+        self._raw_sources = raw_sources
+
+    def convert_rows(
+        self,
+        *,
+        source: RLSource,
+        raw_rows: Sequence[Mapping[str, Any]],
+        revision: str,
+        stage_commit_sha: str,
+    ) -> list[TaskSpec] | None:
+        raw_source = self._raw_sources.get(source.source_id)
+        if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
+            return None
+        return convert_raw_rows_with_main_recipe(
+            source=raw_source,
+            rows=raw_rows,
+            revision=revision,
+            importer_revision=stage_commit_sha,
+        ).tasks
 
 
 class MainTaskGraderBackend:

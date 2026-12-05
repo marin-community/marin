@@ -14,6 +14,11 @@ from uuid import uuid4
 
 import click
 
+from experiments.post_training.atlas_v2.adapters.daytona_env import ConcurrentRuntimeControlExecutor
+from experiments.post_training.atlas_v2.adapters.main_converter import (
+    MainRecipeRowConverter,
+    MainTaskGraderBackend,
+)
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
     HeadlessPlaywrightSmokeRunner,
@@ -33,10 +38,15 @@ from experiments.post_training.atlas_v2.clean_room import (
     verify_clean_room_parity,
 )
 from experiments.post_training.atlas_v2.db import (
-    AtlasDb,
+    POSTGRES_DSN_PREFIXES,
     LocalAtlasDb,
-    PostgresAtlasDb,
+    open_atlas_db,
     revoke_source,
+)
+from experiments.post_training.atlas_v2.iris_worker import (
+    NoopEnvBuilder,
+    NoopQcJudge,
+    NoopTriageJudge,
 )
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
@@ -61,33 +71,19 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
 from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
-from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
-from experiments.post_training.atlas_v2.stages.runtime_check import (
-    ControlFailure,
-    ControlRunResult,
-    TriageSummary,
-)
+from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
-_POSTGRES_PREFIXES = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
-
-
-def _open_db(dsn: str) -> AtlasDb:
-    if dsn.startswith(_POSTGRES_PREFIXES):
-        db = PostgresAtlasDb(dsn)
-        db.ensure_schema()
-        return db
-    path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
-    return LocalAtlasDb(path)
+_open_db = open_atlas_db
 
 
 def _open_local_clean_room_db(dsn: str) -> LocalAtlasDb:
-    if dsn.startswith(_POSTGRES_PREFIXES):
+    if dsn.startswith(POSTGRES_DSN_PREFIXES):
         raise click.UsageError("clean-room commands are restricted to local SQLite / :memory: databases")
     path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
     return LocalAtlasDb(path)
@@ -339,17 +335,6 @@ def project_load_cmd(dsn: str, load_id: str) -> None:
     )
 
 
-class _CleanRoomEnvBuilder:
-    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult:
-        return EnvBuildResult(
-            env_digest=env.env_digest,
-            status="ready",
-            build_seconds=1.0,
-            startup_seconds=1.0,
-            declared_startup_timeout=env.declared_startup_timeout,
-        )
-
-
 class _CleanRoomRuntimeRunner:
     def run_controls(
         self,
@@ -369,23 +354,41 @@ class _CleanRoomRuntimeRunner:
         )
 
 
-class _CleanRoomTriageJudge:
-    model_pin = "clean-room-noop"
-
-    def judge(self, *, failures: list[ControlFailure], backend: str) -> TriageSummary:
-        return TriageSummary()
-
-
-class _CleanRoomQcJudge:
-    model_id = "clean-room-noop"
-
-    def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
-        return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
-
-
 class _NoopPlaywrightRunner:
     def run_smoke(self, *, base_url: str, routes: Sequence[str]) -> PlaywrightSmokeReport:
         return PlaywrightSmokeReport(ok=True, routes_verified=list(routes), row_counts={r: 1 for r in routes})
+
+
+def _write_sample_fixture(
+    fixture_root: Path,
+    *,
+    source_id: str,
+    source_format: SourceFormat,
+    use_numina_schema: bool,
+) -> Path:
+    fixture_root.mkdir(parents=True, exist_ok=True)
+    sample_row: dict[str, Any] = (
+        {
+            "problem": "What is 6 * 7?",
+            "answer": "42",
+            "solution": r"\boxed{42}",
+            "problem_type": "Algebra",
+            "question_type": "math-word-problem",
+            "source": "amc",
+        }
+        if use_numina_schema
+        else {
+            "task_id": "t1",
+            "prompt": f"Clean-room verification task for {source_id}",
+            "answer": "42",
+            "reference_solution": "42",
+        }
+    )
+    if source_format == SourceFormat.PARQUET:
+        LocalObjectStore(fixture_root).write_parquet_immutable("tasks.parquet", [sample_row])
+    else:
+        (fixture_root / "tasks.jsonl").write_text(json.dumps(sample_row) + "\n", encoding="utf-8")
+    return fixture_root
 
 
 @cli.command(name="run-source")
@@ -415,35 +418,36 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
     spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
     spdx_licenses = extract_declaration_spdx_licenses(raw_source)
 
+    use_main_recipe = isinstance(raw_source.config, CurationRecipe)
+    use_real_grader = use_main_recipe and (fixture_dir is not None or source_id == "AI-MO:numina_math")
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_root = Path(tmp_dir)
         store = LocalObjectStore(tmp_root / "object_store")
-        if fixture_dir is None:
-            effective_fixture = tmp_root / "fixture"
-            effective_fixture.mkdir(parents=True, exist_ok=True)
-            sample_row = {
-                "task_id": "t1",
-                "prompt": f"Clean-room verification task for {source_id}",
-                "answer": "42",
-                "reference_solution": "42",
-            }
-            if spec.converter.source_format == SourceFormat.PARQUET:
-                LocalObjectStore(effective_fixture).write_parquet_immutable("tasks.parquet", [sample_row])
-            else:
-                (effective_fixture / "tasks.jsonl").write_text(json.dumps(sample_row) + "\n", encoding="utf-8")
-        else:
-            effective_fixture = fixture_dir
-
+        effective_fixture = (
+            fixture_dir
+            if fixture_dir is not None
+            else _write_sample_fixture(
+                tmp_root / "fixture",
+                source_id=source_id,
+                source_format=spec.converter.source_format,
+                use_numina_schema=use_main_recipe and source_id == "AI-MO:numina_math",
+            )
+        )
         deps = PerSourceDeps(
             store=store,
             license_fetcher=StaticLicenseFetcher({spec.upstream.repo: spdx_licenses}),
             upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
-            env_builder=_CleanRoomEnvBuilder(),
-            runtime_runner=_CleanRoomRuntimeRunner(),
-            triage_judge=_CleanRoomTriageJudge(),
-            qc_judge=_CleanRoomQcJudge(),
+            env_builder=NoopEnvBuilder(),
+            runtime_runner=(
+                ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
+                if use_real_grader
+                else _CleanRoomRuntimeRunner()
+            ),
+            triage_judge=NoopTriageJudge(),
+            qc_judge=NoopQcJudge(),
             benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
             git_ancestor_fn=lambda a, b: True,
+            row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         )
 
         batch = run_batch_pipeline(

@@ -40,7 +40,7 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
     git_is_ancestor,
     run_commit_db,
 )
-from experiments.post_training.atlas_v2.stages.convert import run_convert
+from experiments.post_training.atlas_v2.stages.convert import RowConverter, run_convert
 from experiments.post_training.atlas_v2.stages.decontaminate import (
     BenchmarkCorpusPin,
     run_decontaminate,
@@ -73,6 +73,7 @@ class PerSourceDeps:
     qc_judge: QcJudgeClient
     benchmark_corpus: BenchmarkCorpusPin
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
+    row_converter: RowConverter | None = None
     dedup_version: str = DEFAULT_DEDUP_VERSION
     push_ghcr: bool = False
     storage_root: str = DEFAULT_STORAGE_ROOT
@@ -220,6 +221,7 @@ def _run_one_stage(
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
+            row_converter=deps.row_converter,
             storage_root=ctx.storage_root,
         )
     if stage == StageName.DEDUP:

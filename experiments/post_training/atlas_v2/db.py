@@ -1666,6 +1666,19 @@ class PostgresAtlasDb(SqlAtlasDb):
         super().__init__(dsn, now_fn=now_fn)
 
 
+POSTGRES_DSN_PREFIXES: tuple[str, ...] = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
+
+
+def open_atlas_db(dsn: str) -> AtlasDb:
+    """Open either PostgresAtlasDb (with schema ensured) or LocalAtlasDb from a DSN or path."""
+    if dsn.startswith(POSTGRES_DSN_PREFIXES):
+        db = PostgresAtlasDb(dsn)
+        db.ensure_schema()
+        return db
+    path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
+    return LocalAtlasDb(path)
+
+
 def commit_stage_exclusion(
     *,
     db: AtlasDb,
