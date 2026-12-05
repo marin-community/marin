@@ -322,14 +322,17 @@ def shell_harnesses(**options) -> dict:
     return {SHELL: ShellHarness(**{"command_timeout": None, **options})}
 
 
-def test_frozen_rollout_loads_a_legacy_verifier_user():
+def test_frozen_rollout_loads_a_verifier_user_from_before_grader_placement():
     spec = rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     payload = spec.model_dump(mode="json")
     legacy_task = payload["task"]
-    legacy_task["schema_version"] = "0.31"
+    legacy_task["schema_version"] = "0.30"
     legacy_task["context"] = {
         "events": [{"type": "message", "role": m["role"], "content": m["content"]} for m in legacy_task["context"]]
     }
+    grader = legacy_task["grader"]
+    placement = grader.pop("placement")
+    grader.update({key: placement[key] for key in ("environment", "collect", "artifacts")})
     payload["verifier_machine"].update(backend="daytona", user="learner")
 
     loaded = TaskRolloutSpec.from_artifact(json.dumps(payload))

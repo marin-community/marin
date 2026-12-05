@@ -42,12 +42,14 @@ from verifyit.spec import (
     Spec,
     StdioSpec,
     spec_from_table,
+    upgrade_judge_table,
 )
 
 SUBSET_LABEL = "subset_id"
 
 SCHEMA_VERSION = "0.32"
 PREVIOUS_SCHEMA_VERSION = "0.31"
+UPGRADABLE_SCHEMA_VERSION = "0.30"
 TOOL_ARGUMENTS_OBJECT_ERROR = "Tool arguments must be a JSON object"
 TEXT_MESSAGE_ROLES = frozenset({"system", "developer", "user", "assistant"})
 
@@ -762,7 +764,7 @@ class PlainText(BaseAnswerFormat):
     """The whole final assistant message."""
 
     kind: Literal["plain_text"] = "plain_text"
-    instruction: str | None = Field(default=None, min_length=1)
+    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
@@ -899,6 +901,49 @@ AnswerFormat = Annotated[
 ]
 
 
+def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
+    grader = dict(grader)
+    if grader.get("kind") == "script":
+        if isinstance(grader.get("judge"), dict):
+            grader["judge"] = upgrade_judge_table(grader["judge"])
+        if "environment" in grader:
+            grader["placement"] = {
+                "kind": "grader_machine",
+                "environment": grader.pop("environment"),
+                "collect": grader.pop("collect", []),
+                "artifacts": grader.pop("artifacts", []),
+            }
+    elif grader.get("kind") == "verifyit":
+        if grader.get("mode") == "judge" and isinstance(grader.get("parameters"), dict):
+            grader["parameters"] = upgrade_judge_table(grader["parameters"])
+        environment = grader.pop("environment", None)
+        grader["placement"] = None if environment is None else {"kind": "grader_machine", "environment": environment}
+    return grader
+
+
+def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade a decoded schema 0.30 or 0.31 TaskSpec payload to the current schema; return others unchanged.
+
+    Schema 0.30 graders named a fresh grading machine with ``environment``, ``collect`` and
+    ``artifacts``, and carried ``strip_candidate_reasoning_blocks`` and top-level ``temperature``
+    on judge specs. Schema 0.31 (and 0.30) wrapped ``context`` in ``{"events": [...]}``.
+    """
+    version = payload.get("schema_version")
+    if version == UPGRADABLE_SCHEMA_VERSION:
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": PREVIOUS_SCHEMA_VERSION,
+        }
+        version = PREVIOUS_SCHEMA_VERSION
+    if version == PREVIOUS_SCHEMA_VERSION:
+        context = payload.get("context")
+        upgraded_context = upgrade_legacy_context(context) if isinstance(context, Mapping) else context
+        return {**payload, "context": upgraded_context, "schema_version": SCHEMA_VERSION}
+    return payload
+
+
 class TaskSpec(BaseModel):
     """The complete semantic definition of one task, its grader, and its final result."""
 
@@ -918,7 +963,7 @@ class TaskSpec(BaseModel):
     source: Source
     schema_version: str = SCHEMA_VERSION
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
-    default_limits: ExecutionLimits | None = None
+    default_limits: ExecutionLimits | None = Field(default=None, exclude_if=lambda value: value is None)
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 
@@ -932,11 +977,8 @@ class TaskSpec(BaseModel):
     def check_schema_version(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
+        data = upgrade_task_payload(data)
         version = data.get("schema_version", SCHEMA_VERSION)
-        if version == PREVIOUS_SCHEMA_VERSION:
-            context = data.get("context")
-            upgraded_context = upgrade_legacy_context(context) if isinstance(context, Mapping) else context
-            return {**data, "schema_version": SCHEMA_VERSION, "context": upgraded_context}
         if version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported TaskSpec schema: {version}")
         return data

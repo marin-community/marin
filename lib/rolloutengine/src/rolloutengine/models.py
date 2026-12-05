@@ -22,7 +22,7 @@ from rltypes.rollouts import (
     TokenUsage,
 )
 from shellbox.requirements import MachineRuntimeSpec
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
 
 CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
@@ -386,7 +386,7 @@ class TaskRolloutSpec(BaseModel):
             user = runtime.pop("user", None)
             if user is None:
                 continue
-            task = payload["task"]
+            task = payload["task"] = upgrade_task_payload(payload["task"])
             environment = (
                 task.setdefault("environment_requirements", {})
                 if role == "task_machine"

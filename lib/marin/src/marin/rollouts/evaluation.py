@@ -728,20 +728,15 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
 
 
 def episode_runtime(runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
-    """Apply the task's network policy and declared machine resources to the task runtime."""
-    return runtime.model_copy(
-        update={
-            "network": requirements.network or runtime.network,
-            "cpus": runtime.cpus if requirements.cpus is None else requirements.cpus,
-            "memory_mb": runtime.memory_mb if requirements.memory_mb is None else requirements.memory_mb,
-            "storage_mb": runtime.storage_mb if requirements.storage_mb is None else requirements.storage_mb,
-            "gpus": runtime.gpus if requirements.gpus is None else requirements.gpus,
-        }
-    )
+    """Allow a task that declares a network policy to widen the run's default."""
+    return runtime if requirements.network is None else runtime.model_copy(update={"network": requirements.network})
 
 
 def grader_runtime(
-    runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
+    runtime: MachineRuntimeSpec | None,
+    environment: EnvironmentRequirements,
+    task_machine: MachineRuntimeSpec | None,
+    task_environment: EnvironmentRequirements | None = None,
 ) -> MachineRuntimeSpec | None:
     """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
@@ -752,6 +747,8 @@ def grader_runtime(
     update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
+        if task_environment is not None:
+            update |= task_environment.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
 
 
@@ -1072,7 +1069,11 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
+    verifier = (
+        None
+        if grader_build is None
+        else grader_runtime(config.verifier_machine, grader_build, task_machine, task.environment_requirements)
+    )
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,

@@ -5,26 +5,32 @@
 
 import base64
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 from rltypes.rollouts import ChatMessage, ToolCall
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
-from verifyit.spec import ExactSpec, JudgeSpec
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import grade_answer
+from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
+    SCHEMA_VERSION,
     AnswerType,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
+    NoGrader,
     PlainText,
     ResourceGroups,
     ScriptGrader,
     Source,
     TaskSpec,
+    VerifyitGrader,
+    upgrade_task_payload,
     validate_submission_trace,
     validate_task_prefix,
 )
@@ -381,7 +387,7 @@ def test_task_validation_rejects_invalid_grading_contracts(specification, update
         TaskSpec.model_validate({**wire, **update})
 
 
-@pytest.mark.parametrize("version", ["0.26", "0.30"])
+@pytest.mark.parametrize("version", ["0.26", "0.29"])
 def test_task_json_rejects_prior_schema_version(specification, version):
     payload = json.loads(specification.model_dump_json())
     payload["schema_version"] = version
@@ -478,3 +484,61 @@ def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rej
     assert trace[1].content == ""
     with pytest.raises(ValueError, match="nonempty content"):
         validate_task_prefix(messages)
+
+
+def test_task_spec_omits_unset_default_limits_and_plain_text_instruction(specification):
+    wire = specification.model_dump(mode="json")
+    assert "default_limits" not in wire
+    assert "instruction" not in wire["answer_format"]
+
+
+TASK_SPEC_0_30 = Path(__file__).parent / "fixtures" / "task_spec_0_30.json"
+"""Tasks serialized by schema 0.30 models, one per grader shape."""
+
+
+def test_schema_0_30_payloads_upgrade_to_grader_placements_and_chat_messages():
+    payloads = {payload["id"]: json.dumps(payload) for payload in json.loads(TASK_SPEC_0_30.read_text())}
+    tasks = {task_id: TaskSpec.model_validate_json(payload) for task_id, payload in payloads.items()}
+
+    assert {task.schema_version for task in tasks.values()} == {SCHEMA_VERSION}
+    in_process, verifyit_machine = tasks["in-process"].grader, tasks["verifyit-machine"].grader
+    assert isinstance(in_process, VerifyitGrader) and in_process.placement is None
+    assert isinstance(verifyit_machine, VerifyitGrader) and isinstance(verifyit_machine.placement, GraderMachine)
+    script = tasks["script-collect"].grader
+    original = json.loads(payloads["script-collect"])["grader"]
+    assert isinstance(script, ScriptGrader) and script.placement.model_dump(mode="json") == {
+        "kind": "grader_machine",
+        "environment": original["environment"],
+        # A 0.30 collect command has no deadline of its own; the grader's limit bounds it.
+        "collect": [{**command, "timeout": None} for command in original["collect"]],
+        "artifacts": original["artifacts"],
+    }
+    assert isinstance(tasks["no-grader"].grader, NoGrader)
+    for task_id, payload in payloads.items():
+        # The upgrade is deterministic and its result is a current-schema payload.
+        assert TaskSpec.model_validate_json(payload) == tasks[task_id]
+        assert TaskSpec.model_validate_json(tasks[task_id].model_dump_json()) == tasks[task_id]
+        upgraded = upgrade_task_payload(json.loads(payload))
+        assert upgrade_task_payload(upgraded) == upgraded
+
+
+def test_schema_0_30_judge_candidate_flag_upgrades_to_steps_that_grade_the_same():
+    payloads = {payload["id"]: payload for payload in json.loads(TASK_SPEC_0_30.read_text())}
+    upgraded = TaskSpec.model_validate(payloads["judge-in-process"])
+    current_judge = JudgeSpec(
+        references=("Mars",),
+        question="Which planet is red?",
+        candidate_steps=(StripReasoningBlocks(),),
+        transport_attempts=1,
+    )
+    current = upgraded.model_copy(update={"grader": verifyit_package(current_judge).grader})
+    script = TaskSpec.model_validate(payloads["script-judge"]).grader
+
+    assert isinstance(script, ScriptGrader) and script.judge == current_judge
+    # Only the stripped answer passes the exact gate; the endpoint is never reached.
+    connection = JudgeConnection("http://unused.invalid/v1", "secret")
+    reply = ChatMessage(role="assistant", content="<think>Venus?</think>Mars")
+    attempt = GradingAttempt((*upgraded.context, reply))
+    results = [grade_remote_judge_answer(task, attempt, connection) for task in (upgraded, current)]
+    assert results[0] == results[1]
+    assert (results[0].status, results[0].reward) == ("graded", 1.0)
