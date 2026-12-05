@@ -38,7 +38,7 @@ from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
 
-JUDGE_GRADING_THREADS = 256
+JUDGE_GRADING_THREADS = 512
 """Host judge calls block on HTTP; the event loop's default pool, at most 32 threads, would cap concurrent judging."""
 _JUDGE_EXECUTOR = ThreadPoolExecutor(max_workers=JUDGE_GRADING_THREADS, thread_name_prefix="judge-grading")
 

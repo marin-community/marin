@@ -373,6 +373,18 @@ def _start_judge(stack: ExitStack, env: dict[str, str], priority_band: int) -> _
         priority=priority_band,
         api_model=JUDGE_MODEL,
     )
+    # The evaluation broker passes a single-task server 64 requests at a time; the judge batches more than that.
+    broker = judge_config.broker
+    assert broker is not None and judge.serve.max_num_seqs is not None
+    in_flight = judge.serve.max_num_seqs * judge.serve.data_parallel_size
+    judge_config = replace(
+        judge_config,
+        broker=replace(
+            broker,
+            worker=replace(broker.worker, max_in_flight=in_flight),
+            proxy=replace(broker.proxy, max_pending_requests=max(broker.proxy.max_pending_requests, in_flight)),
+        ),
+    )
     endpoint = stack.enter_context(remote_inference(judge_config)).model.endpoint
     assert judge.revision is not None
     return _Judge(
