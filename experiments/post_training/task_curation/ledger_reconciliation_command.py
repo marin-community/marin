@@ -40,9 +40,9 @@ from experiments.post_training.task_curation.registry import (
 LEDGER_RELPATH = Path("experiments/post_training/task_curation/retired-inventory-only.json")
 ATLAS_PUSH = str(Path.home() / ".local/bin/atlas-push")
 RECONCILIATION_TEST_COMMAND = (
-    "uv run --no-sync pytest "
+    "uv run --no-sync pytest -o addopts='' -n 2 "
     "experiments/post_training/task_curation/tests/test_ledger_reconciliation.py "
-    "experiments/post_training/task_curation/tests/test_retirement.py"
+    "experiments/post_training/task_curation/tests/test_claim_retirement.py"
 )
 STATUS_EXTRAS_OUTPUT = "infra/marina/apps/rl_data_catalog/dist/measurements/source-status-extras.json"
 
