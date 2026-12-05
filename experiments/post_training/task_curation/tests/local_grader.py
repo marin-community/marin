@@ -34,7 +34,6 @@ from shellbox.machine import (
 )
 from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import (
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     TaskSpec,
@@ -109,10 +108,9 @@ def grade(
 ) -> GradeResult:
     """Grade a reply, or the files an agent left in its workspace, as a campaign does."""
     if isinstance(submission, Reply):
-        attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
+        attempt = GradingAttempt((*task.context, submission.event))
     else:
-        trace = ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE))
-        attempt = GradingAttempt(trace, dict(submission.files))
+        attempt = GradingAttempt((*task.context, FILE_SUBMISSION_MESSAGE), dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
     return asyncio.run(sandbox_grade(task, attempt, machines.context(), machines.machine_spec(environment, memory_mb)))

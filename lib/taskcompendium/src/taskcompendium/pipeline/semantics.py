@@ -16,6 +16,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from pydantic import BaseModel, ConfigDict, model_validator
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import chat_messages_from_wire, chat_messages_to_wire
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
@@ -24,7 +25,7 @@ from zephyr.readers import load_parquet
 from zephyr.writers import write_jsonl_file
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ConversationInput, TaskSpec, format_conversation
+from taskcompendium.models import TaskSpec, format_conversation
 from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.query_cache import cached_request_output
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, batch_tool_arguments
@@ -133,7 +134,7 @@ def bounded_task_text(text: str, max_bytes: int) -> str:
 
 def instruction_text(row: dict) -> dict:
     public = json.loads(row["public_input"])
-    instructions = format_conversation(ConversationInput.model_validate(public.pop("context")).events)
+    instructions = format_conversation(chat_messages_from_wire(public.pop("context")))
     text = instructions + "\nPublic task contract:\n" + json.dumps(public, ensure_ascii=False, sort_keys=True)
     bounded = bounded_task_text(text, MAX_INSTRUCTION_BYTES)
     counters.current_stage().update_counter("semantics/inputs", 1)
@@ -159,7 +160,7 @@ def prepare_instruction_texts(context: ZephyrContext, *, input_paths: Sequence[s
 def task_semantic_input(task: TaskSpec, source: TaskInputFile) -> TaskSemanticInput:
     """Project instructions and the public submission contract without opening task files."""
     public = {
-        "context": task.context.model_dump(mode="json"),
+        "context": chat_messages_to_wire(task.context),
         "final_tools": [tool.model_dump(mode="json") for tool in task.final_tools],
         "interaction_tools": [tool.model_dump(mode="json") for tool in task.interaction_tools],
         "answer_type": task.answer_type.value,

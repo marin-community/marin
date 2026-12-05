@@ -15,7 +15,7 @@ from typing import Any, Protocol
 from zephyr import counters
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import NoGrader, TaskSpec, grader_environment
+from taskcompendium.models import TEXT_MESSAGE_ROLES, NoGrader, TaskSpec, grader_environment
 from taskcompendium.pipeline.chat_requests import MAX_DIRECT_CONCURRENT_REQUESTS, ChatClient, chat_output
 from taskcompendium.pipeline.models import ReviewRecord, ReviewRubric, ReviewStatus, ReviewVerdict
 from taskcompendium.pipeline.query_cache import (
@@ -184,7 +184,7 @@ def _summarize_public_question(contract: dict[str, Any], public: PublicMessages)
 def _summarize_public_context(contract: dict[str, Any], public: PublicMessages) -> None:
     context = contract.get("context")
     if isinstance(context, str) and duplicate_public_context(context, public.messages):
-        contract["context"] = private_evidence_summary(context, "Complete transcript occurs in public context.events")
+        contract["context"] = private_evidence_summary(context, "Complete transcript occurs in public context")
 
 
 def _summarize_metadata_system(contract: dict[str, Any], public: PublicMessages) -> None:
@@ -193,9 +193,7 @@ def _summarize_metadata_system(contract: dict[str, Any], public: PublicMessages)
         return
     system = metadata.get("system")
     if isinstance(system, str) and ("system", system) in public.index:
-        metadata["system"] = private_evidence_summary(
-            system, "Complete system instruction occurs in public context.events"
-        )
+        metadata["system"] = private_evidence_summary(system, "Complete system instruction occurs in public context")
 
 
 def _metadata_message(message: dict[str, Any], public: PublicMessages) -> dict[str, Any]:
@@ -293,7 +291,13 @@ def _preview_encoded_ground_truth(contract: dict[str, Any]) -> bool:
 def project_source_contract(parameters: dict[str, Any], payload: dict[str, Any]) -> None:
     """Preview private traces and fixtures while keeping public instructions and judge rules whole."""
     contract = parameters["contract"]
-    messages = [event for event in payload["context"]["events"] if event["type"] == "message"]
+    messages = [
+        message
+        for message in payload["context"]
+        if message["role"] in TEXT_MESSAGE_ROLES
+        and not message.get("tool_calls")
+        and isinstance(message.get("content"), str)
+    ]
     public = PublicMessages(
         messages, {(message["role"], message["content"]): index for index, message in enumerate(messages)}
     )

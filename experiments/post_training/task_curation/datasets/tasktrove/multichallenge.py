@@ -14,11 +14,12 @@ source has no controls and its kept rows are admitted without them.
 import tomllib
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -80,7 +81,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> TaskSpec 
         (inline_resource(CONTEXT_FILE, conversation), inline_resource("source/judge.toml", judge_toml)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    prompt = TextMessage(role="user", content=response_instruction(instruction))
+    prompt = ChatMessage(role="user", content=response_instruction(instruction))
     task = conversation_task(row, events=(prompt,), package=package)
     task = task.model_copy(update={"tags": ("instruction-following", "multi-turn", "judge", "checklist", "nemotron")})
     return rewritten_task(task, original=instruction, reason=REWRITE_REASON)

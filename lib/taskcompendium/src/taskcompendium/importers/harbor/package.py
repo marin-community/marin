@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from shellbox.requirements import ReadinessRequirement
@@ -56,7 +57,6 @@ from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    ConversationInput,
     EnvironmentRequirements,
     FileReward,
     Grader,
@@ -70,7 +70,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
     VerifyitGrader,
@@ -395,7 +394,7 @@ def lower_package(
     grader = package_grader(config, rule, agent, _verifier_environment(config, directory, pin))
     return TaskSpec(
         id=task_id,
-        context=ConversationInput(events=(TextMessage(role="user", content=(directory / INSTRUCTION).read_text()),)),
+        context=(ChatMessage(role="user", content=(directory / INSTRUCTION).read_text()),),
         environment_requirements=agent,
         output_paths=(rule.path,) if isinstance(rule, AnswerFile) else (),
         answer_type=AnswerType.FILE if isinstance(rule, AnswerFile) else AnswerType.WORKSPACE_STATE,

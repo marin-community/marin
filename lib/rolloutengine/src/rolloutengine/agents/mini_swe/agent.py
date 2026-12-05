@@ -29,7 +29,7 @@ import jinja2
 import yaml
 from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from shellbox.machine import Command, ExitReason, Machine
-from taskcompendium.models import TextMessage
+from taskcompendium.models import is_text_message
 
 from rolloutengine.agents.environment import EXEC_OUTPUT_LIMIT_BYTES
 from rolloutengine.agents.model_relay import PromptTokenizer
@@ -141,8 +141,8 @@ async def run_mini_swe(
         UnsupportedTask: The task is not one user instruction.
         ValueError: The attempt has no task machine.
     """
-    events = context.task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    task_messages = context.task.context
+    if len(task_messages) != 1 or not is_text_message(task_messages[0]) or task_messages[0].role != "user":
         raise UnsupportedTask("mini-swe-agent requires one user instruction as the task context")
     machine = context.machine
     if machine is None:
@@ -151,7 +151,7 @@ async def run_mini_swe(
         {"role": "system", "content": SYSTEM_TEMPLATE.render()},
         {
             "role": "user",
-            "content": INSTANCE_TEMPLATE.render(task=events[0].content, **await system_information(machine)),
+            "content": INSTANCE_TEMPLATE.render(task=task_messages[0].content, **await system_information(machine)),
         },
     ]
     while True:

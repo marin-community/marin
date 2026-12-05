@@ -495,7 +495,7 @@ def test_eval_lite_scores_join_permuted_answers_and_aggregate_tasks(tmp_path, re
     specs["addition"] = {
         **base,
         "id": "addition",
-        "context": {**base["context"], "events": [{**base["context"]["events"][0], "content": "Return a new answer."}]},
+        "context": [{**base["context"][0], "content": "Return a new answer."}],
     }
     changed = {"bounded": {"state": MembershipState.RETIRED}, "mixed": {"difficulty": "easy"}}
     child_rows = [
@@ -674,7 +674,7 @@ def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
         path = copied / descriptor["relative_path"]
         rows = pq.read_table(path).to_pylist()
         task = json.loads(rows[0]["task_spec"])
-        task["context"]["events"][0]["content"] = "Return dog."
+        task["context"][0]["content"] = "Return dog."
         rows[0]["task_spec"] = json.dumps(task)
         pq.write_table(pa.Table.from_pylist(rows), path)
         annotations = pq.read_table(copied / TASK_MANIFEST_FILENAME).to_pylist()

@@ -22,6 +22,7 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage, ToolCall
 from shellbox.image import TaskResource
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
@@ -46,10 +47,11 @@ from verifyit.spec import (
 
 SUBSET_LABEL = "subset_id"
 
-SCHEMA_VERSION = "0.31"
+SCHEMA_VERSION = "0.32"
+PREVIOUS_SCHEMA_VERSION = "0.31"
 UPGRADABLE_SCHEMA_VERSION = "0.30"
-"""The one earlier TaskSpec schema that readers upgrade; every other version is rejected."""
 TOOL_ARGUMENTS_OBJECT_ERROR = "Tool arguments must be a JSON object"
+TEXT_MESSAGE_ROLES = frozenset({"system", "developer", "user", "assistant"})
 
 
 class AnswerType(StrEnum):
@@ -124,146 +126,168 @@ class ShellToolBinding(BaseModel):
     command_parameter: str = Field(min_length=1)
 
 
-class TextMessage(BaseModel):
-    """One source conversation turn sent to the model."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    type: Literal["message"] = "message"
-    role: str
-    content: str
-
-    @model_validator(mode="after")
-    def validate_message(self) -> "TextMessage":
-        if self.role not in {"system", "developer", "user", "assistant"}:
-            raise ValueError("Conversation messages require a supported role")
-        return self
+def tool_call_arguments(call: ToolCall) -> JsonValue:
+    """Decode finite JSON arguments from a ``ToolCall``, rejecting duplicate keys and non-JSON strings."""
+    if not isinstance(call.arguments, str):
+        raise ValueError("Tool call arguments must be a JSON string")
+    return decode_json_value(call.arguments)
 
 
-class ConversationToolCall(BaseModel):
-    """A recorded call, including JSON arguments rejected by the tool."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, allow_inf_nan=False)
-
-    call_id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    arguments: JsonValue
-
-    def object_arguments(self) -> dict[str, JsonValue]:
-        """Return the argument object or reject non-object submission evidence."""
-        if not isinstance(self.arguments, dict):
-            raise SubmissionFailure(TOOL_ARGUMENTS_OBJECT_ERROR)
-        return self.arguments
+def tool_call_object_arguments(call: ToolCall) -> dict[str, JsonValue]:
+    """Return the decoded argument object or reject non-object submission evidence."""
+    arguments = tool_call_arguments(call)
+    if not isinstance(arguments, dict):
+        raise SubmissionFailure(TOOL_ARGUMENTS_OBJECT_ERROR)
+    return arguments
 
 
-class AssistantToolCalls(BaseModel):
-    """An assistant message containing function calls."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    type: Literal["assistant_tool_calls"] = "assistant_tool_calls"
-    calls: tuple[ConversationToolCall, ...] = Field(min_length=1)
-    content: str | None = None
+def is_tool_call_message(message: ChatMessage) -> bool:
+    return message.role == "assistant" and bool(message.tool_calls)
 
 
-class ToolResult(BaseModel):
-    """A historical result for a function call in the conversation prefix."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    type: Literal["tool_result"] = "tool_result"
-    call_id: str
-    content: str
+def is_text_message(message: ChatMessage) -> bool:
+    return message.role in TEXT_MESSAGE_ROLES and not message.tool_calls
 
 
-type AssistantMessage = TextMessage | AssistantToolCalls
-
-
-ConversationEvent = Annotated[TextMessage | AssistantToolCalls | ToolResult, Field(discriminator="type")]
-
-
-def format_conversation(events: tuple[ConversationEvent, ...]) -> str:
+def format_conversation(messages: tuple[ChatMessage, ...]) -> str:
     """Format a structured conversation as readable instruction text."""
     sections = []
-    for event in events:
-        if isinstance(event, TextMessage):
-            sections.append(f"{event.role.title()}:\n{event.content.strip()}")
-        elif isinstance(event, AssistantToolCalls):
-            calls = "\n".join(f"{call.call_id}: {call.name}({call.arguments})" for call in event.calls)
-            content = f"{event.content}\n" if event.content is not None else ""
+    for message in messages:
+        if message.role == "tool":
+            sections.append(f"Tool result {message.tool_call_id}:\n{message.content}")
+        elif message.tool_calls:
+            calls = "\n".join(f"{call.id}: {call.name}({tool_call_arguments(call)})" for call in message.tool_calls)
+            content = f"{message.content}\n" if message.content is not None else ""
             sections.append(f"Assistant:\n{content}{calls}")
         else:
-            sections.append(f"Tool result {event.call_id}:\n{event.content}")
+            assert isinstance(message.content, str)
+            sections.append(f"{message.role.title()}:\n{message.content.strip()}")
     return "\n\n".join(sections)
 
 
-class ConversationInput(BaseModel):
-    """Model-visible conversation prefix, without provider reasoning state."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    events: tuple[ConversationEvent, ...]
-
-    @model_validator(mode="after")
-    def validate_input(self) -> "ConversationInput":
-        if not self.events:
-            raise ValueError("Conversation input requires events")
-        validate_history(self.events)
-        if any(isinstance(event, TextMessage) and not event.content.strip() for event in self.events):
-            raise ValueError("Source conversation messages require nonempty content")
-        return self
+def validate_tool_call(call: ToolCall) -> None:
+    """Validate one task-conversation tool call: no extra fields, function type, strict JSON arguments."""
+    if call.extra or call.function_extra:
+        raise ValueError("Task conversation tool calls must not carry extra provider fields")
+    if not call.id or not call.name:
+        raise ValueError("Tool call identifiers and names must be nonempty")
+    if call.type != "function":
+        raise ValueError(f"Unsupported tool call type: {call.type!r}")
+    tool_call_arguments(call)
 
 
-def validate_history(events: tuple[ConversationEvent, ...]) -> None:
-    """Check that every tool call batch is nonempty, uniquely named and answered before the next message."""
+def _validate_message_shape(message: ChatMessage) -> None:
+    if message.extra:
+        raise ValueError("Task conversation messages must not carry extra provider fields")
+    if message.role == "tool":
+        if not message.tool_call_id or not isinstance(message.content, str) or message.tool_calls is not None:
+            raise ValueError("Tool messages require tool_call_id and string content")
+        return
+    if message.role not in TEXT_MESSAGE_ROLES:
+        raise ValueError("Conversation messages require a supported role")
+    if message.tool_call_id is not None:
+        raise ValueError("Only tool messages may declare tool_call_id")
+    if message.tool_calls is not None:
+        if message.role != "assistant" or not message.tool_calls:
+            raise ValueError("Only assistant messages may declare a nonempty tool_calls batch")
+        if message.content is not None and not isinstance(message.content, str):
+            raise ValueError("Assistant tool-call content must be text or None")
+        for call in message.tool_calls:
+            validate_tool_call(call)
+        return
+    if not isinstance(message.content, str):
+        raise ValueError("Conversation messages require string content")
+
+
+def upgrade_legacy_context(context: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Convert a schema <=0.31 ``{"events": [...]}`` context into ``ChatMessage`` dicts."""
+    events = context.get("events")
+    if not isinstance(events, list):
+        raise ValueError("Legacy context must declare an events list")
+    messages: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            raise ValueError("Legacy context event must be an object")
+        kind = event.get("type")
+        if kind == "message":
+            messages.append({"role": event["role"], "content": event["content"]})
+        elif kind == "assistant_tool_calls":
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": event.get("content"),
+                    "tool_calls": [
+                        {
+                            "id": call["call_id"],
+                            "name": call["name"],
+                            "type": "function",
+                            "arguments": json.dumps(
+                                call["arguments"], separators=(",", ":"), ensure_ascii=False, allow_nan=False
+                            ),
+                        }
+                        for call in event["calls"]
+                    ],
+                }
+            )
+        elif kind == "tool_result":
+            messages.append({"role": "tool", "tool_call_id": event["call_id"], "content": event["content"]})
+        else:
+            raise ValueError(f"Unsupported legacy context event: {kind!r}")
+    return messages
+
+
+def validate_history(messages: tuple[ChatMessage, ...]) -> None:
+    """Require unique tool call IDs and matching results before the conversation continues."""
     pending: set[str] = set()
     seen: set[str] = set()
-    for event in events:
-        if isinstance(event, AssistantToolCalls):
-            if pending or not event.calls:
+    for message in messages:
+        _validate_message_shape(message)
+        if message.role == "assistant" and message.tool_calls:
+            if pending:
                 raise ValueError("Historical calls require preceding results and a nonempty batch")
-            for call in event.calls:
-                if not call.call_id or not call.name or call.call_id in seen:
+            for call in message.tool_calls:
+                if call.id in seen:
                     raise ValueError("Historical call identifiers and names must be unique and nonempty")
-                pending.add(call.call_id)
-                seen.add(call.call_id)
-        elif isinstance(event, ToolResult):
-            if event.call_id not in pending:
+                pending.add(call.id)
+                seen.add(call.id)
+        elif message.role == "tool":
+            assert message.tool_call_id is not None
+            if message.tool_call_id not in pending:
                 raise ValueError("Historical tool result has no pending call")
-            pending.remove(event.call_id)
+            pending.remove(message.tool_call_id)
         elif pending:
             raise ValueError("Historical calls require results before the next message")
     if pending:
         raise ValueError("Historical calls require results before the final decision")
 
 
-class ConversationTrace(BaseModel):
-    """Complete model-visible conversation ending in an assistant submission."""
+def validate_task_prefix(messages: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
+    """Validate a model-visible task prefix: nonempty history with nonempty text messages."""
+    if not messages:
+        raise ValueError("Conversation input requires messages")
+    validate_history(messages)
+    if any(message.reasoning_content is not None for message in messages):
+        raise ValueError("Task context must not carry provider reasoning state")
+    if any(is_text_message(message) and not str(message.content).strip() for message in messages):
+        raise ValueError("Source conversation messages require nonempty content")
+    return messages
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    events: tuple[ConversationEvent, ...]
-
-    @model_validator(mode="after")
-    def validate_trace(self) -> "ConversationTrace":
-        if len(self.events) < 2:
-            raise ValueError("Grading evidence requires a prefix and final assistant message")
-        # The model may reply with nothing, so unlike a source conversation, a trace may hold empty messages.
-        validate_history(self.events[:-1])
-        final = self.events[-1]
-        if isinstance(final, ToolResult) or (isinstance(final, TextMessage) and final.role != "assistant"):
-            raise ValueError("Grading evidence requires a final assistant message")
-        if isinstance(final, AssistantToolCalls):
-            identifiers = [call.call_id for call in final.calls]
-            historical = {
-                call.call_id
-                for event in self.events[:-1]
-                if isinstance(event, AssistantToolCalls)
-                for call in event.calls
-            }
-            if len(set(identifiers)) != len(identifiers) or historical.intersection(identifiers):
-                raise ValueError("Conversation call identifiers must be unique")
-        return self
+def validate_submission_trace(messages: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
+    """Validate a conversation ending in an assistant submission, allowing empty model replies."""
+    if len(messages) < 2:
+        raise ValueError("Grading evidence requires a prefix and final assistant message")
+    validate_history(messages[:-1])
+    final = messages[-1]
+    _validate_message_shape(final)
+    if final.role != "assistant":
+        raise ValueError("Grading evidence requires a final assistant message")
+    if final.tool_calls:
+        identifiers = [call.id for call in final.tool_calls]
+        historical = {call.id for message in messages[:-1] if message.tool_calls for call in message.tool_calls}
+        if len(set(identifiers)) != len(identifiers) or historical.intersection(identifiers):
+            raise ValueError("Conversation call identifiers must be unique")
+    return messages
 
 
 class ResourceGroups(BaseModel):
@@ -663,7 +687,7 @@ class TextSubmission:
 
 @dataclass(frozen=True)
 class ActionSubmission:
-    message: TextMessage | AssistantToolCalls
+    message: ChatMessage
 
 
 @dataclass(frozen=True)
@@ -687,10 +711,13 @@ class SubmissionFailure(ValueError):
 class GradingAttempt:
     """Captured trial evidence; state absence is distinct from captured JSON null."""
 
-    conversation: ConversationTrace
+    conversation: tuple[ChatMessage, ...]
     files: Mapping[str, bytes] = field(default_factory=dict)
     state: StateSubmission | None = None
     stop_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_submission_trace(self.conversation)
 
 
 JSON_VALUE = TypeAdapter(JsonValue, config=ConfigDict(strict=True, allow_inf_nan=False))
@@ -706,8 +733,13 @@ CONVERSATION_ANSWERS = frozenset({AnswerType.TEXT, AnswerType.NUMBER, AnswerType
 """Answer types the final assistant message carries, as opposed to files or state."""
 
 
-def _text_answer(response: ConversationEvent) -> str:
-    if not isinstance(response, TextMessage) or response.role != "assistant" or not response.content.strip():
+def _text_answer(response: ChatMessage) -> str:
+    if (
+        response.role != "assistant"
+        or response.tool_calls
+        or not isinstance(response.content, str)
+        or not response.content.strip()
+    ):
         raise SubmissionFailure("Text submission requires nonempty assistant content without tool calls")
     return response.content
 
@@ -736,7 +768,7 @@ class PlainText(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+        return TextSubmission(_text_answer(attempt.conversation[-1]))
 
 
 class Boxed(BaseAnswerFormat):
@@ -746,7 +778,7 @@ class Boxed(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        text = _text_answer(attempt.conversation.events[-1])
+        text = _text_answer(attempt.conversation[-1])
         boxed = extract_boxed(text)
         return TextSubmission(text if boxed is None else boxed)
 
@@ -763,7 +795,7 @@ class JsonAnswer(BaseAnswerFormat):
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         try:
-            content = unwrap_enclosing_fence(_text_answer(attempt.conversation.events[-1]))
+            content = unwrap_enclosing_fence(_text_answer(attempt.conversation[-1]))
             value = decode_json_value(content)
         except ValueError as error:
             raise SubmissionFailure("JSON submission is malformed") from error
@@ -791,9 +823,7 @@ class JsonValueAnswer(BaseAnswerFormat):
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> JsonSubmission:
         try:
-            return JsonSubmission(
-                decode_json_value(unwrap_enclosing_fence(_text_answer(attempt.conversation.events[-1])))
-            )
+            return JsonSubmission(decode_json_value(unwrap_enclosing_fence(_text_answer(attempt.conversation[-1]))))
         except ValueError as error:
             raise SubmissionFailure("JSON value submission is malformed") from error
 
@@ -805,14 +835,15 @@ class AnswerCall(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        response = attempt.conversation.events[-1]
+        response = attempt.conversation[-1]
         if (
-            not isinstance(response, AssistantToolCalls)
-            or len(response.calls) != 1
-            or response.calls[0].name != ANSWER_CALL_NAME
+            response.role != "assistant"
+            or not response.tool_calls
+            or len(response.tool_calls) != 1
+            or response.tool_calls[0].name != ANSWER_CALL_NAME
         ):
             raise SubmissionFailure(f"Answer call requires one {ANSWER_CALL_NAME} function call")
-        arguments = response.calls[0].object_arguments()
+        arguments = tool_call_object_arguments(response.tool_calls[0])
         if (
             set(arguments) != {ANSWER_FIELD}
             or not isinstance(arguments[ANSWER_FIELD], str)
@@ -848,27 +879,21 @@ class FinalAction(BaseAnswerFormat):
             return self.normal_submission.supports(answer_type)
         return answer_type == AnswerType.NATIVE_ACTION
 
-    def validate_final_message(self, response: ConversationEvent) -> TextMessage | AssistantToolCalls:
+    def validate_final_message(self, response: ChatMessage) -> ChatMessage:
         """Require the assistant's final message to honor the call contract."""
-        if not isinstance(response, (TextMessage, AssistantToolCalls)) or (
-            isinstance(response, TextMessage) and response.role != "assistant"
-        ):
+        if response.role != "assistant":
             raise SubmissionFailure("Final action requires an assistant message")
-        if self.require_call and not isinstance(response, AssistantToolCalls):
+        if self.require_call and not response.tool_calls:
             raise SubmissionFailure("Final action requires a function call")
-        if (
-            isinstance(response, AssistantToolCalls)
-            and self.max_calls is not None
-            and len(response.calls) > self.max_calls
-        ):
+        if response.tool_calls and self.max_calls is not None and len(response.tool_calls) > self.max_calls:
             raise SubmissionFailure(f"Final action permits at most {self.max_calls} function calls")
-        if isinstance(response, AssistantToolCalls):
-            for call in response.calls:
-                call.object_arguments()
+        if response.tool_calls:
+            for call in response.tool_calls:
+                tool_call_object_arguments(call)
         return response
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> ActionSubmission:
-        return ActionSubmission(self.validate_final_message(attempt.conversation.events[-1]))
+        return ActionSubmission(self.validate_final_message(attempt.conversation[-1]))
 
 
 AnswerFormat = Annotated[
@@ -897,23 +922,26 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
 
 
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+    """Upgrade a decoded schema 0.30 or 0.31 TaskSpec payload to the current schema; return others unchanged.
 
-    Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
-    ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
-    placement, and a verifyit grader without an environment keeps grading in process. Its judge
-    specs, a verifyit judge's parameters and a script grader's ``judge``, carried
-    ``strip_candidate_reasoning_blocks`` and top-level ``temperature``. The upgrade moves them
-    into ``candidate_steps`` and ``sampling``.
+    Schema 0.30 graders named a fresh grading machine with ``environment``, ``collect`` and
+    ``artifacts``, and carried ``strip_candidate_reasoning_blocks`` and top-level ``temperature``
+    on judge specs. Schema 0.31 (and 0.30) wrapped ``context`` in ``{"events": [...]}``.
     """
-    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
-        return payload
-    grader = payload.get("grader")
-    return {
-        **payload,
-        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
-        "schema_version": SCHEMA_VERSION,
-    }
+    version = payload.get("schema_version")
+    if version == UPGRADABLE_SCHEMA_VERSION:
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": PREVIOUS_SCHEMA_VERSION,
+        }
+        version = PREVIOUS_SCHEMA_VERSION
+    if version == PREVIOUS_SCHEMA_VERSION:
+        context = payload.get("context")
+        upgraded_context = upgrade_legacy_context(context) if isinstance(context, Mapping) else context
+        return {**payload, "context": upgraded_context, "schema_version": SCHEMA_VERSION}
+    return payload
 
 
 class TaskSpec(BaseModel):
@@ -922,7 +950,7 @@ class TaskSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
-    context: ConversationInput
+    context: tuple[ChatMessage, ...]
     environment_requirements: EnvironmentRequirements
     final_tools: tuple[FunctionDefinition, ...] = ()
     interaction_tools: tuple[FunctionDefinition, ...] = ()
@@ -939,14 +967,20 @@ class TaskSpec(BaseModel):
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("context")
+    @classmethod
+    def check_context(cls, value: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
+        return validate_task_prefix(value)
+
     @model_validator(mode="before")
     @classmethod
-    def upgrade_schema(cls, data: Any) -> Any:
+    def check_schema_version(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
         data = upgrade_task_payload(data)
-        if data.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
-            raise ValueError(f"Unsupported TaskSpec schema: {data['schema_version']}")
+        version = data.get("schema_version", SCHEMA_VERSION)
+        if version != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported TaskSpec schema: {version}")
         return data
 
     @model_validator(mode="after")

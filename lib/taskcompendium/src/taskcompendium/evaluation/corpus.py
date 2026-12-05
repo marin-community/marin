@@ -26,7 +26,7 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, is_text_message
 
 MANIFEST_FILENAME = "evaluation_manifest.json"
 PROTOCOL_FILENAME = "protocol.json"
@@ -200,10 +200,11 @@ def validate_item(item: EvaluationItem, protocol: EvaluationProtocol) -> None:
 
 def text_prompt(task: TaskSpec) -> str:
     """Return the canonical raw prompt, requiring exactly one user text message."""
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    messages = task.context
+    if len(messages) != 1 or not is_text_message(messages[0]) or messages[0].role != "user":
         raise ValueError(f"Raw evaluation requires one canonical user text message: {task.id}")
-    return events[0].content
+    assert isinstance(messages[0].content, str)
+    return messages[0].content
 
 
 def validate_task_item(task: TaskSpec, item: EvaluationItem) -> None:

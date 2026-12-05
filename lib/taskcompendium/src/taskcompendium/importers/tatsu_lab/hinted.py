@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from verifyit.grade import VERDICT_JSON
 from verifyit.spec import EmptyOutputPolicy
 
@@ -51,7 +52,6 @@ from taskcompendium.models import (
     RewardFileFormat,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -218,7 +218,7 @@ def convert_hinted(row: RawRow, *, package: GraderPackage, benchmark: str) -> Ta
     """Keep a raw completion prompt and its source evidence together."""
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=package,
         evidence=row.data,
     )

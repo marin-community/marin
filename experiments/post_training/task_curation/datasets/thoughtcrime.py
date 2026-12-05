@@ -10,9 +10,12 @@ reasoning markup is well formed. The rows, one per benchmark task, were mined an
 on marin-logbooks branch ``codex/25-thoughtcrime`` (marin-community/marin-logbooks#25).
 """
 
+import json
+
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage, ToolCall
 from taskcompendium.convert.pi_trajectory import prefix_row_task
-from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Controls, IntendedUse, Reply
 
@@ -33,9 +36,16 @@ def well_formed_reply(task: TaskSpec) -> Reply:
     required = tool.parameters.get("required") or ()
     arguments = {name: "" for name in required} if isinstance(required, list) else {}
     return Reply(
-        AssistantToolCalls(
-            calls=(ConversationToolCall(call_id="golden", name=tool.name, arguments=arguments),),
+        ChatMessage(
+            role="assistant",
             content=WELL_FORMED_REPLY,
+            tool_calls=(
+                ToolCall(
+                    id="golden",
+                    name=tool.name,
+                    arguments=json.dumps(arguments, separators=(",", ":"), ensure_ascii=False),
+                ),
+            ),
         )
     )
 

@@ -104,7 +104,7 @@ def test_publication_compiles_selected_fewshots_and_retains_duplicate_rows(tmp_p
     assert cases[0].task.id != cases[1].task.id
     for case in cases:
         operation = case.item.operation
-        context = operation.requests[0].context if benchmark != "gsm8k" else case.task.context.events[0].content
+        context = operation.requests[0].context if benchmark != "gsm8k" else case.task.context[0].content
         if benchmark == "gsm8k":
             assert operation.kind.value == ("chat_generation" if form is PromptFormat.CHAT else "text_generation")
         assert context.count("AUXILIARY_SENTINEL") == shots

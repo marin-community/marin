@@ -21,12 +21,10 @@ from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from verifyit.spec import NumericSpec
 
@@ -60,7 +58,7 @@ def arithmetic_task(**update) -> TaskSpec:
     return TaskSpec.model_validate(
         {
             "id": "arithmetic",
-            "context": ConversationInput(events=(TextMessage(role="user", content="What is six plus six?"),)),
+            "context": (ChatMessage(role="user", content="What is six plus six?"),),
             "environment_requirements": EnvironmentRequirements(),
             "answer_type": AnswerType.NUMBER,
             "answer_format": PlainText(),
@@ -286,7 +284,7 @@ async def replay_rollout(
 
     ``harness`` builds the harness from the endpoint's client, for a harness that also calls the server directly.
     """
-    task = arithmetic_task(context=ConversationInput(events=(TextMessage(role="user", content=instruction),)))
+    task = arithmetic_task(context=(ChatMessage(role="user", content=instruction),))
     async with model.client() as client:
         return await harness_rollout(
             harness(client),

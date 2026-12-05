@@ -14,18 +14,17 @@ import json
 import re
 from dataclasses import replace
 
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     NoGrader,
     PlainText,
     ProviderRequirement,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.models import (
     ImportRejection,
@@ -186,7 +185,7 @@ def swe_task(row: RawRow, *, workspace: str) -> TaskSpec | ImportRejection:
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
+        context=(ChatMessage(role="user", content=instruction),),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
             capabilities=REPOSITORY_CAPABILITIES,

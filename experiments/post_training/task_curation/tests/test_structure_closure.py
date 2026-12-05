@@ -6,8 +6,8 @@
 import json
 from pathlib import Path
 
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
-from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, IntendedUse
@@ -29,7 +29,7 @@ def test_structure_closure_source_uses_text_prefill_and_passes_grader_controls()
     native = json.loads(row["lowered_task_spec"])["task"]
     native_config = json.loads(resource_bytes(TaskResource.model_validate(native["resources"]["verifier"][0])))
     task = converted_task(config, row)
-    assert task.context.events[-1] == TextMessage(role="assistant", content=native_config["extras"]["prefix"])
+    assert task.context[-1] == ChatMessage(role="assistant", content=native_config["extras"]["prefix"])
     verification = run_controls(task, controls=config.controls, machines=None)
     assert verification.checks and all(check.status == CheckStatus.PASS for check in verification.checks)
     other_family = {"lowered_task_spec": json.dumps({"task": {"source": {"dataset": "NVIDIA"}}})}

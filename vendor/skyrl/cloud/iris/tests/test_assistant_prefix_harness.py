@@ -32,14 +32,12 @@ from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from verifyit.reasoning_markup import ReasoningViolation
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,
     PlainText,
     ReasoningMarkupPolicy,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -74,7 +72,7 @@ class TurnEndTokenizer(WorkerTokenizer):
 def task_inputs():
     task = TaskSpec(
         id="arithmetic",
-        context=ConversationInput(events=(TextMessage(role="user", content="What is six plus six?"),)),
+        context=(ChatMessage(role="user", content="What is six plus six?"),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.NUMBER,
         answer_format=PlainText(),
@@ -117,11 +115,9 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
     task_inputs, response, parsed_channel, reward
 ):
     config, request = task_inputs
-    context = ConversationInput(
-        events=(
-            TextMessage(role="user", content="Complete the supplied structure"),
-            TextMessage(role="assistant", content='{"value":'),
-        ),
+    context = (
+        ChatMessage(role="user", content="Complete the supplied structure"),
+        ChatMessage(role="assistant", content='{"value":'),
     )
     package = verifyit_package(StructureClosureSpec('{"value":', '{"value":12}', ClosureFormat.JSON))
     task = request.rows[0].spec.task.model_copy(
@@ -198,11 +194,9 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
     prefix, expected = "```json\n[1", "```json\n[1,2]\n```"
     task = request.rows[0].spec.task.model_copy(
         update={
-            "context": ConversationInput(
-                events=(
-                    TextMessage(role="user", content="Close the fence"),
-                    TextMessage(role="assistant", content=prefix),
-                )
+            "context": (
+                ChatMessage(role="user", content="Close the fence"),
+                ChatMessage(role="assistant", content=prefix),
             ),
             "answer_type": AnswerType.TEXT,
             "answer_format": PlainText(),
@@ -326,9 +320,7 @@ async def test_assistant_prefix_transport_renders_serving_tokens_and_retains_raw
     )
     task = text_task("assistant_prefix").model_copy(
         update={
-            "context": ConversationInput(
-                events=(TextMessage(role="user", content="question"), TextMessage(role="assistant", content="prefix"))
-            ),
+            "context": (ChatMessage(role="user", content="question"), ChatMessage(role="assistant", content="prefix")),
             "final_tools": (
                 FunctionDefinition(name="function", description="tool-description", parameters={"type": "object"}),
             ),
@@ -397,7 +389,7 @@ async def test_assistant_prefix_real_client_preserves_prompt_and_raw_completion_
         chat_template="{% for m in messages %}{{ m.role }} {{ m.content }} {% endfor %}closed",
     )
     task = text_task("real-client-assistant_prefix").model_copy(
-        update={"context": ConversationInput(events=(TextMessage(role="assistant", content="prefix"),))}
+        update={"context": (ChatMessage(role="assistant", content="prefix"),)}
     )
     prompt = assistant_prefix_prompt(task)
     submitted = []
@@ -468,7 +460,7 @@ async def test_assistant_prefix_admission_and_transport_share_configured_templat
     config.generator.chat_template_kwargs = {"include_header": True}
     tokenizer = tokenizer_from_config(config)
     task = text_task("configured-assistant_prefix").model_copy(
-        update={"context": ConversationInput(events=(TextMessage(role="assistant", content="prefix"),))}
+        update={"context": (ChatMessage(role="assistant", content="prefix"),)}
     )
     spec = lowered_task(task, "assistant_prefix", max_turns=1)
     panel_path = tmp_path / "panel.parquet"
@@ -520,10 +512,10 @@ def test_assistant_prefix_dataset_counts_effective_continuation_without_new_gene
         "{% if add_generation_prompt %}new assistant generation prompt that exceeds the cap{% endif %}",
     )
     short = text_task("short-assistant_prefix").model_copy(
-        update={"context": ConversationInput(events=(TextMessage(role="assistant", content="prefix one"),))}
+        update={"context": (ChatMessage(role="assistant", content="prefix one"),)}
     )
     long = text_task("long-assistant_prefix").model_copy(
-        update={"context": ConversationInput(events=(TextMessage(role="assistant", content="prefix " * 20),))}
+        update={"context": (ChatMessage(role="assistant", content="prefix " * 20),)}
     )
     path = tmp_path / "assistant_prefix.parquet"
     write_tasks(path, [lowered_task(task, "assistant_prefix", max_turns=1) for task in (short, long)])

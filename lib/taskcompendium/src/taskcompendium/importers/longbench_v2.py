@@ -18,13 +18,14 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, ChatPromptVariant, EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.long_context import official_tokenizer
 from taskcompendium.importers.evalchemy.scorers.longbench_v2 import LONGBENCH_V2_CHOICES
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, is_text_message
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -72,7 +73,7 @@ def convert_longbench_v2(row: RawRow, context: ConversionContext) -> TaskSpec:
         raise ValueError(f"LongBench v2 row {data['_id']} has answer {data['answer']!r}, length {data['length']!r}")
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=longbench_v2_prompt(data)),),
+        events=(ChatMessage(role="user", content=longbench_v2_prompt(data)),),
         package=source_package(
             "longbench_v2", {"expected": data["answer"]}, environment=required_grader_environment(context)
         ),
@@ -97,8 +98,8 @@ def longbench_v2_item(task: TaskSpec, *, budgets: tuple[int, ...]) -> Evaluation
     ``ChatPromptVariant.fewshot`` is the selection rank: runs try the highest rank first, and rank 0
     is the final fallback.
     """
-    [message] = task.context.events
-    assert isinstance(message, TextMessage)
+    [message] = task.context
+    assert is_text_message(message) and isinstance(message.content, str)
     tokenizer = official_tokenizer()
     ids = tokenizer.encode(message.content, disallowed_special=())
     truncated = [
@@ -108,9 +109,7 @@ def longbench_v2_item(task: TaskSpec, *, budgets: tuple[int, ...]) -> Evaluation
     ]
     variants = (
         *(
-            ChatPromptVariant(
-                context=ConversationInput(events=(TextMessage(role="user", content=prompt),)), fewshot=rank
-            )
+            ChatPromptVariant(context=(ChatMessage(role="user", content=prompt),), fewshot=rank)
             for rank, prompt in enumerate(truncated)
         ),
         ChatPromptVariant(context=task.context, fewshot=len(truncated)),

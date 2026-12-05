@@ -6,7 +6,6 @@ from rltypes.grading import GradeResult, Outcome
 from rltypes.rollouts import ModelTurn, Transition
 from rolloutengine.models import Prompt
 from taskcompendium.models import TaskSpec
-from taskcompendium.submission import conversation_messages
 
 from skyrl_gym.verification import RewardResult
 
@@ -20,7 +19,7 @@ def episode_prompt(task: TaskSpec) -> Prompt:
         for definition in (*task.final_tools, *task.interaction_tools)
     ]
     return Prompt(
-        conversation_messages(task.context.events),
+        task.context,
         {"tools": tools} if tools else {},
     )
 

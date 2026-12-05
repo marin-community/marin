@@ -22,6 +22,7 @@ from pathlib import Path
 import yaml
 from evalrecords.records import TaskEvidence
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.code import THREAD_ENVIRONMENT
 from taskcompendium.convert.script_grader import grade_script, script_package
@@ -37,7 +38,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -163,7 +164,7 @@ def convert_livecodebench_pro(row: RawRow, context: ConversionContext) -> TaskSp
         answer_path=DEFAULT_OUTPUT,
         env=THREAD_ENVIRONMENT,
     )
-    events = (TextMessage(role="user", content=PROMPT + data["problem_statement"]),)
+    events = (ChatMessage(role="user", content=PROMPT + data["problem_statement"]),)
     task = conversation_task(
         row, events=events, package=package, evidence={field: data[field] for field in EVIDENCE_FIELDS}
     )

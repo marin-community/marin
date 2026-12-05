@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 from verifyit.spec import PytestSpec, Spec
 
@@ -15,14 +16,11 @@ from taskcompendium.convert.answers import evidence_resource
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationEvent,
-    ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.models import RawRow
 
@@ -80,7 +78,7 @@ def workspace_task(
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
+        context=(ChatMessage(role="user", content=instruction),),
         environment_requirements=shell_environment(environment),
         resources=ResourceGroups(worker=worker, oracle=oracle, verifier=package.resources),
         output_paths=output_paths,
@@ -94,7 +92,7 @@ def workspace_task(
 def conversation_task(
     row: RawRow,
     *,
-    events: Sequence[ConversationEvent],
+    events: Sequence[ChatMessage],
     package: GraderPackage,
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec:
@@ -106,7 +104,7 @@ def conversation_task(
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=tuple(events)),
+        context=tuple(events),
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=verifier),
         answer_type=AnswerType.TEXT,

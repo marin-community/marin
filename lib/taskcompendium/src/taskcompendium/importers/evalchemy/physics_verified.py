@@ -11,6 +11,7 @@ renamed ``{candidate}`` and its numeric tolerance is fixed at the harness's 1%.
 from collections.abc import Mapping
 from typing import Any
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -18,7 +19,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -60,8 +61,8 @@ def convert_physics_verified(row: RawRow, _context: ConversionContext) -> TaskSp
     task = conversation_task(
         row,
         events=(
-            TextMessage(role="system", content=PHYSICS_VERIFIED_SYSTEM_PROMPT),
-            TextMessage(role="user", content=row.data["questions"]),
+            ChatMessage(role="system", content=PHYSICS_VERIFIED_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=row.data["questions"]),
         ),
         package=verifyit_package(physics_verified_judge(row.data)),
         evidence=dict(row.data),

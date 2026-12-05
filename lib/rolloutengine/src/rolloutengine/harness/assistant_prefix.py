@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rltypes.execution import ExecutionLimits
-from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, TextMessage
-from taskcompendium.submission import conversation_messages
+from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, is_text_message
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt
@@ -18,15 +17,15 @@ ASSISTANT_PREFIX_HARNESS = "assistant_prefix"
 
 def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
     """Keep the task's assistant prefix last and advertise schemas without execution bindings."""
-    last = task.context.events[-1]
-    if not isinstance(last, TextMessage) or last.role != "assistant":
+    last = task.context[-1]
+    if not is_text_message(last) or last.role != "assistant":
         raise UnsupportedTask("An assistant-prefix task must end with an assistant text message")
     options: dict[str, Any] = {"extra_body": {"continue_final_message": True, "add_generation_prompt": False}}
     if task.final_tools:
         options["tools"] = [
             {"type": "function", "function": tool.model_dump(exclude_none=True)} for tool in task.final_tools
         ]
-    return Prompt(conversation_messages(task.context.events), options)
+    return Prompt(task.context, options)
 
 
 @dataclass(frozen=True)

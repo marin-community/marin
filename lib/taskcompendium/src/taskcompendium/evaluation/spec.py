@@ -6,11 +6,12 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from rltypes.execution import ExecutionLimits
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ConversationInput
+from taskcompendium.models import validate_task_prefix
 
 EVALUATION_SCHEMA_VERSION = 4
 type ResponseSelection = Literal[
@@ -35,8 +36,13 @@ class EvaluationModel(BaseModel):
 
 
 class ChatPromptVariant(EvaluationModel):
-    context: ConversationInput
+    context: tuple[ChatMessage, ...]
     fewshot: int = Field(ge=0)
+
+    @field_validator("context")
+    @classmethod
+    def check_context(cls, value: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
+        return validate_task_prefix(value)
 
 
 class ChatGeneration(EvaluationModel):

@@ -28,7 +28,7 @@ from typing import Any
 from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ModelTurn
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
+from taskcompendium.models import ProviderRequirement, TaskSpec, is_text_message
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
@@ -430,10 +430,10 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
 
 
 def task_instruction(task: TaskSpec) -> str:
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    messages = task.context
+    if len(messages) != 1 or not is_text_message(messages[0]) or messages[0].role != "user":
         raise UnsupportedTask("Pi requires one user instruction as the task context")
-    return events[0].content
+    return messages[0].content
 
 
 def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:

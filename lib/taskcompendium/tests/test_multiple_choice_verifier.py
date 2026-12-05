@@ -5,20 +5,18 @@
 
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import McqSpec
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 
 
@@ -29,7 +27,7 @@ from taskcompendium.models import (
 def test_hand_authored_multiple_choice_answer(response, reward):
     specification = TaskSpec(
         id="hand-authored-mcq",
-        context=ConversationInput(events=(TextMessage(role="user", content="Choose A, B, C, or D."),)),
+        context=(ChatMessage(role="user", content="Choose A, B, C, or D."),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -39,9 +37,7 @@ def test_hand_authored_multiple_choice_answer(response, reward):
 
     result = grade_answer(
         specification,
-        GradingAttempt(
-            ConversationTrace(events=(*specification.context.events, TextMessage(role="assistant", content=response))),
-        ),
+        GradingAttempt((*specification.context, ChatMessage(role="assistant", content=response))),
     )
 
     assert (result.status, result.reward) == (Outcome.GRADED, reward)

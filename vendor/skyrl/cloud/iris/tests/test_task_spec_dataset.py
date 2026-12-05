@@ -8,30 +8,27 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl.agent_harnesses import PI_HARNESS
 from omegaconf import OmegaConf
+from rltypes.rollouts import ChatMessage
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
-from shellbox.context import ShellboxContext
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, Machine, MachineSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
 from skyrl_gym.rollout_specs import is_shell_harness
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
-from marinskyrl.agent_harnesses import PI_HARNESS
 from skyrl_train.task_inputs import TaskInput, task_messages
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
-    GraderMachine,
-    ConversationInput,
     EnvironmentRequirements,
+    GraderMachine,
     ResourceGroups,
     ScriptGrader,
     Source,
-    TextMessage,
 )
-from shellbox.machine import CommandSemantics
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, text_task
@@ -104,9 +101,7 @@ def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_
     prefix = agent.model_copy(
         update={
             "id": "prefix-task",
-            "context": ConversationInput(
-                events=(TextMessage(role="user", content="Complete"), TextMessage(role="assistant", content='{"a":['))
-            ),
+            "context": (ChatMessage(role="user", content="Complete"), ChatMessage(role="assistant", content='{"a":[')),
         }
     )
 
@@ -133,9 +128,7 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     )
     prefix = text_task("prefix-task", source="structure-closure").model_copy(
         update={
-            "context": ConversationInput(
-                events=(TextMessage(role="user", content="Complete"), TextMessage(role="assistant", content='{"a":['))
-            ),
+            "context": (ChatMessage(role="user", content="Complete"), ChatMessage(role="assistant", content='{"a":[')),
             "grader": ScriptGrader(
                 argv=("python", "/tests/grade.py"),
                 placement=GraderMachine(environment=EnvironmentRequirements(

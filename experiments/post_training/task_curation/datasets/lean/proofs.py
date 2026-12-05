@@ -29,10 +29,11 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -138,7 +139,7 @@ def proof_task(
         timeout=LEAN_SCORER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    task = conversation_task(row, events=(TextMessage(role="user", content=prompt),), package=package, evidence=evidence)
+    task = conversation_task(row, events=(ChatMessage(role="user", content=prompt),), package=package, evidence=evidence)
     return task.model_copy(update={"tags": ("lean", "proof", "kernel-replay", f"lean-v{LEAN_VERSION}")})
 
 

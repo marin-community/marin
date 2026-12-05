@@ -5,6 +5,7 @@
 
 import json
 
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
@@ -13,7 +14,7 @@ from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.judge_prompts import EQUIVALENCE_JUDGE_TEMPLATE
 from taskcompendium.importers.evalchemy.scorers.olympiad import reference_answers
 from taskcompendium.importers.fewshot import Document, FewshotPolicy, FewshotSampling, GenerationTemplate, pinned_prompts
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -68,7 +69,7 @@ def boxed_math_task(
         return source_defect("missing_reference", f"The source requires {answer_field}")
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=MATH_PROMPT.format_map(row.data)),),
+        events=(ChatMessage(role="user", content=MATH_PROMPT.format_map(row.data)),),
         package=source_package(
             "boxed_math", {"expected": str(answer)}, environment=required_grader_environment(context)
         ),
@@ -80,7 +81,7 @@ def boxed_math_task(
 def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=MATH_PROMPT.format(problem=row.data["question"])),),
+        events=(ChatMessage(role="user", content=MATH_PROMPT.format(problem=row.data["question"])),),
         package=source_package(
             "amc", {"expected": str(row.data["answer"])}, environment=required_grader_environment(context)
         ),
@@ -124,7 +125,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
         environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=MATH_PROMPT.format(problem=row.data["problem"])),),
+        events=(ChatMessage(role="user", content=MATH_PROMPT.format(problem=row.data["problem"])),),
         package=source_package(
             "olympiad",
             {"expected": answers, "judged": judged},

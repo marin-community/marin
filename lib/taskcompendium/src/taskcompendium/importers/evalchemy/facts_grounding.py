@@ -5,6 +5,7 @@
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -12,7 +13,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -64,7 +65,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
     environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["full_prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["full_prompt"]),),
         package=source_package(
             "facts_grounding",
             {"full_prompt": row.data["full_prompt"]},

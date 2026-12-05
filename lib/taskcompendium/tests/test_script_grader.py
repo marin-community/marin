@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from rltypes.grading import GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -39,8 +40,6 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    ConversationInput,
-    ConversationTrace,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -57,7 +56,6 @@ from taskcompendium.models import (
     Source,
     StdoutReward,
     TaskSpec,
-    TextMessage,
     VerifierArtifact,
     VerifierCommand,
 )
@@ -123,7 +121,7 @@ class FixtureImageFactory(DockerMachineFactory):
 def arithmetic_task(grader: Grader) -> TaskSpec:
     return TaskSpec(
         id="arithmetic",
-        context=ConversationInput(events=(TextMessage(role="user", content="What is six plus six?"),)),
+        context=(ChatMessage(role="user", content="What is six plus six?"),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.NUMBER,
         answer_format=PlainText(),
@@ -133,9 +131,7 @@ def arithmetic_task(grader: Grader) -> TaskSpec:
 
 
 def answered(task: TaskSpec, answer: str) -> GradingAttempt:
-    return GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=answer)))
-    )
+    return GradingAttempt((*task.context, ChatMessage(role="assistant", content=answer)))
 
 
 @pytest.fixture

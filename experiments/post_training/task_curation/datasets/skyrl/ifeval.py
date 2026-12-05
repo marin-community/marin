@@ -11,11 +11,12 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import ValidationError
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, validate_task_prefix
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
@@ -105,16 +106,17 @@ def nemotron_constraint(instruction_id: str, arguments: Mapping[str, Any]) -> Co
     return Constraint(instruction_id, params)
 
 
-def _messages(value: Any) -> tuple[TextMessage, ...]:
-    messages = tuple(TextMessage.model_validate(message) for message in value)
-    ConversationInput(events=messages)
-    return messages
+def _messages(value: Any) -> tuple[ChatMessage, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes):
+        raise ValueError("Conversation messages must be a sequence")
+    messages = tuple(ChatMessage(role=message["role"], content=message["content"]) for message in value)
+    return validate_task_prefix(messages)
 
 
 def scripted_task(
     row: RawRow,
     context: ConversionContext,
-    events: Sequence[TextMessage],
+    events: Sequence[ChatMessage],
     grade: tuple[TaskResource, ...],
     constraints: list[Any],
     evidence: Mapping[str, Any],
@@ -132,7 +134,7 @@ def scripted_task(
 def ifeval_task(
     row: RawRow,
     context: ConversionContext,
-    events: Sequence[TextMessage],
+    events: Sequence[ChatMessage],
     constraints: list[Any],
     evidence: Mapping[str, Any],
 ) -> TaskSpec | ImportRejection:

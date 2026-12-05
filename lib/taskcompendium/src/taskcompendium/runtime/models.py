@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
+from rltypes.rollouts import ChatMessage
 from shellbox.image import TaskResource
 
 from taskcompendium.models import (
-    ConversationEvent,
-    ConversationTrace,
     GradingAttempt,
     StateSubmission,
     decode_json_value,
@@ -25,7 +24,7 @@ class RuntimeEvidence:
     state_json: str
 
 
-def grading_attempt(conversation: ConversationTrace, evidence: RuntimeEvidence) -> GradingAttempt:
+def grading_attempt(conversation: tuple[ChatMessage, ...], evidence: RuntimeEvidence) -> GradingAttempt:
     """Pair a conversation with the files and decoded state an environment captured."""
     return GradingAttempt(conversation, evidence.files, StateSubmission(decode_json_value(evidence.state_json)))
 
@@ -40,7 +39,7 @@ class RolloutRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     task_id: str
     control: str
-    events: tuple[ConversationEvent, ...]
+    events: tuple[ChatMessage, ...]
     termination: Termination
     artifacts: tuple[TaskResource, ...]
     state_json: str

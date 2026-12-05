@@ -29,18 +29,17 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ValidationError
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.grader import grader_config, verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     ResourceGroups,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
@@ -286,7 +285,7 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     return TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=entry["question"]),)),
+        context=(ChatMessage(role="user", content=entry["question"]),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=reasoning_gym_answer_format(task_name),
@@ -331,7 +330,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     task = TaskSpec(
         id=row.id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=reply_instruction(instruction)),)),
+        context=(ChatMessage(role="user", content=reply_instruction(instruction)),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=reasoning_gym_answer_format(dataset),

@@ -12,6 +12,7 @@ from functools import partial
 from typing import Any
 
 from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
@@ -31,12 +32,10 @@ from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     DEFAULT_WORKSPACE,
     AgentMachine,
-    ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
     NoGrader,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
     grades_in_process,
@@ -64,7 +63,7 @@ CONTROLS_REVISION = "21"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 CONTROL_IMAGE_CPUS = 4
-FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
+FILE_SUBMISSION_MESSAGE = ChatMessage(role="assistant", content="The submission is in the workspace.")
 """The final message of a file submission; the grader reads the captured files."""
 
 
@@ -175,7 +174,7 @@ def run_controls(
 def _empty_submission(task: TaskSpec) -> ControlSubmission:
     """The empty submission for an in-process grader, which scores it without a machine."""
     if task.answer_type in CONVERSATION_ANSWERS:
-        return Reply(TextMessage(role="assistant", content=""))
+        return Reply(ChatMessage(role="assistant", content=""))
     return WorkspaceFiles({})
 
 
@@ -261,11 +260,9 @@ async def _control(
         except (RuntimeError, OSError) as error:
             return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
     elif isinstance(submission, Reply):
-        attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
+        attempt = GradingAttempt((*task.context, submission.event))
     else:
-        attempt = GradingAttempt(
-            ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
-        )
+        attempt = GradingAttempt((*task.context, FILE_SUBMISSION_MESSAGE), dict(submission.files))
     if machines is None:
         grade = grade_task(task, attempt, judge_connection=judge_connection)
     else:
@@ -341,7 +338,7 @@ async def _oracle_attempt(
             files = await captured_output_files(
                 machine, task.output_paths, timeout=ORACLE_TIMEOUT, limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
             )
-            return GradingAttempt(ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), files)
+            return GradingAttempt((*task.context, FILE_SUBMISSION_MESSAGE), files)
         # Relative answers are read from the same workspace as the oracle command.
         answer = await machine.run(
             Command(
@@ -354,5 +351,5 @@ async def _oracle_attempt(
         )
         if answer.exit_code != 0 or answer.stdout_truncated:
             raise OracleFailed(f"Oracle wrote no readable answer file {command.answer_file}")
-        reply = TextMessage(role="assistant", content=answer.stdout.decode(errors="replace"))
-        return GradingAttempt(ConversationTrace(events=(*task.context.events, reply)))
+        reply = ChatMessage(role="assistant", content=answer.stdout.decode(errors="replace"))
+        return GradingAttempt((*task.context, reply))

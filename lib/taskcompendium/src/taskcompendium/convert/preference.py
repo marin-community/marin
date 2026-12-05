@@ -12,12 +12,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from pydantic import JsonValue, ValidationError
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.chat import chat_conversation
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import GraderPackage
-from taskcompendium.models import ConversationEvent, ConversationInput, NoGrader, TaskSpec, TextMessage
+from taskcompendium.models import NoGrader, TaskSpec, validate_task_prefix
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 NO_REWARD_MODEL = "Preference labels rank source candidates; scoring a new reply needs a reward model"
@@ -25,7 +26,7 @@ NO_REWARD_MODEL = "Preference labels rank source candidates; scoring a new reply
 
 def _preference_task(
     row: RawRow,
-    events: Sequence[ConversationEvent],
+    events: Sequence[ChatMessage],
     contract: dict[str, JsonValue],
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec:
@@ -34,7 +35,7 @@ def _preference_task(
 
 
 def pairwise_preference_task(
-    row: RawRow, *, chosen: Sequence[TextMessage], rejected: Sequence[TextMessage]
+    row: RawRow, *, chosen: Sequence[ChatMessage], rejected: Sequence[ChatMessage]
 ) -> TaskSpec | ImportRejection:
     """Keep the shared history public and both final candidates in the grader contract.
 
@@ -49,8 +50,8 @@ def pairwise_preference_task(
         return source_defect("invalid_preference_prompt", "Public history must end in a user request")
     contract: dict[str, JsonValue] = {
         "kind": "pairwise",
-        "chosen": [chosen[-1].model_dump(mode="json")],
-        "rejected": [rejected[-1].model_dump(mode="json")],
+        "chosen": [chosen[-1].to_wire()],
+        "rejected": [rejected[-1].to_wire()],
     }
     return _preference_task(row, chosen[:-1], contract)
 
@@ -72,16 +73,16 @@ def binary_preference_task(
         return source_defect("invalid_binary_preference", "Prompt and completion must be chat message lists")
     try:
         transcript = chat_conversation(prompt + completion)
-        context = ConversationInput(events=transcript.events[: len(prompt)])
+        context = validate_task_prefix(transcript[: len(prompt)])
         if not isinstance(label, bool):
             raise ValueError("Preference label must be a boolean")
         contract: dict[str, JsonValue] = {
             "kind": "binary",
-            "response": [event.model_dump(mode="json") for event in transcript.events[len(prompt) :]],
+            "response": [message.to_wire() for message in transcript[len(prompt) :]],
             "preferred": label,
         }
     except (ValidationError, ValueError, KeyError, TypeError, AttributeError) as error:
         return source_defect("invalid_binary_preference", str(error))
     if not completion:
         return source_defect("missing_preference_messages", "Public prompt and labeled completion required")
-    return _preference_task(row, context.events, contract, evidence)
+    return _preference_task(row, context, contract, evidence)

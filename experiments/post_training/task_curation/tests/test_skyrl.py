@@ -11,17 +11,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from taskcompendium.convert.answers import EVIDENCE_PATH
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
-    ConversationTrace,
     GradingAttempt,
     NoGrader,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
+    is_text_message,
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
@@ -233,7 +233,7 @@ PREFERENCE_SOURCES = {name for name in ROWS if name.startswith(("hh_", "kto_"))}
 def grade_reply(task: TaskSpec, reply: str):
     return grade_task(
         task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
+        GradingAttempt((*task.context, ChatMessage(role="assistant", content=reply))),
     )
 
 
@@ -265,14 +265,14 @@ def test_hardmath_symbolic_nondimensionalization_states_domain_and_grades_regrou
     regrouped = r"\frac{a_{1}a_{3}^{\frac{19}{9}}}{a_{2}^{\frac{19}{9}}a_{3}}"
     wrong = r"\frac{a_{1}a_{3}^{\frac{20}{9}}}{a_{2}^{\frac{20}{9}}a_{3}}"
 
-    assert "Assume $a_1$, $a_2$, and $a_3$ are positive." in task.context.events[-1].content
+    assert "Assume $a_1$, $a_2$, and $a_3$ are positive." in task.context[-1].content
     assert grade_reply(task, regrouped).reward == 1.0
     assert grade_reply(task, wrong).reward == 0.0
 
 
 def test_gpqa_shuffles_choices_and_keys_the_correct_option():
     task = converted_task(RECIPES["gpqa"], ROWS["gpqa"])
-    prompt = task.context.events[-1].content
+    prompt = task.context[-1].content
     letter = next(line[0] for line in prompt.splitlines() if line.endswith(". Neutron"))
     wrong = next(line[0] for line in prompt.splitlines() if line.endswith(". Proton"))
     assert grade_reply(task, letter).reward == 1.0
@@ -285,8 +285,8 @@ def test_code_task_golden_control_replays_the_known_solution(name):
     grader = task.grader
     assert isinstance(grader, ScriptGrader)
     assert grader_environment(grader) == fixture_context(RECIPES[name]).grader_environment
-    final_prompt = task.context.events[-1]
-    assert isinstance(final_prompt, TextMessage) and final_prompt.role == "user"
+    final_prompt = task.context[-1]
+    assert is_text_message(final_prompt) and final_prompt.role == "user"
     golden = code.reference_solution(task)
     if name == "eurus2_code":
         assert golden is None
@@ -297,7 +297,7 @@ def test_code_task_golden_control_replays_the_known_solution(name):
         "verifiable_code": f"```python\n{SUM_SOLUTION}\n```",
         "gretel_text_to_sql": "<solution>SELECT v FROM t</solution>",
     }
-    assert golden.event == TextMessage(role="assistant", content=expected[name])
+    assert golden.event == ChatMessage(role="assistant", content=expected[name])
 
 
 def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
@@ -305,7 +305,7 @@ def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
     assert pipeline.source.select is not None
     assert not pipeline.source.select({**ROWS["eurus2_code"], "ability": "math"}, fixture_context(pipeline))
     task = converted_task(pipeline, ROWS["eurus2_code"])
-    assert [event.role for event in task.context.events] == ["system", "user"]
+    assert [message.role for message in task.context] == ["system", "user"]
     assert grader_config(task)["test_cases"] == [{"input": "1 2\n", "output": "3\n", "testtype": "stdin"}]
 
 
@@ -349,8 +349,8 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
 def test_preference_task_hides_candidates_and_has_no_grader(name):
     task = converted_task(RECIPES[name], ROWS[name])
     assert isinstance(task.grader, NoGrader)
-    final = task.context.events[-1]
-    assert isinstance(final, TextMessage) and final.role == "user"
+    final = task.context[-1]
+    assert is_text_message(final) and final.role == "user"
     contract = task.grader.contract
     if name.startswith("hh_"):
         assert contract["kind"] == "pairwise"
@@ -469,7 +469,7 @@ def test_apps_golden_skips_python2_solutions_for_the_first_python3_one():
     row = {**ROWS["apps"], "solutions": json.dumps([python2, SUM_SOLUTION])}
     golden = code.reference_solution(converted_task(RECIPES["apps"], row))
     assert golden is not None
-    assert golden.event == TextMessage(role="assistant", content=f"```python\n{SUM_SOLUTION}\n```")
+    assert golden.event == ChatMessage(role="assistant", content=f"```python\n{SUM_SOLUTION}\n```")
 
 
 def test_asdiv_reader_yields_problem_fields(tmp_path):
@@ -540,9 +540,9 @@ def test_kto_component_rows_keep_history_labels_order_and_duplicates(tmp_path):
     for row in selected:
         assert row["data"]["kto_component_provenance"]["parent_rows"] == [0, 2]
         task = converted_task(RECIPES["kto_component_capybara"], row["data"])
-        first, *_ = task.context.events
-        assert isinstance(first, TextMessage) and first.content == "First system"
-        assert len(task.context.events) == 4
+        first, *_ = task.context
+        assert is_text_message(first) and first.content == "First system"
+        assert len(task.context) == 4
 
 
 @pytest.mark.parametrize(

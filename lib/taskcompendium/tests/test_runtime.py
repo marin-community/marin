@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 from rltypes.grading import GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerBuildContext
@@ -52,10 +53,6 @@ from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
-    ConversationInput,
-    ConversationToolCall,
-    ConversationTrace,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -71,7 +68,6 @@ from taskcompendium.models import (
     ScriptGrader,
     Source,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
@@ -96,9 +92,7 @@ def shell_task():
     return TaskSpec(
         id="shell-0",
         source=source,
-        context=ConversationInput(
-            events=(TextMessage(role="user", content="Read people.csv and save the selected names."),)
-        ),
+        context=(ChatMessage(role="user", content="Read people.csv and save the selected names."),),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
             docker_image=GRADER_IMAGE,
@@ -115,9 +109,9 @@ def shell_task():
     )
 
 
-def finished(task: TaskSpec) -> ConversationTrace:
+def finished(task: TaskSpec) -> tuple[ChatMessage, ...]:
     """The conversation of an agent that worked in its machine and then stopped."""
-    return ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="done")))
+    return (*task.context, ChatMessage(role="assistant", content="done"))
 
 
 @dataclass
@@ -210,7 +204,7 @@ async def test_python_code_grader_prepares_after_staging_answer():
         },
     )
     task = convert_python(row, ConversionContext(inputs={}, grader_environment=GRADER_ENVIRONMENT), suite="cruxeval")
-    conversation = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="7")))
+    conversation = (*task.context, ChatMessage(role="assistant", content="7"))
 
     result = await grade_in_sandbox(
         task, GradingAttempt(conversation), ShellboxContext((CodePreparationMachines(),)), GRADER_MACHINE
@@ -408,16 +402,14 @@ async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, 
     task = TaskSpec(
         id="empty-text",
         source=Source(dataset="fixture/empty-text", revision="1", row="0", importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content="Submit an empty answer."),)),
+        context=(ChatMessage(role="user", content="Submit an empty answer."),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         resources=ResourceGroups(verifier=package.resources),
         grader=package.grader,
     )
-    attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=content)))
-    )
+    attempt = GradingAttempt((*task.context, ChatMessage(role="assistant", content=content)))
     result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
     expected = (Outcome.GRADED, 1.0) if policy is EmptyOutputPolicy.GRADE else (Outcome.SUBMISSION_FAILURE, 0.0)
     assert (result.status, result.reward) == expected
@@ -496,9 +488,7 @@ async def test_script_grader_can_record_metrics_for_empty_answers(tmp_path, shel
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
         }
     )
-    attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=" \n")))
-    )
+    attempt = GradingAttempt((*task.context, ChatMessage(role="assistant", content=" \n")))
     result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
     if policy is EmptyOutputPolicy.GRADE:
         assert (result.status, result.reward, result.detail) == (
@@ -583,9 +573,7 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
     )
     result = grade_task(
         task,
-        GradingAttempt(
-            ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="twelve")))
-        ),
+        GradingAttempt((*task.context, ChatMessage(role="assistant", content="twelve"))),
         machines=ShellboxContext((LocalGradingMachines(tmp_path),)),
         request=GRADER_MACHINE,
         judge_connection=connection,
@@ -750,7 +738,7 @@ def test_native_action_judge_exact_gate_receives_the_semantic_action(shell_task)
     )
     task = shell_task.model_copy(
         update={
-            "context": ConversationInput(events=(TextMessage(role="user", content="Look up index 3."),)),
+            "context": (ChatMessage(role="user", content="Look up index 3."),),
             "final_tools": (FunctionDefinition(name="lookup", parameters={"type": "object"}),),
             "answer_type": AnswerType.NATIVE_ACTION,
             "answer_format": FinalAction(require_call=True, max_calls=1),
@@ -759,10 +747,10 @@ def test_native_action_judge_exact_gate_receives_the_semantic_action(shell_task)
             "output_paths": (),
         }
     )
-    action = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="transport-only", name="lookup", arguments={"index": 3}),)
+    action = ChatMessage(
+        role="assistant", tool_calls=(ToolCall(id="transport-only", name="lookup", arguments='{"index":3}'),)
     )
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, action)))
+    attempt = GradingAttempt((*task.context, action))
 
     result = grade_task(
         task,
@@ -867,7 +855,7 @@ def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():
             del item["type"]
     task = import_row(data, expected_sha256=canonical_sha256(data))
     assert all(check.status == CheckStatus.PASS for check in verify_task(task))
-    assert task.context.events[-1].content == data["responses_create_params"]["input"][-1]["content"]
+    assert task.context[-1].content == data["responses_create_params"]["input"][-1]["content"]
 
 
 @pytest.mark.asyncio

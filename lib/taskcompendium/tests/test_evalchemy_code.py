@@ -134,7 +134,7 @@ def test_python_publication_keeps_tests_private_and_expands_crux_directions(case
         private = json.loads(resource_bytes(config))
         assert private["problem"]["code" if case["suite"] == "cruxeval" else "test"]
         if case["suite"] == "humaneval":
-            assert private["problem"]["test"] not in item.task.context.events[0].content
+            assert private["problem"]["test"] not in item.task.context[0].content
 
 
 @pytest.mark.parametrize(

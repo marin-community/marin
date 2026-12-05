@@ -3,11 +3,13 @@
 
 """Convert pinned instruction-following rows and preserve their request channels."""
 
+from rltypes.rollouts import ChatMessage
+
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem, TextGeneration
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.instruction_spec import InstructionProfile
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -20,7 +22,7 @@ def convert_instructions(row: RawRow, context: ConversionContext, *, profile: In
     ]
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=row.data["prompt"]),),
+        events=(ChatMessage(role="user", content=row.data["prompt"]),),
         package=source_package(
             "ifeval" if profile is InstructionProfile.HARNESS else "ifbench",
             {"constraints": constraints, "profile": profile, "prompt": row.data["prompt"]},

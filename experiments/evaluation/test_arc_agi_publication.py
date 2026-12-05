@@ -64,7 +64,7 @@ def test_publication_renders_each_test_input_with_task_weights(tmp_path, monkeyp
         {"expected": [[4]], "weight": 0.5},
         {"expected": [[7, 8]], "weight": 0.5},
     ]
-    [event] = cases[0].task.context.events
+    [event] = cases[0].task.context
     assert (event.role, event.content) == ("user", AAAA0001_PROMPT)
-    [second_test] = cases[2].task.context.events
+    [second_test] = cases[2].task.context
     assert second_test.content.endswith("--Test Input--\n[[5, 6]]\n--End of Test Input--\n\nYour response:")

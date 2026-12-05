@@ -16,7 +16,7 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.machine import Backend, CommandSemantics, ExitReason, Result
 from shellbox.machine import Machine as ShellboxMachine
 from taskcompendium.importers.swe import SWEInstance, swe_task
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
 
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION
 from rolloutengine.test_support import ReplayModel, engine, machine_runtime, rollout_spec
@@ -100,7 +100,7 @@ async def test_swe_task_applies_and_grades_the_patch_in_a_fresh_repository(
         ),
     )
     task = TaskSpec.model_validate_json(task.model_dump_json())
-    assert task.context.events == (TextMessage(role="user", content="Repair value.txt."),)
+    assert task.context == (ChatMessage(role="user", content="Repair value.txt."),)
     machines = []
 
     class Factory(DockerMachineFactory):

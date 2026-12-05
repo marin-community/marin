@@ -11,7 +11,8 @@ from dataclasses import replace
 
 import pytest
 from rltypes.grading import Outcome
-from taskcompendium.models import TaskSpec, TextMessage
+from rltypes.rollouts import ChatMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply
 from taskcompendium.runtime.resources import inline_resource
@@ -70,7 +71,7 @@ def with_contract(task: TaskSpec, **contract: str) -> TaskSpec:
 
 
 def reply(block: str) -> Reply:
-    return Reply(TextMessage(role="assistant", content=f"Here is the proof.\n```lean4\n{block}\n```"))
+    return Reply(ChatMessage(role="assistant", content=f"Here is the proof.\n```lean4\n{block}\n```"))
 
 
 def leaving_running(script: str, proof: str) -> str:

@@ -119,7 +119,7 @@ for publication, execution, and retry/resume contracts.
 | `grader` | How an attempt is graded. See [What is a grader?](#what-is-a-grader) |
 | `reasoning_markup` | `grade` (default) scores an attempt as usual. `reject` grades an attempt whose model reply has a malformed reasoning span (unclosed, repeated, or a stray closer) as a reward-0 `submission_failure`. Applied by the SkyRL rollout worker before grading results are grouped. |
 | `source` | Upstream dataset, revision, row, and importer revision retained as audit provenance. |
-| `schema_version` | Version of the serialized spec: `0.31`. Readers upgrade `0.30` and reject other versions. |
+| `schema_version` | Version of the serialized spec: `0.32`. Readers reject other versions. |
 | `resources` | Inline files grouped under `all`, `worker`, `oracle`, and `verifier` visibility. |
 | `tags` | Arbitrary descriptive strings, retained in order, including duplicates and empty strings. |
 | `labels` | String-valued annotations for queries and cohort selection. The optional `subset_id` label names a reporting subset for training or evaluation. Tags and labels are also projected into normalized Parquet. |
@@ -136,11 +136,11 @@ runtime's output budget fails the submission with reward 0. A submission over
 Selections cannot overlap `/tests`, `/logs/verifier` or `/solution`. The grader
 receives only declared submission paths.
 
-`ConversationInput.events` is the model-visible conversation prefix. A text event retains its role and content. Historical assistant calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
+`TaskSpec.context` is the model-visible conversation prefix (`tuple[ChatMessage, ...]`). A text message retains its role and content. Historical assistant tool calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
-Conversation events preserve their declared roles. A runtime harness determines how to use them: ordinary chat requests include completed assistant turns, while an explicitly selected `AssistantPrefixHarness` continues the final assistant text. The serving model chooses its tokenizer; historical token IDs are source provenance.
+Ordinary chat requests include completed assistant turns. An explicitly selected `AssistantPrefixHarness` continues the final assistant text. The serving model chooses its tokenizer. Historical token IDs are source provenance.
 
-`ConversationInput` is not a lossless Responses API transcript. It excludes provider reasoning items. The NeMo importer omits an unencrypted historical reasoning summary only when a visible assistant message or function call follows it. It rejects encrypted reasoning and reasoning left at the decision point. Exact provider continuation from reasoning state is outside this contract.
+`TaskSpec.context` is not a lossless Responses API transcript. It excludes provider reasoning items. The NeMo importer omits an unencrypted historical reasoning summary only when a visible assistant message or function call follows it. It rejects encrypted reasoning and reasoning left at the decision point. Exact provider continuation from reasoning state is outside this contract.
 
 An **answer** is the task’s semantic result, identified by `answer_type`. A **submission** is the typed value the task's answer format extracts from a completed attempt for grading. Different answer formats can yield the same submission and carry the same answer.
 
@@ -410,7 +410,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 
 ## Answer formats
 
-`TaskSpec.answer_format` says how the final answer is requested from the model and extracted from `conversation.events[-1]`, the final assistant message or call batch. Earlier events are validated history; historical calls must have their results before the final submission.
+`TaskSpec.answer_format` says how the final answer is requested from the model and extracted from `conversation[-1]`, the final assistant message or call batch. Earlier messages are validated history; historical calls must have their results before the final submission.
 
 | Format | `kind` | Extracts | Answer types |
 | --- | --- | --- | --- |
@@ -477,21 +477,20 @@ evaluation is included.
 Create a task:
 
 ```python
+from rltypes.rollouts import ChatMessage
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
 )
 from verifyit.spec import NumericSpec
 
 spec = TaskSpec(
     id="arithmetic-7-plus-5",
-    context=ConversationInput(events=(TextMessage(role="user", content="What is 7 + 5?"),)),
+    context=(ChatMessage(role="user", content="What is 7 + 5?"),),
     environment_requirements=EnvironmentRequirements(),
     answer_type=AnswerType.NUMBER,
     answer_format=PlainText(),
@@ -504,12 +503,10 @@ After execution, the caller supplies the complete conversation to `GradingAttemp
 
 ```python
 from taskcompendium.grading import grade_answer
-from taskcompendium.models import ConversationTrace, GradingAttempt
+from taskcompendium.models import GradingAttempt
 
 def score_final_response(content: str):
-    conversation = ConversationTrace(
-        events=(*spec.context.events, TextMessage(role="assistant", content=content))
-    )
+    conversation = (*spec.context, ChatMessage(role="assistant", content=content))
     return grade_answer(spec, GradingAttempt(conversation))
 ```
 
@@ -526,7 +523,7 @@ The execution runtime completes file and environment-state acquisition before gr
 
 A valid correct answer produces `GradeResult(status=graded, reward=1.0)`; a valid wrong answer produces `graded` with reward `0.0`. A final message the answer format cannot read, and numeric text the `numeric` mode cannot read, produce `submission_failure` with reward `0.0`. verifyit's `invalid_task` and `infra_error` statuses carry no reward and stay separate from wrong or invalid submissions. `grade_answer` raises when the answer format is incompatible with the grader.
 
-Execution runtimes decode provider responses into `TextMessage` or `AssistantToolCalls` before constructing a `ConversationTrace`. Tool-call arguments must be decoded JSON objects. A runtime may expose malformed provider output as `submission_failure` with reward `0.0`; network and execution errors remain separate.
+Execution runtimes normalize provider responses into `ChatMessage` (with JSON-string `ToolCall.arguments`) before constructing a `GradingAttempt`. Submission extraction requires tool-call arguments to decode to JSON objects. A runtime may expose malformed provider output as `submission_failure` with reward `0.0`; network and execution errors remain separate.
 
 ## Dataset conversion
 
@@ -553,15 +550,7 @@ cd lib/taskcompendium
 uvx --from 'pyrefly>=1.0.0,<1.1.0' pyrefly check
 ```
 
-Schema `0.31` replaces a grader's `environment`, `collect` and `artifacts` with
-`placement`. `TaskSpec` validation upgrades a `0.30` payload deterministically
-(`taskcompendium.models.upgrade_task_payload`): those fields become a
-`GraderMachine` placement, and a `VerifyitGrader` without an environment gets no
-placement. A judge spec's `strip_candidate_reasoning_blocks` becomes the
-equivalent `candidate_steps`, in a verifyit judge's parameters and a script
-grader's `judge`, through `verifyit.spec.judge_table_with_candidate_steps`.
-Verifyit applies the same mapping when it loads any judge table, so judge TOML
-among a task's verifier resources keeps grading.
-`0.30` is the only upgradable version; reconvert older TaskSpecs.
-Stored `task_json` bytes are unchanged, so file and manifest hashes still verify;
-digests computed from a re-serialized spec differ after the upgrade.
+Schema `0.32` stores `TaskSpec.context` directly as `tuple[ChatMessage, ...]`
+using `rltypes.rollouts.ChatMessage` and `ToolCall` (with JSON-string
+arguments), removing the separate `ConversationInput` wrapper and event union.
+Readers accept only `0.32`; reconvert older TaskSpecs.

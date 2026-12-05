@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from rltypes.grading import GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -18,10 +19,6 @@ from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.grading import parse_grade_result
 from taskcompendium.models import (
     AnswerType,
-    AssistantToolCalls,
-    ConversationInput,
-    ConversationToolCall,
-    ConversationTrace,
     EnvironmentRequirements,
     FileReward,
     FinalAction,
@@ -36,7 +33,6 @@ from taskcompendium.models import (
     Source,
     StateSubmission,
     TaskSpec,
-    TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.task_grading import grade_task
@@ -58,7 +54,7 @@ class FixtureImageFactory(DockerMachineFactory):
 def _task(package, answer_type=AnswerType.TEXT, answer_format=PlainText(), final_tools=()):
     task = TaskSpec(
         id="private-grader",
-        context=ConversationInput(events=(TextMessage(role="user", content="Submit an answer"),)),
+        context=(ChatMessage(role="user", content="Submit an answer"),),
         environment_requirements=EnvironmentRequirements(),
         final_tools=final_tools,
         answer_type=answer_type,
@@ -71,7 +67,7 @@ def _task(package, answer_type=AnswerType.TEXT, answer_format=PlainText(), final
 
 
 def _attempt(task, final, state=None):
-    return GradingAttempt(ConversationTrace(events=(*task.context.events, final)), state=state)
+    return GradingAttempt((*task.context, final), state=state)
 
 
 def test_json_schema_grader_reads_private_schema_and_scores_document():
@@ -81,8 +77,8 @@ def test_json_schema_grader_reads_private_schema_and_scores_document():
     )
     task = _task(package)
 
-    good = grade_task(task, _attempt(task, TextMessage(role="assistant", content='{"value": 1}')))
-    bad = grade_task(task, _attempt(task, TextMessage(role="assistant", content="{}")))
+    good = grade_task(task, _attempt(task, ChatMessage(role="assistant", content='{"value": 1}')))
+    bad = grade_task(task, _attempt(task, ChatMessage(role="assistant", content="{}")))
 
     assert (good.status, good.reward) == (Outcome.GRADED, 1.0)
     assert (bad.status, bad.reward) == (Outcome.GRADED, 0.0)
@@ -139,7 +135,7 @@ def test_grading_machine_starts_in_the_grader_workspace(environment, cwd, workdi
     factory = RecordingImageFactory()
     result = grade_task(
         task,
-        _attempt(task, TextMessage(role="assistant", content="Done"), StateSubmission({"value": 3})),
+        _attempt(task, ChatMessage(role="assistant", content="Done"), StateSubmission({"value": 3})),
         machines=ShellboxContext((factory,)),
         request=replace(GRADING_MACHINE, workdir=""),
     )
@@ -152,7 +148,7 @@ def test_script_grader_reads_private_configuration_and_captured_state(value, rew
     task = _state_task()
     result = grade_task(
         task,
-        _attempt(task, TextMessage(role="assistant", content="Done"), StateSubmission({"value": value})),
+        _attempt(task, ChatMessage(role="assistant", content="Done"), StateSubmission({"value": value})),
         machines=ShellboxContext((FixtureImageFactory(),)),
         request=GRADING_MACHINE,
     )
@@ -204,17 +200,21 @@ def test_verifyit_verdict_file_maps_to_grade_outcome(spec, verdict, expected):
     assert (result.status, result.reward, result.error, result.failure) == expected
 
 
-NATIVE_ACTION_GRADER = b"""jq 'if . == {
-    type: "assistant_tool_calls",
-    calls: [{call_id: "call-1", name: "lookup", arguments: {index: 3}}],
-    content: "A native action"
+NATIVE_ACTION_GRADER = rb"""jq 'if . == {
+    role: "assistant",
+    content: "A native action",
+    tool_calls: [{id: "call-1", type: "function", function: {name: "lookup", arguments: "{\"index\":3}"}}]
 } then 1 else 0 end' /app/answer.txt
 """
 
 
 def _lookup(index, content="A native action"):
-    return AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="call-1", name="lookup", arguments={"index": index}),), content=content
+    return ChatMessage(
+        role="assistant",
+        content=content,
+        tool_calls=(
+            ToolCall(id="call-1", name="lookup", arguments=json.dumps({"index": index}, separators=(",", ":"))),
+        ),
     )
 
 
@@ -224,10 +224,10 @@ def _lookup(index, content="A native action"):
         (FinalAction(), _lookup(3), (Outcome.GRADED, 1.0)),
         (FinalAction(), _lookup("3"), (Outcome.GRADED, 0.0)),
         (FinalAction(), _lookup(3, content=None), (Outcome.GRADED, 0.0)),
-        (FinalAction(), TextMessage(role="assistant", content="lookup(index=3)"), (Outcome.GRADED, 0.0)),
+        (FinalAction(), ChatMessage(role="assistant", content="lookup(index=3)"), (Outcome.GRADED, 0.0)),
         (
             FinalAction(require_call=True),
-            TextMessage(role="assistant", content="lookup(index=3)"),
+            ChatMessage(role="assistant", content="lookup(index=3)"),
             (Outcome.SUBMISSION_FAILURE, 0.0),
         ),
     ],

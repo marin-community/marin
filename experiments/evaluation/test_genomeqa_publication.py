@@ -10,10 +10,11 @@ from dataclasses import replace
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.local_backend import LocalClient
+from rltypes.rollouts import ChatMessage
 from shellbox.machine import CommandSemantics
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.importers.genomeqa import FORMAT_BY_SHA256
-from taskcompendium.models import EnvironmentRequirements, TextMessage
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.runtime.resources import resource_bytes
 from zephyr.context import ZephyrContext
@@ -47,9 +48,9 @@ def test_genomeqa_publication(tmp_path, monkeypatch):
     finally:
         client.shutdown()
     [case] = evaluation_cases(output)
-    assert case.task.context.events == (
-        TextMessage(role="system", content="Fixture prompt"),
-        TextMessage(
+    assert case.task.context == (
+        ChatMessage(role="system", content="Fixture prompt"),
+        ChatMessage(
             role="user", content="Question:\nAcgT?\n\nOptions:\nA. alpha\nB. beta\n\nPlease select the correct option."
         ),
     )

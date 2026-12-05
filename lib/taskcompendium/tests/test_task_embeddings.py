@@ -10,13 +10,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from finestore.reader import ReadView
+from rltypes.rollouts import ChatMessage
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 from zephyr.readers import load_parquet
 from zephyr.stage_io import ZephyrWorkerError
 
 from taskcompendium.convert.answers import numeric_answer_task
-from taskcompendium.models import ConversationInput, Source, TaskSpec, TextMessage
+from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.curriculum import embedding
 from taskcompendium.pipeline.curriculum.alignment import (
     AnchorKind,
@@ -240,7 +241,7 @@ def test_instruction_projection_excludes_private_contract_and_ignores_source_ide
     assert first.task_hash != second.task_hash
     assert first.content_hash != task_semantic_input(task("c", prompt="Sort the apples."), source).content_hash
     public = json.loads(first.public_input)
-    assert public["context"]["events"][0]["content"] == "Count two apples."
+    assert public["context"][0]["content"] == "Count two apples."
     assert not {"resources", "grader", "source", "tags"}.intersection(public)
     assert "PRIVATE_EVIDENCE" not in first.public_input
     assert "private-source" not in first.public_input
@@ -249,13 +250,11 @@ def test_instruction_projection_excludes_private_contract_and_ignores_source_ide
 
 def test_prefilled_semantic_input_preserves_text_identity_and_excludes_private_contract():
     original = task("prefilled")
-    context = ConversationInput(events=(*original.context.events, TextMessage(role="assistant", content='{"count":')))
+    context = (*original.context, ChatMessage(role="assistant", content='{"count":'))
     source = TaskInputFile("source-a", "key-a", "unused", "train", "admitted")
     projected = task_semantic_input(original.model_copy(update={"context": context}), source)
-    assert json.loads(projected.public_input)["context"]["events"][-1]["content"] == '{"count":'
-    changed = context.model_copy(
-        update={"events": (*context.events[:-1], TextMessage(role="assistant", content='{"total":'))}
-    )
+    assert json.loads(projected.public_input)["context"][-1]["content"] == '{"count":'
+    changed = (*context[:-1], ChatMessage(role="assistant", content='{"total":'))
     assert (
         task_semantic_input(original.model_copy(update={"context": changed}), source).content_hash
         != projected.content_hash
@@ -300,7 +299,7 @@ def test_zephyr_descriptions_embeddings_and_alignment_preserve_instances_and_reu
     requests = [json.loads(line) for line in Path(transport.calls).read_text().splitlines()]
     assert len(requests) == 5
     public_inputs = [json.loads(request["body"]["messages"][1]["content"]) for request in requests]
-    assert any(item["context"]["events"][0]["content"] == long_prompt for item in public_inputs)
+    assert any(item["context"][0]["content"] == long_prompt for item in public_inputs)
     replay = describe_tasks(
         context,
         input_paths=inputs,

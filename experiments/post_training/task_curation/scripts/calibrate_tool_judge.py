@@ -20,14 +20,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from rltypes.rollouts import ChatMessage, ToolCall
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.models import (
-    AssistantToolCalls,
-    ConversationToolCall,
-    ConversationTrace,
     GradingAttempt,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
 )
 from verifyit.modes.grade_judge import JudgeConnection
@@ -114,17 +111,20 @@ def _tasks(normalized: Path, cases: tuple[CalibrationCase, ...]) -> dict[int, Ta
 
 def _attempt(task: TaskSpec, case: CalibrationCase, repeat: int) -> GradingAttempt:
     if case.text is not None:
-        action = TextMessage(role="assistant", content=case.text)
+        action = ChatMessage(role="assistant", content=case.text)
     else:
         assert case.function is not None and case.arguments is not None
-        action = AssistantToolCalls(
-            calls=(
-                ConversationToolCall(
-                    call_id=f"calibration-{case.name}-{repeat}", name=case.function, arguments=case.arguments
+        action = ChatMessage(
+            role="assistant",
+            tool_calls=(
+                ToolCall(
+                    id=f"calibration-{case.name}-{repeat}",
+                    name=case.function,
+                    arguments=json.dumps(case.arguments, separators=(",", ":"), ensure_ascii=False, allow_nan=False),
                 ),
-            )
+            ),
         )
-    return GradingAttempt(ConversationTrace(events=(*task.context.events, action)), {})
+    return GradingAttempt((*task.context, action), {})
 
 
 def _grade(

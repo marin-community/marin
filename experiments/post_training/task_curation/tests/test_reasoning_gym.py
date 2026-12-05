@@ -13,8 +13,9 @@ import pytest
 import reasoning_gym
 from reasoning_gym.factory import DATASETS
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import ChatMessage
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage, grader_environment, verifyit_spec
+from taskcompendium.models import TaskSpec, grader_environment, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
@@ -108,7 +109,7 @@ def test_tasktrove_propositional_logic_golden_uses_example_when_answer_is_null()
     assert entry["answer"] is None
     task = converted_task(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
     assert declarations.tasktrove_golden(task) == Reply(
-        TextMessage(role="assistant", content=entry["metadata"]["example_answer"])
+        ChatMessage(role="assistant", content=entry["metadata"]["example_answer"])
     )
 
 
@@ -377,7 +378,7 @@ def test_tasktrove_reasoning_gym_preserves_fractional_reward(tmp_path):
     pipeline = RECIPES["tasktrove-reasoning-gym"]
     converted = cast(NormalizedTask, convert_row(pipeline, tasktrove_archive()))
     task = converted.task
-    prompt = task.context.events[0].content
+    prompt = task.context[0].content
     assert TASKTROVE_ENTRY["question"] in prompt
     assert "/app/answer.txt" not in prompt
     assert converted.changes[0].original == TASKTROVE_INSTRUCTION
@@ -391,13 +392,13 @@ def test_tasktrove_reasoning_gym_preserves_fractional_reward(tmp_path):
     (workspace / "answer.txt").write_text("x = 42")
     verdict = grade(verifyit_spec(task.grader), tests, workspace)
     assert (verdict.status, verdict.reward) == (Status.SCORED, 1 / 3)
-    assert declarations.tasktrove_golden(task) == Reply(TextMessage(role="assistant", content="42"))
+    assert declarations.tasktrove_golden(task) == Reply(ChatMessage(role="assistant", content="42"))
 
 
 def test_tasktrove_unrecognized_delivery_keeps_instruction_and_discloses_capture_path():
     instruction = "Solve x + 8 = 50. Put x in /app/answer.txt."
     converted = cast(NormalizedTask, convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(instruction)))
-    prompt = converted.task.context.events[0].content
+    prompt = converted.task.context[0].content
     assert prompt.startswith(instruction)
     assert "/app/answer.txt" in prompt[len(instruction) :]
     assert converted.changes[0].original == instruction

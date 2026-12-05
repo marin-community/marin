@@ -18,7 +18,7 @@ from zephyr.dataset import Dataset
 from zephyr.readers import load_parquet
 
 from taskcompendium.convert.answers import exact_answer_task, source_defect
-from taskcompendium.models import ResourceGroups, Source, TaskSpec, TextMessage
+from taskcompendium.models import ResourceGroups, Source, TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.conversion import convert_raw_row, convert_source_row
 from taskcompendium.pipeline.execution_telemetry import SourceTelemetry
@@ -105,7 +105,7 @@ def test_recipe_free_conversion_persists_caller_identity_and_execution_counters(
     task = TaskSpec.model_validate_json(record["task_json"])
     assert task.id == "caller-task"
     assert task.source.row == "archive:17"
-    assert cast(TextMessage, task.context.events[0]).content == "Name a color"
+    assert task.context[0].content == "Name a color"
     report = json.loads((output / "telemetry.json").read_text())
     execution = report["phases"][0]["executions"][0]
     assert execution["counters"]["source/normalize/attempts"] == 1
@@ -126,7 +126,7 @@ def test_conversion_retains_payload_before_decoder_rewrites():
     converted = convert_source_row({"locator": "rows.jsonl:7", "data": original}, recipe)
     assert converted.original_data == original
     task = cast(NormalizedTask, converted.result).task
-    assert cast(TextMessage, task.context.events[0]).content == "Decoded: Name a color"
+    assert task.context[0].content == "Decoded: Name a color"
 
 
 def test_split_parquet_matches_whole_file_tasks_and_rejections_after_selection(tmp_path: Path):
@@ -184,7 +184,7 @@ def test_split_parquet_matches_whole_file_tasks_and_rejections_after_selection(t
     assert split.converted_rows == whole.converted_rows == 16
     assert split.rejections == whole.rejections == {"source_defect:missing_answer": 3}
     task = TaskSpec.model_validate_json(split_rows["rows.parquet:23"]["task_json"])
-    assert cast(TextMessage, task.context.events[0]).content == "Decoded: Name a color"
+    assert task.context[0].content == "Decoded: Name a color"
 
 
 @pytest.mark.parametrize("override_state", ["absent", "matching", "stale"])
@@ -260,7 +260,7 @@ def test_prepared_jsonl_matches_native_tasks_locators_and_rejections(tmp_path: P
     assert prepared.converted_rows == native.converted_rows == 10
     assert prepared.rejections == native.rejections == {"source_defect:missing_answer": 2}
     task = TaskSpec.model_validate_json(prepared_rows["rows.jsonl:1"]["task_json"])
-    assert cast(TextMessage, task.context.events[0]).content == f"Decoded: {rows[1]['prompt']}"
+    assert task.context[0].content == f"Decoded: {rows[1]['prompt']}"
 
 
 def test_prepared_conversion_subdivides_a_row_group_without_changing_records(tmp_path: Path):

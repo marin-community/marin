@@ -14,13 +14,14 @@ import pyarrow as pa
 from finestore.schema import arrow_schema
 from pydantic import BaseModel
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import chat_messages_from_wire
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import load_parquet
 from zephyr.worker_context import zephyr_worker_ctx
 
-from taskcompendium.models import ConversationInput, format_conversation
+from taskcompendium.models import format_conversation
 from taskcompendium.pipeline.curriculum.alignment import (
     CurriculumVectors,
     TaskMatches,
@@ -153,7 +154,7 @@ def _matched_descriptions(embedding_key: str, records: Iterator[dict]) -> Iterat
 
 def _task_alignment(row: dict) -> dict:
     public = json.loads(row["public_input"])
-    instructions = format_conversation(ConversationInput.model_validate(public["context"]).events)
+    instructions = format_conversation(chat_messages_from_wire(public["context"]))
     result = TaskAlignment(
         **{
             name: row[name]

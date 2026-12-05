@@ -3,8 +3,12 @@
 
 """Answer formats extract submissions and shape model-visible requests without revealing the answer."""
 
+import json
+from dataclasses import replace
+
 import pytest
 from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, ToolCall
 from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
@@ -21,11 +25,7 @@ from taskcompendium.models import (
     ActionSubmission,
     AnswerCall,
     AnswerType,
-    AssistantToolCalls,
     Boxed,
-    ConversationInput,
-    ConversationToolCall,
-    ConversationTrace,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -35,8 +35,6 @@ from taskcompendium.models import (
     PlainText,
     Source,
     TaskSpec,
-    TextMessage,
-    ToolResult,
 )
 from taskcompendium.submission import chat_request, render_instruction, submission_compatibility
 
@@ -47,24 +45,26 @@ def _revised(task: TaskSpec, **update) -> TaskSpec:
 
 
 def _attempt(task, response):
-    return GradingAttempt(ConversationTrace(events=(*task.context.events, response)))
+    return GradingAttempt((*task.context, response))
 
 
-def _reply(content: str) -> TextMessage:
-    return TextMessage(role="assistant", content=content)
+def _reply(content: str) -> ChatMessage:
+    return ChatMessage(role="assistant", content=content)
 
 
-def _answer_action(answer: str, name: str = "submit_answer") -> AssistantToolCalls:
-    return AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="call-answer", name=name, arguments={"answer": answer}),)
-    )
+def _tool_call(call_id: str, name: str, arguments: object) -> ToolCall:
+    return ToolCall(id=call_id, name=name, arguments=json.dumps(arguments, separators=(",", ":"), ensure_ascii=False))
+
+
+def _answer_action(answer: str, name: str = "submit_answer") -> ChatMessage:
+    return ChatMessage(role="assistant", tool_calls=(_tool_call("call-answer", name, {"answer": answer}),))
 
 
 @pytest.fixture
 def specification() -> TaskSpec:
     return TaskSpec(
         id="arithmetic-7-plus-5",
-        context=ConversationInput(events=(TextMessage(role="user", content="What is 7 + 5?"),)),
+        context=(ChatMessage(role="user", content="What is 7 + 5?"),),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.NUMBER,
         answer_format=PlainText(),
@@ -307,8 +307,8 @@ def test_ejection_keeps_visible_request_independent_of_private_solvability(speci
 def test_terminal_ejection_and_normal_answers_receive_one_private_reward(specification, answer_format, correct, wrong):
     task = enable_ejection(_revised(specification, answer_format=answer_format))
     broken = mark_unsolvable(task)
-    ejection = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="eject", name="eject_button", arguments={"reason": "Missing input"}),)
+    ejection = ChatMessage(
+        role="assistant", tool_calls=(_tool_call("eject", "eject_button", {"reason": "Missing input"}),)
     )
     submission = answer_submission(broken, _attempt(broken, ejection))
     assert isinstance(submission, ActionSubmission)
@@ -323,40 +323,35 @@ def test_terminal_ejection_and_normal_answers_receive_one_private_reward(specifi
 @pytest.mark.parametrize("arguments", [{}, {"reason": " "}, {"reason": 5}, {"reason": "missing", "answer": "12"}, []])
 def test_malformed_ejection_cannot_earn_unsolvable_reward(specification, arguments):
     task = mark_unsolvable(specification)
-    response = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="eject", name="eject_button", arguments=arguments),)
-    )
+    response = ChatMessage(role="assistant", tool_calls=(_tool_call("eject", "eject_button", arguments),))
     result = grade_answer(task, _attempt(task, response))
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 def test_ejection_must_be_advertised_and_cannot_mix_with_an_answer(specification):
-    ejection = ConversationToolCall(call_id="eject", name="eject_button", arguments={"reason": "Missing input"})
-    unadvertised = grade_answer(specification, _attempt(specification, AssistantToolCalls(calls=(ejection,))))
+    ejection = _tool_call("eject", "eject_button", {"reason": "Missing input"})
+    unadvertised = grade_answer(
+        specification, _attempt(specification, ChatMessage(role="assistant", tool_calls=(ejection,)))
+    )
     task = mark_unsolvable(_revised(specification, answer_format=AnswerCall()))
-    mixed = AssistantToolCalls(calls=(ejection, *_answer_action("12").calls))
+    answer_calls = _answer_action("12").tool_calls
+    assert answer_calls is not None
+    mixed = ChatMessage(role="assistant", tool_calls=(ejection, *answer_calls))
     result = grade_answer(task, _attempt(task, mixed))
     assert (unadvertised.status, unadvertised.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 def test_only_current_interaction_ejection_is_terminal(specification):
-    historical = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="old-ejection", name="eject_button", arguments={"reason": "Old task"}),)
-    )
-    history = (historical, ToolResult(call_id="old-ejection", content="Previous interaction ended"))
-    task = enable_ejection(
-        _revised(specification, context=ConversationInput(events=(*history, *specification.context.events)))
-    )
+    historical_call = _tool_call("old-ejection", "eject_button", {"reason": "Old task"})
+    historical = ChatMessage(role="assistant", tool_calls=(historical_call,))
+    history = (historical, ChatMessage(role="tool", tool_call_id="old-ejection", content="Previous interaction ended"))
+    task = enable_ejection(_revised(specification, context=(*history, *specification.context)))
     result = grade_answer(task, _attempt(task, _reply("12")))
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    current = historical.model_copy(
-        update={"calls": (historical.calls[0].model_copy(update={"call_id": "new-ejection"}),)}
-    )
+    current = replace(historical, tool_calls=(replace(historical_call, id="new-ejection"),))
     continued = GradingAttempt(
-        ConversationTrace(
-            events=(*task.context.events, current, ToolResult(call_id="new-ejection", content="Ended"), _reply("12"))
-        )
+        (*task.context, current, ChatMessage(role="tool", tool_call_id="new-ejection", content="Ended"), _reply("12"))
     )
     rejected = grade_answer(task, continued)
     assert (rejected.status, rejected.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
@@ -375,20 +370,14 @@ def test_ejection_preserves_parallel_native_answers_and_call_constraints(specifi
     broken = mark_unsolvable(task)
     assert chat_request(task) == chat_request(broken)
     assert chat_request(task).get("parallel_tool_calls") is not False
-    response = AssistantToolCalls(
-        calls=tuple(
-            ConversationToolCall(call_id=str(index), name=call.name, arguments=call.arguments)
-            for index, call in enumerate(calls)
-        )
-    )
+    response_calls = tuple(_tool_call(str(index), call.name, call.arguments) for index, call in enumerate(calls))
+    response = ChatMessage(role="assistant", tool_calls=response_calls)
     result = grade_answer(task, _attempt(task, response))
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
     for current in (task, broken):
         for invalid in (
             _reply("12"),
-            AssistantToolCalls(
-                calls=(*response.calls, ConversationToolCall(call_id="extra", name="lookup", arguments={}))
-            ),
+            ChatMessage(role="assistant", tool_calls=(*response_calls, _tool_call("extra", "lookup", {}))),
         ):
             rejected = grade_answer(current, _attempt(current, invalid))
             assert (rejected.status, rejected.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
@@ -410,18 +399,11 @@ def test_continuation_after_ejection_cannot_use_gradeable_empty_answer(specifica
             grader=verifyit_package(ExactSpec(expected=("",), empty_output=EmptyOutputPolicy.GRADE)).grader,
         )
     )
-    response = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="eject", name="eject_button", arguments={"reason": "Cannot solve"}),)
+    response = ChatMessage(
+        role="assistant", tool_calls=(_tool_call("eject", "eject_button", {"reason": "Cannot solve"}),)
     )
     attempt = GradingAttempt(
-        ConversationTrace(
-            events=(
-                *task.context.events,
-                response,
-                ToolResult(call_id="eject", content="Ended"),
-                _reply(""),
-            )
-        )
+        (*task.context, response, ChatMessage(role="tool", tool_call_id="eject", content="Ended"), _reply(""))
     )
     result = grade_answer(task, attempt)
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)

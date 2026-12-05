@@ -11,12 +11,14 @@ order as its ``apply_mc_template``, including the trailing spaces on four of its
 import string
 from collections.abc import Sequence
 
+from rltypes.rollouts import ChatMessage
+
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -40,7 +42,7 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
     expected = string.ascii_uppercase[choices.index(row.data["correct_answer"])]
     task = conversation_task(
         row,
-        events=(TextMessage(role="user", content=zeroeval_mcqa_prompt(row.data["question"], choices)),),
+        events=(ChatMessage(role="user", content=zeroeval_mcqa_prompt(row.data["question"], choices)),),
         package=source_package(
             "zeroeval_mcqa", {"expected": expected}, environment=required_grader_environment(context)
         ),
