@@ -837,7 +837,7 @@ class LocalMachine:
                                     marker = self.image.root_marker if self.image is not None else None
                                     same_root = (
                                         marker is not None
-                                        and stat.S_ISREG(os.stat(f"root/{marker}", dir_fd=identity.directory).st_mode)
+                                        and stat.S_ISDIR(os.stat(f"root/{marker}", dir_fd=identity.directory).st_mode)
                                         and actual.st_dev != self._host_root_device
                                     )
                                 expected_uid = 0 if self.image is not None else os.geteuid()
