@@ -141,7 +141,7 @@ class PivotToolCallSpec:
     """An expert's next tool call, scored as NeMo Gym's SWE pivot verifier scores it.
 
     ``expected_calls`` holds exactly one call. The reward is NeMo's argument match at the SWE pivot
-    agent's word-overlap threshold of 0.0; ``detail["components"]`` also scores the tool name alone
+    agent's word-overlap threshold of 0.0; ``detail["metrics"]`` also scores the tool name alone
     and exact arguments.
     """
 

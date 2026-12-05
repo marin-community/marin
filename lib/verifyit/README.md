@@ -24,8 +24,8 @@ process exit after a verdict has been written.
 |---|---|
 | `unsolvable` | private classification: normal answers score zero; a validated terminal ejection scores one |
 | `predicted_action` | unordered function calls with exact JSON types and optional float tolerance |
-| `pivot_tool_call` | one expected next tool call, scored by NeMo Gym's SWE pivot argument match; components `tool_name`, `nemo`, `exact` |
-| `terminus` | a Terminus-2 JSON reply, parsed as the agent parses it and scored by keystroke similarity; components `schema_completion`, `exact_commands`, `string_90` |
+| `pivot_tool_call` | one expected next tool call, scored by NeMo Gym's SWE pivot argument match; metrics `tool_name`, `nemo`, `exact` |
+| `terminus` | a Terminus-2 JSON reply, parsed as the agent parses it and scored by keystroke similarity; metrics `schema_completion`, `exact_commands`, `string_90` |
 | `mcq` | expected option letter |
 | `math` | expression equality through math-verify |
 | `numeric` | numeric equality with explicit tolerances |

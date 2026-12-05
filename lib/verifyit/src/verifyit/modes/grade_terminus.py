@@ -6,7 +6,7 @@
 Ports NeMo Gym's string-only Terminus-2 verifier (``resources_servers/terminus_judge``), used by
 ``nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1``. The candidate is the reply's final text, which
 must parse as the Terminus-2 agent parses it (:mod:`verifyit.terminus_reply`). Each reward carries
-named components in ``detail["components"]`` (each 0.0 or 1.0), so a consumer can switch criteria
+named metrics in ``detail["metrics"]`` (each 0.0 or 1.0), so a consumer can switch criteria
 without regrading.
 """
 
@@ -59,12 +59,12 @@ def grade_terminus_candidate(spec: TerminusSpec, text: str) -> Reward:
 def _reward(
     reason: str, *, schema_completion: bool = False, exact_commands: bool = False, similar: bool = False, **detail: Any
 ) -> Reward:
-    components = {
+    metrics = {
         "schema_completion": float(schema_completion),
         "exact_commands": float(exact_commands),
         "string_90": float(similar),
     }
-    return scored(float(similar), reason=reason, components=components, **detail)
+    return scored(float(similar), reason=reason, metrics=metrics, **detail)
 
 
 def grade(spec: TerminusSpec, _tests_dir: Path, workspace: Path) -> Reward:

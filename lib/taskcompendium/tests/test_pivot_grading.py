@@ -68,12 +68,12 @@ def grade(task: TaskSpec, reply: TextMessage | AssistantToolCalls):
     return grade_answer(task, GradingAttempt(ConversationTrace(events=(*task.context.events, reply))))
 
 
-def test_tool_call_pivot_grades_the_final_call_and_records_components():
+def test_tool_call_pivot_grades_the_final_call_and_records_metrics():
     task = tool_call_task()
     call = ConversationToolCall(call_id="c2", name=EXPECTED.name, arguments={**EXPECTED.arguments, "new_str": "b + a"})
     result = grade(task, AssistantToolCalls(calls=(call,), content="I'll swap the operator."))
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    assert result.detail["components"] == {"tool_name": 1.0, "nemo": 1.0, "exact": 0.0}
+    assert result.detail["metrics"] == {"tool_name": 1.0, "nemo": 1.0, "exact": 0.0}
 
 
 def test_tool_call_pivot_scores_a_text_reply_as_a_failed_submission():
@@ -85,7 +85,7 @@ def test_terminus_pivot_grades_the_reply_text():
     task = terminus_task(("pytest -x\n",))
     result = grade(task, TextMessage(role="assistant", content=terminus_reply(("pytest -x\n",), False)))
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    assert result.detail["components"]["exact_commands"] == 1.0
+    assert result.detail["metrics"]["exact_commands"] == 1.0
 
 
 def test_pivot_grader_controls_pass():

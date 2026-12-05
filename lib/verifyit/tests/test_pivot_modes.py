@@ -16,7 +16,7 @@ EDIT_SPEC = PivotToolCallSpec(expected_calls=(EDIT,))
 
 
 def components(reward) -> dict[str, float]:
-    return reward.detail["components"]
+    return reward.detail["metrics"]
 
 
 def reply(*keystrokes: str, task_complete: bool | str | None = None, **extra) -> str:

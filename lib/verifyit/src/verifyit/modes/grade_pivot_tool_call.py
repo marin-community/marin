@@ -6,8 +6,8 @@
 Ports NeMo Gym's SWE pivot argument verifier (``common/verification_utils.py``) at the SWE pivot
 agent's word-overlap threshold of 0.0, used by ``nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1`` and the
 Ultra blends' SWE pivot subsets. The candidate is the reply's function calls, so reasoning and
-message text never reach the grader. Each reward carries named components in
-``detail["components"]`` (each 0.0 or 1.0), so a consumer can switch criteria without regrading.
+message text never reach the grader. Each reward carries named metrics in
+``detail["metrics"]`` (each 0.0 or 1.0), so a consumer can switch criteria without regrading.
 """
 
 from pathlib import Path
@@ -30,7 +30,7 @@ def grade_pivot_tool_call_candidate(spec: PivotToolCallSpec, actual: tuple[Funct
 
     The reward is ``nemo``: a call to the expected function whose arguments pass
     :func:`word_overlap_match`. NeMo's SWE pivot verifier does not penalize further calls.
-    Components:
+    Metrics:
 
     - ``tool_name``: some call names the expected function; the PivotRL paper's SWE criterion.
     - ``nemo``: equal to the reward.
@@ -83,8 +83,8 @@ def word_overlap_match(expected: Any, actual: Any) -> bool:
 
 
 def _reward(reason: str, *, tool_name: bool = False, nemo: bool = False, exact: bool = False, **detail: Any) -> Reward:
-    components = {"tool_name": float(tool_name), "nemo": float(nemo), "exact": float(exact)}
-    return scored(float(nemo), reason=reason, components=components, **detail)
+    metrics = {"tool_name": float(tool_name), "nemo": float(nemo), "exact": float(exact)}
+    return scored(float(nemo), reason=reason, metrics=metrics, **detail)
 
 
 def grade(spec: PivotToolCallSpec, _tests_dir: Path, workspace: Path) -> Reward:
