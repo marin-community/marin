@@ -58,14 +58,17 @@ from experiments.post_training.task_curation.release_stages.published_release im
 from experiments.post_training.task_curation.tests.admission_fixtures import load_fixture_catalog
 from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.release_gateway import (
+    CandidateApi,
     GatewayConnection,
     GatewayServices,
     ReleasedFactoryProbe,
     pin_target_load,
+    probe_candidate_compatibility,
     probe_released_compatibility,
     require_read_only,
 )
 from infra.marina.apps.rl_data_catalog.server.app import create_api
+from infra.marina.apps.rl_data_catalog.server.lifecycle import served_lifecycle_row
 from infra.marina.apps.rl_data_catalog.server.source_counts import NO_ORACLE_POLICY_SHA256
 from infra.marina.tests.test_rl_data_catalog import (
     catalog_backend_map,
@@ -832,3 +835,135 @@ def test_hosted_smoke_records_the_served_state_on_success(monkeypatch):
     assert summary["served_sources"] == 2
     assert summary["routes"] == list(released_probe_module.HOSTED_ROUTES)
     assert summary["oracle_inventory"] == "measurements/oracle-inventory.json"
+
+
+def test_served_lifecycle_row_tolerates_pre_migration_note_evidence_and_extra_fields():
+    """The v47 outage: pre-migration ``evidence.kind == 'note'`` rows must not 500 live serving.
+
+    Write/load validation (``LifecycleRow.model_validate``) stays strict and rejects
+    unbacked ``note`` evidence and unknown extra fields; serve-time ``served_lifecycle_row``
+    logs the drift and normalizes the row so ``/sources`` and ``/source-statuses`` stay 200.
+    """
+    legacy_row = {
+        "id": "Anthropic:hh_rlhf/harmless-base",
+        "display_name": "Anthropic · hh_rlhf/harmless-base",
+        "status": "Excluded",
+        "stage": None,
+        "owner": None,
+        "exclusion_claims": [
+            {
+                "reason": "grader-missing",
+                "evidence": {
+                    "kind": "note",
+                    "uri": None,
+                    "sha256": None,
+                    "expected": None,
+                    "message": "Pre-migration note evidence from Nov 29 catalog load.",
+                },
+            }
+        ],
+        "pending_claims": [],
+        "consumer_findings": [],
+        "intended_use": None,
+        "data_restriction": "open",
+        "content_withheld": False,
+        "method_tags": [],
+        "replacement_source_id": None,
+        "notes": "",
+        "future_field_from_newer_load": {"unexpected": True},
+    }
+    with pytest.raises(ValidationError):
+        LifecycleRow.model_validate(legacy_row)
+
+    served = served_lifecycle_row(legacy_row)
+    assert served["id"] == "Anthropic:hh_rlhf/harmless-base"
+    assert served["status"] == "Excluded"
+    assert served["exclusion_claims"][0]["reason"] == "grader-missing"
+    assert "future_field_from_newer_load" not in served
+
+
+def test_candidate_api_serves_live_db_with_legacy_note_lifecycle_rows(staged_database):
+    """Candidate app routes stay 200 when the live DB still holds pre-migration ``note`` rows."""
+    legacy_record = {
+        "display_name": "Anthropic · hh_rlhf/harmless-base",
+        "owner": None,
+        "exclusion_claims": [
+            {
+                "reason": "grader-missing",
+                "evidence": {
+                    "kind": "note",
+                    "uri": None,
+                    "sha256": None,
+                    "expected": None,
+                    "message": "Pre-migration note evidence.",
+                },
+            }
+        ],
+        "pending_claims": [],
+        "consumer_findings": [],
+        "intended_use": None,
+        "data_restriction": "open",
+        "content_withheld": False,
+        "method_tags": [],
+        "replacement_source_id": None,
+        "notes": "",
+    }
+    staged_database(
+        "UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'",
+        {"load_id": TARGET_LOAD},
+    )
+    staged_database(
+        "INSERT INTO atlas_source_lifecycle (load_id, id, status, stage, record) "
+        "VALUES (:load_id, :id, 'Excluded', NULL, CAST(:record AS jsonb))",
+        {
+            "load_id": TARGET_LOAD,
+            "id": "Anthropic:hh_rlhf/harmless-base",
+            "record": json.dumps(legacy_record),
+        },
+    )
+    api = CandidateApi(staged_database)
+    try:
+        table = api.get("api/sources?projection=table")
+        statuses = api.get("api/source-statuses")
+        taxonomy = api.get("api/taxonomy")
+    finally:
+        api.close()
+    assert table["sources"]
+    assert any(row["id"] == "Anthropic:hh_rlhf/harmless-base" for row in statuses["sources"])
+    assert taxonomy
+
+
+def test_probe_candidate_compatibility_blocks_broken_candidate_before_publish(staged_database, tmp_path):
+    """Symmetric counterpart to the v45 test: a broken candidate package fails probe before publish."""
+    package_dir = tmp_path / "broken_candidate"
+    (package_dir / "server").mkdir(parents=True)
+    (package_dir / "dist").mkdir(parents=True)
+    (package_dir / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (package_dir / "applet.toml").write_text(
+        'title = "Broken Candidate"\n'
+        'description = "Broken candidate fixture"\n'
+        'python_entrypoint = "server.app:create_api"\n',
+        encoding="utf-8",
+    )
+    (package_dir / "server" / "__init__.py").write_text("", encoding="utf-8")
+    (package_dir / "server" / "app.py").write_text(
+        textwrap.dedent(
+            """
+            from fastapi import FastAPI
+
+            def create_api(services):
+                api = FastAPI()
+
+                @api.get("/sources")
+                def sources():
+                    raise RuntimeError("simulated v47 LifecycleRow ValidationError")
+
+                return api
+            """
+        ),
+        encoding="utf-8",
+    )
+    package = read_applet_package(package_applet(package_dir))
+    with pytest.raises(MarinaRequestError) as error:
+        probe_candidate_compatibility(staged_database, uuid4(), 48, package)
+    assert error.value.status_code == 500

@@ -228,7 +228,7 @@ class ReleasedFactoryProbe:
     """
 
     query: AppletQuery
-    target_load_id: str
+    target_load_id: str | None
     applet_id: UUID
     version: int
     package: Any
@@ -320,6 +320,56 @@ def probe_released_compatibility(
         "package_digest": package.digest.hex(),
         "target_load_id": target_load_id,
         "snapshot_id": expected_snapshot_id,
+        "served_sources": len(table.get("sources", [])),
+        "served_counts": statuses.get("counts", {}),
+        "sql_writes": 0,
+    }
+
+
+def probe_candidate_compatibility(
+    query: AppletQuery,
+    applet_id: UUID,
+    version: int,
+    package: Any,
+) -> dict[str, Any]:
+    """Serve the core catalog routes through a candidate package over the live selected load.
+
+    Symmetric counterpart to :func:`probe_released_compatibility`: this is the check that
+    would have caught the v47 outage, where a stricter candidate app revision was published
+    against a live database carrying pre-migration ``atlas_source_lifecycle`` rows. A failure
+    aborts ``marina_release`` before publishing the broken revision.
+    """
+    probe = ReleasedFactoryProbe(
+        query=query, target_load_id=None, applet_id=applet_id, version=version, package=package
+    )
+    try:
+        table = probe.get("api/sources?projection=table")
+        sources = probe.get("api/sources")
+        statuses = probe.get("api/source-statuses")
+        taxonomy = probe.get("api/taxonomy")
+    finally:
+        probe.close()
+    problems: list[str] = []
+    for name, document in (
+        ("sources?projection=table", table),
+        ("sources", sources),
+        ("source-statuses", statuses),
+    ):
+        if not isinstance(document, dict):
+            problems.append(f"{name}: served document is not an object")
+            continue
+        rows = document.get("sources")
+        if not isinstance(rows, list) or not rows:
+            problems.append(f"{name}: served no sources")
+    if not isinstance(taxonomy, dict) or not taxonomy:
+        problems.append("taxonomy: served no tables")
+    if problems:
+        raise ValueError("candidate package cannot serve the live catalog: " + "; ".join(problems))
+    return {
+        "applet_id": str(applet_id),
+        "version": version,
+        "package_digest": package.digest.hex(),
+        "snapshot_id": table.get("snapshot_id"),
         "served_sources": len(table.get("sources", [])),
         "served_counts": statuses.get("counts", {}),
         "sql_writes": 0,
