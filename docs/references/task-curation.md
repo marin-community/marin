@@ -148,7 +148,7 @@ an evaluation sample size per family, and a seed. Each heldout input includes it
 URI, version, format, and expected row count. See the
 [checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
 for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
-for their dataset lineage.
+for selection-specific guidance.
 
 Use `--selection recipe.json` alongside the normal FULL campaign options, or
 select again from the campaign's saved admitted corpus:
@@ -200,8 +200,9 @@ development panel. It compares checkpoints of one model; it is not a headline be
 [`experiments/evaluation`](https://github.com/marin-community/marin/tree/main/experiments/evaluation) for that) and does not
 cover multi-turn agent work or long context.
 
-The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#evallite)
-records its source composition, task protocols, and pinned panel lineage.
+The tool-call tasks ask for the next function name and JSON arguments in a
+conversation; they measure tool-call accuracy, not complete agent behavior.
+The recipe and published manifest record the panel composition and measurements.
 
 To change the panel:
 
@@ -241,7 +242,7 @@ retired; missing reference evidence does not establish saturation.
 Ungated Snowball and Mochi presets use versioned training and evaluation
 selections. Their manifests use catalog source IDs, and their summaries record
 parent versions. The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
-records the selection lineage.
+links to its recipes and release evidence.
 
 `recipes/snowball-100k.json` assigns source quotas and declares heldout and
 exclusion inputs. The selection builder excludes declared inputs by task ID,
@@ -298,20 +299,6 @@ checks and controls. Set the invocation's recipe `rubric=None` to skip model
 review while retaining those stages.
 Overrides are checked against the planned hashes before and after execution;
 changed inputs fail the artifact instead of publishing results under an old identity.
-
-Nemotron blend downloads include one shared Zephyr preparation pipeline per pinned
-file. `HfSource.prepare` loads JSONL, assigns original row indices, groups by
-component, and uses Zephyr's Parquet writer to produce one file per component.
-Component files have separate row groups; conversion uses Parquet footer filters
-and row ranges. Records retain their values and upstream row IDs, so task IDs and
-source locators remain stable. Declared selectors and decoders still run, including
-the SWE-Gym membership split. Local overrides read their supplied raw files directly;
-neighboring preparation files do not replace them. Acquisition preparation does not
-calculate another source hash.
-Prepared conversion ranges also cap each shard at 256 rows, so compact components
-with expensive decoders or reference checks can use multiple workers. These
-ranges may share a row group; each reader keeps the component predicate and the
-stored original row index.
 
 `CampaignArtifact.result` carries a `PipelineResult`: the existing `SourceStatus`,
 named output and evidence paths, and the stages that actually ran. It requires no
@@ -414,17 +401,9 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-Measurement runs that production path rather than reimplementing it
-(`experiments/post_training/task_curation/daytona_identity.py`): each pinned
-task's environment is materialized to a build context, the `MachineSpec` is
-built through Harbor's own task-config mapping
-(`harbor.environments.daytona.machine_spec`), and the name comes from
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec` — the same
-derivation the Daytona factory uses to name and create snapshots. A task the
-production validation rejects (for example a Dockerfile with `ADD`, which
-Daytona cannot build) counts as a failure and is reported, not treated as safe.
-No Daytona API calls are made. `oracle_validation` separately records how
-execution was qualified; see
+Daytona qualification measures the production environment mapping without making
+Daytona API calls. A task rejected by production validation counts as a failure.
+`oracle_validation` separately records execution qualification; see
 [Sources without oracle solutions](#sources-without-oracle-solutions). A
 `SourceReference` groups a
 name, revision and URL for an inventory dataset. Runnable sources expose their
@@ -499,18 +478,6 @@ uv run python -m experiments.post_training.task_curation.harbor_hub --help
 An `Environment` declares grader build inputs. The converter records agent and
 grader requirements on each TaskSpec; execution selects suitable Shellbox machines.
 
-TaskTrove conversions that request only an assistant response and declare no agent
-environment retain the archived Dockerfile as private oracle evidence. They need
-no agent machine; their grader still uses its declared environment. Environment
-fidelity checks apply to conversions that require an agent machine.
-
-TaskTrove's Python-test sources lower each archived `environment/Dockerfile` onto
-its digest-pinned base. `RUN` steps become setup commands, `WORKDIR` sets the
-working directory, and `ENV` assignments remain in `environment_variables` for
-both setup and later agent commands. An unsupported recipe is refused. Agent
-snapshot counts exclude the separate package-lock grader, which requires the
-local runtime unless its lock is built into an image.
-
 | Field | Meaning |
 |---|---|
 | `requirements` | Direct Python requirements, each an exact `name==version` pin or a `name @ https://...` URL naming a commit, compiled at build time with `uv pip compile --generate-hashes` for Python 3.12 on `x86_64-unknown-linux-gnu`, with transitive packages limited to releases before the `EXCLUDE_NEWER` cutoff in `images/build.py` so every build of an identity resolves the same lock. |
@@ -526,25 +493,11 @@ local runtime unless its lock is built into an image.
 | `dockerfile` set, or `apt` names a package outside `WORKER_IMAGE_APT` | A sandbox of an image built for the environment | `command_semantics=LINUX_PROCESS`, `docker_image=<built digest>` |
 | Anything else | A bubblewrap sandbox on the Zephyr worker, with each `files` path mounted read-only and `env` set | `command_semantics=LINUX_PROCESS`, `packages_lock=<lock URL>` |
 
-`WORKER_IMAGE_APT` in `environment.py` lists the Debian packages the `task`
-stage of `lib/iris/Dockerfile` installs, such as `build-essential` and `git`.
-An environment that needs only those runs in the worker. `GRADER_PACKAGES`, the
-requirements every grade script in the catalog imports with the NLTK `punkt_tab`
-tokenizer placed under `/srv/nltk_data` and `NLTK_DATA` pointing there, runs in
-the worker. The TaskTrove competitive-programming
-sources declare `COMPILER_GRADER_PACKAGES`, which adds `build-essential` for
-C++ submissions; the worker image provides it, so they also run in the worker.
-`LEAN_GRADER_PACKAGES` adds the Lean 4 and Mathlib fragment
-`datasets/nemotron_ultra/lean.Dockerfile`, so it runs in a built image, and
-`LEAN_KERNEL_GRADER_PACKAGES` adds `datasets/lean/lean.Dockerfile`, which installs
-Lean, Mathlib and Prime Intellect's proof checker, built likewise.
-Converters declare agent requirements independently. A simulated shell requires
-explicit `SHELL_SIMULATOR` semantics; an absent image does not select simulation.
+`WORKER_IMAGE_APT` in `environment.py` lists the packages available on the
+worker. Grader declarations and their dependencies live in
+`datasets/environments.py`. Converters declare agent requirements independently.
+A simulated shell requires explicit `SHELL_SIMULATOR` semantics; an absent image does not select simulation.
 Conversation-only tasks need no machine. Memory settings are advisory sizing hints.
-
-Built environments export gzip layers, including inherited base-image layers,
-for Docker and OCI consumers. Compression enters built-image cache
-identity; lock-backed worker environments retain their existing identities.
 
 ## Graders and controls
 
@@ -633,19 +586,6 @@ controls still record verification as skipped.
 Remote verdicts are not reused across verification runs because the connection
 does not identify an immutable model deployment. This affects cached evidence,
 not the runtime's ability to grade a submission.
-
-Nemotron Lean controls run with 8 GiB of memory. The grader first compiles a
-trusted Mathlib proof as uid 65534 inside the network-denied image. Failure of
-that probe, a compiler timeout or a failed compiler process without a diagnostic
-for the submitted proof is an infrastructure error. Invalid proofs and `sorry`
-score zero.
-
-Reasoning Gym's native VerifyIt mode and Nemotron grader share
-`verifyit.modes.extract.extract_markdown_answer`. It extracts the last `# Answer`
-heading (one to six `#` characters), stopping at the next heading, horizontal
-rule or code fence, and strips outer emphasis. It does not guess answers from
-prose sentences. Each
-grading mode chooses which answer wrappers its contract accepts.
 
 The tool-judge challenge set and its source provenance live under
 `experiments/post_training/task_curation/scripts/fixtures`. Cases pin the hashes

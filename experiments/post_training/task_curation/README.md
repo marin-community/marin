@@ -19,58 +19,20 @@ for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiment
 
 ## EvalLite
 
-`--corpus <converted-corpus.json> --eval-lite
-experiments/post_training/task_curation/recipes/eval-lite.json`
-builds EvalLite. The original full pool has 1,500 evaluation-only benchmark
-tasks, and its fast subset has 100 tasks. RL grades them without containers or
-judges. The [panel reference](../../../docs/references/task-curation.md#evallite)
-explains how to change the selection. The versioned selection manifest records
-current active membership.
-
-| Family | Sources in the original pool | Fast subset |
-| --- | --- | ---: |
-| scientific_reasoning | MATH500 (500), AIME24 (20) | 35 |
-| general | MMLU-Pro (200), GPQA-Diamond (50) | 17 |
-| competitive_coding | HumanEval+ (164), MBPP+ (111) | 18 |
-| structural | IFEval (150), IFBench (140) | 19 |
-| agents | NeMo next tool call (165) | 11 |
-
-Benchmark tasks come from the catalog's Evalchemy corpora and are asked once
-in chat form without examples. An agents task shows a tool-use conversation
-and asks for the next call. Only the exact function name and JSON arguments
-score 1, so this part measures tool-call accuracy, not agent ability. It stays
-in the active set only while the starting model passes 5%–95% of its answers;
-the published panel measured 19.2%. Each later selection version records its
-reference model measurements and any retired tasks in `task_manifest.parquet`.
+EvalLite is a heldout selection graded during RL runs. See the
+[EvalLite reference](../../../docs/references/task-curation.md#evallite) for its
+scope and how to change it. The selection recipe and published manifest record
+its sources, active membership and reference-model measurements.
 
 ## Snowball training selections
 
-The [snowball-100k recipe](recipes/snowball-100k.json) declares quotas for twelve
-admitted training sources. The mixed
-[snowball-100k-agentic recipe](recipes/snowball-100k-agentic.json) adds released
-SWE v4 agent tasks beside the one-turn rows. The selection manifests record the
-exact source revisions and row counts used by each published version.
-
-The ungated [Snowball](../snowball_rl.py) and [Mochi](../mochi_rl.py) presets
-default to `snowball-100k@2026.11.25.1` for training and
-`eval-lite@2026.11.25.1` for held-out evaluation. The published mixed selection
-`snowball-100k-agentic@2026.11.19.2` can be passed with `--tasks` to an agentic
-preset; its [experiment record](https://github.com/marin-community/marin/pull/11728)
-includes the release and run evidence.
-
-The original Snowball development input contains 910 tasks with string columns
-`lowered_task_spec` (TaskSpec 0.27) and `teacher_route`. Its pinned upstream is
-[`cb728a7` on Hugging Face](https://huggingface.co/datasets/open-athena/Snowball-Smartie-RL-2026.10.15.32-Data/tree/cb728a7636caad3fc6fa6b6ba85a49194d9d69a3).
-Historical Nemotron panel tasks use the package environment from an admitted
-task in their matching training component; their private grader resources and
-command stay attached to each task. Historical structural heldout tasks use the
-shared closure converter.
-
-The published `snowball-100k@2026.11.04.1` selection predates EvalLite and has
-no `exclusions`. The later panel build excludes that selection, and existing
-Snowball controls use it. A training selection with both `heldout` and
-`exclusions` excludes both panels. The checked-in recipe can differ from the
-latest published selection; follow the manifest and its parent references.
+The [training recipes](recipes/) declare source quotas and heldout inputs. Use
+[task selection](../../../docs/references/task-curation.md#final-task-selection)
+to build a new version and the [RL experiments guide](../../../docs/recipes/rl-experiments.md#task-selection-and-native-resume)
+to use it. Inspect the published manifest for the exact composition of a version;
+the checked-in recipe may have changed since publication. The mixed selection's
+[release record](https://github.com/marin-community/marin/pull/11728) includes its
+run evidence.
 
 ## Local conversion loop
 
@@ -232,17 +194,6 @@ their declarations and grades without executing their pipelines. Inventory-only
 sources take their declarations from the current code at every publication. Older attempts
 are ignored per source, and removing a declaration does not retire its published entry.
 After publication, run the Atlas loader to refresh Postgres; no inference is repeated.
-
-### Spiral rollout
-
-Start with AIME24 and SVAMP and a small SAMPLE panel in the local cache above.
-Inspect task packets, rejected rows, provider failures and runtime. Repeat the
-same command to check cache reuse; change only the grading rubric to check that
-curation stays cached. Fix failures before increasing either the source set or
-sample size. Move to FULL on these sources, then expand by source family and
-measure throughput, retries, packet sizes and publication time at each step.
-Run large remote campaigns in the data's storage region. Load Atlas after the
-campaign and catalog are complete.
 
 ### Harbor compatibility view
 

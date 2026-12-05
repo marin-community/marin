@@ -44,89 +44,33 @@ their task environment.
 - `workflow.md` is the resumable operating procedure and defines role isolation, artifact contracts, and promotion.
 - `HISTORY.md` summarizes each completed generation, review, source-audit, and mapping experiment and links its
   external evidence artifact.
-- In the general workflow, a small set of model-visible TaskTrove tasks supplies concrete discovery evidence. In-distribution examples listed
-  by the evaluation policy are held-out coverage probes. Out-of-distribution evaluations contribute domain and task
-  format metadata only. Source names, solutions, and verifier implementations are excluded from generation. The
-  breadth-first D-series v1 run did not add direct TaskTrove or evaluation tasks: it used the frozen inventory and
-  optional matching C-series graphs, which is why its evidence confidence is mostly low.
-- TaskCompendium's subject, competency, task-shape, artifact, context, interaction, and state facets are optional
-  vocabulary for describing task semantics.
+- The general workflow uses model-visible discovery tasks and holds out evaluation
+  examples for coverage probes. Out-of-distribution evaluations contribute domain
+  and task-format metadata only. Source names, solutions and verifier implementations
+  are excluded from generation. TaskCompendium facets provide optional vocabulary.
 
-The five-subject source survey tested public college course sequences, textbook exercise families, and professional
-standards as generator inputs. The subsequent v3 experiment applied its bounded-repair recommendation to six roots.
-Production v2 then used the method across the remaining catalog. `HISTORY.md` records both experiments. V1 and
-experimental v3 remain immutable as `TASK_CURRICULUM_V1` and `TASK_CURRICULUM_SOURCE_AUDIT_V3`. The semantically
-identical YAML serialization of production v2 remains available as `TASK_CURRICULUM_YAML_V2` for rollback and
-provenance, but active consumers use JSON.
-
-Production v2 used anonymous same-call comparisons rather than absolute score deltas from different reviewers. A
-repair was selected only when the reviewer preferred it and it scored at least 70. The frozen blind tasks were reused
-as a diagnostic: the production repair could not see them, but the older baseline had been shaped by an earlier fit
-summary, so the aggregate 1,001/1,080 fit is not a fresh holdout claim. A separate practical routing audit placed all
-24 sampled shell, repository-workspace, and bug-repair tasks in D02; 21/24 then had one complete capability home. The
-three misses were unrelated operation families, not evidence for another omnibus capability. Evaluation-policy and
-AAII metadata found subject homes across all 45 roots; ten benchmark entries were classified as cross-domain task
-mechanics rather than subjects.
-
-The embedded prerequisite arrays in production v2 were a conservative hard-dependency experiment: only 17 edges in
-four subjects survived it, so they were not a useful easy-to-hard ordering. Production v3 replaces them with one
-catalog-level `learning_progression` graph under the original learning-enablement rule: mastery of A should materially
-improve the chance of some success on a recurring family of entry-level B tasks. It was generated subject by subject
-from compact capability packets, with one Sol/high proposer and one independent reviewer per subject. Capability
-definitions are unchanged from v2 except that the 17 obsolete embedded prerequisites are cleared. Cross-subject
-progression is deliberately deferred rather than inferred from incomplete context.
+Earlier catalog versions and their evidence are described in [HISTORY.md](HISTORY.md).
+The production v2 blind-fit result reused a diagnostic set influenced by an earlier
+fit summary; it is not a fresh holdout measurement.
 
 ## Curriculum iteration
 
-One-off agent runs produce curricula and reviews. Their reports record the evidence, and reviewed changes are promoted
-into a new immutable catalog version. For each selected macro area:
+Follow [workflow.md](workflow.md) for generation, independent review, blind-fit
+checks and promotion. Structural readiness and evidence confidence are separate:
+a coherent graph can enter the catalog with low evidence confidence, while a
+systematic operation-family gap blocks promotion during initial calibration.
+Freeze blind tasks across repairs and report their fit separately from the holistic
+score.
 
-1. Give a high-reasoning generator the inventory area, rubric, a maximum tree depth, and representative tasks. Before
-   emitting the curriculum, it enumerates operation families, tests the most distant permitted pair for every
-   capability, and leaves embedded prerequisite arrays empty. Every section includes an `entry` probe for the
-   smallest self-contained exercise of its outcome and a `representative` probe for the full outcome.
-2. Validate the JSON with `Curriculum` and `Curriculum.check_generation_contract`.
-3. Give the curriculum and rubric to an independent high-reasoning reviewer. The reviewer returns a score, verdict,
-   concrete findings, and proposed rubric changes in one call for the complete subject curriculum.
-4. When an uncertain boundary or difficulty claim could change the review, the reviewer may generate focused tasks
-   and send them to a blinded Luna model in batches of 8–16. These diagnostics are optional and do not replace the
-   whole-subject judgment.
-5. Compare findings across subjects. Mutual self-confidence and local entry-to-representative continuity are
-   blocking criteria even when the numeric score is high. Revise the rubric or generation instructions only for
-   problems that recur, then generate another version.
-6. After capability boundaries are stable, run one Sol/high learning-progression proposer and one independent
-   reviewer per compact subject packet. Each accepted edge has two witness-family sketches. `workflow.md` defines the
-   subject-local procedure.
+A `capability` is a trainable outcome and can receive task assignments and entry
+and representative probes. A `group` organizes scope and has no outcome or
+probes. Catalog-level learning edges connect capabilities; the current v3 graph
+contains only same-subject edges. Reusable knowledge dimensions belong in a capability's `sampling_facets`; task annotations supply
+their concrete values.
 
-The holistic score controls structural readiness: 85 or higher with no structural blockers is `pilot_ready`.
-Evidence confidence is tracked independently. Low confidence marks branches that need better discovery or held-out
-tasks; it does not prevent a coherent graph from entering the versioned catalog. Later evidence, blind-fit failures,
-and task mappings can trigger a new curriculum version.
-
-In parallel with curriculum generation, a curriculum-blind Sol/high agent generates
-`max(24, 2 * guidepost_count)` diverse tasks from the subject definition. A separate judge reports how many have an
-exact home, an ambiguous but complete home, a coverage gap, or are invalid. This blind-fit X/Y is a sampled coverage
-diagnostic reported separately from the holistic score. Freeze the task set across curriculum repairs.
-During initial calibration, a systematic operation-family gap blocks promotion; `workflow.md` defines the complete
-independence and reporting rules.
-
-The hierarchy has two node kinds. A `capability` is a trainable outcome and the only kind that may receive task
-assignments or carry entry and representative probes. A `group` is an organizational scope; it has no outcome or
-probes. Catalog-level learning edges connect capabilities and may cross subject roots. Use a group when a parent
-would otherwise be a routing menu or an artificial bundle of child deliverables. Capabilities may still contain
-narrower capabilities when their representative probe exercises a natural cross-child synthesis.
-
-Reusable knowledge dimensions belong in a capability's `sampling_facets`. A facet declares an axis such as language
-direction, jurisdiction, or scientific-model family; its concrete value is recorded with task annotations outside
-the catalog. The effective task set is a capability plus fixed facet values. This makes mutual self-confidence
-testable under one knowledge regime without creating one curriculum node per language pair or jurisdiction.
-
-Publish a reviewed catalog as a new immutable object and update `catalog_artifact.py`; do not check in another
-catalog payload or task-level experiment artifacts.
-
-The detailed rubric is a development tool for a small subject sample. Routine scale-out uses its compact five-part
-score in one high-reasoning call per curriculum version. Sampled Luna placements and failures provide optional
-boundary and difficulty evidence; this workflow does not run model-training experiments.
+Publish a reviewed catalog as a new immutable object and update
+`catalog_artifact.py`; do not check in catalog payloads or task-level experiment
+artifacts. Mapping is diagnostic and is excluded from the promotion gate.
 
 ## Task mapping
 
