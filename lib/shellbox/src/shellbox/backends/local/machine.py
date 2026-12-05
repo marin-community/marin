@@ -18,15 +18,18 @@ import os
 import pwd
 import re
 import resource
+import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -102,6 +105,7 @@ NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
 FILE_SIZE_LIMIT = 1 << 30
 PROCESS_STOP_TIMEOUT = 1
+KEEPER_DIAGNOSTIC_BYTES = 16_384
 MAX_IDLE_CGROUPS = 1024
 # Reserve program directories and private configuration paths from caller-supplied mounts.
 SYSTEM_DIRECTORIES = (
@@ -394,11 +398,6 @@ def _prepare_sandbox(
             finally:
                 await machine.close()
         except (OSError, RuntimeError, TimeoutError) as error:
-            if machine._keeper is not None:
-                assert machine._keeper.stderr is not None
-                stderr = (await machine._keeper.stderr.read()).decode(errors="replace").strip()
-                if stderr:
-                    return stderr
             return str(error) or type(error).__name__
         if result.exit_code == 0:
             return None
@@ -517,7 +516,31 @@ async def _reap_orphaned_init(pidfd: int) -> None:
         logger.warning("Timed out waiting to reap orphaned guest init")
 
 
-def _pin_init(pid: int, namespace: int) -> int:
+@dataclass(frozen=True)
+class _InitIdentity:
+    pid: int
+    namespace: int
+    pidfd: int
+    directory: int
+
+
+def _pidfd_exited(descriptor: int) -> bool:
+    poller = select.poll()
+    poller.register(descriptor, select.POLLIN)
+    return bool(poller.poll(0))
+
+
+class KeeperStartupError(SandboxUnavailable):
+    """A keeper failed before readiness, with its launcher status and bounded stderr."""
+
+    def __init__(self, detail: str, exit_code: int | None, stderr: bytes):
+        self.exit_code = exit_code
+        self.stderr = stderr
+        diagnostic = stderr.decode(errors="replace").strip()
+        super().__init__(f"{detail} (keeper exit={exit_code}): {diagnostic}")
+
+
+def _pin_init(pid: int, namespace: int) -> _InitIdentity:
     """Pin bwrap's init, verifying its identity through an anchored proc directory."""
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     descriptor = None
@@ -529,13 +552,12 @@ def _pin_init(pid: int, namespace: int) -> int:
                 raise SandboxUnavailable("Bubblewrap init namespace identity changed")
         finally:
             os.close(process_namespace)
-        return descriptor
+        return _InitIdentity(pid, namespace, descriptor, directory)
     except BaseException:
         if descriptor is not None:
             os.close(descriptor)
-        raise
-    finally:
         os.close(directory)
+        raise
 
 
 class LocalProcessScope:
@@ -721,9 +743,8 @@ class LocalMachine:
                 allocation.result()
                 raise
             finally:
-                # An unpinned init may be waiting for this barrier and holding
-                # stderr open. Withhold its start token and release the barrier
-                # before cleanup waits for stderr EOF.
+                # An unpinned init may be waiting at this barrier. Withhold its
+                # start token and release the descriptors before cleanup.
                 if self._keeper is not None and self._keeper.stdin is not None:
                     self._keeper.stdin.close()
                 os.close(block_read)
@@ -738,7 +759,10 @@ class LocalMachine:
     async def _allocate_keeper(
         self, arguments: list[str], peer: "LocalMachine | None", block_read: int, block_write: int
     ) -> None:
-        with tempfile.TemporaryFile() as information:
+        expected_root = self.root.stat()
+        # A regular file retains diagnostics without waiting for EOF from an
+        # orphaned init that still holds stderr at the external barrier.
+        with tempfile.TemporaryFile() as information, tempfile.TemporaryFile() as diagnostic, ExitStack() as startup:
             arguments += [
                 "--block-fd",
                 str(block_read),
@@ -772,83 +796,112 @@ class LocalMachine:
                     env=CONTROL_ENVIRONMENT,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
+                    stderr=diagnostic,
                     start_new_session=True,
                 )
-                self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
-            async with asyncio.timeout(PROBE_TIMEOUT):
-                while True:
-                    # The inherited file description shares bwrap's write
-                    # offset; seeking here can corrupt its multi-write JSON.
-                    payload = os.pread(information.fileno(), os.fstat(information.fileno()).st_size, 0)
-                    if payload:
-                        try:
-                            status = json.loads(payload)
-                            pid = status["child-pid"]
-                            if self._init_pidfd is None:
-                                self._init_pidfd = _pin_init(pid, status["pid-namespace"])
-                            # info-fd is written before bwrap finishes mounting
-                            # and pivoting. Pinning root earlier would capture
-                            # the host root rather than the guest root.
-                            # An overlay machine's "/" is the overlay mount, whose
-                            # anonymous st_dev matches neither layer: the check
-                            # instead requires a lower-layer entry to be visible
-                            # through the guest root and the guest root's device
-                            # to differ from the host's, which only the pivoted
-                            # overlay satisfies (the host root also has /etc).
-                            if self.overlay_source is None:
-                                expected = self.root.stat()
-                                actual = os.stat(f"/proc/{pid}/root")
-                                same_root = (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino)
-                            else:
-                                marker = self.image.root_marker if self.image is not None else None
-                                same_root = (
-                                    marker is not None
-                                    and os.path.isfile(f"/proc/{pid}/root/{marker}")
-                                    and os.stat(f"/proc/{pid}/root").st_dev != self._host_root_device
-                                )
-                            expected_uid = 0 if self.image is not None else os.geteuid()
-                            mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
-                            final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and same_root:
-                                break
-                        except json.JSONDecodeError:
-                            pass  # bwrap may still be writing its single status document.
-                    if self._keeper.returncode is not None:
-                        assert self._keeper.stderr is not None
-                        error = (await self._keeper.stderr.read()).decode(errors="replace")
-                        raise SandboxUnavailable(f"Persistent bubblewrap keeper failed: {error.strip()}")
-                    await asyncio.sleep(0.01)
-            # The keeper cannot be reused after exit: the opened descriptors pin
-            # this namespace and root even if the kernel later reuses its PID.
-            descriptors = []
+            identity = None
             try:
-                for namespace in ("user", "net", "ipc", "uts", "mnt", "pid", "cgroup"):
-                    descriptors.append(os.open(f"/proc/{pid}/ns/{namespace}", os.O_RDONLY | os.O_CLOEXEC))
-                    expected_inode = json.loads(payload).get(f"{namespace}-namespace")
-                    if expected_inode is not None and os.fstat(descriptors[-1]).st_ino != expected_inode:
-                        raise SandboxUnavailable("Bubblewrap startup namespace identity changed")
-                self._root_fd = os.open(f"/proc/{pid}/root", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-                owner = fcntl.ioctl(descriptors[4], NS_GET_USERNS)
-                os.set_inheritable(owner, False)
-            except BaseException:
-                for descriptor in descriptors:
-                    os.close(descriptor)
+                async with asyncio.timeout(PROBE_TIMEOUT):
+                    try:
+                        self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
+                    except ProcessLookupError:
+                        # A fast exit can precede pidfd_open. Stderr is a file,
+                        # so orphaned descendants cannot hold wait() open.
+                        await self._keeper.wait()
+                        raise
+                    while True:
+                        if _pidfd_exited(self._keeper_pidfd) or (identity is not None and _pidfd_exited(identity.pidfd)):
+                            await self._keeper.wait()
+                            raise SandboxUnavailable("Bubblewrap exited before keeper readiness")
+                        # pread leaves the inherited writer's file offset alone.
+                        payload = os.pread(information.fileno(), os.fstat(information.fileno()).st_size, 0)
+                        if payload:
+                            try:
+                                status = json.loads(payload)
+                                if identity is None:
+                                    identity = _pin_init(status["child-pid"], status["pid-namespace"])
+                                    self._init_pidfd = identity.pidfd
+                                    startup.callback(os.close, identity.directory)
+                                if (status["child-pid"], status["pid-namespace"]) != (identity.pid, identity.namespace):
+                                    raise SandboxUnavailable("Bubblewrap startup init identity changed")
+                                # info-fd precedes setup/pivot. Only the anchored
+                                # proc directory of the pinned init may be used.
+                                actual = os.stat("root", dir_fd=identity.directory)
+                                if self.overlay_source is None:
+                                    same_root = (actual.st_dev, actual.st_ino) == (
+                                        expected_root.st_dev,
+                                        expected_root.st_ino,
+                                    )
+                                else:
+                                    marker = self.image.root_marker if self.image is not None else None
+                                    same_root = (
+                                        marker is not None
+                                        and stat.S_ISREG(os.stat(f"root/{marker}", dir_fd=identity.directory).st_mode)
+                                        and actual.st_dev != self._host_root_device
+                                    )
+                                expected_uid = 0 if self.image is not None else os.geteuid()
+                                with os.fdopen(
+                                    os.open("uid_map", os.O_RDONLY | os.O_CLOEXEC, dir_fd=identity.directory)
+                                ) as mapping:
+                                    final_user = any(int(row.split()[0]) == expected_uid for row in mapping)
+                                if final_user and same_root:
+                                    with ExitStack() as captured:
+                                        descriptors = []
+                                        for namespace in ("user", "net", "ipc", "uts", "mnt", "pid", "cgroup"):
+                                            descriptor = os.open(
+                                                f"ns/{namespace}", os.O_RDONLY | os.O_CLOEXEC, dir_fd=identity.directory
+                                            )
+                                            captured.callback(os.close, descriptor)
+                                            descriptors.append(descriptor)
+                                            expected_inode = status.get(f"{namespace}-namespace")
+                                            if (
+                                                expected_inode is not None
+                                                and os.fstat(descriptor).st_ino != expected_inode
+                                            ):
+                                                raise SandboxUnavailable("Bubblewrap startup namespace identity changed")
+                                        root = os.open(
+                                            "root",
+                                            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC,
+                                            dir_fd=identity.directory,
+                                        )
+                                        captured.callback(os.close, root)
+                                        owner = fcntl.ioctl(descriptors[4], NS_GET_USERNS)
+                                        captured.callback(os.close, owner)
+                                        os.set_inheritable(owner, False)
+                                        if _pidfd_exited(identity.pidfd):
+                                            await self._keeper.wait()
+                                            raise SandboxUnavailable("Bubblewrap init exited while pinning readiness")
+                                        self._root_fd = root
+                                        self._owned_namespaces = (owner, *descriptors)
+                                        self._namespaces = (*prefix, owner, *descriptors[1:], descriptors[0])
+                                        self._network_namespaces = (*prefix, owner, descriptors[1])
+                                        captured.pop_all()
+                                    break
+                            except json.JSONDecodeError:
+                                pass  # bwrap can still be writing its status document.
+                            except (FileNotFoundError, ProcessLookupError) as error:
+                                if identity is None or _pidfd_exited(identity.pidfd):
+                                    await self._keeper.wait()
+                                    raise SandboxUnavailable(
+                                        "Bubblewrap init disappeared before keeper readiness"
+                                    ) from error
+                                # Retry unavailable proc state only while this
+                                # exact pinned init is still alive.
+                        await asyncio.sleep(0.01)
+                    os.write(block_write, b"1")
+                    assert self._keeper.stdin is not None
+                    self._keeper.stdin.write(b"shellbox-ready\n")
+                    await self._keeper.stdin.drain()
+                    self._keeper.stdin.close()
+            except TimeoutError:
                 raise
-            self._owned_namespaces = (owner, *descriptors)
-            # bwrap drops capabilities by entering a final child user namespace.
-            # Join mount/network owners first, then that restricted namespace.
-            self._namespaces = (*prefix, owner, *descriptors[1:], descriptors[0])
-            self._network_namespaces = (*prefix, owner, descriptors[1])
-            os.write(block_write, b"1")
-            assert self._keeper.stdin is not None
-            self._keeper.stdin.write(b"shellbox-ready\n")
-            await self._keeper.stdin.drain()
-            self._keeper.stdin.close()
+            except (OSError, SandboxUnavailable) as error:
+                size = os.fstat(diagnostic.fileno()).st_size
+                stderr = os.pread(diagnostic.fileno(), KEEPER_DIAGNOSTIC_BYTES, max(0, size - KEEPER_DIAGNOSTIC_BYTES))
+                raise KeeperStartupError(str(error), self._keeper.returncode, stderr) from error
 
     async def _watch_keeper(self, descriptor: int) -> None:
-        # Process.wait also waits for stderr EOF. Watch process death directly:
-        # an orphaned init can keep that pipe open until our cleanup kills it.
+        # Pin the watched identity independently of the descriptors cleanup owns.
         try:
             await _wait_for_pidfd(descriptor)
         finally:

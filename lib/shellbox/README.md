@@ -416,6 +416,12 @@ Host-program machines on NixOS expose `/nix/store` and the system program profil
 Host configuration stored there is also readable by its store path.
 Managed Python requires the host to enable `programs.nix-ld.enable = true` so generic Linux executables can run.
 
+The keeper's existing 30-second readiness budget starts after sandbox admission. Bubblewrap's
+status document precedes filesystem setup and pivot, so startup waits for the guest root and
+UID mapping through the pinned init's proc directory. Temporary missing proc entries are
+retryable only while that init is alive. Child death reports the launcher's exit status and
+the final 16 KiB of startup stderr, without waiting for inherited stderr pipes to close.
+
 Without a delegated cgroup, an external `SIGKILL` of the bwrap launcher during its internal startup handshake
 can strand a namespace init before Shellbox receives its identity. The local
 backend cannot guarantee reclamation in that window. Use disposable workers;
