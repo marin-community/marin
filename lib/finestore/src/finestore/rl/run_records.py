@@ -23,6 +23,7 @@ from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, read_rollout_attempts
 from finestore.rl.strata import TaskStrata
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, DataTable
@@ -476,12 +477,36 @@ def iter_evaluation_traces(
         yield EvaluationTraceRow.model_validate(row)
 
 
+def use_canonical_rollouts(view: ReadView) -> bool:
+    """Return True when a run-records store holds canonical ``rollout_attempts`` without legacy ``evaluations``.
+
+    Historical and live SkyRL runs that still write ``evaluations`` alongside v1 ``rollout_attempts``
+    (which lack ``task_identity`` and ``error_treatment``) keep reading ``evaluations`` until SkyRL
+    stops calling ``write_evaluations`` and historical roots are migrated by ``zephyr_migrate_rollouts``.
+    """
+    tables = set(view.table_names())
+    return EVALUATIONS_TABLE not in tables and ROLLOUT_ATTEMPTS_TABLE in tables
+
+
 def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     """Hash the metrics and evaluations consumed for this attempt, including bounded ancestors."""
     metrics = read_attempt_metrics(export_root, attempt_id)
-    evaluations = sorted(
-        read_evaluations(export_root, attempt_id=attempt_id),
-        key=lambda row: (row.evaluation, row.step, row.task_id),
-    )
-    evidence = (metrics, [row.model_dump(mode="json") for row in evaluations])
+    view = ReadView(run_records_root(export_root))
+    if use_canonical_rollouts(view):
+        eval_records = [
+            row.model_dump(mode="json")
+            for row in sorted(
+                read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
+                key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
+            )
+        ]
+    else:
+        eval_records = [
+            row.model_dump(mode="json")
+            for row in sorted(
+                read_evaluations(export_root, attempt_id=attempt_id),
+                key=lambda row: (row.evaluation, row.step, row.task_id),
+            )
+        ]
+    evidence = (metrics, eval_records)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

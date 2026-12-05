@@ -16,18 +16,25 @@ from typing import cast
 
 import numpy as np
 from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutAttempt,
+    read_rollout_attempts,
+)
+from harbor.models.benchmark import SOTOPIA_PRIMARY_METRIC
+from harbor.archive import SOTOPIA_SUMMARY_ARTIFACT_PATH
+from harbor.models.trial.result import TrialResult
+from harbor_config.models.job.config import SotopiaCohort
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rltypes.grading import SCORED_OUTCOMES
+from rltypes.task_errors import ErrorCategory
 from scipy import sparse
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
 from upath import UPath
 
-from harbor.models.benchmark import SOTOPIA_PRIMARY_METRIC
-from harbor.models.trial.result import TrialResult
-from rltypes.task_errors import ErrorCategory
-from harbor_config.models.job.config import SotopiaCohort
-
 SUMMARY = re.compile(r"/([^/]+)/attempts/(\d+)/agent/sotopia-summary\.json$")
+_SOTOPIA_SUMMARY_RELPATH = SOTOPIA_SUMMARY_ARTIFACT_PATH
 DIMENSIONS = (
     "sotopia_believability",
     "sotopia_relationship",
@@ -127,9 +134,101 @@ def _summary_overall(summary: dict) -> float:
     ) / len(ranges)
 
 
+def _rollout_scored_failure(attempt: RolloutAttempt) -> bool:
+    if attempt.outcome.status not in SCORED_OUTCOMES:
+        return False
+    score = attempt.outcome.reward
+    if score is None and attempt.grades:
+        score = attempt.grades[0].score
+    return score == 0
+
+
+def _read_rollout_episodes(reader: ReadView, cell: SotopiaCell) -> list[EpisodeScore]:
+    attempts = list(read_rollout_attempts(reader))
+    if not attempts:
+        raise ValueError(f"no normalized SOTOPIA samples for {cell.model}")
+
+    artifact_uris: dict[str, str] = {}
+    for attempt in attempts:
+        for artifact in attempt.artifacts:
+            if artifact.path == _SOTOPIA_SUMMARY_RELPATH:
+                artifact_uris[attempt.rollout_id] = artifact.uri
+                break
+
+    missing_blob_ids = {
+        attempt.rollout_id
+        for attempt in attempts
+        if attempt.rollout_id not in artifact_uris
+        and _normalized_overall({m.name: m.value for m in attempt.metrics}) is not None
+    }
+    summary_paths: dict[str, str] = {}
+    file_payloads: dict[str, bytes] = {}
+    if missing_blob_ids:
+        pattern = StoragePath(
+            prefix_join(cell.results_path, "harbor_jobs/**/sotopia-summary.json")
+        )
+        summaries: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        for path in pattern.glob():
+            if match := SUMMARY.search(str(path)):
+                summaries[match.group(1)].append((int(match.group(2)), str(path)))
+        summary_paths = {
+            trial_id: max(summaries[trial_id])[1]
+            for trial_id in missing_blob_ids
+            if summaries[trial_id]
+        }
+        with ThreadPoolExecutor() as executor:
+            file_payloads = dict(
+                zip(
+                    summary_paths.values(),
+                    executor.map(
+                        StoragePath.read_bytes,
+                        (StoragePath(path) for path in summary_paths.values()),
+                    ),
+                    strict=True,
+                )
+            )
+
+    episodes = []
+    for attempt in attempts:
+        metrics = {metric.name: metric.value for metric in attempt.metrics}
+        overall = _normalized_overall(metrics)
+        if overall is None:
+            if _rollout_scored_failure(attempt):
+                episodes.append(EpisodeScore(cell.model, attempt.task_id, 0.0, None))
+            continue
+        raw: bytes | None = None
+        if uri := artifact_uris.get(attempt.rollout_id):
+            raw = reader.resolve(uri)
+        elif summary_path := summary_paths.get(attempt.rollout_id):
+            raw = file_payloads[summary_path]
+        if raw is None:
+            raise ValueError(
+                f"missing SOTOPIA summary for {cell.model} / {attempt.rollout_id}"
+            )
+        summary = json.loads(raw)
+        if not math.isclose(_summary_overall(summary), overall, abs_tol=1e-9):
+            raise ValueError(
+                f"summary score differs from FineStore for {cell.model} / {attempt.rollout_id}"
+            )
+        episodes.append(
+            EpisodeScore(
+                cell.model,
+                attempt.task_id,
+                overall,
+                _evaluated_response_characters(summary),
+            )
+        )
+    if len(episodes) < 90:
+        raise ValueError(f"fewer than 90 scoreable SOTOPIA episodes for {cell.model}")
+    return episodes
+
+
 def read_episodes(cell: SotopiaCell) -> list[EpisodeScore]:
     """Load scoreable episodes and transcript lengths from a sealed archive."""
-    rows = ReadView(cell.results_path).scan(
+    reader = ReadView(cell.results_path)
+    if ROLLOUT_ATTEMPTS_TABLE in reader.table_names():
+        return _read_rollout_episodes(reader, cell)
+    rows = reader.scan(
         "samples", columns=["doc_id", "trial_id", "metrics", "grading"]
     )
     if rows is None:

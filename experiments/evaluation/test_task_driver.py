@@ -14,8 +14,7 @@ import httpx
 import openai
 import pytest
 from evalrecords.records import JudgeIdentity
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE
-from finestore.reader import ReadView
+from finestore.rl.rollouts import iter_rollout_attempts
 from fray.local_backend import LocalClient
 from iris.client.client import IrisClient, IrisContext, Job, iris_ctx_scope
 from iris.cluster.client import remote_client
@@ -23,6 +22,7 @@ from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from rltypes.grading import Outcome
 from rolloutengine.models import RolloutLimits
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.deployment import ShellboxConfig
@@ -179,23 +179,20 @@ def test_retry_drains_later_corpora_and_resumes_only_failed_attempt_with_same_se
 ):
     output = str(tmp_path / "results")
     execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
-    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    failed = [row for row in terminal if row["outcome"] == "infra_error"]
-    graded = [row for row in terminal if row["outcome"] == "graded"]
+    terminal = list(iter_rollout_attempts(output))
+    failed = [attempt for attempt in terminal if attempt.outcome.status is Outcome.INFRA_ERROR]
+    graded = [attempt for attempt in terminal if attempt.outcome.status is Outcome.GRADED]
     assert len(failed) == 1 and len(graded) == 8
-    assert [(row["task_id"], row["retry"], row["seed"]) for row in graded if row["retry"]] == [
-        (failed[0]["task_id"], 1, 7)
+    assert [(attempt.task_id, attempt.retry_index, attempt.seed) for attempt in graded if attempt.retry_index] == [
+        (failed[0].task_id, 1, 7)
     ]
     assert recovery_endpoint.requests[-1] == recovery_endpoint.requests[0]
     assert {(r["messages"][-1]["content"], r["seed"]) for r in recovery_endpoint.requests[:-1]} == {
         (f"{name}/{index}", seed) for name in ("colors", "paints") for index in range(2) for seed in (7, 8)
     }
-    reader = ReadView(output)
-    assert sum(dict(row["metrics"]).get("accuracy", 0) for row in reader.iter_rows("samples")) == 6
-    assert (
-        json.loads(reader.read_blob(failed[0]["result_blob"]))["failure_evidence"]["provider_error"]["message"]
-        == "temporary fixture failure"
-    )
+    assert sum(metric.value for attempt in graded for metric in attempt.metrics if metric.name == "accuracy") == 6
+    assert failed[0].failure is not None and failed[0].failure.diagnostics_json is not None
+    assert json.loads(failed[0].failure.diagnostics_json)["provider_error"]["message"] == "temporary fixture failure"
 
 
 def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grades(
@@ -205,11 +202,11 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     output = str(tmp_path / "results")
     with pytest.raises(EvaluationInfrastructureError):
         execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
-    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == list(
+    terminal = list(iter_rollout_attempts(output))
+    assert sorted(attempt.retry_index for attempt in terminal if attempt.outcome.status is Outcome.INFRA_ERROR) == list(
         range(task_worker.DEFAULT_MAX_ATTEMPTS)
     )
-    assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
+    assert len([attempt for attempt in terminal if attempt.outcome.status is Outcome.GRADED]) == 7
 
 
 def test_in_process_graded_runs_without_bubblewrap(
@@ -223,8 +220,8 @@ def test_in_process_graded_runs_without_bubblewrap(
     )
     output = str(tmp_path / "results")
     execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
-    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [row["outcome"] for row in terminal] == ["graded"] * 8
+    terminal = list(iter_rollout_attempts(output))
+    assert [attempt.outcome.status for attempt in terminal] == [Outcome.GRADED] * 8
 
 
 @pytest.mark.parametrize(
@@ -239,8 +236,8 @@ def test_permanent_endpoint_errors_propagate_without_retry(
     with pytest.raises(ExceptionGroup) as error:
         execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     assert error.value.subgroup(error_type) is not None
-    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [(row["retry"], row["outcome"]) for row in terminal] == [(0, "infra_error")]
+    terminal = list(iter_rollout_attempts(output))
+    assert [(attempt.retry_index, attempt.outcome.status) for attempt in terminal] == [(0, Outcome.INFRA_ERROR)]
 
 
 @pytest.fixture
@@ -297,9 +294,11 @@ def test_worker_regrades_a_responses_root_without_asking_the_endpoint_again(
     task_worker.run_worker(recovery_corpora, output, driver_config, 1, source)
 
     assert len(recovery_endpoint.requests) == asked == 8
-    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert [(row["outcome"], row["completion_tokens"]) for row in terminal] == [("graded", 1)] * 8
-    assert sum(dict(row["metrics"]).get("accuracy", 0) for row in ReadView(output).iter_rows("samples")) == 6
+    terminal = list(iter_rollout_attempts(output))
+    assert [
+        (attempt.outcome.status, attempt.usage.completion_tokens if attempt.usage else None) for attempt in terminal
+    ] == [(Outcome.GRADED, 1)] * 8
+    assert sum(metric.value for attempt in terminal for metric in attempt.metrics if metric.name == "accuracy") == 6
 
 
 def test_cli_sends_the_responses_root_to_the_iris_worker(tmp_path, iris_submission, driver_config, monkeypatch):

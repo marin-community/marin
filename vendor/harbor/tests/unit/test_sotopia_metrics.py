@@ -8,8 +8,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from finestore.eval import EvalSample, EvaluationStore, Grading, SampleKind
-from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    RolloutArtifact,
+    RolloutAttempt,
+    RolloutGrade,
+    RolloutMetric,
+    RolloutOutcome,
+    iter_rollout_attempts,
+    register_rollout_tables,
+)
+from finestore.store import DataStore
 from harbor.metrics.sotopia import (
     EpisodeScore,
     correct_sotopia,
@@ -19,6 +28,7 @@ from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.result import AgentInfo, TrialCompletion, TrialResult
 from harbor.models.verifier.result import VerifierResult
 from harbor_config.models.job.config import SotopiaCohort
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from upath import UPath
 
 RANGES = {
@@ -32,84 +42,136 @@ RANGES = {
 }
 
 
-def sotopia_archive(root: Path, length_offset: int) -> float:
+def sotopia_archive(
+    root: Path, length_offset: int, *, store_summary_blobs: bool = False
+) -> float:
     scores = []
-    with EvaluationStore.open(str(root), writer_id="harbor") as store:
-        for index in range(100):
-            length = 100 + length_offset + index * (2 if length_offset else 1)
-            score = 1 / (
-                1
-                + math.exp(
-                    -(0.5 + index % 5 * 0.03 + 0.8 * math.tanh((length - 200) / 150))
+    with DataStore.open(str(root), writer_id="harbor") as store:
+        register_rollout_tables(store)
+        with store.unbounded_transaction() as transaction:
+            for index in range(100):
+                length = 100 + length_offset + index * (2 if length_offset else 1)
+                score = 1 / (
+                    1
+                    + math.exp(
+                        -(
+                            0.5
+                            + index % 5 * 0.03
+                            + 0.8 * math.tanh((length - 200) / 150)
+                        )
+                    )
                 )
-            )
-            scores.append(score)
-            task = f"task-{index}"
-            trial = f"trial-{index}"
-            metrics = {"sotopia_" + name: score for name in RANGES}
-            store.add_sample(
-                EvalSample(
-                    task="sotopia-hard",
-                    doc_id=task,
-                    kind=SampleKind.AGENTIC,
-                    metrics=metrics,
-                    grading=Grading(method="harbor", metric="reward", score=score),
-                ),
-                trial_id=trial,
-            )
-            summary = {
-                "evaluated_agent_index": 0,
-                "scores": [
-                    {
-                        name: minimum + score * (maximum - minimum)
-                        for name, (minimum, maximum) in RANGES.items()
-                    }
-                ],
-                "transcript": [
-                    [
-                        {"sender": "Environment", "receiver": "Alice"},
-                        {"sender": "Environment", "receiver": "Bob"},
+                scores.append(score)
+                task = f"task-{index}"
+                trial = f"trial-{index}"
+                metrics = {"sotopia_" + name: score for name in RANGES}
+                summary = {
+                    "evaluated_agent_index": 0,
+                    "scores": [
+                        {
+                            name: minimum + score * (maximum - minimum)
+                            for name, (minimum, maximum) in RANGES.items()
+                        }
                     ],
-                    [{"sender": "Alice", "receiver": "Bob", "message": "x" * length}],
-                ],
-            }
-            path = (
-                root
-                / "harbor_jobs"
-                / "job"
-                / trial
-                / "attempts"
-                / "0"
-                / "agent"
-                / "sotopia-summary.json"
-            )
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(summary))
+                    "transcript": [
+                        [
+                            {"sender": "Environment", "receiver": "Alice"},
+                            {"sender": "Environment", "receiver": "Bob"},
+                        ],
+                        [
+                            {
+                                "sender": "Alice",
+                                "receiver": "Bob",
+                                "message": "x" * length,
+                            }
+                        ],
+                    ],
+                }
+                summary_bytes = json.dumps(summary).encode()
+                artifacts: list[RolloutArtifact] = []
+                if store_summary_blobs:
+                    uri = transaction.write_object(
+                        f"{trial}/agent/sotopia-summary.json",
+                        summary_bytes,
+                        metadata={"content_type": "application/json"},
+                    )
+                    artifacts.append(
+                        RolloutArtifact(
+                            path="agent/sotopia-summary.json",
+                            uri=uri,
+                            size_bytes=len(summary_bytes),
+                        )
+                    )
+                else:
+                    path = (
+                        root
+                        / "harbor_jobs"
+                        / "job"
+                        / trial
+                        / "attempts"
+                        / "0"
+                        / "agent"
+                        / "sotopia-summary.json"
+                    )
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(summary_bytes)
+                attempt = RolloutAttempt(
+                    attempt_id="sotopia-hard",
+                    rollout_id=trial,
+                    phase="eval",
+                    evaluation="sotopia-hard",
+                    evaluation_step=-1,
+                    group_id=f"sotopia-hard:{task}",
+                    repetition_index=0,
+                    retry_index=0,
+                    task_id=task,
+                    native_uid=trial,
+                    harness="sotopia",
+                    grades=[
+                        RolloutGrade(
+                            source=GraderSource.TASK_GRADING,
+                            status=Outcome.GRADED,
+                            score=score,
+                            verdict=GradeVerdict.NOT_REPORTED,
+                            method="harbor:verifier",
+                            metric="reward",
+                        )
+                    ],
+                    outcome=RolloutOutcome(status=Outcome.GRADED, reward=score),
+                    artifacts=artifacts,
+                    metrics=[
+                        RolloutMetric(name=name, value=value)
+                        for name, value in metrics.items()
+                    ],
+                )
+                transaction.table(ROLLOUT_ATTEMPTS_TABLE).add(attempt.model_dump())
         store.seal()
     return sum(scores) / len(scores)
 
 
 def candidate_trials(root):
     trials = []
-    for row in ReadView(str(root)).iter_rows("samples"):
-        directory = root / "harbor_jobs" / "job" / row["trial_id"]
+    for attempt in iter_rollout_attempts(str(root)):
+        directory = root / "harbor_jobs" / "job" / attempt.rollout_id
         config = TrialConfig(
             agent=AgentConfig(name="pi"),
-            task=TaskConfig(path=Path("/tasks") / row["doc_id"]),
-            trial_name=row["trial_id"],
+            task=TaskConfig(path=Path("/tasks") / attempt.task_id),
+            trial_name=attempt.rollout_id,
             job_id=uuid4(),
         )
         trials.append(
             TrialResult(
-                task_name=row["doc_id"],
-                trial_name=row["trial_id"],
+                task_name=attempt.task_id,
+                trial_name=attempt.rollout_id,
                 trial_uri=directory.as_uri(),
-                trial_relpath=row["trial_id"],
+                trial_relpath=attempt.rollout_id,
                 task_id=config.task.get_task_id(),
                 task_checksum="fixture",
                 config=config,
                 agent_info=AgentInfo(name="sotopia", version="test"),
-                verifier_result=VerifierResult(rewards=dict(row["metrics"])),
+                verifier_result=VerifierResult(
+                    rewards={m.name: m.value for m in attempt.metrics}
+                ),
                 finished_at=datetime.now(),
                 completion=TrialCompletion(trajectory_present=False),
             )
@@ -215,3 +277,26 @@ def test_length_control_removes_synthetic_verbosity_bonus() -> None:
         by_model["short"].length_controlled_overall,
         abs_tol=0.02,
     )
+
+
+def test_sotopia_reads_summary_blobs_from_rollout_artifacts(tmp_path: Path) -> None:
+    baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
+    sotopia_archive(baseline, 0, store_summary_blobs=True)
+    assert not (baseline / "harbor_jobs").exists()
+    sotopia_archive(candidate, 200)
+    trials = candidate_trials(candidate)
+    trials_dir = UPath(candidate / "harbor_jobs" / "job")
+    cohort = {
+        "version": "test-v1",
+        "models": [{"model": "baseline", "results_path": str(baseline)}],
+    }
+
+    result = correct_sotopia(
+        trials,
+        model="candidate",
+        trials_dir=trials_dir,
+        cohort=SotopiaCohort.model_validate(cohort),
+    )
+
+    assert len(result.source_episodes) == 200
+    assert "length_controlled_overall" in result.canonical_metrics

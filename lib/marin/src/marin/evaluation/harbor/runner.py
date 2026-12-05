@@ -28,7 +28,6 @@ from marin.evaluation.harbor.driver_config import (
     harbor_runtime_descriptor,
     run_harbor_driver,
 )
-from marin.evaluation.rollouts import normalize_rollouts
 from marin.evaluation.runner import EvaluationError, EvaluationOutcome, InferenceUnavailable
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState, RunningModel
@@ -365,7 +364,6 @@ def _run_harbor_job(
         _remove_unscored_trials(job_dir, config.error_taxonomy)
         raise
 
-    normalize_rollouts(output_dir, writer_id=f"marin-harbor-rollouts-{job_name}")
     trials = _read_trials(job_dir, config.error_taxonomy)
     recorded_attempted = _attempted_trials(job_dir)
     recorded_benchmark = _job_benchmark(job_dir)

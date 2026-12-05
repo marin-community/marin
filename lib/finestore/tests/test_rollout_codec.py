@@ -5,13 +5,29 @@ import json
 import math
 
 from finestore.rl.rollouts import (
+    ModelGeneration,
+    RolloutAttempt,
+    RolloutConversation,
+    RolloutGrade,
+    RolloutLog,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutRecord,
+    RolloutTokenUsage,
+    ScoredChoice,
+    TaskInputRow,
     conversation_from_evidence,
+    iter_rollout_attempts,
+    iter_rollouts,
     model_turn_from_message,
     rollout_conversation,
     rollout_json,
+    rollout_message,
     rollout_message_from_dict,
     rollout_message_to_dict,
 )
+from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from rltypes.grading import GraderSource, GradeVerdict, Outcome
 from rltypes.rollouts import ChatMessage, ConversationRecord, ModelTurn, RolloutStep, TokenUsage, Transition
 
 
@@ -105,3 +121,76 @@ def test_conversation_from_evidence_normalizes_legacy_steps() -> None:
     [step_generated] = decoded_steps.generated_messages()
     assert step_generated.generation is not None
     assert (step_generated.generation.reasoning, step_generated.generation.refusal) == ("think", "no")
+
+
+def test_rollout_log_round_trips_unified_eval_and_likelihood_attempts(tmp_path) -> None:
+    store_uri = str(tmp_path / "rollouts")
+    attempt = RolloutAttempt(
+        attempt_id="eval-run-1",
+        rollout_id="bench/0/0",
+        phase="eval",
+        evaluation="mmlu",
+        evaluation_step=-1,
+        group_id="dataset-sha:row:0",
+        repetition_index=0,
+        retry_index=0,
+        seed=42,
+        task_id="task-1",
+        native_uid="row:0",
+        data_source="mmlu",
+        task_identity=TaskEvaluationIdentity(
+            panel_name="core",
+            panel_version="v1",
+            strata=TaskStrata(family="knowledge", agentic=False),
+            task_digest="abc",
+        ),
+        groups={"subject": "algebra"},
+        harness="likelihood",
+        input_row=TaskInputRow(uri="dataset-sha", index=0, identity="row:0"),
+        usage=RolloutTokenUsage(prompt_tokens=12, completion_tokens=1),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+                method="taskcompendium:likelihood",
+                metric="accuracy",
+                extracted="A",
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        passed=True,
+        target_text="A",
+        choices=[
+            ScoredChoice(label="A", text="42", loglikelihood=-0.1, is_greedy=True, is_target=True, is_selected=True),
+            ScoredChoice(label="B", text="43", loglikelihood=-2.0, is_greedy=False),
+        ],
+        metrics=[RolloutMetric(name="accuracy", value=1.0)],
+    )
+    conversation = RolloutConversation(
+        attempt_id="eval-run-1",
+        rollout_id="bench/0/0",
+        conversation_index=0,
+        messages=[
+            rollout_message(ChatMessage(role="user", content="6 * 7 = ?")),
+            rollout_message(
+                ChatMessage(role="assistant", content="42"),
+                ModelGeneration(model="test-model", cost_usd=0.001, stop_reason="stop"),
+            ),
+        ],
+    )
+    log = RolloutLog(store_uri)
+    try:
+        log.write([RolloutRecord(attempt, (conversation,))], {})
+    finally:
+        log.close()
+
+    [restored_attempt] = list(iter_rollout_attempts(store_uri, evaluation="mmlu", task_id="task-1"))
+    assert restored_attempt == attempt
+    [restored_record] = list(iter_rollouts(store_uri, evaluation="mmlu"))
+    assert restored_record.attempt == attempt
+    assert restored_record.conversations == (conversation,)
+    restored_turn = model_turn_from_message(restored_record.conversations[0].messages[1])
+    assert restored_turn.prompt_token_ids == ()
+    assert restored_turn.stop_reason == "stop"

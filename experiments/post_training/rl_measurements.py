@@ -18,8 +18,18 @@ from typing import NamedTuple
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from finestore.reader import ReadView
 from finestore.rl.rl_progress import Comparison, ComparisonRole, EvaluationScore, Invariant
-from finestore.rl.run_records import AttemptRecord, LineageEntry, attempt_lineage, read_attempt_metrics, read_evaluations
+from finestore.rl.rollouts import read_rollout_attempts
+from finestore.rl.run_records import (
+    AttemptRecord,
+    LineageEntry,
+    attempt_lineage,
+    read_attempt_metrics,
+    read_evaluations,
+    run_records_root,
+    use_canonical_rollouts,
+)
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
     RecordedLaunch,
@@ -38,6 +48,7 @@ from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_scoring import (
     ANSWER_SCHEMA,
     answer_table,
+    answer_table_from_rollouts,
     score_answers,
     score_membership,
     score_slices,
@@ -199,9 +210,16 @@ def read_answers(
 ) -> pa.Table:
     """Read the verified answer evidence for one recorded evaluation."""
     record, launch = _selected_evaluation_record(run_output, launch, attempt)
-    tasks = read_evaluations(
-        launch.export_root, attempt_id=record.attempt_id, evaluation=native_prefix(launch, evaluation.name)
-    )
+    prefix = native_prefix(launch, evaluation.name)
+    view = ReadView(run_records_root(launch.export_root))
+    if use_canonical_rollouts(view):
+        rollouts = list(read_rollout_attempts(view, attempt_id=record.attempt_id, phase="eval", evaluation=prefix))
+        if not rollouts:
+            raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
+        return answer_table_from_rollouts(evaluation.name, rollouts)
+    # Legacy fallback for historical/live SkyRL runs that still populate ``evaluations``; removed once
+    # SkyRL stops calling ``write_evaluations`` and historical run-records are migrated.
+    tasks = read_evaluations(launch.export_root, attempt_id=record.attempt_id, evaluation=prefix)
     if not tasks:
         raise InvalidComparison(f"per-task evaluation records are missing for attempt {record.attempt_id}")
     return answer_table(evaluation.name, tasks)
