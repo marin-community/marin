@@ -1,0 +1,12 @@
+id: X0295
+slug: annealed-t-2-target-mixing
+name: Annealed t+2 target mixing
+category: Output head and loss
+summary: 'Track: speedrun'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429650377
+  author: daniel-monroe
+  approved_by: ClassicLarry
