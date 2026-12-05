@@ -30,6 +30,9 @@ Every experiment is compared to the official recipe unless its Track says otherw
    Replace the sigmoid router scoring with sqrt-softplus on every MoE layer.
    ```
 
+   To withdraw an idea, react 👎 on your own comment. Within one watch pass it is closed if no run has started;
+   once runs are planned or launched, a maintainer decides whether to stop them.
+
    | Track | Use it for |
    |---|---|
    | `speedrun` (default) | First test: a short run of the recipe at the smallest size. It needn't win: it checks the idea integrates cleanly and shows promise. |

@@ -355,6 +355,30 @@ def publish_thread(registry_id: str, title: str, body: str, idea_id: int | None,
     return thread_url(registry_id)
 
 
+ESCALATED = "Escalated:"
+"""How an idea's note starts once it waits for a maintainer; no session takes it up again until one answers."""
+WITHDRAW_REACTION = "-1"
+"""A submitter's 👎 on their own #9514 comment: withdraw the idea (the app closes it if nothing has started)."""
+# Ideas a submitter's withdrawal can still change: not closed.
+WITHDRAWABLE_STATES = frozenset({"pending", "dismissed", "approved", "planned", "running"})
+
+
+def withdrawal_requested(idea: Idea, *, gh: Callable[[list[str]], str] = gh_api) -> bool:
+    """Whether the idea's author has reacted 👎 on its #9514 comment. Someone else's 👎 does not count, and a deleted
+    comment reads as no request."""
+    if idea.origin != "intake" or idea.url is None or "issuecomment-" not in idea.url:
+        return False
+    comment_id = idea.url.rsplit("issuecomment-", 1)[1]
+    path = f"repos/{CONFIG.repository}/issues/comments/{comment_id}/reactions?content={WITHDRAW_REACTION}"
+    try:
+        logins = gh([path, "--paginate", "--jq", ".[].user.login"])
+    except subprocess.CalledProcessError as error:
+        if GH_NOT_FOUND not in (error.stderr or ""):
+            raise
+        return False
+    return idea.author in logins.split()
+
+
 REVIEWED_REACTION = "eyes"
 """The one reaction Belay leaves on a #9514 suggestion: a maintainer approved or declined it. Results live on the
 public Status page."""

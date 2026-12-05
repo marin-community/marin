@@ -24,7 +24,17 @@ import wandb
 
 from experiments.belay.branch import git
 from experiments.belay.config import CONFIG, COREWEAVE_S3_ENDPOINT
-from experiments.belay.page import TERMINAL_RUN_STATES, call, gh_api, mark_reviewed, page_state, session_credentials
+from experiments.belay.page import (
+    ESCALATED,
+    TERMINAL_RUN_STATES,
+    WITHDRAWABLE_STATES,
+    call,
+    gh_api,
+    mark_reviewed,
+    page_state,
+    session_credentials,
+    withdrawal_requested,
+)
 from experiments.belay.registry_entry import reset_registry_checkout
 from experiments.belay.submit import iris_jobs, job_started
 
@@ -254,6 +264,7 @@ def sync() -> None:
     storage_at = None if measured is None else datetime.datetime.fromisoformat(measured)
     Watcher(CONFIG.registry_checkout, token=None, storage_at=storage_at).tick(refreshed, "; ".join(notes) or None)
     relay_intake()  # first: the app approves trusted submitters' new comments as it receives them
+    relay_withdrawals()
     react_to_reviewed()
 
 
@@ -302,6 +313,17 @@ def reap_sessions() -> None:
         raise SystemExit("refusing: sync belongs to the watch pass; inside a session it would reap that session")
     for session_id in call("agent/sessions/reap", {})["lost"]:
         print(f"session {session_id} ended without reporting; its events are queued again")
+
+
+def relay_withdrawals() -> None:
+    """Relay each submitter's 👎 on their own #9514 suggestion to the app, which closes an idea nothing has started and
+    escalates a planned or running one to a maintainer. Ideas already closed or escalated are skipped."""
+    for idea in page_state().ideas:
+        if idea.state not in WITHDRAWABLE_STATES or (idea.note or "").startswith(ESCALATED):
+            continue
+        if withdrawal_requested(idea):
+            state = call(f"agent/ideas/{idea.id}/withdraw", {"author": idea.author})["state"]
+            print(f"idea {idea.id}: {idea.author} asked to withdraw it; now {state}")
 
 
 def react_to_reviewed() -> None:

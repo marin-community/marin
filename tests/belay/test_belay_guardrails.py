@@ -76,6 +76,7 @@ from experiments.belay.page import (
     read_thread,
     require_unedited,
     thread_url,
+    withdrawal_requested,
 )
 from experiments.belay.posts import (
     Comment,
@@ -1282,3 +1283,34 @@ def test_a_cut_carries_last_weeks_copies_in_its_order_and_records_them(repo: Pat
     assert sorted(registry_updates(rollover)) == [("X0048", original, copy), ("X0050", unseen, "u2")]
     rollover.ports[copy] = "c2"  # the copy itself needed a port this week: the registry gets the port
     assert ("X0048", original, "c2") in registry_updates(rollover)
+
+
+def test_only_the_submitters_thumbs_down_requests_a_withdrawal() -> None:
+    idea = intake_idea("https://github.com/marin-community/marin/issues/9514#issuecomment-41")
+    calls: list[list[str]] = []
+
+    def reactions(logins: str):
+        def call(args: list[str]) -> str:
+            calls.append(args)
+            return logins
+
+        return call
+
+    assert withdrawal_requested(idea, gh=reactions("someone-else\nsomeone\n"))
+    assert calls[0][0] == "repos/marin-community/marin/issues/comments/41/reactions?content=-1"
+    assert not withdrawal_requested(idea, gh=reactions("someone-else\n"))
+    assert not withdrawal_requested(intake_idea(None), gh=no_github)
+
+
+def test_a_deleted_suggestion_requests_no_withdrawal_but_other_failures_raise() -> None:
+    idea = intake_idea("https://github.com/marin-community/marin/issues/9514#issuecomment-41")
+
+    def gh(stderr: str):
+        def call(args: list[str]) -> str:
+            raise subprocess.CalledProcessError(1, ["gh", "api", *args], stderr=stderr)
+
+        return call
+
+    assert not withdrawal_requested(idea, gh=gh("gh: Not Found (HTTP 404)"))
+    with pytest.raises(subprocess.CalledProcessError):
+        withdrawal_requested(idea, gh=gh("gh: Bad credentials (HTTP 401)"))

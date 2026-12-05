@@ -100,6 +100,7 @@ from experiments.belay.config import (
     Track,
 )
 from experiments.belay.page import (
+    ESCALATED,
     IN_PLAY_STATES,
     SESSION_FILE,
     TERMINAL_RUN_STATES,
@@ -242,7 +243,6 @@ from experiments.belay.submit import (
 from experiments.belay.sync import light_sync, sync
 
 BELAY = "uv run python -m experiments.belay"
-ESCALATED = "Escalated:"
 PAGE_RESULT_KIND = {Verdict.WIN: "better", Verdict.LOSS: "worse", Verdict.NOISE: "neutral"}
 
 
