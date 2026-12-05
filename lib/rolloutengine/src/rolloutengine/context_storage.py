@@ -5,6 +5,7 @@
 
 from array import array
 from collections.abc import Callable, Iterable, Iterator, MutableSequence, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import overload
 
@@ -70,8 +71,9 @@ class PrefixView[T](Sequence[T]):
     def __radd__(self, other: Sequence[T]) -> Sequence[T]:
         return (*other, *self)
 
-    def __deepcopy__(self, memo: dict[int, object]) -> "PrefixView[T]":
-        return self
+    def __deepcopy__(self, memo: dict[int, object]) -> tuple[T, ...]:
+        # Dataclass evidence serialization materializes only the logical range, never its backing context.
+        return deepcopy(tuple(self), memo)
 
 
 @dataclass

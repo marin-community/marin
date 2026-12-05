@@ -4767,3 +4767,31 @@ async def test_active_hundred_turn_history_has_linear_retained_memory(reset_conv
         assert sizes[50] < sizes[25] * 2.5, sizes
     finally:
         tracemalloc.stop()
+
+
+async def test_shared_rollout_evidence_materializes_logical_ranges_for_json():
+    class Harness:
+        context_recovery = ContextRecovery.NEVER
+
+        def check(self, task, limits):
+            pass
+
+        async def run(self, context, session):
+            await session.start(Prompt(({"role": "user", "content": "start"},), {}, (101, 102)))
+            await session.reply(({"role": "tool", "content": "next"},), token_ids=(101, 102, 103, 104))
+
+    async def model(request):
+        return ModelTurn(
+            {"role": "assistant", "content": "answer"}, request.prompt_token_ids, (103,), (-0.5,), "stop"
+        )
+
+    record = await harness_rollout(Harness(), arithmetic_task(), model, limits=rollout_limits())
+    raw = json.loads(json.dumps(asdict(record)))
+    [conversation] = raw["conversations"]
+    first, second = conversation["steps"]
+    assert first["turn"]["prompt_token_ids"] == [101, 102]
+    assert second["turn"]["prompt_token_ids"] == [101, 102, 103, 104]
+    assert len(first["messages"]) == 2
+    assert len(second["messages"]) == 4
+    conversation["messages"][0]["content"] = "changed archive"
+    assert record.conversations[0].messages[0]["content"] == "start"
