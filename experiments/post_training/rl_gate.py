@@ -657,6 +657,9 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
     runtime = config["skyrl"].get("runtime", {})
     for field in ("run_id", "model", "attempt_id", "coordinator_iris_job_id", "iris_job_id", "run_index"):
         runtime.pop(field, None)
+    # Staging records these archive references from the authored data and model bindings.
+    runtime.pop("input_artifacts", None)
+    runtime.pop("tokenizer_source", None)
     if checkpoint := inputs.get("starting_checkpoint"):
         for field, identity in (
             ("model_source_identity", inputs["model"]["identity"]),

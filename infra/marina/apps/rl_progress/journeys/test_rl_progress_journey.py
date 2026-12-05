@@ -3,7 +3,8 @@
 
 import re
 from copy import deepcopy
-from urllib.parse import urlencode
+from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
@@ -18,7 +19,14 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         "run_id": "journey/run",
         "native_run_id": "native/journey/run",
         "label": "Learning fixture",
+        "series": "ad-hoc-training",
         "model": "snowball",
+        "user": "fixture-user",
+        "branch": "experiment",
+        "pr_number": 1234,
+        "commit": "d" * 40,
+        "iris_job_id": "/runner/learning-fixture",
+        "wandb_url": "https://wandb.ai/marin-community/marin-rl/runs/learning-fixture",
         "grader_report": grader_report(),
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?from=1&to=now&var-run=journey%2Frun",
         "evaluations": [
@@ -40,17 +48,29 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     second = record | {
         "attempt_id": "native-second",
         "status": "failed",
+        "gate": None,
         "gate_result": None,
         "started_at": "2026-11-03T00:00:00Z",
         "completed_at": "2026-11-03T01:00:00Z",
-        "failed_facts": ["eval_lite_100@25/task_coverage"],
+        "failed_facts": ["eval_lite_100@25/task_coverage", "required_gate_report"],
     }
     second.pop("issue")
     publish(second)
-    publish(
-        progress_record()
-        | {"run_id": record["native_run_id"], "attempt_id": "legacy-native", "label": "Earlier native attempt"}
-    )
+    control = progress_record() | {
+        "run_id": record["native_run_id"],
+        "attempt_id": "legacy-native",
+        "label": "Earlier native attempt",
+        "model": "snowball",
+        "branch": "main",
+        "dirty": False,
+        "is_control": True,
+        "commit": "a" * 40,
+        "base_commit": "a" * 40,
+        "preset_version": "bbbbbbb1",
+        "gate_result": None,
+    }
+    publish(control)
+    publish(progress_record() | {"run_id": "journey/qwen", "label": "Qwen fixture", "model": "qwen"})
     route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"]})
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     dialog = journey.page.get_by_role("dialog")
@@ -59,16 +79,26 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
         "href", f"https://github.com/marin-community/marin/issues/{record['issue']}"
     )
+    expect(dialog.get_by_role("link", name="PR #1234")).to_have_attribute(
+        "href", "https://github.com/marin-community/marin/pull/1234"
+    )
+    expect(dialog.get_by_role("button", name="Config")).to_have_count(0)
     native_route = urlencode({"run": record["native_run_id"], "attempt": record["attempt_id"]})
     journey.page.goto("about:blank")
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{native_route}", wait_until="domcontentloaded")
     expect(dialog.get_by_text("Learning fixture", exact=True)).to_be_visible()
-    expect(journey.page.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
+    row = journey.page.get_by_role("row").filter(has_text="Learning fixture")
+    expect(row.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
     for metric, value in (("family/small", "0.2500"), ("aai_category/coding", "0.3750"), ("difficulty/hard", "0.5000")):
         expect(dialog.get_by_text(f"eval_lite_100@25/{metric}/mean: {value}", exact=False)).to_be_visible()
-    expect(journey.page.locator("#attempts").get_by_role("link", name="Grafana")).to_have_attribute(
-        "href", record["grafana_url"]
-    )
+    for label, href in (
+        ("Grafana", record["grafana_url"]),
+        ("W&B", record["wandb_url"]),
+        ("Commit", f"https://github.com/marin-community/marin/commit/{record['commit']}"),
+        ("Issue #123", "https://github.com/marin-community/marin/issues/123"),
+        ("Iris", "https://iris.oa.dev/#/job/%2Frunner%2Flearning-fixture"),
+    ):
+        expect(row.get_by_role("link", name=label, exact=True)).to_have_attribute("href", href)
     dialog.get_by_text("eval_lite_100@25/difficulty/hard/mean: 0.5000", exact=False).scroll_into_view_if_needed()
     journey.shoot("stored-attempt-breakdowns")
     dialog.get_by_role("link", name="Grader stats").click()
@@ -77,14 +107,29 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog).to_be_visible()
     journey.page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
-    journey.click("Learning fixture")
+    model_filter = journey.page.get_by_role("combobox", name="Model", exact=True)
+    expect(model_filter).to_have_value("control-models")
+    expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_have_count(0)
+    preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
+    expect(preset_filter.locator("option")).to_have_text(["snowball · learning-medium"])
+    model_filter.select_option(label="All models")
+    expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_be_visible()
+    model_filter.select_option(label="Main control models")
+    row.get_by_role("cell", name="snowball", exact=True).click()
+    expect(dialog).to_be_visible()
+    journey.page.keyboard.press("Escape")
+    row.press("Enter")
+    expect(dialog).to_be_visible()
+    journey.page.keyboard.press("Escape")
+    expect(row).to_be_focused()
+    row.press("Enter")
     expect(dialog).to_be_visible()
     picker = journey.page.get_by_role("combobox", name="Attempt for Learning fixture")
     dismissed_hash = journey.page.evaluate(
         """() => {
         document.querySelector('dialog').requestClose();
         const dismissedHash = location.hash;
-        const picker = document.querySelector('#attempts select');
+        const picker = document.querySelector('select[aria-label="Attempt for Learning fixture"]');
         picker.value = 'native-second';
         picker.dispatchEvent(new Event('change'));
         return dismissedHash;
@@ -92,6 +137,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     )
     assert dismissed_hash == ""
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
+    expect(row.locator("td[colspan='3']")).to_have_text("No gate report")
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
     journey.page.mouse.click(5, 5)
     expect(dialog).not_to_be_visible()
@@ -111,17 +157,48 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog).to_contain_text("family/small/mean: 0.6250")
     expect(journey.page.locator("#attempts > tr")).to_have_count(2)
     response = journey.page.request.get(api)
-    assert response.ok and len(response.json()["runs"]) == 3
+    assert response.ok and len(response.json()["runs"]) == 4
     journey.page.keyboard.press("Escape")
-    publish(record | {"run_id": "journey/mochi", "label": "Mochi fixture", "model": "mochi"})
+    publish(control | {"run_id": "journey/mochi", "label": "Mochi fixture", "model": "mochi"})
     journey.click("Refresh")
     model_filter = journey.page.get_by_role("combobox", name="Model", exact=True)
     model_filter.select_option("mochi")
-    expect(journey.page.get_by_role("button", name="Mochi fixture")).to_be_visible()
-    expect(journey.page.get_by_role("button", name="Updated learning fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("button", name="Details for Mochi fixture")).to_be_visible()
+    expect(journey.page.get_by_role("button", name="Details for Updated learning fixture")).to_have_count(0)
     model_filter.select_option("snowball")
-    expect(journey.page.get_by_role("button", name="Updated learning fixture")).to_be_visible()
-    expect(journey.page.get_by_role("button", name="Mochi fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("button", name="Details for Updated learning fixture")).to_be_visible()
+    expect(journey.page.get_by_role("button", name="Details for Mochi fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("cell", name="No gate report (control)")).to_have_attribute("colspan", "3")
+    page = journey.page
+    page.clock.set_fixed_time(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    page.get_by_label("Kind").select_option("gated")
+    expect(page.get_by_label("Attempt for Updated learning fixture").locator("option")).to_have_count(2)
+    page.get_by_label("Status").select_option("succeeded")
+    page.get_by_label("User").select_option("fixture-user")
+    page.get_by_label("Preset or name").fill("updated learning")
+    page.get_by_label("Issue number").fill("123")
+    window = page.get_by_label("Started within")
+    window.select_option("7")
+    expect(page.locator("#attempts > tr")).to_have_count(0)
+    window.select_option("30")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    filtered = {
+        "model": ["snowball"],
+        "kind": ["gated"],
+        "status": ["succeeded"],
+        "user": ["fixture-user"],
+        "q": ["updated learning"],
+        "issue": ["123"],
+        "within": ["30"],
+    }
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_label("Preset or name")).to_have_value("updated learning")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    journey.click("Updated learning fixture")
+    expect(dialog).to_contain_text("family/small/mean: 0.6250")
+    page.keyboard.press("Escape")
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:
@@ -218,6 +295,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "series": "speed-medium",
         "branch": "scored-proof",
     }
+    speed_main = attempt("speed-main", 6, 0) | {"series": "speed-medium", "evaluations": []}
     for record in (
         *controls,
         branch,
@@ -228,6 +306,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         *speed_controls,
         speed_branch,
         other_control,
+        speed_main,
     ):
         response = journey.page.request.post(api, data=record)
         assert response.ok, response.text()
@@ -263,11 +342,13 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_contain_text(branch["base_preset_version"])
     expect(dialog).to_contain_text(branch["commit"])
-    expect(dialog.get_by_role("link", name="Source commit")).to_have_count(0)
+    expect(dialog.get_by_role("link", name="Source commit")).to_have_attribute(
+        "href", f"https://github.com/marin-community/marin/commit/{branch['commit']}"
+    )
     expect(dialog).to_contain_text("trainer.max_steps=25")
-    expect(dialog.get_by_role("link", name="W&B run")).to_have_attribute("href", branch["wandb_url"])
+    expect(dialog.get_by_role("link", name="W&B")).to_have_attribute("href", branch["wandb_url"])
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", branch["grafana_url"])
-    dialog.get_by_text("Composed launch configuration", exact=True).click()
+    dialog.get_by_role("button", name="Config").click()
     expect(dialog.locator("pre")).to_contain_text('"max_steps": 25')
     journey.shoot("branch-run-detail")
     dialog.get_by_text("Composed launch configuration", exact=True).hover()

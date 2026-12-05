@@ -711,6 +711,8 @@ class BasePPOExp:
                             asyncio.run(trainer.shutdown())
                         except Exception as error:
                             logger.warning("Error shutting down trainer: {}", error)
+                        if self._shutdown_watchdog_timeout is not None:
+                            trainer.start_exit_watchdog()
         finally:
             if trainer is not None:
                 elapsed = time.monotonic() - started - trainer.evaluation_wall_time
@@ -731,9 +733,10 @@ class BasePPOExp:
                         runtime.get("attempt_id", "unknown"),
                         type(error).__name__,
                     )
+                finally:
+                    trainer.stop_exit_watchdog()
 
 
-# The shutdown watchdog stays armed until this worker exits.
 @ray.remote(num_cpus=1, max_retries=0, max_calls=1)
 def skyrl_entrypoint(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
     exp = BasePPOExp(

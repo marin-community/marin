@@ -2,8 +2,6 @@ const SVG = 'http://www.w3.org/2000/svg';
 const score = (value) => `${(100 * value).toFixed(1)}%`;
 const trainerTime = 'Trainer seconds per optimizer update';
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
-export const isCleanMain = (run) => run.branch === 'main' && run.dirty === false
-  && /^[0-9a-f]{7,40}$/.test(run.commit ?? '') && run.base_commit?.startsWith(run.commit);
 const isControl = (run) => run.is_control === true && run.dirty === false
   && run.status === 'succeeded' && Number.isFinite(time(run));
 
@@ -25,8 +23,7 @@ function scores(run) {
   const scores = new Map();
   for (const row of run.evaluations ?? []) {
     const coordinate = row.evaluation_score;
-    if (!coordinate?.final || !Number.isFinite(row.run)) continue;
-    if (!/^(family_mean|family\/[^/]+\/mean|mean)$/.test(coordinate.statistic)) continue;
+    if (!Number.isFinite(row.run)) continue;
     scores.set(`${coordinate.profile}/${coordinate.statistic}`, {
       value: row.run, comparability: coordinate.comparability,
     });
@@ -44,7 +41,7 @@ function timing(run) {
   };
 }
 
-export const hasProgress = (run) => scores(run).size > 0 || timing(run) != null;
+const hasProgress = (run) => scores(run).size > 0 || timing(run) != null;
 
 function comparable(previous, next) {
   return previous.comparability != null && previous.comparability === next.comparability;

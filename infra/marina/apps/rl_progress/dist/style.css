@@ -2,7 +2,15 @@
 
 #attempts select{display:block;max-width:26rem;margin:.5rem 0}#warnings{white-space:pre-line;margin:1rem 0}
 
-#attempts td:first-child > a { margin-inline-start: .5rem; }
+#attempts > tr { cursor: pointer; }
+#attempts > tr:hover, #attempts > tr:focus-within { background: var(--paper); }
+#attempts .links { gap: .25rem .75rem; margin: .35rem 0 0; }
+#attempts .run-name { display: block; overflow-wrap: anywhere; }
+.toolbar { flex-wrap: wrap; gap: .5rem 1rem; }
+.toolbar label { display: grid; gap: .25rem; font-size: 13px; }
+.toolbar input { font: inherit; border: 1px solid var(--edge); border-radius: 4px; padding: 7px 10px; }
+#issue-filter { width: 8rem; }
+#show-more { margin-top: 1rem; }
 #progress-panel .panel-heading { flex-wrap: wrap; }
 .progress-legend {
   color: var(--muted);
