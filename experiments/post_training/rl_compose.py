@@ -50,8 +50,10 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, shellbox_options
 from skyrlrecipe.documents import MISSING, get_path, merge_mappings, set_path
 from skyrlrecipe.settings import parse_setting as typed_setting_value
 from taskcompendium.identity import canonical_sha256
@@ -493,14 +495,18 @@ def _refuse_judged(summary: dict, filename: str) -> None:
 def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
     legacy = set(summary.get("harness_graded_datasets", ()))
     if not legacy:
+        if selection.name.endswith("-pi") and summary.get("selection_strata", {}).get("parent"):
+            raise click.BadParameter(
+                "This SWESmith Pi selection predates the required execution user. "
+                "Use its parent selection to regenerate it."
+            )
         return selection
     if unsupported := legacy - {SWESMITH_DATASET}:
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
     spec_path = "environment.task_sessions.task_spec"
     harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
-    machine = get_path(authored, f"{spec_path}.task_machine_by_dataset.{SWESMITH_DATASET}")
-    if harness != PI_HARNESS or machine is MISSING:
-        raise click.BadParameter("SWESmith training requires the Pi harness and a task machine")
+    if harness != PI_HARNESS:
+        raise click.BadParameter("SWESmith training requires the Pi harness")
     return native_swesmith_selection(selection)
 
 
@@ -509,22 +515,20 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
     assert budget is not None
     if CHECKPOINT_REPLY_TOKENS >= budget.effective_serving_window_tokens:
         raise click.BadParameter("Checkpoint reply tokens must leave room for input in the serving window")
-    daytona = {
-        "eval_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-        "eval_ttl_minutes": CHECKPOINT_DAYTONA_TTL,
-        "eval_image_build": "declarative",
-    }
-    if get_path(config.to_skyrl(), "environment.task_sessions.daytona.api_key_env") is MISSING:
-        daytona.update(api_key_env=DAYTONA_EVAL_API_KEY_ENV, ttl_minutes=CHECKPOINT_DAYTONA_TTL)
     retry = get_path(config.to_skyrl(), "environment.task_sessions.retry")
     if retry is MISSING:
         retry = {"max_retries": CHECKPOINT_RETRY_BUDGET}
+    evaluation_daytona = {
+        "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
+        "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
+        "image_build": "declarative",
+    }
     return RecipePatch(
         environment=sections.Environment(
             task_sessions={
-                "daytona": daytona,
                 "retry": retry,
                 "agent_harnesses": {TERMINUS_HARNESS: dict(CHECKPOINT_HARNESS_OPTIONS)},
+                "evaluation_backend_options": {"daytona": evaluation_daytona},
             }
         )
     )
@@ -711,6 +715,11 @@ def run_step(
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
+    task_sessions = config.get("environment", {}).get("task_sessions", {})
+    for deployment in shellbox_options(task_sessions):
+        required_env += ShellboxConfig.model_validate(deployment).credentials()
+    for name in (*Backend, "evaluation_backend_options"):
+        task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
     return skyrl_step(
         spec,

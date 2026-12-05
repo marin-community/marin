@@ -72,7 +72,7 @@ class _StepEpisode:
 
 
 @dataclass(frozen=True)
-class _NemotronHarness:
+class _NemotronHarness(Harness):
     context_recovery = ContextRecovery.NEVER
 
     open_episode: Callable[[HarnessContext], TaskEpisode]

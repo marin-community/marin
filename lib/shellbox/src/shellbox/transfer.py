@@ -1,13 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bounded file and directory downloads across shell machine backends."""
+"""Guest archive transfers shared by machine backends."""
 
 import io
 import tarfile
 from collections.abc import Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
+from shellbox.image import TaskResource, write_resource
 from shellbox.machine import Command, Machine
 
 _MISSING_PATH_EXIT = 44
@@ -18,6 +20,18 @@ _METADATA_BYTES = 1024 * 1024
 
 class DownloadRejected(RuntimeError):
     """A downloaded file is not a regular file or exceeds the per-file byte limit."""
+
+
+async def upload_resource_archive(machine: Machine, resource: TaskResource) -> None:
+    """Install one file with its declared mode and timestamp using the guest's tar."""
+    payload = io.BytesIO()
+    with TemporaryDirectory() as directory, tarfile.open(fileobj=payload, mode="w") as archive:
+        source = Path(directory) / "resource"
+        write_resource(resource, source)
+        archive.add(source, arcname=resource.path)
+    result = await machine.run(Command(("/bin/tar", "-xopf", "-", "-C", "/"), cwd="/", stdin=payload.getvalue()))
+    if result.exit_code != 0:
+        raise RuntimeError(f"Cannot install resource {resource.path}: {result.stderr.decode(errors='replace')}")
 
 
 async def download_files(
