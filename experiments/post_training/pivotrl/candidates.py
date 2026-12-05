@@ -10,6 +10,8 @@ teacher's JSON reply (``expected_answer``). A candidate whose teacher replied wi
 grader; :func:`target_kind` reports it so callers can keep it out of deterministically graded corpora.
 """
 
+import hashlib
+import json
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -93,6 +95,21 @@ COMPONENTS = (
 )
 
 
+SAMPLING_SETTINGS = frozenset({"temperature", "top_p"})
+"""Teacher sampling settings some components record; the sampling protocol replaces them."""
+PROMPT_SETTINGS = ("input", "tools", "tool_choice", "parallel_tool_calls")
+
+
+def candidate_key(row: dict[str, Any]) -> str:
+    """A hash of the prompt and the teacher's action, equal for the same candidate in different components."""
+    request = row["responses_create_params"]
+    content = {
+        "prompt": {key: request.get(key) for key in PROMPT_SETTINGS},
+        "target": row.get("expected_answer", row.get("expected_action")),
+    }
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 class TargetKind(StrEnum):
     FUNCTION_CALL = "function_call"
     MESSAGE = "message"
@@ -163,7 +180,7 @@ def _function_call_task(row: dict[str, Any], family: Family, task_id: str, sourc
     unsupported = sorted(
         key
         for key, value in request.items()
-        if key not in {"input", "tools", "tool_choice", "parallel_tool_calls"} and value is not None
+        if key not in PROMPT_SETTINGS and key not in SAMPLING_SETTINGS and value is not None
     )
     if unsupported:
         raise ValueError(f"unsupported source request settings: {', '.join(unsupported)}")

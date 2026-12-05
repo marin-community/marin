@@ -5,8 +5,9 @@
 
 The stages write immutable, versioned roots under ``ARTIFACT_ROOT``:
 
-1. ``prepare`` reads every #116 component, keeps the first copy of each candidate id, and writes the candidates
-   that convert into deterministically graded tasks as per-family JSONL parts, with a summary of every exclusion.
+1. ``prepare`` reads every #116 component, keeps the first copy of each prompt and teacher action, and writes
+   the candidates that convert into deterministically graded tasks as per-family JSONL parts, with a summary of
+   every exclusion.
 2. ``publish`` turns each part into a curated evaluation corpus whose protocol sets the sampling and trial count.
 3. ``sample`` submits a CPU orchestrator that serves Mochi from its catalog entry and runs the curated driver on
    the corpora. Each result root is a FineStore archive in Chris's curated-evaluation format; attempts resume.
@@ -67,6 +68,7 @@ from experiments.post_training.pivotrl.candidates import (
     Component,
     Family,
     TargetKind,
+    candidate_key,
     candidate_task,
     target_kind,
 )
@@ -76,12 +78,11 @@ logger = logging.getLogger(__name__)
 ARTIFACT_ROOT = "s3://marin-us-east-08a/pivotrl"
 """In the region of the Mochi export and the GB200 serving fleet."""
 
-PREPARE_VERSION = "2026.12.05.1"
+PREPARE_VERSION = "2026.12.05.2"
 PART_ROWS = 20_000
 SUMMARY_FILE = "summary.json"
 FAMILY_FIELD = "pivot_family"
 COMPONENT_FIELD = "pivot_component"
-CANDIDATE_ID = "candidate_id"
 
 MODEL = "mochi-sft-step400407"
 TRIALS = 16
@@ -154,8 +155,8 @@ class _PartWriter:
 
 
 def prepare(source: str, output: str) -> PreparationSummary:
-    """Deduplicate the #116 candidates under ``source`` by id and write those with a deterministic grader as family
-    parts."""
+    """Deduplicate the #116 candidates under ``source`` by prompt and action; write those with a deterministic
+    grader as family parts."""
     root = StoragePath(output)
     if (root / SUMMARY_FILE).exists():
         raise FileExistsError(f"Candidates already prepared: {output}")
@@ -167,7 +168,7 @@ def prepare(source: str, output: str) -> PreparationSummary:
         read = duplicates = messages = 0
         for row in _component_rows(source, component):
             read += 1
-            identity = row["pivot_reconstruction"][CANDIDATE_ID]
+            identity = candidate_key(row)
             if identity in seen:
                 duplicates += 1
                 continue

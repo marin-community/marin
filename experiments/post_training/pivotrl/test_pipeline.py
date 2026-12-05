@@ -3,6 +3,7 @@
 
 import io
 import json
+import uuid
 
 import pytest
 import zstandard
@@ -34,23 +35,25 @@ TERMINUS_REPLY = json.dumps(
 )
 
 
-def function_call_row(identity: str, *, items=None, action=None, parallel=True) -> dict:
+def function_call_row(prompt: str, *, items=None, action=None, parallel=True, **settings) -> dict:
     return {
         "responses_create_params": {
-            "input": items or [{"role": "user", "content": "Find the bug."}],
+            "input": items or [{"role": "user", "content": prompt}],
             "tools": [GREP],
             "parallel_tool_calls": parallel,
+            **settings,
         },
         "expected_action": action or {"type": "function_call", "name": "grep", "arguments": '{"pattern": "bug"}'},
-        "pivot_reconstruction": {"candidate_id": identity},
+        # #116 candidate ids differ across components, so they never identify a repeated candidate.
+        "pivot_reconstruction": {"candidate_id": uuid.uuid4().hex},
     }
 
 
-def terminal_row(identity: str, reply: str = TERMINUS_REPLY) -> dict:
+def terminal_row(prompt: str, reply: str = TERMINUS_REPLY) -> dict:
     return {
-        "responses_create_params": {"input": [{"role": "user", "content": "Solve the task in /app."}]},
+        "responses_create_params": {"input": [{"role": "user", "content": prompt}]},
         "expected_answer": reply,
-        "pivot_reconstruction": {"candidate_id": identity},
+        "pivot_reconstruction": {"candidate_id": uuid.uuid4().hex},
     }
 
 
@@ -66,16 +69,18 @@ def component(family: Family) -> str:
     return next(item.path for item in COMPONENTS if item.family is family)
 
 
-def published_tasks(root: str) -> list[TaskSpec]:
-    return sorted((case.task for case in evaluation_cases(root)), key=lambda task: task.source.row)
+def published_tasks(root: str) -> dict[str, TaskSpec]:
+    """Published tasks by the text of their first message."""
+    return {case.task.context.events[0].content: case.task for case in evaluation_cases(root)}
 
 
 @pytest.fixture
 def prepared(tmp_path):
     source = tmp_path / "source"
     write_component(source, component(Family.SWE), [function_call_row("swe-1"), function_call_row("shared")])
-    # The Ultra copy of an SWE history is the same candidate; only the first copy is kept.
-    write_component(source, "ultra_blends/swe_pivot_len40k", [function_call_row("shared")])
+    # The Ultra copy of an SWE history is the same candidate, whatever teacher sampling it records; only the first
+    # copy is kept.
+    write_component(source, "ultra_blends/swe_pivot_len40k", [function_call_row("shared", temperature=0.6, top_p=0.95)])
     write_component(
         source,
         component(Family.TOOLCALL),
@@ -129,15 +134,17 @@ def test_published_candidates_grade_the_teacher_action(prepared, tmp_path):
 
     grep = AssistantToolCalls(calls=(ConversationToolCall(call_id="x", name="grep", arguments={"pattern": "bug"}),))
     other = AssistantToolCalls(calls=(ConversationToolCall(call_id="x", name="grep", arguments={"pattern": "a b"}),))
-    [_shared, swe] = published_tasks(roots[Family.SWE])
+    swe_tasks = published_tasks(roots[Family.SWE])
+    assert swe_tasks.keys() == {"swe-1", "shared"}
+    swe = swe_tasks["swe-1"]
     assert grade(swe, grep) == (Outcome.GRADED, 1.0)
     # NeMo's SWE argument match accepts any multi-word string; exact matching does not.
     assert grade(swe, other) == (Outcome.GRADED, 0.0)
-    [tool] = published_tasks(roots[Family.TOOLCALL])
+    [tool] = published_tasks(roots[Family.TOOLCALL]).values()
     assert [type(event).__name__ for event in tool.context.events] == ["TextMessage", "AssistantToolCalls", "ToolResult"]
     assert grade(tool, grep) == (Outcome.GRADED, 1.0)
-    [conversation] = published_tasks(roots[Family.CONVERSATIONAL])
+    [conversation] = published_tasks(roots[Family.CONVERSATIONAL]).values()
     assert conversation.answer_format.max_calls == 1
-    [terminal] = published_tasks(roots[Family.TERMINAL])
+    [terminal] = published_tasks(roots[Family.TERMINAL]).values()
     assert grade(terminal, TextMessage(role="assistant", content=TERMINUS_REPLY)) == (Outcome.GRADED, 1.0)
     assert grade(terminal, TextMessage(role="assistant", content="ls -la")) == (Outcome.GRADED, 0.0)
