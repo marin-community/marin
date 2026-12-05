@@ -51,6 +51,7 @@ from experiments.post_training.task_curation.catalog_identity import (
 )
 from experiments.post_training.task_curation.registry import RegistryReference, read_registry_document
 from experiments.post_training.task_curation.release_stages.fingerprint_index import (
+    FROZEN_REGISTRY_INDEX_BUNDLE_NAME,
     LEGACY_REGISTRY_INDEX_RELPATH,
     REGISTRY_INDEX_RELPATH,
     registry_index_document,
@@ -116,6 +117,15 @@ def read_bundled_registry_index(pin: ArtifactRef, *, source_revision: str | None
         if not path.is_file():
             continue
         payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() == pin.sha256:
+            return registry_index_document(json.loads(payload))
+    # A continuation whose in-repo index file has since been re-pinned: the
+    # submitter staged the freeze revision's exact bytes at the bundle root
+    # (in-region bundles carry no git, so the revision fallback below cannot
+    # run there — the atlas-2026.12.01 root failed on exactly this shape).
+    staged = _REPO_ROOT / FROZEN_REGISTRY_INDEX_BUNDLE_NAME
+    if staged.is_file():
+        payload = staged.read_bytes()
         if hashlib.sha256(payload).hexdigest() == pin.sha256:
             return registry_index_document(json.loads(payload))
     if source_revision is not None:

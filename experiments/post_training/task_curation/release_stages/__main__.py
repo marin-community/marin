@@ -98,6 +98,10 @@ from experiments.post_training.task_curation.release_stages.build_gate import (
     build_gate,
 )
 from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
+from experiments.post_training.task_curation.release_stages.fingerprint_index import (
+    FROZEN_REGISTRY_INDEX_BUNDLE_NAME,
+    REGISTRY_INDEX_RELPATH,
+)
 from experiments.post_training.task_curation.release_stages.frozen_build import BuildExecutionScope
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
@@ -1300,6 +1304,31 @@ def _bundled_landing_log(landing_log: Path, bundle_revision: str) -> bytes:
     return (entries.rstrip("\n") + "\n" + json.dumps(entry, sort_keys=True) + "\n").encode()
 
 
+def _bundled_frozen_registry_index(bundle_revision: str) -> bytes | None:
+    """The freeze revision's exact registry-index bytes, or None when the bundle
+    already carries them as its in-repo file.
+
+    The plan pins the index file's digest at the freeze; a continuation submits
+    from a newer checkout whose landing history may have re-pinned the in-repo
+    file. The in-region bundle has no git, so the reader's revision fallback
+    cannot run there — the staged copy at the bundle root is the only
+    digest-verifiable source of the frozen bytes. ``_verify_freeze`` has already
+    landed the freeze, so ``git show`` is exact."""
+    frozen = subprocess.run(
+        ["git", "show", f"{bundle_revision}:{REGISTRY_INDEX_RELPATH.as_posix()}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if frozen.returncode != 0:
+        return None
+    payload = frozen.stdout if isinstance(frozen.stdout, bytes) else str(frozen.stdout).encode()
+    current = (REPO_ROOT / REGISTRY_INDEX_RELPATH).read_bytes()
+    if current == payload:
+        return None
+    return payload
+
+
 def _submit_root(args) -> int:
     """Submit the in-region root job that runs (or resumes) the plan's graph."""
     configure_coreweave_s3()
@@ -1346,6 +1375,11 @@ def _submit_root(args) -> int:
     subprocess.run(["git", "worktree", "add", "--detach", str(snapshot), revision], cwd=REPO_ROOT, check=True)
     try:
         (snapshot / "atlas-landing-log.jsonl").write_bytes(_bundled_landing_log(landing_log, revision))
+        bundle_includes = ["atlas-landing-log.jsonl"]
+        frozen_index = _bundled_frozen_registry_index(plan.source_revision)
+        if frozen_index is not None:
+            (snapshot / FROZEN_REGISTRY_INDEX_BUNDLE_NAME).write_bytes(frozen_index)
+            bundle_includes.append(FROZEN_REGISTRY_INDEX_BUNDLE_NAME)
         command = _root_command(plan, relative, revision, stages)
         name = args.job_name or f"atlas-release-{plan.release_id}-{plan.artifact_version}-{uuid.uuid4().hex[:8]}"
         with connect_controller(cluster_name=args.cluster) as endpoint:
@@ -1353,7 +1387,7 @@ def _submit_root(args) -> int:
                 endpoint.url,
                 credentials=endpoint.credentials,
                 workspace=snapshot,
-                extra_bundle_includes=["atlas-landing-log.jsonl"],
+                extra_bundle_includes=bundle_includes,
             ) as client:
                 job = client.submit(
                     entrypoint=Entrypoint.from_command(*command),
