@@ -20,8 +20,8 @@ from rltypes.rollouts import (
     RolloutOperation,
     TokenUsage,
 )
-from shellbox.machine import NetworkPolicy
-from taskcompendium.models import TaskSpec
+from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
 
 CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
@@ -346,22 +346,6 @@ TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
 
 
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    backend: str = Field(min_length=1)
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-    user: str | None
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
-
-
 class RolloutLimits(BaseModel):
     """Turn, token, and time limits for one attempt.
 
@@ -403,6 +387,29 @@ class TaskRolloutSpec(BaseModel):
     ``VERIFYIT_JUDGE_API_KEY``."""
     limits: RolloutLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
+
+    @classmethod
+    def from_artifact(cls, document: str) -> "TaskRolloutSpec":
+        """Read a lowered rollout, including published rows that carry a legacy backend and user."""
+        payload = json.loads(document)
+        for role in ("task_machine", "verifier_machine"):
+            runtime = payload.get(role)
+            if not isinstance(runtime, dict):
+                continue
+            runtime.pop("backend", None)
+            user = runtime.pop("user", None)
+            if user is None:
+                continue
+            task = payload["task"] = upgrade_task_payload(payload["task"])
+            environment = (
+                task.setdefault("environment_requirements", {})
+                if role == "task_machine"
+                else task["grader"]["placement"]["environment"]
+            )
+            if environment.get("execution_user") not in (None, user):
+                raise ValueError(f"{role} user conflicts with its declared execution user")
+            environment["execution_user"] = user
+        return cls.model_validate(payload)
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

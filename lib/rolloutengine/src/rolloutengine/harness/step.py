@@ -10,7 +10,7 @@ from typing import Protocol
 from rltypes.rollouts import ModelTurn, Transition
 from taskcompendium.models import TaskSpec
 
-from rolloutengine.harness.core import HarnessContext, ModelSession
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 
@@ -25,7 +25,7 @@ class Episode(Protocol):
 
 
 @dataclass(frozen=True)
-class StepHarness:
+class StepHarness(Harness):
     """A harness for an ``Episode``: ``prepare`` gives the first prompt, and ``advance`` answers each model turn.
 
     The episode closes in the attempt's cleanup.

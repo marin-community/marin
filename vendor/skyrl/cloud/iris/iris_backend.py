@@ -581,13 +581,27 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             v = int(v)
         out[str(k)] = str(v)
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in ("remote_judge.api_key_env", "daytona.api_key_env", "daytona.eval_api_key_env"):
-            key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
-            if key_env is not None:
-                value = os.environ.get(key_env)
-                if not value:
-                    raise ValueError(f"Missing credential environment variable: {key_env}")
-                out[key_env] = value
+        from marinskyrl.runtime_options import shellbox_configs  # noqa: PLC0415
+
+        sessions = OmegaConf.select(config, "skyrl.environment.task_sessions")
+        task_sessions = {} if sessions is None else OmegaConf.to_container(sessions, resolve=True)
+        assert isinstance(task_sessions, dict)
+        training, evaluation = shellbox_configs(task_sessions)
+        credential_names = [
+            *(
+                [key]
+                if (key := OmegaConf.select(config, "skyrl.environment.task_sessions.remote_judge.api_key_env"))
+                is not None
+                else []
+            ),
+            *training.credentials(),
+            *evaluation.credentials(),
+        ]
+        for key_env in dict.fromkeys(credential_names):
+            value = os.environ.get(key_env)
+            if not value:
+                raise ValueError(f"Missing credential environment variable: {key_env}")
+            out[key_env] = value
     return out
 
 

@@ -14,7 +14,7 @@ from rltypes.rollouts import ChatMessage, ModelTurn, ToolCall
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _retain_task
-from rolloutengine.harness.core import HarnessContext, ModelSession, reply_options_match
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, Prompt, RolloutEnded, RolloutLimits
 
@@ -126,7 +126,7 @@ async def complete_agent_prompt(
 
 
 @dataclass(frozen=True)
-class AgentHarness:
+class AgentHarness(Harness):
     """A harness for an agent that owns its prompts and tool loop.
 
     ``length_stop`` decides what a prompt that extends a turn cut by its output limit does, and ``reply_match``

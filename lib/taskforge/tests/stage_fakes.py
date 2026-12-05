@@ -9,7 +9,8 @@ from typing import override
 from rltypes.grading import GradeResult, Outcome
 from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
 from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from shellbox.image import TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import Hold, Restart
