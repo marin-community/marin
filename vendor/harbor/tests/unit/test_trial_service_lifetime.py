@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 import httpx
-from harbor_config.errors import ErrorCategory, error_category
+from rigging.task_errors import ErrorCategory, error_category
+from harbor_config.errors import ERROR_CATEGORIES
 
 from harbor.agents.base import BaseAgent
 from harbor.agents.factory import AgentFactory
@@ -25,8 +26,7 @@ from harbor.models.trial.config import (
 from harbor.models.trial.result import TrialResult
 from harbor.job import Job
 from harbor.trial.trial import Trial
-from shellbox.task import Task
-from tests.unit.environments.transport import ProcessMachine, available_port
+from tests.unit.environments.transport import ProcessTaskFactory, available_port
 
 
 class PartialAnswerAgent(BaseAgent):
@@ -117,19 +117,6 @@ def allow_trial_agents(monkeypatch):
     monkeypatch.setattr(AgentFactory, "_AGENT_MAP", agents)
 
 
-class ProcessTaskFactory:
-    def check_environment(self, requirements, spec) -> None:
-        pass
-
-    async def create_task(self, spec):
-        machine = ProcessMachine(self.root, spec.primary_container.machine)
-        self.machine = machine
-        return Task({spec.primary: machine}, spec, machine.close)
-
-    def __init__(self, root: Path):
-        self.root = root
-
-
 def trial_config(
     root: Path, name: str, *, guest_root: Path, waiting: bool = False, reward: int = 1
 ) -> TrialConfig:
@@ -182,7 +169,7 @@ async def test_agent_deadline_preserves_partial_answer_for_actual_grading_script
     tmp_path, monkeypatch
 ):
     factory = ProcessTaskFactory(tmp_path / "guest")
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
     trial = await Trial.create(
         trial_config(tmp_path, "deadline", guest_root=tmp_path / "guest")
     )
@@ -204,7 +191,7 @@ async def test_actual_grader_can_probe_prior_successful_background_service(
 ):
     port = available_port()
     factory = ProcessTaskFactory(tmp_path / "guest")
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
     config = trial_config(tmp_path, "background", guest_root=tmp_path / "guest")
     config.agent = AgentConfig(
         name="test-BackgroundServerAgent",
@@ -243,7 +230,7 @@ async def test_verifier_judge_is_unavailable_to_candidate_but_available_to_actua
     port = available_port()
     monkeypatch.setattr(model_relay, "MODEL_RELAY_PORT", port)
     factory = ProcessTaskFactory(tmp_path / "guest")
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
     original_client = httpx.AsyncClient
 
     def provider(request):
@@ -307,7 +294,7 @@ async def test_late_relay_failure_stops_active_trial_without_cancelling_neighbor
             ProcessTaskFactory(tmp_path / "neighbor"),
         ]
     )
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: next(factories))
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: next(factories))
     monkeypatch.setattr(model_relay, "CANDIDATE_MODEL_RELAY_PORT", available_port())
     victim = await Trial.create(
         trial_config(
@@ -328,7 +315,7 @@ async def test_late_relay_failure_stops_active_trial_without_cancelling_neighbor
 
     assert result.verifier_result is None
     assert (
-        error_category(result.exception_info.exception_type)
+        error_category(result.exception_info.exception_type, categories=ERROR_CATEGORIES)
         is ErrorCategory.INFRASTRUCTURE
     )
     assert Job._is_resume_retryable_result(result)
@@ -337,7 +324,7 @@ async def test_late_relay_failure_stops_active_trial_without_cancelling_neighbor
     native = TrialResult.model_validate_json(victim.paths.result_path.read_text())
     assert native.verifier_result is None
     assert (
-        error_category(native.exception_info.exception_type)
+        error_category(native.exception_info.exception_type, categories=ERROR_CATEGORIES)
         is ErrorCategory.INFRASTRUCTURE
     )
     assert Job._is_resume_retryable_result(native)
@@ -357,7 +344,7 @@ async def test_late_relay_failure_stops_active_trial_without_cancelling_neighbor
 )
 async def test_runtime_failure_and_unconfirmed_teardown_remain_unscored(tmp_path, monkeypatch, failure):
     factory = ProcessTaskFactory(tmp_path / "guest")
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
     reward = 0 if failure.startswith("teardown") else 1
     trial = await Trial.create(
         trial_config(tmp_path, "runtime-failure", guest_root=tmp_path / "guest", reward=reward)
@@ -419,7 +406,7 @@ async def test_runtime_failure_and_unconfirmed_teardown_remain_unscored(tmp_path
         assert result.completion is None and stored.completion is None
     else:
         assert result.verifier_result is None and stored.verifier_result is None
-        assert error_category(result.exception_info.exception_type) is ErrorCategory.INFRASTRUCTURE
+        assert error_category(result.exception_info.exception_type, categories=ERROR_CATEGORIES) is ErrorCategory.INFRASTRUCTURE
         assert (
             "TimeoutError" if failure == "collection_deadline" else "RuntimeError"
         ) in result.exception_info.exception_traceback

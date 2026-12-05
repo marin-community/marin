@@ -102,6 +102,12 @@ jobs:
 
       - env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # A job-local JAX compilation cache lets xdist workers and tests reuse each
+          # other's compiled programs. Entries are keyed by host CPU type, which varies
+          # across hosted runners, so the cache is not carried between jobs.
+          JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-compilation-cache
+          JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
+          JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES: "-1"
         # pytest exits 5 when it collects no tests. The diff-based selector can hand a lane
         # only tests that its default marker filter deselects (integration, slow,
         # requires_cluster, ...) — e.g. a PR that touches just an integration test file —
@@ -382,10 +388,6 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "vendor/harbor/uv.lock"
-      - name: Require local namespace support
-        run: |
-          uv run --isolated --project vendor/harbor --frozen --extra runtime python -c \
-            'from shellbox.backends.local.machine import LocalMachineFactory; LocalMachineFactory()'
       - name: Check Harbor lock and offline runtime
         run: uv run --no-project infra/ci/run_harbor_tests.py
 
@@ -406,10 +408,6 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Install Shellbox test environment
         run: uv sync --package marin-taskcompendium --package marin-shellbox --extra iris --extra shellsim --group test --frozen
-      - name: Require local namespace support
-        run: |
-          uv run --no-sync --package marin-shellbox --frozen python -c \
-            'from shellbox.backends.local.machine import LocalMachineFactory; LocalMachineFactory()'
       - name: Test Shellbox
         run: uv run --no-sync --package marin-shellbox --frozen --group test pytest -c lib/taskcompendium/pyproject.toml lib/shellbox/tests -q
 
@@ -483,15 +481,10 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
-      - name: Test Taskforge and its capability environments
-        run: >-
-          uv run --package marin-taskforge --frozen --group test pytest
-          -c lib/taskforge/pyproject.toml lib/taskforge/tests
-          experiments/post_training/capability_driven_envs/tests -q
-
+      - name: Test Taskforge
+        run: uv run --frozen --package marin-taskforge --group test pytest lib/taskforge/tests -q
       - name: Type-check Taskforge
-        working-directory: lib/taskforge
-        run: uvx --from 'pyrefly>=1.0.0,<1.1.0' pyrefly check
+        run: uv run --frozen --package marin-taskforge --group test pyrefly check --config lib/taskforge/pyproject.toml
 
   iris_e2e_smoke:
     name: iris-e2e-smoke
@@ -567,9 +560,10 @@ jobs:
       - name: Exercise packaging, launchers, and verifier
         working-directory: vendor/skyrl
         run: |
-          uv run --isolated --frozen --extra cpu --group harbor-test --no-group dev --with pytest==8.4.2 --with pytest-asyncio==1.4.0 pytest -q \
+          uv run --isolated --frozen --extra cpu --no-group dev --with pytest==8.4.2 --with pytest-asyncio==1.4.0 pytest -q \
             infra/tests/test_*.py cloud/iris/tests/test_*.py skyrl-gym/tests/test_*.py skyrl-train/tests/test_*.py \
             skyrl-train/tests/cpu/test_remote_safetensors.py \
+            skyrl-train/tests/cpu/test_rollout_masking_diagnostics.py \
             skyrl-train/tests/cpu/test_dataset.py \
             skyrl-train/tests/cpu/test_megatron_router_replay_plumbing.py \
             skyrl-train/tests/cpu/test_compact_distillation.py \
@@ -580,7 +574,12 @@ jobs:
             skyrl-train/tests/cpu/test_grug_log_scaling.py \
             skyrl-train/tests/cpu/test_reference_likelihood.py \
             skyrl-train/tests/cpu/test_batch_assembly.py \
-            skyrl-train/tests/cpu/test_prompt_quarantine.py
+            skyrl-train/tests/cpu/test_prompt_quarantine.py \
+            skyrl-train/tests/cpu/test_loop_detection.py \
+            skyrl-train/tests/cpu/test_loop_penalty_shaping.py \
+            skyrl-train/tests/cpu/test_loop_judge.py \
+            skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
+            skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
 
   unit_tests:
     name: unit-tests

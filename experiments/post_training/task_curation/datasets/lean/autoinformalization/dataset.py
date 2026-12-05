@@ -11,13 +11,14 @@ through ``statement_row_contract``, so those follow Marin's current toolchain an
 
 from dataclasses import asdict
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage, verifyit_spec
+from taskcompendium.models import GraderMachine, TaskSpec, TextMessage, verifyit_spec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
-from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSpec
+from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSpec, StripReasoningBlocks
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean.numina import (
@@ -27,11 +28,10 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     statement_row_contract,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 DATASET_REPO = "flufcloud/numinamath-lean-autoinformalization"
 DATASET_REVISION = "f40c2e60cfd0012dfdfc6f2fab880399d5e7b4b4"
-SPLIT_ROWS = {"train": 3070, "eval": 119}
 JUDGE_OUTPUT_TOKENS = 4096
 
 INSTRUCTIONS = """Translate the Lean 4 theorem statement below into a self-contained natural-language
@@ -88,7 +88,7 @@ def judge_spec(formal: str, problem: str) -> JudgeSpec:
         max_completion_tokens=JUDGE_OUTPUT_TOKENS,
         incomplete_retry_tokens=0,
         transport_attempts=1,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         strip_reasoning_blocks=True,
     )
 
@@ -100,7 +100,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         return contract
     formal = formal_source(contract.prefix, contract.statement)
     spec = judge_spec(formal, data["problem"])
-    package = verifyit_package(spec, environment=required_grader_environment(context))
+    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     prompt = TextMessage(role="user", content=INSTRUCTIONS.format(formal=formal))
     evidence = {
         **{
@@ -129,10 +129,14 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="Hugging Face:project-numina/NuminaMath-LEAN/auto-informalization"
-                + ("/validation" if intended_use is IntendedUse.EVAL else ""),
-                title=f"project-numina/NuminaMath-LEAN auto-informalization · {split}",
-                origin="Hugging Face",
+                data_restriction=DataRestriction.OPEN,
+                origin=SourceOrigin.PROJECT_NUMINA,
+                upstream_dataset="NuminaMath-LEAN",
+                upstream_name="NuminaMath-LEAN",
+                subset="auto-informalization",
+                variant="validation" if intended_use is IntendedUse.EVAL else None,
+                build_path="Auto-informalization curation",
+                upstream_url=f"https://huggingface.co/datasets/{DATASET_REPO}",
                 family="math-auto-informalization",
                 tags=(
                     *(("eval", "validation") if intended_use is IntendedUse.EVAL else ("rl", "train")),
@@ -142,7 +146,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "single-turn",
                     "license:apache-2.0",
                 ),
-                count=SPLIT_ROWS[split],
                 notes="Human-written Lean statements translated to natural language with binary semantic reward.",
             ),
             config=CurationRecipe(

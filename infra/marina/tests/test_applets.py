@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import gzip
+import html
 import io
 import json
 import shutil
@@ -10,18 +11,20 @@ import tarfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Barrier
 from typing import cast
+from xml.etree import ElementTree as ET
 
 import pytest
 from click.testing import CliRunner
 from marina.applets import AppletManifest, AppletNotFound, AppletStore, applet_role, package_applet, read_applet_package
 from marina.cli import cli
 from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
-from marina.db import UrlDatabase, grant_read
-from marina.releases import require_current_main
+from marina.db import UrlDatabase, grant_read_on_connection
+from marina.releases import require_release_checkout
 from marina.server import MarinaConfig, MarinaSurface, create_app
 from marina.table_load import read_table, table_statements
 from marina.testing import isolated_database
@@ -63,6 +66,7 @@ def test_directory_lists_all_apps_and_paginates_sorted_releases(tmp_path: Path, 
         first = client.get("/")
         assert first.headers["cache-control"] == "private, no-store"
         links = PageLinks(first.text).links
+        assert any(link["href"] == "/rss.xml" for link in links)
         assert [link["href"] for link in links if link["href"] in paths] == paths[::-1][:50]
         next_url = next(link["href"] for link in links if link.get("rel") == "next")
         last = client.get(next_url)
@@ -331,9 +335,9 @@ def test_release_rejects_ignored_files_in_static_package(
 
 
 @pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
-def test_require_current_main_allows_detached_ci_checkout(release_checkout: Path) -> None:
+def test_release_checkout_main_requires_exact_origin_main(release_checkout: Path) -> None:
     subprocess.run(["git", "checkout", "--detach"], cwd=release_checkout, check=True, capture_output=True)
-    commit = require_current_main(release_checkout)
+    commit = require_release_checkout(release_checkout)
     assert subprocess.check_output(["git", "show", f"{commit}:demo/dist/index.html"], cwd=release_checkout) == (
         b"<h1>Released app</h1>"
     )
@@ -341,7 +345,7 @@ def test_require_current_main_allows_detached_ci_checkout(release_checkout: Path
 
 @pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
 @pytest.mark.parametrize("change", ["untracked", "modified", "staged", "unmerged", "old_ci_rerun"])
-def test_require_current_main_rejects_unreleased_source(release_checkout: Path, change: str) -> None:
+def test_release_checkout_rejects_unreleased_main_source(release_checkout: Path, change: str) -> None:
     if change == "untracked":
         (release_checkout / "extra.txt").write_text("unreviewed")
     else:
@@ -362,7 +366,7 @@ def test_require_current_main_rejects_unreleased_source(release_checkout: Path, 
         for command in arguments:
             subprocess.run(["git", *command], cwd=release_checkout, check=True, capture_output=True)
     with pytest.raises(RuntimeError):
-        require_current_main(release_checkout)
+        require_release_checkout(release_checkout)
 
 
 @pytest.mark.parametrize("release_checkout", ["build"], indirect=True)
@@ -559,7 +563,7 @@ def test_publish_demo_serves_files_schema_query_and_python_api(tmp_path: Path, d
         connection.execute(text("CREATE SCHEMA shared_read"))
         connection.execute(text("CREATE TABLE shared_read.values (value INTEGER)"))
         connection.execute(text("INSERT INTO shared_read.values VALUES (17)"))
-    grant_read(store.engine, "shared_read", APPLET_READER_ROLE)
+        grant_read_on_connection(connection, "shared_read", APPLET_READER_ROLE)
     shared = client.post(
         f"/a/{applet_id}/query",
         json={"sql": "SELECT value FROM shared_read.values", "parameters": {}},
@@ -753,6 +757,7 @@ def test_public_applet_surface_serves_only_public_reads(tmp_path: Path, database
     assert public_client.post(f"/a/{applet_id}/query", json={"sql": "SELECT 1"}).status_code == 404
     assert public_client.post(f"{revision_path}api/problems").status_code == 404
     assert public_client.get("/api/marina/applets").status_code == 404
+    assert public_client.get("/rss.xml").status_code == 404
 
     updated = publisher.post(
         f"/api/marina/applets/{applet_id}",
@@ -1063,6 +1068,52 @@ def test_authenticated_users_share_applet_lifecycle(
         store.engine.dispose()
 
 
+def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path: Path, database_url: str) -> None:
+    with isolated_database(database_url) as local_url:
+        _, store = applet_client_and_store(tmp_path, local_url)
+        config = MarinaConfig(
+            data_root=str(tmp_path / "data"),
+            iap_audience=None,
+            database=store.database,
+            canonical_origin="https://marina.example",
+            applet_origin="https://applets.example",
+        )
+        package = read_applet_package(package_applet(DEMO_APPLET))
+        first = store.publish(package, "publisher")
+        updated = replace(package.manifest, title="Apps & Tools", description="Compare <draft> & final")
+        second = store.publish(replace(package, manifest=updated), "publisher", first.applet_id, 1)
+        store.rollback(first.applet_id, 1, 2)
+
+        with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
+            feed = client.get("/rss.xml")
+            assert feed.headers["content-type"].split(";")[0] == "application/rss+xml"
+            assert feed.headers["cache-control"] == "private, no-store"
+            rss = ET.fromstring(feed.content)
+            assert rss.attrib["version"] == "2.0"
+            assert rss.findtext("channel/link") == "https://marina.example/"
+            newer, older = rss.findall("channel/item")
+            assert [item.findtext("link") for item in (newer, older)] == [
+                "https://applets.example" + second.path,
+                "https://applets.example" + first.path,
+            ]
+            assert newer.findtext("title") == "Apps & Tools (v2)"
+            assert html.unescape(newer.findtext("description", "")) == updated.description
+            assert older.findtext("title") == f"{package.manifest.title} (v1)"
+            assert newer.findtext("guid") != older.findtext("guid")
+            published_at = store.versions(first.applet_id)[0].published_at
+            assert parsedate_to_datetime(newer.findtext("pubDate", "")) == published_at.replace(microsecond=0)
+            store.archive(first.applet_id)
+            assert ET.fromstring(client.get("/rss.xml").content).findall("channel/item") == []
+
+        store.close()
+
+
+def test_app_release_feed_requires_authentication(tmp_path: Path) -> None:
+    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None)
+    with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
+        assert remote.get("/rss.xml").status_code == 401
+
+
 def test_publish_rejects_archive_escape(tmp_path: Path, database_url: str) -> None:
     client, _store = applet_client_and_store(tmp_path, database_url)
     buffer = io.BytesIO()
@@ -1317,6 +1368,30 @@ def test_release_dry_run_reports_checks_and_runtime_omissions() -> None:
     ]
 
 
+@pytest.mark.parametrize("release_checkout", ["build"], indirect=True)
+def test_release_build_can_require_publish_only_inputs(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_script = release_checkout / "build.py"
+    build_script.write_text(
+        "import os\n"
+        "if os.environ.get('MARINA_PRODUCTION_RELEASE') == '1':\n"
+        "    raise SystemExit(12)\n" + build_script.read_text()
+    )
+
+    def http_request(*_args: object, **_kwargs: object) -> RequestsResponse:
+        pytest.fail("An incomplete package must be rejected before upload")
+
+    monkeypatch.setattr("marina.client.requests.request", http_request)
+    runner = CliRunner()
+    args = ["release", str(release_checkout), "--json"]
+    dry_run = runner.invoke(cli, [*args, "--dry-run"])
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "dist/index.html" in json.loads(dry_run.output)["files"]
+
+    publishing = runner.invoke(cli, [*args, "--allow-dirty", "--base-version", "7"])
+    assert publishing.exit_code == 1
+    assert "exit status 12" in publishing.output
+
+
 def test_release_cli_sends_public_mode(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests: list[tuple[str, str, dict[str, object] | None]] = []
 
@@ -1463,3 +1538,194 @@ def test_package_ignores_generated_python_bytecode(tmp_path: Path) -> None:
         "server/__init__.py",
         "server/app.py",
     ]
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_require_landed_release_accepts_the_branch_tip_and_ancestors(release_checkout: Path) -> None:
+    """A declared release branch accepts its tip and any commit origin already contains."""
+    subprocess.run(["git", "push", "origin", "HEAD:integration"], cwd=release_checkout, check=True, capture_output=True)
+    commit = require_release_checkout(release_checkout, branch="integration")
+    assert (
+        commit
+        == subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=release_checkout, check=True, capture_output=True, text=True
+        ).stdout.strip()
+    )
+    # The branch tip moves ahead; the release cut stays landed as an ancestor.
+    (release_checkout / "extra.txt").write_text("reviewed")
+    for arguments in (
+        ["add", "."],
+        ["commit", "-m", "advance"],
+        ["push", "origin", "HEAD:integration"],
+    ):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-q", "HEAD^"], cwd=release_checkout, check=True, capture_output=True)
+    assert require_release_checkout(release_checkout, branch="integration") == commit
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_require_landed_release_rejects_unlanded_source(release_checkout: Path) -> None:
+    subprocess.run(["git", "push", "origin", "HEAD:integration"], cwd=release_checkout, check=True, capture_output=True)
+    (release_checkout / "extra.txt").write_text("unreviewed")
+    for arguments in (["add", "."], ["commit", "-m", "unlanded"]):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    with pytest.raises(RuntimeError, match="not landed on origin/integration"):
+        require_release_checkout(release_checkout, branch="integration")
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_release_with_release_branch_records_the_branch_and_refuses_unlanded(
+    release_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The declared branch drives the guard, and the provenance names what was cut."""
+    metadata: dict | None = None
+    requests: list[str] = []
+
+    def http_request(method: str, url: str, **kwargs: object) -> RequestsResponse:
+        nonlocal metadata
+        requests.append(method)
+        if method == "GET":
+            if url.endswith("marina-release.json") and metadata is None:
+                not_found = json_response({"detail": "applet file not found"})
+                not_found.status_code = 404
+                return not_found
+            return json_response(
+                {
+                    "current_version": 7,
+                    "authenticated_url": "http://localhost:8080/a/00000000-0000-0000-0000-000000000001",
+                }
+            )
+        package = read_applet_package(kwargs["data"])
+        metadata = json.loads(package.files["dist/marina-release.json"])
+        return json_response({"id": "00000000-0000-0000-0000-000000000001", "version": 8, "path": "/a/id/v/8/"})
+
+    monkeypatch.setattr("marina.client.requests.request", http_request)
+    for arguments in (["checkout", "-q", "-b", "integration"], ["push", "origin", "HEAD:integration"]):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    args = [
+        "release",
+        str(release_checkout),
+        "--base-version",
+        "7",
+        "--url",
+        "http://localhost:8080",
+        "--release-branch",
+        "integration",
+    ]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert [method for method in requests if method == "POST"] == ["POST"]
+    assert metadata is not None and metadata["branch"] == "integration"
+
+    # A commit the branch does not contain refuses before any publish.
+    (release_checkout / "extra.txt").write_text("unreviewed")
+    for arguments in (["add", "."], ["commit", "-m", "unlanded"]):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    unlanded = CliRunner().invoke(cli, args)
+    assert unlanded.exit_code == 1
+    assert "not landed on origin/integration" in unlanded.output
+    assert [method for method in requests if method == "POST"] == ["POST"]
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_release_rejects_allow_dirty_with_release_branch(release_checkout: Path) -> None:
+    """The mutual exclusion is a usage error: the release never starts."""
+    result = CliRunner().invoke(
+        cli,
+        [
+            "release",
+            str(release_checkout),
+            "--base-version",
+            "7",
+            "--allow-dirty",
+            "--release-branch",
+            "integration",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "--release-branch" in result.output and "--allow-dirty" in result.output
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_require_release_checkout_prefers_the_branch_over_a_same_named_tag(release_checkout: Path) -> None:
+    """A tag sharing the branch's name must not shadow the ancestry check."""
+    subprocess.run(["git", "push", "origin", "HEAD:integration"], cwd=release_checkout, check=True, capture_output=True)
+    tip = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=release_checkout, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    # An unlanded descendant commit, tagged with the branch's name on origin.
+    (release_checkout / "extra.txt").write_text("unlanded")
+    for arguments in (
+        ["add", "."],
+        ["commit", "-m", "unlanded"],
+        ["tag", "integration"],
+        ["push", "origin", "integration"],
+    ):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    with pytest.raises(RuntimeError, match="not landed on origin/integration"):
+        require_release_checkout(release_checkout, branch="integration")
+    subprocess.run(["git", "checkout", "-q", tip], cwd=release_checkout, check=True, capture_output=True)
+    assert require_release_checkout(release_checkout, branch="integration") == tip
+
+
+@pytest.mark.parametrize("release_checkout", ["static"], indirect=True)
+def test_release_refuses_a_checkout_behind_the_live_release(
+    release_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale checkout on the same branch cannot republish older source as landed."""
+    metadata: dict | None = None
+    requests: list[str] = []
+
+    def http_request(method: str, url: str, **kwargs: object) -> RequestsResponse:
+        nonlocal metadata
+        if method == "POST":
+            requests.append(method)
+            package = read_applet_package(kwargs["data"])
+            metadata = json.loads(package.files["dist/marina-release.json"])
+            return json_response({"id": "00000000-0000-0000-0000-000000000001", "version": 8, "path": "/a/id/v/8/"})
+        if url.endswith("marina-release.json"):
+            if metadata is None:
+                not_found = json_response({"detail": "applet file not found"})
+                not_found.status_code = 404
+                return not_found
+            return json_response(metadata)
+        return json_response(
+            {
+                "current_version": 8,
+                "authenticated_url": "http://localhost:8080/a/00000000-0000-0000-0000-000000000001",
+            }
+        )
+
+    monkeypatch.setattr("marina.client.requests.request", http_request)
+    (release_checkout / "extra.txt").write_text("released")
+    for arguments in (
+        ["add", "."],
+        ["commit", "-m", "released"],
+        ["checkout", "-q", "-b", "integration"],
+        ["push", "origin", "HEAD:integration"],
+    ):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    args = [
+        "release",
+        str(release_checkout),
+        "--base-version",
+        "8",
+        "--url",
+        "http://localhost:8080",
+        "--release-branch",
+        "integration",
+    ]
+    released = CliRunner().invoke(cli, args)
+    assert released.exit_code == 0, released.output
+    live_commit = metadata["commit"]
+    # Move the branch forward on origin, then check out the released commit: a stale
+    # worktree on the same branch must refuse before publishing.
+    (release_checkout / "extra.txt").write_text("newer")
+    for arguments in (["add", "."], ["commit", "-m", "newer"], ["push", "origin", "HEAD:integration"]):
+        subprocess.run(["git", *arguments], cwd=release_checkout, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-q", f"{live_commit}^"], cwd=release_checkout, check=True, capture_output=True)
+    stale = CliRunner().invoke(cli, args)
+    assert stale.exit_code == 1
+    assert "ahead of this checkout" in stale.output
+    assert len(requests) == 1
+    assert metadata["branch"] == "integration"

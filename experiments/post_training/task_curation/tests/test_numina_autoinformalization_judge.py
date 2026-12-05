@@ -61,7 +61,7 @@ def test_judge_text_isolated_from_candidate_and_visible_verdicts_are_strict(judg
     client_class = grade_judge.openai.OpenAI
 
     def client(**kwargs):
-        return client_class(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+        return client_class(**{**kwargs, "http_client": httpx.Client(transport=httpx.MockTransport(respond))})
 
     monkeypatch.setattr(grade_judge.openai, "OpenAI", client)
     connection = grade_judge.JudgeConnection("https://offline.invalid/v1", "unused", default_model="offline-model")
@@ -73,7 +73,8 @@ def test_judge_text_isolated_from_candidate_and_visible_verdicts_are_strict(judg
             judge_spec, "<think>PRIVATE REASONING</think>" + candidate, connection=connection, runtime=None
         )
         assert reward.reward == expected
-    assert len(requests) == 1
+    # Conflicting verdicts get verifyit's parse retries and one corrective request, and still never score.
+    assert len(requests) == (judge_spec.parse_attempts + 1 if reply == "PASS\nFAIL" else 1)
     messages = requests[0]["messages"]
     assert [message["role"] for message in messages] == ["system", "user"]
     assert candidate not in messages[0]["content"]

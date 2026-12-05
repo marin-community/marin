@@ -14,9 +14,9 @@ from rolloutengine.test_support import (
     tool_observations,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend
+from shellbox.machine import Backend, CommandSemantics
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 
 from experiments.post_training.task_curation.datasets.protocol_probes import (
     NONCE_FILE,
@@ -59,7 +59,7 @@ async def test_tool_probe_rewards_only_an_executed_command(turns, reward):
     model = ReplayModel(turns)
 
     graded = await engine(model, {Backend.SHELLSIM: ShellSimMachineFactory()}).run_task(
-        rollout_spec(TOOL_TASK, machine=machine_runtime(backend=Backend.SHELLSIM))
+        rollout_spec(TOOL_TASK, machine=machine_runtime())
     )
 
     assert graded.grade.reward == reward

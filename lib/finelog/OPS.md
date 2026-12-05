@@ -348,6 +348,32 @@ Levanter automated telemetry each have 32 GiB, node-agent telemetry has 15 GiB,
 Iris RPC has 1 GiB, vLLM has 2 GiB, and other telemetry services have 2 GiB.
 All `levanter.metrics` objects share its retention budget.
 
+### SkyRL rejected-group diagnostics
+
+With `trainer.rollout_spans` enabled, new SkyRL runs emit
+`rollout_group_disposition` and `rollout_rejected_trajectory` events in
+`telemetry_v1.marinskyrl`. A disposition records `primary_rejection` and
+`masked_reasons`, a JSON-encoded map of exception-type counts for rows without
+loss tokens (`no_loss_tokens` when no exception is recorded). The event body
+stays flat for the telemetry wire schema. These counts describe observed
+exceptions; they do not infer a cause for otherwise masked rows.
+
+Rejected groups keep one small summary per projected trajectory row even when
+no token payload is stored: UID, task ID, source, exception type, verifier reason
+and status, grade outcome, stop reason, loss-mask and baseline eligibility.
+Verifier reasons are capped at 4,096 UTF-8 bytes and carry an explicit truncation
+flag. Prompts, response tokens and logprob arrays are omitted. `row_index` and
+`is_last_step` distinguish rows in step projections; row counts need not equal
+physical rollout counts.
+
+Use the body's `batch_id` for the batch admission was evaluated against. For
+a stale group this is the earliest open batch, since no batch accepted it.
+`rollout_policy_step` identifies the generating policy. The `step` attribute is the driver step that drained the
+event, which can differ during lookahead. Bound queries by `timestamp_ms` and
+select both event names plus `attributes_json` and `body_json`; join summaries
+by job/execution, UID, batch ID and generating policy. Older runs lack these
+fields and cannot be backfilled from discarded payloads.
+
 ### Migrate the root telemetry hot set
 
 `finelog-migrate` rewrites the `telemetry_v1` hot set inside the existing hub
@@ -739,7 +765,11 @@ and `index_artifacts`. While compaction still has runs left, the cycle skips the
 A growing `segment_count` in `finelog namespaces <name>`, with `maintenance cycle
 waited for a slot` reporting waits of many minutes, means compaction is falling
 behind flushes. Reads then open every L0 because an L0
-spans the whole key range.
+spans the whole key range. `segment_count_by_level` in the same output lists the
+count at each compaction level, L0 first, so the first number is the backlog. On the
+marin hub the Grafana rule `FinelogSegmentBacklog` fires on the L0 count, and the
+Clusters dashboard lists it per table; see
+[`infra/grafana/README.md`](../../infra/grafana/README.md#alerting).
 
 `slow batch stage breakdown` reports `read_ms`, `chunk_encode_ms`, and `push_ms`
 for one turn, with its source cursor range, row count, chunk count, and encoded
@@ -869,6 +899,28 @@ records its rendered dashboard `window`; literal query files record `window: nul
 because their bounds come from their SQL. RPC wall time includes queueing;
 it does not isolate planner CPU. Keep the original Parquet files for the
 baseline and compare result digests before interpreting a sampled speedup.
+
+## Diagnosing blocked ingestion and registration
+
+A Ready pod can have a blocked storage path. A full blocking pool can prevent
+ingestion and publication while `/health` still returns `ok`. Compare visible,
+published, and settled positions in the table's Forwarding card. Inspect
+process threads when all three stop. The ingest buffer does not count queued
+RPC requests, so RSS can increase while the buffer stays small.
+
+Use WebSocket exec if the Kubernetes endpoint rejects SPDY upgrades:
+
+```bash
+KUBECTL_REMOTE_COMMAND_WEBSOCKETS=true kubectl \
+  --kubeconfig ~/.kube/coreweave-iris --context <context> -n iris \
+  exec <pod> -c finelog -- cat /proc/1/status
+```
+
+[Incident 1046](https://marina.oa.dev/echo/wiki/1046) shows how to capture
+thread stacks from a temporary debug container with `SYS_PTRACE`. With a
+`node-local` cache, an approved container restart in the same pod keeps the
+`emptyDir` cache. Pod replacement discards that cache. Neither action keeps
+queued requests in process memory.
 
 ## Diagnosing Kubernetes mirror readiness
 

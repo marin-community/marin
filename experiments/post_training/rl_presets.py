@@ -7,16 +7,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
-import yaml
 from finestore.rl.rl_progress import Invariant
-from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import (
     ArtifactDataSource,
@@ -28,67 +25,37 @@ from marin.rl.skyrl import (
     SkyRLRolePlan,
 )
 from pydantic import BaseModel, Field, PositiveInt
+from rigging.task_errors import RetrySettings
 from skyrlrecipe import RecipePatch, sections
 from skyrlrecipe.declared import (
     BestCheckpointCallback,
     Callback,
     CheckpointCallback,
     EvaluationCallback,
+    EvaluationCoverage,
     EvaluationProfile,
-    HarborEvaluationCallback,
-    HarborEvaluationCohort,
     HFModelSaveCallback,
+    PooledCheckpointEvaluation,
 )
 from skyrlrecipe.locality import RoleTopologyMode
 
-from experiments.post_training.task_curation.selection import TRAIN_FILENAME
+from experiments.post_training.rl_checkpoint_eval import (
+    CHECKPOINT_EVALUATION_TIMEOUT,
+    MINIMUM_COHORT_COVERAGE,
+    CheckpointCohort,
+    checkpoint_cohorts,
+)
+from experiments.post_training.task_curation.selection import TRAIN_FILENAME, VALIDATION_FILENAME, TrainingHoldout
 
 UPDATE_SECONDS_METRIC = "speed/update_seconds"
+_HOLDOUT_FILE = Path(VALIDATION_FILENAME).stem
 GENERATE_WALL_SECONDS_METRIC = "generate/wall_seconds"
 MINIMUM_TASK_COVERAGE = 0.99
 
-
-def harbor_evaluation(path: Path) -> HarborEvaluationCallback:
-    """Load the pinned cohorts and job settings for in-training Harbor evaluation."""
-    config = yaml.safe_load(path.read_text())
-    cohorts = []
-    for cohort in config["cohorts"]:
-        job = deepcopy({**config["job"], **cohort.get("job", {})})
-        job["tasks"] = [
-            {
-                "git_url": cohort["git_url"],
-                "git_commit_id": cohort["git_commit_id"],
-                "path": task_path,
-                "source": cohort["name"],
-            }
-            for task_path in cohort["paths"]
-        ]
-        cohorts.append(HarborEvaluationCohort(name=cohort["name"], job=job, reward_key="reward"))
-    return HarborEvaluationCallback(
-        type="harbor_evaluation",
-        cohorts=tuple(cohorts),
-        timeout=config["timeout"],
-        minimum_coverage=config["minimum_coverage"],
-        minimum_native_coverage=MINIMUM_TASK_COVERAGE,
-        daytona_api_key_env=DAYTONA_EVAL_API_KEY_ENV,
-    )
-
-
-HARBOR_EVALUATION = harbor_evaluation(Path(__file__).with_name("rl_harbor.yaml"))
+CHECKPOINT_EVALUATION = checkpoint_cohorts()
 STOP_TOKEN_IDS = (128001, 128009)
-SAMPLED_TRAJECTORIES = sections.TrajectoryRetention(
-    phases=("train", "eval"),
-    sample_fraction=0.1,
-    sample_count_per_step=0,
-    required=True,
-    always_retain_failures=False,
-    always_retain_non_terminating=False,
-    always_retain_loops=False,
-)
-
-
 RL_TRAINING_BASE = RecipePatch(
-    environment=sections.Environment(task_sessions={"local": {}}),
+    environment=sections.Environment(task_sessions={"factory_order": ["shellsim", "docker", "local"]}),
     data=sections.Data(kind="parquet", shuffle=True),
     trainer=sections.Trainer(
         strategy="megatron",
@@ -242,6 +209,23 @@ class Training:
             callbacks.append(
                 CheckpointCallback(type="checkpoint", save_steps=preset.checkpoint_every or preset.updates + 1)
             )
+        minimum_scored_tasks = math.ceil(MINIMUM_TASK_COVERAGE * expected_tasks)
+        checkpoint_scores = None
+        if preset.checkpoint_evaluation:
+            cohorts = {
+                cohort.name: EvaluationCoverage(
+                    expected_tasks=len(cohort.packages),
+                    minimum_scored_tasks=math.ceil(MINIMUM_COHORT_COVERAGE * len(cohort.packages)),
+                )
+                for cohort in preset.checkpoint_evaluation
+            }
+            checkpoint_scores = PooledCheckpointEvaluation(
+                primary=EvaluationCoverage(expected_tasks=expected_tasks, minimum_scored_tasks=minimum_scored_tasks),
+                cohorts=cohorts,
+                timeout=CHECKPOINT_EVALUATION_TIMEOUT,
+            )
+            expected_tasks += sum(coverage.expected_tasks for coverage in cohorts.values())
+            minimum_scored_tasks += sum(coverage.minimum_scored_tasks for coverage in cohorts.values())
         if evaluation is not None:
             callbacks.append(
                 EvaluationCallback(
@@ -250,15 +234,9 @@ class Training:
                     eval_before_train=evaluation.at_start,
                     eval_on_train_end=not evaluation.every or preset.updates % evaluation.every != 0,
                     **({"additional_evaluations": profiles} if profiles else {}),
+                    **({"checkpoint_scores": checkpoint_scores} if checkpoint_scores is not None else {}),
                 )
             )
-        minimum_scored_tasks = math.ceil(MINIMUM_TASK_COVERAGE * expected_tasks)
-        if preset.harbor is not None:
-            callbacks.append(preset.harbor)
-            for cohort in preset.harbor.cohorts:
-                count = len(cohort.job["tasks"])
-                expected_tasks += count
-                minimum_scored_tasks += math.ceil(preset.harbor.minimum_coverage * count)
         if preset.checkpoints == "best":
             assert initial_model_uri is not None
             callbacks.append(
@@ -267,6 +245,11 @@ class Training:
                     initial_model_uri=initial_model_uri,
                     expected_tasks=expected_tasks,
                     minimum_scored_tasks=minimum_scored_tasks,
+                    **(
+                        {"selection_window": preset.best_window, "selection_interval": evaluation.every}
+                        if preset.best_window > 1
+                        else {}
+                    ),
                 )
             )
         every = preset.checkpoint_every
@@ -370,6 +353,12 @@ class Metric:
     higher_is_better: bool
     window: WindowStatistic = WindowStatistic.MEAN
 
+    source: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.window is WindowStatistic.GAIN_PER_GPU_HOUR) != bool(self.source):
+            raise ValueError("Gain-per-GPU-hour metrics require an explicit source key")
+
 
 @dataclass(frozen=True)
 class BatchMix:
@@ -394,16 +383,17 @@ class BatchMix:
 
 def validate_agentic_recipe(config: RecipePatch) -> None:
     document = config.to_skyrl()
-    harbor = (document.get("terminal_bench") or {}).get("harbor", {})
-    attempt_timeout = harbor.get("trial_attempt_timeout_sec")
+    sessions = document.get("environment", {}).get("task_sessions", {})
+    attempt_timeout = sessions.get("task_spec", {}).get("session", {}).get("attempt_timeout")
     if attempt_timeout is None:
         return
-    daytona = document.get("environment", {}).get("task_sessions", {}).get("daytona", {})
+    daytona = sessions.get("daytona") or {}
     if "ttl_minutes" in daytona and daytona["ttl_minutes"] * 60 < attempt_timeout:
-        raise ValueError("Daytona ttl_minutes must cover trial_attempt_timeout_sec")
+        raise ValueError("Daytona ttl_minutes must cover the task attempt timeout")
     stall = config.trainer.algorithm.group_admission.stall_timeout
-    if stall is not None and stall < (1 + harbor.get("max_retries", 0)) * attempt_timeout:
-        raise ValueError("group_admission.stall_timeout must cover the Harbor attempt and configured retries")
+    retry = RetrySettings.model_validate(sessions.get("retry", {}))
+    if stall is not None and stall < (1 + retry.max_retries) * attempt_timeout:
+        raise ValueError("group_admission.stall_timeout must cover the task attempt and configured retries")
 
 
 CheckpointPolicy = Literal["none", "latest", "best"]
@@ -417,15 +407,12 @@ class Preset:
     """
 
     name: str
-    revision: str
     recipe: Recipe
     updates: int
     measured: range
     tasks_input: Literal["forbidden", "required", "optional"] = "forbidden"
     accepts_settings: bool = True
     accepts_init: bool = False
-    publishes: bool = False
-    control_preset: str | None = None
     checkpoint_every: int | None = None
     checkpoints: CheckpointPolicy = "best"
     keep_every: int | None = None
@@ -433,6 +420,7 @@ class Preset:
     data_settings: frozenset[str] = frozenset()
     tasks: str
     model: ArtifactHfModel
+    speculative_decoding_model: sections.SpeculatorModel | None = None
     evaluations: tuple[Evaluation, ...]
     seed: int
     sample_namespace: str
@@ -442,18 +430,18 @@ class Preset:
     export: CheckpointPolicy = "none"
     batch_mix: BatchMix | None = None
     held_out_tasks: str | None = None
-    harbor: HarborEvaluationCallback | None = None
+    checkpoint_evaluation: tuple[CheckpointCohort, ...] = ()
     then: Callable[[ArtifactStep], ArtifactStep] | None = None
     guards: tuple[Metric, ...] = ()
     objectives: tuple[Metric, ...] = ()
     gaps: tuple[str, ...] = ()
     budget: str = "hours to days"
+    best_window: int = 1
+    training_holdout: TrainingHoldout | None = None
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
             raise ValueError("measured window must lie within the planned steps")
-        if self.gated and not self.guards:
-            raise ValueError("gated presets require guards")
         if self.held_out is not None and not self.held_out_tasks:
             raise ValueError("held-out evaluations require a held-out task selection")
         cadence = self.checkpoint_every
@@ -461,6 +449,14 @@ class Preset:
             raise ValueError("checkpoint_every must be positive")
         if self.keep_every is not None and self.keep_every <= 0:
             raise ValueError("keep_every must be positive")
+        if self.best_window < 1:
+            raise ValueError("best_window must be positive")
+        if self.best_window > 1 and (self.checkpoints != "best" or not self.evaluations[0].every):
+            raise ValueError('best_window above 1 needs checkpoints="best" and a scheduled primary evaluation')
+        if self.training_holdout is not None:
+            primary = self.evaluations[0] if len(self.evaluations) == 1 else None
+            if primary is None or (primary.source, primary.file, primary.sample) != ("tasks", _HOLDOUT_FILE, None):
+                raise ValueError(f"a training holdout requires exactly one unsampled tasks/{_HOLDOUT_FILE} evaluation")
         if self.export not in ("none", self.checkpoints):
             raise ValueError("export must be none or match checkpoints")
         if isinstance(self.recipe.layout.workload, Generation) and self.checkpoints != "none":
@@ -477,19 +473,18 @@ class Preset:
             if every and every % cadence:
                 raise ValueError('scheduled evaluations for checkpoints="best" must fall on checkpoint steps')
         validate_agentic_recipe(self.recipe.config)
-        if self.harbor is not None:
+        if self.checkpoint_evaluation:
             if not isinstance(self.recipe.layout.workload, Training) or not self.evaluations:
-                raise ValueError("Harbor evaluation requires a training preset with an evaluation")
-            generator = self.recipe.config.generator
-            if generator is not None and generator.to_skyrl().get("enable_http_endpoint") is False:
-                raise ValueError("Harbor evaluation requires generator.enable_http_endpoint")
+                raise ValueError("Checkpoint cohorts require a training preset with an evaluation")
+            if self.evaluations[0].answers != 1:
+                raise ValueError("Pooled checkpoint evaluation requires one answer per primary task")
         for evaluation in self.evaluations[1:]:
             if evaluation.every is not None or evaluation.at_start:
                 raise ValueError(f"non-primary evaluation {evaluation.name} accepts neither every nor at_start")
 
     @property
     def gated(self) -> bool:
-        return self.control_preset is not None
+        return bool(self.guards)
 
     @property
     def output_ttl_days(self) -> int | None:
@@ -511,12 +506,45 @@ class Preset:
         return (self.held_out or self.evaluations[0]) if self.gated and self.evaluations else None
 
 
-@dataclass(frozen=True)
-class ControlPin:
-    preset: str
-    commit: str
-    revision: str
-    replicates: int
+def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, window: int) -> Preset:
+    """Declare a curriculum-validation arm that selects its best checkpoint from held-out prompts.
+
+    The arm samples ``holdout`` prompts from its own admitted training selection, removes them
+    from training, and evaluates them every ``every`` updates. The best checkpoint maximizes the
+    arithmetic mean of the last ``window`` evaluations. Layout, deadlines and seed stay inherited.
+
+    The base's family-balanced batch mix is dropped: the arm trains on the post-holdout
+    remainder, whose per-family counts cannot guarantee the full mix's rollout pools.
+    """
+    if not preset.evaluations:
+        raise ValueError(f"curriculum preset {name} requires a base preset with an evaluation")
+    evaluation = replace(
+        preset.evaluations[0],
+        name="curriculum",
+        file=_HOLDOUT_FILE,
+        source="tasks",
+        sample=None,
+        every=every,
+        at_start=False,
+        profile=preset.evaluations[0].profile.replace(n_samples_per_prompt=1),
+    )
+    return replace(
+        preset,
+        name=name,
+        # The remainder cannot guarantee the base mix's rollout pools (see docstring).
+        batch_mix=None,
+        evaluations=(evaluation,),
+        held_out_tasks=None,
+        checkpoint_evaluation=(),
+        checkpoints="best",
+        export="best",
+        checkpoint_every=every,
+        best_window=window,
+        training_holdout=TrainingHoldout(holdout, preset.seed),
+        temporary_output=False,
+        retention=replace(preset.retention, checkpoints_in_run_output=True),
+        budget=f"{preset.updates} RL updates",
+    )
 
 
 @dataclass(frozen=True)
@@ -524,8 +552,7 @@ class ModelPresets:
     model: str
     presets: tuple[Preset, ...]
     namespace: str
-    control_pins: Mapping[str, ControlPin]
-    needs_completed_default_export: bool = False
+    default_export_marker: str | None = None
 
     def __post_init__(self) -> None:
         names: set[str] = set()

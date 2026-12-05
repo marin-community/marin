@@ -18,7 +18,7 @@ from experiments.post_training.task_curation.datasets.lean.autoinformalization.d
     sources as informalization_sources,
 )
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
-from experiments.post_training.task_curation.datasets.lean.eval_overlap import statement_key
+from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     Contract,
     GraderFailure,
@@ -39,6 +39,7 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     is_human_statement_row,
 )
 from experiments.post_training.task_curation.datasets.lean.numina import proof_key as numina_proof_key
+from experiments.post_training.task_curation.driver import _selected_sources
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 from experiments.post_training.task_curation.tests.lean_rows import (
     NUMINA,
@@ -243,7 +244,9 @@ def test_a_malformed_verdict_is_a_grader_failure(verdict):
 
 
 def test_the_proofnet_eval_is_left_out_of_default_campaigns():
-    assert proofs.sources()[0].declaration.type == "eval"
+    proofnet = proofs.sources()[0].name
+    assert proofnet not in _selected_sources(())
+    assert proofnet in _selected_sources((proofnet,))
 
 
 def test_root_copies_only_a_regular_file_the_candidate_left_and_never_fails_as_the_grader(tmp_path):
@@ -329,6 +332,10 @@ def test_eval_overlap_matches_statements_that_differ_only_in_binder_names_and_sp
     theirs = statement_key("theorem aime_1 (x y : Nat) (h1 : x = y) : x^2 = y ^ 2 := rfl")
     assert ours is not None and ours == theirs
     assert ours != statement_key("theorem aime_2 (x y : Nat) (h1 : x = y) : x ^ 3 = y ^ 3 := by")
+
+
+def test_the_reviewed_eval_overlaps_are_left_out_of_training():
+    assert REVIEWED_OVERLAPS.keys() <= EVAL_OVERLAP
 
 
 def test_the_fixture_rows_used_as_golden_controls_have_passing_proofs():

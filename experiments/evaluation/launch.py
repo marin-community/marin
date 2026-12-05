@@ -36,15 +36,15 @@ from evalrecords.records import (
     scoring_settings,
 )
 from fray.current_client import current_client
-from fray.types import ResourceConfig
+from fray.types import JobTags, ResourceConfig
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.client.client import IrisClient
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator
-from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
     ValidatedHarborConfig,
@@ -72,6 +72,7 @@ from marin.evaluation.serving_config import resolved_serve_config
 from marin.evaluation.task_worker import JUDGE_API_KEY
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
+from marin.inference.config import uses_native_vllm_group
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
@@ -79,18 +80,23 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import SecretSpec, resolve_secret_spec
+from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.curated import (
     DEFAULT_RUN_SEED,
+    agent_ref_for,
     corpus_key,
     corpus_steps,
     pinned_model,
     record_ref_for,
     resolve_selection,
+    runs_agent,
+    selected_sources,
     settings_for,
 )
 from experiments.evaluation.evals import (
+    DAYTONA_EVAL_SECRET,
     EvaluationDefinition,
     HarborDefinition,
     harbor_model_agent_kwargs,
@@ -103,6 +109,7 @@ from experiments.evaluation.policy_finalization import (
     requires_policy_judge,
 )
 from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.pipeline import download_hosts
 
 EVALUATION_CONTROLLER_CLUSTER = "marin"
 DEFAULT_EVAL_CONCURRENCY = 1
@@ -120,10 +127,22 @@ def _model_identity(model: ModelRef) -> dict:
         mode="json",
         exclude={
             "config_digest": True,
-            "config": {"serve": _SERVE_THROUGHPUT_FIELDS, "evaluation_num_concurrent": True},
-            "source_config": {"serve": _SERVE_THROUGHPUT_FIELDS, "evaluation_num_concurrent": True},
+            "config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
+            "source_config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
         },
     )
+
+
+def _judge_identity(config: ModelConfigRef | None) -> dict | None:
+    return None if config is None else config.model_dump(mode="json", exclude={"evaluation_request_timeout"})
 
 
 def _evaluation_identity(evaluation: EvalRef) -> dict:
@@ -168,16 +187,20 @@ class LaunchSpec:
     judge_model: ModelConfig | None = None
     judge_accelerator: str | None = None
     seed: int | None = None
-    task_evidence: TaskEvidence = TaskEvidence.EMBEDDED
+    task_evidence: TaskEvidence | None = None
     retry_unscored_harbor_trials: bool = False
     version: str | None = None
     description: str | None = None
+    tags: JobTags | None = None
+    """The launch's ``--tracking-*`` tags for the orchestrator job, whose description is ``description``."""
     resume_results_path: str | None = None
     cache_key: str | None = None
     """Reuse evaluation records for this key and the same resolved configuration."""
     run_id: str | None = None
     policy_finalization: PolicyFinalization | None = None
     rl_attempt: RLAttemptRef | None = None
+    task_machine_backend: Backend | None = None
+    """Replaces the task-machine backend of every curated selection that runs on task machines."""
 
 
 # EvalDash scans these record roots (`DEFAULT_SCAN_PREFIXES` adds read-only legacy roots).
@@ -271,9 +294,10 @@ def _resolve_definitions(
     limit: int | None,
     seed: int | None,
     default_seed: int | None,
-    task_evidence: TaskEvidence,
+    task_evidence: TaskEvidence | None,
     retry_unscored_harbor_trials: bool,
     judge_model: ModelConfig | None,
+    task_machine_backend: Backend | None,
 ) -> tuple[tuple[str, _ResolvedDefinition], ...]:
     harbor_definitions = [definition for _, definition in definitions if isinstance(definition, HarborDefinition)]
     harbor_runtime = harbor_runtime_descriptor() if harbor_definitions else None
@@ -292,24 +316,40 @@ def _resolve_definitions(
             protocol = resolve_selection(
                 definition, PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION
             )
-            settings = settings_for(definition, model, limit, seed, default_seed, task_evidence)
+            settings = settings_for(
+                definition, protocol, model, limit, seed, default_seed, task_machine_backend, task_evidence
+            )
+            secret_env: dict[str, SecretSpec] = {
+                **definition.run.task_secrets,
+                **({JUDGE_API_KEY: definition.run.judge_api_key} if definition.run.judge is not None else {}),
+            }
+            egress_allow = (
+                (urlsplit(definition.run.judge_endpoint).hostname,) if definition.run.judge_endpoint is not None else ()
+            )
+            egress_allow += tuple(
+                host
+                for source in selected_sources(protocol)
+                if source.config is not None
+                for host in download_hosts(source.config.recipe)
+            )
+            deployment = evaluation_deployment(settings.task_machine)
+            backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
+            for credential in deployment.credentials():
+                secret_env[credential] = backend_secrets.get(credential, (f"env:{credential}",))
+            egress_allow += deployment.egress()
             resolved.append(
                 (
                     name,
                     _ResolvedDefinition(
-                        record_ref=record_ref_for(definition, protocol, settings),
+                        record_ref=record_ref_for(
+                            definition, protocol, settings, agent_ref_for(protocol, model, settings)
+                        ),
                         runtime_descriptor="taskspec:" + EVALUATION_EXECUTION_REVISION,
                         cache_runtime_descriptor="taskspec:" + EVALUATION_EXECUTION_REVISION,
                         executor=None,
                         endpoint_route=EndpointRoute.DIRECT,
-                        secret_env=(
-                            {JUDGE_API_KEY: definition.run.judge_api_key} if definition.run.judge is not None else {}
-                        ),
-                        egress_allow=(
-                            (urlsplit(definition.run.judge_endpoint).hostname,)
-                            if definition.run.judge_endpoint is not None
-                            else ()
-                        ),
+                        secret_env=secret_env,
+                        egress_allow=egress_allow,
                     ),
                 )
             )
@@ -317,18 +357,17 @@ def _resolve_definitions(
 
         config: ValidatedHarborConfig = next(validated_configs)
         validate_harbor_dataset_source(config)
-        runtime_task_limit = definition.max_eval_instances if limit is None else limit
         resolved.append(
             (
                 name,
                 _ResolvedDefinition(
-                    record_ref=definition.record_ref_for(config, runtime_task_limit),
+                    record_ref=definition.record_ref_for(config, limit),
                     runtime_descriptor=harbor_runtime,
                     cache_runtime_descriptor=harbor_runtime,
                     executor=definition.executor_for(
                         config,
                         model,
-                        runtime_task_limit,
+                        limit,
                         retry_unscored_harbor_trials,
                         judge_model,
                     ),
@@ -385,12 +424,10 @@ def build_evaluation_batch(
         raise ValueError("max_concurrent must be at least 1")
     if spec.instances < 1:
         raise ValueError("instances must be at least 1")
-    if spec.instances > 1 and spec.model.serve.pipeline_parallel_size > 1:
-        raise ValueError("pipeline parallelism requires one serving instance")
     model = spec.model
     requested_definitions = _evaluation_definitions(spec)
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
-    if spec.task_evidence is not TaskEvidence.EMBEDDED and not has_curated_definitions:
+    if spec.task_evidence is not None and not has_curated_definitions:
         raise ValueError("--task-evidence applies only to curated evaluations")
     if spec.version in RUNTIME_COMMITS and has_curated_definitions:
         raise ValueError(
@@ -400,13 +437,19 @@ def build_evaluation_batch(
         model = pinned_model(model)
     source_model_config = ModelConfigRef.model_validate(asdict(model))
     accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
+    if spec.instances > 1 and uses_native_vllm_group(accelerator.geometry):
+        raise ValueError("a server spanning several Iris tasks requires one serving instance")
     if spec.federated_cluster is not None:
         if accelerator.platform is not Platform.GPU:
             raise ValueError("--federated_cluster requires a GPU accelerator")
         accelerator = replace(accelerator, target_cluster=spec.federated_cluster)
     judge = _resolve_hosted_judge(spec, accelerator)
+    model_format = PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION
+    # An agent's token budgets and run identity come from the window the server runs, which the checkpoint can clamp.
     if model.serve.max_model_len is not None and any(
-        isinstance(definition, HarborDefinition) for _, definition in requested_definitions
+        isinstance(definition, HarborDefinition)
+        or (isinstance(definition, EvaluationSelection) and runs_agent(resolve_selection(definition, model_format)))
+        for _, definition in requested_definitions
     ):
         model = replace(model, serve=resolved_serve_config(model))
     seeded = supports_request_seed(accelerator.platform, model.serve.backend)
@@ -421,7 +464,13 @@ def build_evaluation_batch(
         spec.task_evidence,
         spec.retry_unscored_harbor_trials,
         judge.model if judge is not None else None,
+        spec.task_machine_backend,
     )
+    if spec.task_machine_backend is not None and not any(
+        definition.record_ref.curated is not None and definition.record_ref.curated.settings.task_machine is not None
+        for _, definition in definitions
+    ):
+        raise ValueError("--task-machine-backend requires a curated evaluation that runs on task machines")
     if spec.retry_unscored_harbor_trials and spec.resume_results_path is None:
         raise ValueError("--retry-unscored-harbor-trials requires --resume-results-path")
     if spec.resume_results_path is not None:
@@ -496,6 +545,7 @@ def build_evaluation_batch(
                 model,
                 reference,
                 selection.run.judge_endpoint,
+                tuple(selection.run.task_secrets),
                 spec.policy_finalization,
                 policy_judge.accelerator if policy_judge is not None else None,
                 spec.priority_band,
@@ -513,9 +563,7 @@ def build_evaluation_batch(
                     else {}
                 ),
                 "judge": (
-                    ModelConfigRef.model_validate(asdict(judge.model)).model_dump(mode="json")
-                    if judge is not None
-                    else None
+                    _judge_identity(ModelConfigRef.model_validate(asdict(judge.model))) if judge is not None else None
                 ),
                 "policy": spec.version,
             },
@@ -544,6 +592,7 @@ def build_evaluation_batch(
         user=user,
         version=spec.version,
         description=spec.description,
+        tags=spec.tags,
         rl_attempt=spec.rl_attempt,
         records_prefix=records_prefix,
         model=model,
@@ -597,7 +646,7 @@ def prepare_evaluation_batch(spec: LaunchSpec) -> EvaluationBatch:
             source_config=batch.source_model_config,
         )
     )
-    judge = None if batch.judge is None else ModelConfigRef.model_validate(asdict(batch.judge.model))
+    judge = _judge_identity(None if batch.judge is None else ModelConfigRef.model_validate(asdict(batch.judge.model)))
     records = sorted(
         (
             record
@@ -605,7 +654,9 @@ def prepare_evaluation_batch(spec: LaunchSpec) -> EvaluationBatch:
             if record.group_id == batch.group_id
             and record.version == batch.version
             and _model_identity(record.model) == model
-            and (record.judge.model.source_config or record.judge.model.config if record.judge is not None else None)
+            and _judge_identity(
+                record.judge.model.source_config or record.judge.model.config if record.judge is not None else None
+            )
             == judge
         ),
         key=lambda record: (record.status is RunStatus.SUCCEEDED, record.created_at),
@@ -636,6 +687,7 @@ def _execute_curated(
     model: ModelConfig,
     reference: EvalRef,
     judge_endpoint: str | None,
+    task_secrets: tuple[str, ...],
     policy: PolicyFinalization | None,
     judge_accelerator: AcceleratorChoice | None,
     priority: int,
@@ -649,7 +701,14 @@ def _execute_curated(
     """Construct the evaluator after its regional corpus dependencies have finished."""
     assert reference.curated is not None and reference.curated.selection is not None
     datasets = tuple(step.lower().output_path for step in corpus_steps(reference.curated.selection, CampaignRuntime()))
-    source = DatasetEvaluator(datasets, model, reference.curated.settings, judge_endpoint)
+    source = DatasetEvaluator(
+        datasets,
+        model,
+        reference.curated.settings,
+        judge_endpoint,
+        agent=reference.curated.agent,
+        task_secrets=task_secrets,
+    )
     executor = source if policy is None else policy_executor(source, reference, policy, judge_accelerator, priority)
     return executor(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
 
@@ -697,6 +756,22 @@ def run_evaluation_group(batch: EvaluationBatch) -> None:
         StepRunner().run((step,), max_concurrent=1)
 
 
+def _job_description(note: str | None) -> str | None:
+    """The launch note as an Iris job description: its first ``MAX_JOB_DESCRIPTION_CHARS`` characters.
+
+    The evaluation records keep the whole note; Iris refuses a longer description.
+    """
+    if note is None or len(note) <= MAX_JOB_DESCRIPTION_CHARS:
+        return note
+    logger.warning(
+        "The launch description has %d characters; the orchestrator job's description keeps the first %d. "
+        "The evaluation records keep all of it.",
+        len(note),
+        MAX_JOB_DESCRIPTION_CHARS,
+    )
+    return note[:MAX_JOB_DESCRIPTION_CHARS]
+
+
 def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluationBatch:
     """Bind final evaluation steps and submit one CPU orchestrator."""
     constraints = None
@@ -729,6 +804,11 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
         priority_band=batch.priority_band,
+        tags=job_pb2.JobTags(
+            category=(batch.tags.category if batch.tags else None) or JobCategory.EVALUATION,
+            gh_issue=batch.tags.gh_issue if batch.tags else None,
+        ),
+        description=_job_description(batch.description),
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(
