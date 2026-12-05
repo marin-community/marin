@@ -325,7 +325,7 @@ def _save_started_attempt(store: DataStore, attempt: Attempt) -> None:
 
 
 async def _await_store_write(write: Callable[..., None], *args: Any) -> None:
-    # A canceled consumer must finish its in-flight commit before DataStore closes.
+    # Wait for in-flight commits before closing the store on cancellation.
     task = asyncio.create_task(asyncio.to_thread(write, *args))
     try:
         await asyncio.shield(task)
