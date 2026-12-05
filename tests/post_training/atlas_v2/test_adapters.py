@@ -4,6 +4,7 @@
 """Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,9 +16,14 @@ from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaEnvBuilder,
     GradeExecutionResult,
 )
+from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
 from experiments.post_training.atlas_v2.adapters.llm_judges import (
     QcPanelJudge,
     RuntimeFailureTriageJudge,
+)
+from experiments.post_training.atlas_v2.adapters.main_converter import (
+    MainTaskGraderBackend,
+    convert_raw_rows_with_main_recipe,
 )
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -35,6 +41,9 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageName,
     TaskSpec,
+    UpstreamHost,
+    UpstreamPin,
+    sha256_bytes,
 )
 from experiments.post_training.atlas_v2.stages.build_env import (
     UniqueEnvSpec,
@@ -307,3 +316,112 @@ def test_http_api_prober_validates_routes_and_counts() -> None:
     report = prober.probe(base_url="http://127.0.0.1:8080", live_counts={"available_sources": 2})
     assert report.ok is True
     assert report.available_sources == 2
+
+
+@dataclass(frozen=True)
+class _FakeSibling:
+    rfilename: str
+    size: int | None = None
+    lfs: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class _FakeDatasetInfo:
+    sha: str
+    siblings: list[_FakeSibling]
+
+
+class _FakeHfApi:
+    def __init__(self, info: _FakeDatasetInfo) -> None:
+        self._info = info
+
+    def dataset_info(
+        self, repo_id: str, *, revision: str | None = None, files_metadata: bool = True
+    ) -> _FakeDatasetInfo:
+        return self._info
+
+
+def test_hf_upstream_fetcher_resolves_sha_filters_subpath_and_bounds_files() -> None:
+    sha = "a" * 40
+    payloads = {
+        "data/part-000.parquet": b"parquet-0",
+        "data/part-001.parquet": b"parquet-1",
+    }
+    info = _FakeDatasetInfo(
+        sha=sha,
+        siblings=[
+            _FakeSibling(rfilename=".gitattributes", size=10),
+            _FakeSibling(rfilename="README.md", size=20),
+            _FakeSibling(
+                rfilename="data/part-000.parquet",
+                size=len(payloads["data/part-000.parquet"]),
+                lfs={"sha256": sha256_bytes(payloads["data/part-000.parquet"])},
+            ),
+            _FakeSibling(
+                rfilename="data/part-001.parquet",
+                size=len(payloads["data/part-001.parquet"]),
+            ),
+        ],
+    )
+    fetcher = HuggingFaceUpstreamFetcher(
+        api=_FakeHfApi(info),
+        downloader=lambda repo, fname, rev: payloads[fname],
+        max_files=1,
+        allowed_extensions=(".parquet",),
+    )
+    pin = UpstreamPin(host=UpstreamHost.HF, repo="org/ds", revision="main", subpath="data")
+    resolved_sha, files = fetcher.resolve_and_list(pin)
+    assert resolved_sha == sha
+    assert len(files) == 1
+    assert files[0].relpath == "part-000.parquet"
+    assert files[0].expected_sha256 == sha256_bytes(b"parquet-0")
+
+    bad_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(_FakeDatasetInfo(sha="not-a-sha", siblings=[])))
+    with pytest.raises(IntegrityError):
+        bad_fetcher.resolve_and_list(pin)
+
+
+def test_main_converter_and_verifyit_grader_roundtrip() -> None:
+    numina_source = next(s for s in skyrl_math.sources() if s.info.id == "AI-MO:numina_math")
+    rows = [
+        {
+            "problem": "What is 6 * 7?",
+            "answer": "42",
+            "solution": r"\boxed{42}",
+            "problem_type": "Algebra",
+            "question_type": "math-word-problem",
+            "source": "amc",
+        },
+        {
+            "problem": "Prove that sqrt(2) is irrational.",
+            "answer": "proof",
+            "solution": "Assume rational...",
+            "problem_type": "Number Theory",
+            "question_type": "proof",
+            "source": "olympiads",
+        },
+    ]
+    converted = convert_raw_rows_with_main_recipe(
+        source=numina_source,
+        rows=rows,
+        revision="b" * 40,
+        importer_revision="test-rev",
+    )
+    assert converted.raw_rows == 2
+    assert len(converted.tasks) == 1
+    assert converted.rejected_rows == 1
+    assert converted.tasks[0].reference_solution is not None
+
+    executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
+    ctrl = executor.run_controls(
+        tasks=converted.tasks,
+        env_output={},
+        backend="local",
+        control_mode=ControlMode.NOOP_AND_ORACLE,
+        max_concurrency=2,
+    )
+    assert ctrl.controls_tested == 1
+    assert ctrl.noop_false_positives == 0
+    assert ctrl.oracle_tested == 1
+    assert ctrl.oracle_pass_rate == 1.0
+    assert ctrl.failures == []
