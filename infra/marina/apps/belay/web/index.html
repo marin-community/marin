@@ -60,7 +60,7 @@
         </div>
         <ol class="proj-rows" id="legend-scaling" aria-label="Projected BPB by recipe, best first; also the plot legend"></ol>
         <div class="chart-box" id="box-scaling">
-          <svg id="svg-scaling" viewBox="0 0 600 360" role="img" aria-label="Paloma macro BPB on a log axis against hardware FLOPs for two recipes"></svg>
+          <svg id="svg-scaling" viewBox="0 0 600 360" role="img" aria-label="Paloma macro BPB on a log axis against hardware FLOPs for three recipes"></svg>
           <div class="tip" id="tip-scaling" hidden></div>
         </div>
         <div class="hero-strip" aria-label="Hero run budget">
@@ -79,13 +79,14 @@
           </div>
         </div>
         <div class="legend">
-          <span><i style="background:var(--rope);height:4px"></i><b style="color:var(--ink)">Belay Ckpt Oct 20 2026</b> (current)</span>
+          <span><i style="background:var(--rope);height:4px"></i><b style="color:var(--ink)">Belay Ckpt Dec 05 2026</b> (current)</span>
+          <span><i style="background:var(--teal)"></i>Belay Ckpt Oct 20 2026</span>
           <span><i style="background:var(--slate)"></i>Marin Aug Hero Arch</span>
           <span><i style="width:3px;height:12px;background:var(--rope);opacity:.8"></i>Successful test, in the current recipe</span>
           <span><i style="width:3px;height:12px;background:var(--faint)"></i>Successful test, not in the current recipe</span>
         </div>
         <div class="chart-box" id="box-progress">
-          <svg id="svg-progress" viewBox="0 0 600 360" role="img" aria-label="d512 8-minute Paloma macro loss: the accepted step from Marin Aug Hero Arch to Belay Ckpt Oct 20 2026 (current), with each successful d512 test as a drop below the Aug Hero Arch line, marked by whether it is in the current recipe"></svg>
+          <svg id="svg-progress" viewBox="0 0 600 360" role="img" aria-label="d512 8-minute Paloma macro loss: the accepted steps from Marin Aug Hero Arch to Belay Ckpt Oct 20 2026 and Belay Ckpt Dec 05 2026 (current), with each successful d512 test as a drop below the Aug Hero Arch line, marked by whether it is in the current recipe"></svg>
           <div class="tip" id="tip-progress" hidden></div>
         </div>
       </article>
@@ -120,7 +121,7 @@
       </a>
       <a class="link-card" href="https://github.com/marin-community/marin/tree/marin_belay_v1_recipe" target="_blank" rel="noopener">
         <span class="num">github · marin_belay_v1_recipe</span>
-        <h3>Belay Ckpt Oct 20 2026 Code</h3>
+        <h3>Belay Ckpt Dec 05 2026 Code</h3>
         <p>Launch commands for every track: <code>uv run python -m experiments.belay tracks</code>.</p>
         <span class="go">Open the branch →</span>
       </a>
@@ -136,8 +137,10 @@
         <button type="button" class="tbtn" aria-expanded="false" aria-controls="tl-p1">Architecture</button></li>
       <li class="tnode done"><span class="dot" aria-hidden="true"></span><span class="ts">Shipped</span><h3>Marin 535B-A23B</h3><span class="tsub">MoE · Marin Aug Hero</span>
         <button type="button" class="tbtn" aria-expanded="false" aria-controls="tl-p2">Architecture</button></li>
-      <li class="tnode done"><span class="dot" aria-hidden="true"></span><span class="ts">Cleared</span><h3>Belay Ckpt Oct 20 2026</h3><span class="tsub">Current Marin Belay recipe</span>
+      <li class="tnode done"><span class="dot" aria-hidden="true"></span><span class="ts">Cleared</span><h3>Belay Ckpt Oct 20 2026</h3><span class="tsub">S7 architecture · MuonH</span>
         <button type="button" class="tbtn" aria-expanded="false" aria-controls="tl-p3">Architecture</button></li>
+      <li class="tnode done"><span class="dot" aria-hidden="true"></span><span class="ts">Cleared</span><h3>Belay Ckpt Dec 05 2026</h3><span class="tsub">Current recipe · MuonC + AIR</span>
+        <button type="button" class="tbtn" aria-expanded="false" aria-controls="tl-p4">Architecture</button></li>
       <li class="tnode prog next"><span class="dot" aria-hidden="true"></span><span class="ts">In development</span><span class="tq" aria-label="Next model: unknown">?</span>
         <a href="https://github.com/marin-community/marin/issues/9514" target="_blank" rel="noopener">Propose an idea →</a></li>
     </ol>
@@ -154,6 +157,11 @@
       <p class="tstatus">One GB200 rack (64 GPUs): 11.465 s/step, 36.8% MFU (34.2% at 11 racks).</p>
       <div class="tspec"><div><h4>Architecture</h4><ul><li>MoE transformer, head dim 128, max sequence 4096</li><li>every 4th layer global, the rest local</li><li>Block AttnRes over 8 blocks (attention-weighted residual mix)</li><li>SConv (kernel 4) on keys, attention output and MLP output</li></ul></div><div><h4>Attention</h4><ul><li>local layers: KDA (Kimi Delta Attention), chunk size 32</li><li>global layers: MLA with a 512-dim KV latent, d/128 heads</li><li>Inkling relative-position bias, extent 512</li><li>attention output gate, XSA</li><li>QK-norm (weightless per-head RMS norm on Q and K) with fixed qk_mult 1.3, as on the hero</li></ul></div><div><h4>MoE and router</h4><ul><li>384 routed experts, top-8, ungated ReLU², width 0.75·d</li><li>2 shared experts, ungated ReLU², width 0.75·d</li><li>latent MoE at 0.5·d</li><li>sigmoid combine weights, renormalized to 2.5</li><li>capacity factor 1.05, ragged all-to-all EP</li></ul></div><div><h4>Norms</h4><ul><li>gated norm on every sublayer, the embedding and the final output</li><li>RMS norm epsilon 1e-5</li></ul></div><div><h4>Loss</h4><ul><li>logit z-loss 1e-4</li></ul></div><div><h4>Data</h4><ul><li>16k BPE (hero-bpe-v16384)</li><li>sequence-shuffled v16384 training cache</li></ul></div><div><h4>Optimizer and schedule</h4><ul><li>MuonH (quintic Newton–Schulz, 5 steps; momentum 0.95, Nesterov), Adam for embeddings</li><li>cosine schedule, 1% warmup, decay to 5% of peak; MuonH decay power 0.7</li><li>β₁ 0.9; LRs, β₂ and ε from the starter-kit heuristic</li><li>weight decay 0.1; gate/router weight decay 0.02; no AdEMAMix</li></ul></div><div><h4>Training (hero scale)</h4><ul><li>26.3B active params</li><li>5.73T tokens in 300k GB200-hours at 34.2% 11-rack MFU (ladder sized at 207 tokens per active param)</li></ul></div></div>
     </div>
+    <div class="tpanel" id="tl-p4" role="region" aria-label="Belay Ckpt Dec 05 2026 specification" hidden>
+      <header><h3>Belay Ckpt Dec 05 2026</h3><a class="src" href="https://github.com/marin-community/marin/blob/belay-ckpt-2026-12-05/experiments/grug/fast_track/belay_s7.py" target="_blank" rel="noopener">marin_belay_v1_recipe · experiments/grug/fast_track/belay_s7.py --ladder s7n-muonc</a></header>
+      <p class="tstatus">Belay Ckpt Oct 20 2026 with X0281’s optimizer (MuonC + AIR, adopted with X0250 and X0259). Same model; hero MFU assumed unchanged at 36.8% on one rack (34.2% at 11 racks).</p>
+      <div class="tspec"><div><h4>Architecture</h4><ul><li>MoE transformer, head dim 128, max sequence 4096</li><li>every 4th layer global, the rest local</li><li>Block AttnRes over 8 blocks (attention-weighted residual mix)</li><li>SConv (kernel 4) on keys, attention output and MLP output</li></ul></div><div><h4>Attention</h4><ul><li>local layers: KDA (Kimi Delta Attention), chunk size 32</li><li>global layers: MLA with a 512-dim KV latent, d/128 heads</li><li>Inkling relative-position bias, extent 512</li><li>attention output gate, XSA</li><li>QK-norm (weightless per-head RMS norm on Q and K) with fixed qk_mult 1.3, as on the hero</li></ul></div><div><h4>MoE and router</h4><ul><li>384 routed experts, top-8, ungated ReLU², width 0.75·d</li><li>2 shared experts, ungated ReLU², width 0.75·d</li><li>latent MoE at 0.5·d</li><li>sigmoid combine weights, renormalized to 2.5</li><li>capacity factor 1.05, ragged all-to-all EP</li></ul></div><div><h4>Norms</h4><ul><li>gated norm on every sublayer, the embedding and the final output</li><li>RMS norm epsilon 1e-5</li></ul></div><div><h4>Loss</h4><ul><li>logit z-loss 1e-4</li></ul></div><div><h4>Data</h4><ul><li>16k BPE (hero-bpe-v16384)</li><li>sequence-shuffled v16384 training cache</li></ul></div><div><h4>Optimizer and schedule</h4><ul><li>MuonC on matrices: Muon direction (quintic Newton–Schulz, 5 steps; momentum 0.95, Nesterov) plus decoupled decay, no hyperball projection</li><li>matrix LR: AIR path after warmup, peaking at 1.43× the cosine peak and ending at the late-annealed schedule’s last value, 1.05× its total LR</li><li>matrix decay λ<sub>t</sub> = λ·(0.95·lr<sub>m</sub>/lr<sub>max</sub> + 0.05), λ = 0.2·145.16/(lr<sub>max</sub>·N)</li><li>AdamC on the LM head (LR ∝ cosine², decay 12.5·lr²) and on the router and token embedding (decay 0.3)</li><li>AdamW decay 0.05 on the other Adam matrices; cosine base schedule, 1% warmup, decay to 5%; MuonH decay power 0.7</li><li>β₁ 0.9; LRs, β₂ and ε from the starter-kit heuristic; no AdEMAMix</li></ul></div><div><h4>Training (hero scale)</h4><ul><li>26.3B active params</li><li>5.73T tokens in 300k GB200-hours at 34.2% 11-rack MFU (ladder sized at 207 tokens per active param)</li></ul></div></div>
+    </div>
     <div class="kit-table xlate">
       <table class="rungs">
         <thead><tr><th>Model</th><th class="r">GB200-hours</th><th class="r">Hardware FLOPs</th><th class="r">1-rack MFU</th><th class="r">11-rack MFU</th><th class="r">Model FLOPs</th><th class="r">Scaling law (loss)</th><th class="r">Projected BPB</th><th class="r">Speedup</th></tr></thead>
@@ -168,16 +176,16 @@
           <thead><tr><th>Recipe</th><th class="r">11-rack MFU</th><th class="r">Model FLOPs</th><th class="r">FLOPs / token</th><th class="r">Tokens</th><th class="r">Active params</th><th class="r">Tokens / param</th></tr></thead>
           <tbody>
             <tr><td>Marin 535B-A23B arch</td><td class="r">28.8%</td><td class="r">7.78e23</td><td class="r">1.44e11</td><td class="r">5.40T</td><td class="r">22.9B</td><td class="r">235</td></tr>
-            <tr><td>Belay Ckpt Oct 20 2026, as sized for its ladder</td><td class="r">32.55%</td><td class="r">8.79e23</td><td class="r">1.61e11</td><td class="r">5.46T</td><td class="r">26.3B</td><td class="r">207</td></tr>
-            <tr><td>Belay Ckpt Oct 20 2026, today's MFU</td><td class="r">34.2%</td><td class="r">9.23e23</td><td class="r">1.61e11</td><td class="r">5.73T</td><td class="r">26.3B</td><td class="r">218</td></tr>
+            <tr><td>Belay checkpoints (S7 model), as sized for the ladder</td><td class="r">32.55%</td><td class="r">8.79e23</td><td class="r">1.61e11</td><td class="r">5.46T</td><td class="r">26.3B</td><td class="r">207</td></tr>
+            <tr><td>Belay checkpoints (S7 model), today's MFU</td><td class="r">34.2%</td><td class="r">9.23e23</td><td class="r">1.61e11</td><td class="r">5.73T</td><td class="r">26.3B</td><td class="r">218</td></tr>
           </tbody>
         </table>
 <pre class="formula">model FLOPs = 2.70e24 hardware FLOPs × 11-rack MFU
 tokens      = model FLOPs ÷ training FLOPs per token
 ladder steps = tokens/param × active params ÷ (batch × 4,096)</pre>
-        <p class="note">Marin 535B-A23B: 29.1% measured on 11 racks, 28.8% on our FLOP count. Belay Ckpt Oct 20 2026: its ladder (s7n runs) was sized at 35% on one rack (32.55% at 11 racks); the one-rack stack now runs 36.8% (34.2%). FLOPs per token are analytic (3 × forward, causal attention, routed experts at top-k ÷ 384, 16k vocab); active params exclude embeddings and the LM head.</p>
+        <p class="note">Marin 535B-A23B: 29.1% measured on 11 racks, 28.8% on our FLOP count. Belay checkpoints (Oct 20 and Dec 05 2026 share the S7 model; the Dec 05 MFU is assumed unchanged): the ladder was sized at 35% on one rack (32.55% at 11 racks); the one-rack stack now runs 36.8% (34.2%). FLOPs per token are analytic (3 × forward, causal attention, routed experts at top-k ÷ 384, 16k vocab); active params exclude embeddings and the LM head.</p>
         <table class="rungs">
-          <thead><tr><th>Rung</th><th class="r">Batch (seqs)</th><th class="r">535B arch active</th><th class="r">535B arch steps</th><th class="r">Ckpt Oct 20 active</th><th class="r">Ckpt Oct 20 steps</th></tr></thead>
+          <thead><tr><th>Rung</th><th class="r">Batch (seqs)</th><th class="r">535B arch active</th><th class="r">535B arch steps</th><th class="r">Belay S7 active</th><th class="r">Belay S7 steps</th></tr></thead>
           <tbody><tr><td class="mono">d512</td><td class="r">128</td><td class="r">22.7M</td><td class="r">10,187</td><td class="r">27.3M</td><td class="r">10,767</td></tr><tr><td class="mono">d768</td><td class="r">128</td><td class="r">64.2M</td><td class="r">28,778</td><td class="r">77.0M</td><td class="r">30,389</td></tr><tr><td class="mono">d1024</td><td class="r">256</td><td class="r">169.1M</td><td class="r">37,890</td><td class="r">198.6M</td><td class="r">39,210</td></tr><tr><td class="mono">d1280</td><td class="r">256</td><td class="r">301.5M</td><td class="r">67,576</td><td class="r">405.7M<small>16 layers</small></td><td class="r">20,023<small>batch 1,024</small></td></tr></tbody>
         </table>
       </div>
@@ -193,7 +201,7 @@ ladder steps = tokens/param × active params ÷ (batch × 4,096)</pre>
       <li class="gate"><span class="gn">1</span><h3>Beat vanilla transformer</h3>
         <p>Find signs of life by beating a vanilla transformer along one axis (memory, data efficiency, compute efficiency, kv_cache, long context). The intent here is to screen out dead-ends and give signal on how much persistence should be applied during gate 2. Evaluate ideas in their preferred context to give them their best shot. Most research papers don't evaluate beyond this gate.</p></li>
       <li class="gate"><span class="gn">2</span><h3>Integrate into 8-min speedrun</h3>
-        <p>Integrate the idea into the competitive stack and test it in the 8-minute speedrun. In general, ideas should build on the current recipe (Belay Ckpt Oct 20 2026). Decide whether it replaces, adds to, or adapts existing features, and which optimizer and schedule its new parameters use. The goal is not to Goodhart the speedrun or necessarily set a record, but to show the idea integrates cleanly with the existing stack and holds promise in some area.</p></li>
+        <p>Integrate the idea into the competitive stack and test it in the 8-minute speedrun. In general, ideas should build on the current recipe (Belay Ckpt Dec 05 2026). Decide whether it replaces, adds to, or adapts existing features, and which optimizer and schedule its new parameters use. The goal is not to Goodhart the speedrun or necessarily set a record, but to show the idea integrates cleanly with the existing stack and holds promise in some area.</p></li>
       <li class="gate"><span class="gn">3</span><h3>Validate hero scale MFU</h3>
         <p>Measure MFU at hero scale on a single GB200 rack. This enables conversion from 300k GB200-hours (2.7e24 hardware FLOPs) to model FLOPs.</p></li>
       <li class="gate planned"><span class="gn">3b</span><h3>Hero Inference Perf <span class="pill est">planned</span></h3>
@@ -228,7 +236,7 @@ muonh_lr = (13/3) · adam_lr, capped at 0.05</pre>
         <h3>beta2 scaling with batch size</h3>
 <pre class="formula">beta2 = clip(0.999^(B / 131072), 0.95, 0.9999)</pre>
         <p>A constant per-token half-life. Worked values: d512/d768 (524k tokens per batch) → 0.996; d1024/d1280 (1.05M) → 0.992; hero (46.1M) → 0.95 (clipped). beta1 = 0.9 by default.</p>
-        <p>The current recipe, Belay Ckpt Oct 20 2026, uses these defaults (beta1 0.9, beta2 from the formula).</p>
+        <p>The current recipe, Belay Ckpt Dec 05 2026, uses these defaults (beta1 0.9, beta2 from the formula).</p>
       </div>
       <div class="kit-card">
         <h3>Adam epsilon</h3>
@@ -267,7 +275,7 @@ muonh_lr = (13/3) · adam_lr, capped at 0.05</pre>
     </div>
     <ul class="logs">
       <li><b>Runs</b>: W&amp;B project <a href="https://wandb.ai/marin-community/marin_moe" target="_blank" rel="noopener"><code>marin_moe</code></a>, with each run's full config; live runs, queue and storage on the <a href="#status">Status</a> page.</li>
-      <li><b>Recipe</b>: Belay Ckpt Oct 20 2026 on <a href="https://github.com/marin-community/marin/tree/marin_belay_v1_recipe" target="_blank" rel="noopener"><code>marin_belay_v1_recipe</code></a>, tagged <a href="https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20" target="_blank" rel="noopener"><code>belay-ckpt-2026-10-20</code></a>. Weekly experiment branches are cut from it.</li>
+      <li><b>Recipe</b>: Belay Ckpt Dec 05 2026 on <a href="https://github.com/marin-community/marin/tree/marin_belay_v1_recipe" target="_blank" rel="noopener"><code>marin_belay_v1_recipe</code></a>, tagged <a href="https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05" target="_blank" rel="noopener"><code>belay-ckpt-2026-12-05</code></a>. Weekly experiment branches are cut from it.</li>
       <li><b>Experiment code</b>: one branch per week, <code>marin_belay_v1_w&lt;monday&gt;</code> (latest: <a href="https://github.com/marin-community/marin/tree/marin_belay_v1_w2026-10-19" target="_blank" rel="noopener"><code>marin_belay_v1_w2026-10-19</code></a>); every run pins a commit SHA.</li>
       <li><b>Results</b>: the <a href="https://github.com/marin-community/marin/tree/marin_belay_v1_registry/experiments/belay" target="_blank" rel="noopener">experiment registry</a>, one <code>X####</code> entry per idea; hero-scale throughput on the <a href="#mfu">Hero MFU</a> page.</li>
       <li><b>Discussion</b>: intake <a href="https://github.com/marin-community/marin/issues/9514" target="_blank" rel="noopener">marin#9514</a>; plans and results in the <a href="#status/agent-log">agent log</a>.</li>

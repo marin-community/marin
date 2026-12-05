@@ -50,12 +50,12 @@ function startFront(RD, SC, SP, TK, RECIPE_TAG) {
     const W = 600, H = Math.max(340, Math.round((W * box.clientHeight) / Math.max(box.clientWidth, 1)));
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     const M = { l: 48, r: 14, t: 14, b: 22 };
-    const [hero, current] = SP.accepted;
-    const lows = [current.loss, ...WINS.map(([, d]) => hero.loss + d)];
+    const hero = SP.accepted[0], later = SP.accepted.slice(1);
+    const lows = [...later.map((r) => r.loss), ...WINS.map(([, d]) => hero.loss + d)];
     const lo = Math.floor((Math.min(...lows) - 0.01) * 50) / 50, hi = Math.ceil((hero.loss + 0.01) * 50) / 50;
     const Y = (l) => M.t + ((hi - l) / (hi - lo)) * (H - M.b - M.t);
-    // x is ordinal: the Aug Hero Arch segment holds the tests evenly spaced, then the current recipe's segment.
-    const n = WINS.length, x0 = M.l, x1 = W - M.r, xc = x1 - 0.14 * (x1 - x0);
+    // x is ordinal: the Aug Hero Arch segment holds the tests evenly spaced, then one segment per later checkpoint.
+    const n = WINS.length, x0 = M.l, x1 = W - M.r, segW = 0.12 * (x1 - x0), xc = x1 - later.length * segW;
     const xw = (i) => x0 + ((i + 1) / (n + 1)) * (xc - x0);
     for (let l = lo; l <= hi + 1e-9; l += 0.02) {
       el("line", { x1: x0, x2: x1, y1: Y(l), y2: Y(l), stroke: css("--line") }, svg);
@@ -72,15 +72,17 @@ function startFront(RD, SC, SP, TK, RECIPE_TAG) {
       const hit = el("rect", { x: cx - 5, y: yh, width: 10, height: Math.max(cy - yh + 6, 10), fill: "transparent", tabindex: run ? -1 : 0 }, link);
       hit.dataset.tip = `<b>${SIGN(delta)}</b> · ${esc(name)}${xid ? ` · ${xid}` : ""}<br>${inLiveRecipe ? "In" : "Not in"} the current recipe · best d512 trial, batch ${esc(batch)}<br><span style="opacity:.6">mean Δ Paloma macro loss vs its baseline${run ? ` · ${run} · click to open in W&amp;B` : ""}</span>`;
     });
-    // The accepted staircase: Aug Hero Arch -> the current recipe.
-    const segs = [[hero, x0, xc], [current, xc, x1]];
-    el("path", { d: `M${x0},${Y(hero.loss)}H${xc}V${Y(current.loss)}H${x1}`, fill: "none", stroke: css("--ink"), "stroke-width": 1.4, opacity: 0.35, "stroke-linejoin": "round" }, svg);
+    // The accepted staircase: Aug Hero Arch -> each later checkpoint -> the current recipe.
+    const segs = SP.accepted.map((r, i) => [r, i ? xc + (i - 1) * segW : x0, i ? xc + i * segW : xc]);
+    const steps = segs.slice(1).map(([r, a]) => `H${a}V${Y(r.loss)}`).join("");
+    el("path", { d: `M${x0},${Y(hero.loss)}${steps}H${x1}`, fill: "none", stroke: css("--ink"), "stroke-width": 1.4, opacity: 0.35, "stroke-linejoin": "round" }, svg);
     segs.forEach(([r, a, b], i) => {
-      const cur = i === 1, col = css(r.color), y = Y(r.loss);
+      const cur = i === segs.length - 1, col = css(r.color), y = Y(r.loss);
       el("line", { x1: a, x2: b, y1: y, y2: y, stroke: col, "stroke-width": cur ? 3.4 : 2.4 }, svg);
       el("circle", { cx: a, cy: y, r: cur ? 7 : 5.5, fill: col, stroke: css("--surface"), "stroke-width": 2 }, svg);
       const label = `${r.name} ${r.loss.toFixed(3)}`;
       if (cur) txt(svg, a - 12, y + 4, label, { "text-anchor": "end", fill: col, "font-weight": 700, "font-size": 13 });
+      else if (i) txt(svg, a - 10, y - 6, label, { "text-anchor": "end", fill: css("--slate"), "font-weight": 600, "font-size": 11.5 });
       else txt(svg, a + 8, y - 8, label, { fill: css("--slate"), "font-weight": 600, "font-size": 11.5 });
       const link = el("a", { href: WB(r.run), target: "_blank", rel: "noopener", style: "cursor:pointer" }, svg);
       const hit = el("rect", { x: a - 6, y: y - 8, width: b - a + 12, height: 16, fill: "transparent", tabindex: -1 }, link);

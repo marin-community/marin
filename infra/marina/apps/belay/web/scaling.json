@@ -1,5 +1,5 @@
 {
- "updated": "2026-11-01",
+ "updated": "2026-12-05",
  "form": "Paloma macro loss L(C) = 1.2 + A\u00b7C^\u2212\u03b1 on analytic training FLOPs C; BPB = L \u00f7 (loss/BPB ratio, linear in log10 C per ladder)",
  "floor": 1.2,
  "gb200_hours": 300000,
@@ -10,9 +10,9 @@
    "id": "s7n",
    "name": "Belay Ckpt Oct 20 2026",
    "ladder": "s7n",
-   "color": "--rope",
-   "dash": false,
-   "width": 2.8,
+   "color": "--teal",
+   "dash": true,
+   "width": 2.0,
    "mfu": 0.342,
    "mfu_note": "same model as the S7 MFU stage: 36.8% on one rack (allwins), less 7% at 11 racks",
    "A": 62.036,
@@ -97,10 +97,56 @@
     }
    ],
    "mfu_1rack": null
+  },
+  {
+   "id": "s7n-muonc",
+   "name": "Belay Ckpt Dec 05 2026",
+   "ladder": "s7n-muonc",
+   "color": "--rope",
+   "dash": false,
+   "width": 2.8,
+   "mfu": 0.342,
+   "mfu_note": "same model as the S7 MFU stage: 36.8% on one rack (allwins), less 7% at 11 racks; MuonC + AIR assumed MFU-neutral (no hero-MFU run yet)",
+   "A": 64.01,
+   "alpha": 0.08756,
+   "ratio_icpt": 2.54528,
+   "ratio_slope": -0.007143,
+   "max_residual": 0.0026,
+   "points": [
+    {
+     "rung": "d512",
+     "run": "belay-X0281d512-seed0",
+     "C": 1.3854098248748237e+18,
+     "loss": 2.8505,
+     "bpb": 1.18
+    },
+    {
+     "rung": "d768",
+     "run": "belay-X0281d768-seed0",
+     "C": 9.387976435672547e+18,
+     "loss": 2.5958,
+     "bpb": 1.0771
+    },
+    {
+     "rung": "d1024",
+     "run": "belay-X0281d1024-seed0",
+     "C": 5.74045241436065e+19,
+     "loss": 2.3942,
+     "bpb": 0.9958
+    },
+    {
+     "rung": "d1280",
+     "run": "belay-X0281d1280-seed0",
+     "C": 2.2954122115236338e+20,
+     "loss": 2.2539,
+     "bpb": 0.9393
+    }
+   ],
+   "mfu_1rack": 0.368
   }
  ],
  "hero": {
-  "recipe": "s7n",
+  "recipe": "s7n-muonc",
   "rack_tps": 365800,
   "rack_step": 11.465,
   "flops_per_token": 161100000000.0,
@@ -110,23 +156,25 @@
  },
  "compare": {
   "to": "aughero",
-  "from": "s7n"
+  "from": "s7n-muonc"
  },
- "caveat": "* Extrapolation of ~4,000\u00d7 past the largest rung, beyond the ~300\u00d7 expected for a reliable forecast: \u00b10.002 in \u03b1 moves loss \u00b10.009 at the budget. BPB points: byte-weighted for Belay Ckpt Oct 20 2026, token-weighted for Aug Hero.",
+ "caveat": "* Extrapolation of ~4,000\u00d7 past the largest rung, beyond the ~300\u00d7 expected for a reliable forecast: \u00b10.002 in \u03b1 moves loss \u00b10.009 at the budget. BPB points: byte-weighted for the Belay checkpoints, token-weighted for Aug Hero.",
  "sources": {
   "points": "W&B marin_moe summaries: eval/paloma/macro_loss, eval/paloma/macro_bpb, throughput/flops_per_example_analytic \u00d7 batch \u00d7 steps",
-  "fit": "refit 2026-11-01 with d1024 (four rungs); reproduces the 2026-10-22 three-rung S7 and Aug Hero fits exactly",
-  "mfu": "Aug Hero 28.8%, S7 34.2% = 36.8% \u00d7 0.93 (transcript 2026-10-22T01:01; MFU ladder artifact LNAhYDvbmgrkPbXcUAYV7Y)"
+  "fit": "Belay Ckpt Dec 05 2026 fit 2026-12-05 on belay-X0281d{512,768,1024,1280}-seed0; refit 2026-11-01 with d1024 (four rungs); reproduces the 2026-10-22 three-rung S7 and Aug Hero fits exactly",
+  "mfu": "Aug Hero 28.8%, S7 34.2% = 36.8% \u00d7 0.93 (transcript 2026-10-22T01:01; MFU ladder artifact LNAhYDvbmgrkPbXcUAYV7Y); Belay Ckpt Dec 05 2026 assumed equal to Oct 20 (same model, optimizer-only change)"
  },
  "xlate": {
   "rows": [
    "aughero",
-   "s7n"
+   "s7n",
+   "s7n-muonc"
   ],
   "reference": "aughero",
   "names": {
    "aughero": "Marin 535B-A23B",
-   "s7n": "Belay Ckpt Oct 20 2026"
+   "s7n": "Belay Ckpt Oct 20 2026",
+   "s7n-muonc": "Belay Ckpt Dec 05 2026"
   }
  },
  "competitive_track": {
@@ -138,48 +186,48 @@
     "rung": "d512",
     "label": "d512",
     "note": null,
-    "run": "s7n-d512",
+    "run": "belay-X0281d512-seed0",
     "active": 27300000.0,
     "tokens": 5645008896,
     "flops": 1.3854098248748237e+18,
-    "bpb": 1.1873,
-    "minutes": 37.8,
+    "bpb": 1.18,
+    "minutes": 39.7,
     "gpus": 8
    },
    {
     "rung": "d768",
     "label": "d768",
     "note": null,
-    "run": "s7n-d768",
+    "run": "belay-X0281d768-seed0",
     "active": 77000000.0,
     "tokens": 15932588032,
     "flops": 9.387976435672547e+18,
-    "bpb": 1.0839,
-    "minutes": 216.6,
+    "bpb": 1.0771,
+    "minutes": 219.7,
     "gpus": 8
    },
    {
     "rung": "d1024",
     "label": "d1024",
     "note": null,
-    "run": "s7n-d1024",
+    "run": "belay-X0281d1024-seed0",
     "active": 198600000.0,
     "tokens": 41114664960,
     "flops": 5.74045241436065e+19,
-    "bpb": 1.0024,
-    "minutes": 1010.6,
+    "bpb": 0.9958,
+    "minutes": 1034.6,
     "gpus": 8
    },
    {
     "rung": "d1280",
     "label": "d1280",
     "note": "16 layers \u00b7 batch 1,024 \u00b7 4 nodes",
-    "run": "s7n-d1280L16",
+    "run": "belay-X0281d1280-seed0",
     "active": 405700000.0,
     "tokens": 83982548992,
     "flops": 2.2954122115236338e+20,
-    "bpb": 0.9459,
-    "minutes": 1003.2,
+    "bpb": 0.9393,
+    "minutes": 1055.5,
     "gpus": 32
    }
   ],

@@ -1,6 +1,6 @@
 {
- "recipe_tag": "belay-ckpt-2026-10-20",
- "recipe_name": "Belay Ckpt Oct 20 2026",
+ "recipe_tag": "belay-ckpt-2026-12-05",
+ "recipe_name": "Belay Ckpt Dec 05 2026",
  "default_author": "ClassicLarry",
  "tracks": [
   {
@@ -133,9 +133,9 @@
   },
   {
    "track": "competitive-d512",
-   "baseline": "Belay Ckpt Oct 20 2026 (s7n) at d512",
+   "baseline": "Belay Ckpt Dec 05 2026 (s7n-muonc) at d512",
    "code": "marin_belay_v1_w<monday>",
-   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
+   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d512 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
    "seed_run": null,
    "hardware": "1 node(s) of 8xH100 on cw-us-east-02a",
    "priority": "batch",
@@ -149,9 +149,9 @@
   },
   {
    "track": "competitive-d768",
-   "baseline": "Belay Ckpt Oct 20 2026 (s7n) at d768",
+   "baseline": "Belay Ckpt Dec 05 2026 (s7n-muonc) at d768",
    "code": "marin_belay_v1_w<monday>",
-   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d768 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
+   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d768 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
    "seed_run": null,
    "hardware": "1 node(s) of 8xH100 on cw-us-east-02a",
    "priority": "batch",
@@ -165,9 +165,9 @@
   },
   {
    "track": "competitive-d1024",
-   "baseline": "Belay Ckpt Oct 20 2026 (s7n) at d1024",
+   "baseline": "Belay Ckpt Dec 05 2026 (s7n-muonc) at d1024",
    "code": "marin_belay_v1_w<monday>",
-   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d1024 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
+   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d1024 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
    "seed_run": null,
    "hardware": "1 node(s) of 8xH100 on cw-us-east-02a",
    "priority": "batch",
@@ -181,9 +181,9 @@
   },
   {
    "track": "competitive-d1280",
-   "baseline": "Belay Ckpt Oct 20 2026 (s7n) at d1280 (16 layers · batch 1,024 · 4 nodes)",
+   "baseline": "Belay Ckpt Dec 05 2026 (s7n-muonc) at d1280 (16 layers · batch 1,024 · 4 nodes)",
    "code": "marin_belay_v1_w<monday>",
-   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d1280 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
+   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d1280 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority batch",
    "seed_run": null,
    "hardware": "4 node(s) of 8xH100 on cw-us-east-02a",
    "priority": "batch",
@@ -197,9 +197,9 @@
   },
   {
    "track": "speedrun",
-   "baseline": "8-minute d512 run of the current recipe; baseline belay-8min-ckpt-oct20: 3,030 steps, Paloma macro 3.0441, BPB 1.2590 (measured at 0dd84c79f9)",
+   "baseline": "8-minute d512 run of the current recipe; baseline belay-X0281-seed0: 3,030 steps, Paloma macro 3.0249, BPB 1.2513 (measured at d4fc626ece)",
    "code": "marin_belay_v1_w<monday>",
-   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority interactive",
+   "command": "uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d512 --num-steps 3030 <flags> --seed 0 --run-id belay-<X####>-<run> --output-path tmp/ttl=30d/belay/runs/belay-<X####>-<run> --submit --target-cluster cw-us-east-02a --priority interactive",
    "seed_run": null,
    "hardware": "1 node(s) of 8xH100 on cw-us-east-02a",
    "priority": "interactive",

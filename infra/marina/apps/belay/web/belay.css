@@ -165,7 +165,7 @@ section { padding-block: 52px 4px; }
 .kit-use { margin: 14px 0 0; color: var(--slate); max-width: 80ch; }
 
 /* timeline */
-.tline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; position: relative; }
+.tline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; position: relative; }
 .tline::before { content: ""; position: absolute; left: 12px; right: 12px; top: 11px; height: 2px; background: var(--line); }
 .tnode { position: relative; display: grid; gap: 6px; align-content: start; padding-top: 34px; min-width: 0; }
 .tnode .dot { position: absolute; top: 0; left: 0; width: 24px; height: 24px; border-radius: 50%; background: var(--teal); border: 3px solid var(--bg); box-shadow: 0 0 0 2px var(--teal); }
