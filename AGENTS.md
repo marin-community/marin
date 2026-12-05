@@ -150,8 +150,15 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Types & Data Structures
 
-- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys.
-- Use `Protocol` for decoupling; avoid hard-coupling to concrete types.
+- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys or untyped
+  status/category strings.
+- Prefer `list[Record]` over parallel lists (`list[a]`, `list[b]`).
+- Keep archival and storage schemas normalized around raw facts: do not bake
+  derived business aggregates (`score_min`/`score_max`) into storage, and avoid
+  manual pointer/reference indirection where columnar storage (Arrow/Parquet)
+  compresses naturally.
+- Use `Protocol` for decoupling; avoid hard-coupling to concrete types or
+  branching on `isinstance` across variants that should share a uniform method.
 - Avoid `X | str` unions that require `isinstance` checks — pick one input type.
 - Replace compound booleans encoding state with an enum.
 
@@ -166,6 +173,15 @@ uv run --no-project infra/ci/run_tests.py
 ## API Design
 
 - Accept only what's necessary. Replace boolean flags with meaningful parameters (e.g., `num_workers: int` instead of `parallel: bool`).
+- Prefer one composite identifier (`org/model@rev`, `nightly@sha`) over paired
+  flags (`--model` + `--model-revision`) that allow invalid or partial
+  combinations, and keep one authoritative source of truth per setting.
+- Pass structured configuration directly from the owning layer; do not serialize
+  options into CLI argv, JSON flags, or env strings only to scan or parse them
+  back out downstream.
+- Keep one name per concept across a subsystem (no overlapping synonyms like
+  `claim`/`lease`/`acquire` or `close`/`release`), and keep single-dataset or
+  single-caller heuristics out of shared core libraries.
 - Use separate classes over boolean flags for variant behavior (`NativeVllm` / `DockerVllm`, not `Vllm(docker=True)`).
 - Normalize inputs to a standard format once at the boundary, not throughout.
 
@@ -180,6 +196,10 @@ uv run --no-project infra/ci/run_tests.py
 
 - Keep MkDocs content in sync with code. Use Markdown and mkdocs-style links.
 - Write docs that stand alone without conversational context.
+- Keep tutorials, references, and READMEs user-facing and deduplicated: link to
+  the owning subsystem's docs instead of copying them, and omit internal
+  implementation details, point-in-time counts, dataset minutiae, and
+  source-code schema mirrors.
 - Update the nearest existing docs when behavior changes, instructions become
   stale, or a reusable procedure is established. Use `OPS.md` for subsystem
   operations and `docs/` for product guidance; include exact operational
@@ -205,18 +225,24 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Comments
 
-- Write comments for module/class-level behavior or subtle logic. Do not restate the code.
+- Write comments for module/class-level behavior or subtle logic. State what
+  the code does, not what it does *not* do ("without rewriting argv"). Do not
+  restate the code.
 - Delete stale comments immediately on discovery.
 - Inline comments to clarify non-obvious boolean arguments.
 
 ## LLM-Generated Code Pitfalls
 
 Watch for and eliminate these patterns in generated code:
+- Conflating unrelated changes or dead-experiment edits into one PR
+- Parallel subsystems (one-off stores, feeds, CLIs) where an existing Marin
+  system already owns the job
+- Parsing back CLI flags, JSON strings, or env vars that our own code builds
 - Over-protective try/except and defensive None checks
-- Tautological and guard-mirroring tests (type exists, constant has value,
-  nonpositive scalar raises without a regression or public compatibility
-  contract)
-- Verbose/redundant docstrings and `__all__` in `__init__.py`
+- Tautological, laundered argv/env echo, and guard-mirroring tests (type exists,
+  constant has value, nonpositive scalar raises without a regression or public
+  compatibility contract)
+- Verbose/redundant/negative docstrings and `__all__` in `__init__.py`
 - Boolean dispatch instead of separate classes
 - Environment variables instead of explicit parameters
 

@@ -1,0 +1,29 @@
+schema_version: 1
+code: ml-conflated-pr-scope
+lane: meta
+title: Unrelated changes bundled into one branch
+minimum_confidence: 0.8
+prompt: |-
+  **Why it's bad:** Conflating two independent features, or riding unrelated
+  refactors or dead-experiment edits alongside a focused change, turns review
+  into a tangle and blocks landing the clean change while the other is
+  reworked. Each PR should deliver one coherent outcome.
+
+  Inspect the changed-file inventory and commit/diff themes as a whole. Fire
+  only when the branch clearly bundles two or more independently shippable
+  changes that do not depend on each other (e.g. a CLI option for feature A
+  plus runtime buffer tuning for unrelated subsystem B, or edits to a dead
+  experiment unrelated to the PR's goal). Name each distinct change and the
+  files belonging to it, and recommend splitting them. Anchor on line 1 of the
+  first file belonging to the secondary change.
+
+  **When allowed:** Tightly coupled prerequisites where change B cannot
+  function or be validated without change A, or mechanical caller updates
+  required by an interface change in the same PR.
+
+  **Bad example:**
+  ```text
+  # Branch adds --tokenizer CLI pinning to iris_cli.py AND also introduces
+  # runai_streamer.py default buffer limits for distributed loading.
+  # Neither depends on the other → split into two focused PRs.
+  ```

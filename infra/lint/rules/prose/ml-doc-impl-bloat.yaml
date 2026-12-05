@@ -1,0 +1,30 @@
+schema_version: 1
+code: ml-doc-impl-bloat
+lane: prose
+title: User-facing docs duplicate another guide, mirror source, or expose internals
+minimum_confidence: 0.75
+prompt: |-
+  **Why it's bad:** Tutorials, user references, and READMEs rot immediately when
+  they copy-paste another subsystem's guide (instead of linking to it), explain
+  internal implementation details (buffer limits, staging internals, internal
+  CLI plumbing), record point-in-time cluster numbers or single-dataset
+  minutiae in shared guides, or duplicate source-code schemas a reader can read
+  directly in code.
+
+  Fire on added or expanded prose in `docs/` or `README.md` that (a) duplicates
+  usage guidance owned by another doc instead of linking to it, (b) exposes
+  non-user-facing implementation details or point-in-time operational facts in
+  a tutorial or general reference, or (c) mirrors a Python schema/dataclass
+  field-for-field in a README.
+
+  **When allowed:** Architecture/design docs (`docs/design/`), explicit
+  operational runbooks (`OPS.md`) documenting operator-tunable knobs, or a
+  brief sentence linking to the canonical documentation.
+
+  **Bad example:**
+  ```markdown
+  <!-- in docs/tutorials/run-lm-evals.md -->
+  ## Serve an interactive model on Iris
+  ... 40 lines duplicating inference docs, plus internal buffer staging limits ...
+  <!-- → link to the inference serving docs and drop internal buffer details. -->
+  ```

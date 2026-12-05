@@ -1,0 +1,33 @@
+schema_version: 1
+code: ml-self-parsed-config
+lane: interfaces
+title: Parses back CLI flags, JSON, or strings that our own code constructs
+minimum_confidence: 0.75
+prompt: |-
+  **Why it's bad:** Scanning `argv`/`extra_args`, splitting flag strings like
+  `XLA_FLAGS`, or running `json.loads`/regex over CLI or env strings that our
+  own launcher built turns structured configuration into fragile string
+  round-tripping and splits ownership across layers. Pass structured
+  configuration (a dataclass, typed parameter, or dedicated builder) directly
+  from the owning layer instead of parsing it back out downstream.
+
+  Fire when code inspects or parses a serialized flag/JSON/env string that an
+  internal caller or launcher in this repo produces, and a structured config
+  field or direct helper on that launcher could carry the setting cleanly.
+
+  **When allowed:** Parsing genuinely external input the repo does not control
+  (user CLI arguments at an entry point, third-party tool output, external wire
+  formats, or an explicit user-supplied passthrough blob whose keys cannot be
+  modeled upfront).
+
+  **Bad example:**
+  ```python
+  # launcher prepends --model-loader-extra-config '{"distributed":true}',
+  # then a downstream helper walks extra_args and json.loads it to set env vars:
+  for i, tok in enumerate(extra_args):
+      if tok == "--model-loader-extra-config":
+          cfg = json.loads(extra_args[i + 1])
+          if cfg.get("distributed"):
+              env.setdefault("RUNAI_STREAMER_CONCURRENCY", "4")
+  # → accept a structured streamer config and set both argv and env from it.
+  ```

@@ -56,23 +56,38 @@ Run it at the exact head named by the caller, including for agent-generated PRs.
    `gh pr list --state open --limit 100 --json number,title,files`, then keep
    PRs whose `files[].path` intersects the changed paths.
 
-## Review the design from the caller's side
+## Independent design and simplification passes
 
-For a change to an interface or its ownership, give a fresh read-only
-reviewer the requested behavior, pinned base and head, scoped repository
-instructions and the text of [design review](design.md) from the same rubric
-revision you used. It reviews source and existing evidence without running
-tests and returns findings while you check the implementation. For a fork PR,
-tell the reviewer that the checkout holds the base and to inspect the verified
-head with `git show` and `git diff` without executing fork code. Keep proposed
-verdicts and prior review comments out of its inputs. The main reviewer owns all
-posting and telemetry. If the runtime cannot start an independent reviewer,
-work through the design review before the implementation audit and record
-the missing independent pass under evidence and limits.
+Before diving into line-by-line correctness, run two focused read-only review
+passes from the same rubric revision you loaded (in parallel when the runtime
+supports spawning independent reviewers). Keep proposed verdicts and prior
+review comments out of their inputs. For a fork PR, tell each reviewer that the
+checkout holds the base and to inspect the verified head with `git show` and
+`git diff` without executing fork code. The main reviewer owns all posting,
+labeling, and telemetry.
 
-Verify the returned claims against the callers, reconcile them with the
-implementation findings, and lead with the decision that most needs the
-author's attention. Scale a follow-up to the interfaces the delta affects.
+1. **Caller-side interface design** ([design review](design.md)) — for any
+   change to an interface, config surface, or module ownership. Sketches the
+   caller's natural API from the base tree and compares it with the proposed
+   interface across two supported uses.
+2. **Premise, abstraction, and anti-slop skeptic**
+   ([simplification review](simplification.md)) — for any non-trivial change
+   (more than ~50 changed lines, or adding a new module, schema, CLI option,
+   test file, or documentation section). Steps outside the author's framing to
+   challenge PR scope, choice of mechanism/system, concept sprawl, storage
+   schema hygiene, self-parsed strings, laundered `config = config` tests, and
+   documentation bloat, and returns an independent `NEEDS REWORK` / `NO REWORK`
+   assessment.
+
+If the runtime cannot start independent sub-reviewers, work through both
+`design.md` and `simplification.md` explicitly before the implementation audit
+and record the missing independent pass under evidence and limits.
+
+Verify the returned claims against the code and callers, reconcile them with
+the implementation findings, and lead with the decision that most needs the
+author's attention. Do not soften or drop a verified simplification finding
+merely because the implementation passes its tests. Scale a follow-up to the
+interfaces and scope the delta affects.
 
 ## Check the implementation
 
@@ -128,23 +143,29 @@ checks whose inputs and relevant results are already known.
    independent PRs and notes that either merge order works.
 7. **Test value.** Apply the TESTING.md gate to every added or changed test:
    "this test fails when ___ behavior is wrong". List tests to drop with the
-   reason: projection of a fixture, guard mirroring, prose assertion, private
-   state, or implementation copied into the expectation. Name redundant
-   matrices that one parametrized test replaces.
-8. **Scope.** Separate what the title promises from what the diff does. Flag
-   evidence files nothing reads, scripts inside library packages, one-shot
-   machinery in reusable code, and unrelated changes riding along. Assess
-   whether tests and documentation help establish or use the behavior:
-   inventories of declarations and implementation details can leave callers'
-   actual questions unanswered.
+   reason: projection of a fixture, laundered argv/env echo fake, guard
+   mirroring, static type check (`isinstance` proven by `pyrefly`), framework
+   mechanics (Click/protobuf/dataclass), prose assertion, private state,
+   unnecessary separate test file, or implementation copied into the
+   expectation. Name redundant matrices that one parametrized test replaces.
+8. **Scope and doc hygiene.** Separate what the title promises from what the
+   diff does. Flag conflated unrelated changes that should be split into
+   separate PRs, evidence files nothing reads, scripts inside library packages,
+   one-shot machinery in reusable code, and unrelated changes or dead-experiment
+   edits riding along. Assess whether tests and documentation stay concise and
+   user-facing: flag tutorials duplicating another doc instead of linking,
+   internal implementation details or dataset minutiae in shared guides,
+   READMEs mirroring source schemas, and negative docstrings that state what
+   code does not do instead of what it does.
 
 Validate every finding against the code. Do not report style preferences,
 speculative failures, or pre-existing problems the PR did not touch. A finding
 already reported on this head can be cited briefly. Include material issues
 you verified even when another review lane could have found them.
-A structural finding must show the current obstacle or contract violation,
-its consequence, a concrete replacement, and evidence from the affected code
-or a reproduction. A different organization alone is not a finding.
+A structural or simplification finding must cite the affected code, explain the
+avoidable complexity, ambiguity, or maintenance cost it introduces, and name a
+concrete simpler replacement or existing repository concept. A purely cosmetic
+reorganization alone is not a finding.
 
 ## Review overview
 
@@ -178,6 +199,52 @@ roll back.
   path.
 - **LOW.** The change has a narrow, isolated effect and is easy to reverse.
   Existing callers and operational behavior are unlikely to be affected.
+
+### Needs-rework verdict
+
+Operational risk and design quality are orthogonal: a low-risk PR can still be
+fundamentally mis-scoped or poorly abstracted. Immediately after the risk
+rationale, add `🔁 VERDICT: NEEDS REWORK` on its own line, followed by one or
+two sentences naming what must be reworked before human review, **only** when
+the PR is not ready for line-by-line review because its shape itself must
+change. Reassess on every re-review and omit the verdict line once resolved.
+
+Flag `NEEDS REWORK` when one or more of these hold:
+
+- **Premise or architecture mismatch:** the PR builds a parallel subsystem or
+  mechanism where an existing Marin system owns the job (or adds infrastructure
+  with no real callers), leaks extensive single-dataset or single-caller
+  heuristics into a shared core library, or introduces a persistent/archival
+  schema or core abstraction with pervasive structural flaws (concept sprawl,
+  policy baked into storage, fighting the underlying format) that require
+  redesigning the model rather than patching lines.
+- **Conflated scope:** the PR bundles two or more unrelated changes that should
+  be split into separate PRs, especially when at least one has design or
+  testing defects.
+- **Compounded abstraction and slop breakdown:** multiple layers of the change
+  need redesign together — for example, parsing our own CLI/config strings or
+  splitting dependent flags *plus* laundered argv/env echo tests or bloated
+  docs/docstrings — so reviewing the current diff line by line wastes reviewer
+  time.
+
+Do **not** flag `NEEDS REWORK` for localized correctness bugs, a missing edge
+case, one helper that should move to a shared module, a stale PR body, or a few
+mechanical test/doc cleanups when the overall scope and architecture are sound.
+Leave those as normal `Blocker`, `Should fix`, or `Drop test` findings without
+the `NEEDS REWORK` verdict.
+
+When flagged, place the exact literal string `VERDICT: NEEDS REWORK` on its own
+line immediately below the risk rationale (automation matches this literal):
+
+```markdown
+🟡 RISK: MED
+
+<One-sentence operational risk rationale.>
+
+🔁 VERDICT: NEEDS REWORK
+
+<One or two sentences stating what must be reworked before human review.>
+```
 
 ### Short form
 
@@ -360,6 +427,21 @@ Use the previous overview and delta as described in Load the context.
   fallback. Leave historical duplicate comments alone and use the original
   overview for future updates.
 
+### Sync the `needs-rework` label
+
+With `--comment`, after creating or editing the overview, reconcile the
+`needs-rework` GitHub label on the pull request to match the overview's current
+verdict (rechecking that the PR head still matches the requested head):
+
+- If the overview includes `VERDICT: NEEDS REWORK` and the PR does not carry
+  the `needs-rework` label, add it: `gh pr edit <PR> --add-label needs-rework`.
+- If the overview does not include `VERDICT: NEEDS REWORK` and the PR currently
+  carries the `needs-rework` label, remove it:
+  `gh pr edit <PR> --remove-label needs-rework`.
+- Never add or remove any other label. If the label edit fails (for example,
+  because the `needs-rework` label does not exist on the repository), record
+  the error in the session result without aborting the posted overview.
+
 ### Optional new comment with follow-up findings
 
 After editing the overview on a re-review, you may create **one new top-level
@@ -391,8 +473,10 @@ A deslop session launched from a posted packet on an `agent-generated` pull
 request may apply only these items: tests to drop, aliases and re-exports,
 duplicated helpers, nested conditionals replaced by lookups, stale docstrings
 and comments, and checked-in evidence nothing reads. It then runs the
-`simplify-code` skill over the branch diff. It never applies a blocker or any item
-that changes behavior; those stay with the author.
+`simplify-code` skill over the branch diff. It never applies a blocker, any
+item that changes behavior, or a PR currently flagged `VERDICT: NEEDS REWORK`
+(unless explicitly requested by a maintainer review); those stay with the
+author.
 
 The session verifies the head repository is this repository before editing.
 Use the reviewed head as the baseline for validation. These checks also

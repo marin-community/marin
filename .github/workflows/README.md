@@ -63,10 +63,16 @@ write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
 qualify if the owner has write access or a GitHub user ID listed in the rule.
 If the author differs from the fork owner, the author also needs write access.
 Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
-The session reads the `review-pr` skill from the trusted default branch and
+The session reads the `review-pr` skill from the trusted default branch,
+runs independent caller-side design and premise/simplification passes, and
 maintains one overview with a colored
 [risk rating](../../.agents/skills/review-pr/references/holistic.md#risk-rating)
-and a one-sentence rationale near the top. The overview ends in
+and a one-sentence rationale near the top. When a PR's scope, premise,
+abstraction, or compounded slop requires rethinking before human review, the
+overview adds a
+[needs-rework verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict)
+and reconciles the `needs-rework` GitHub label (adding it when flagged and
+removing it on re-review once resolved). The overview ends in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
@@ -78,9 +84,10 @@ superseded or already-reviewed heads exit early. The review is advisory and
 runs individual tests only to resolve a suspected finding.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
-session when a holistic packet is posted on a pull request carrying
-`agent-generated`, or when a maintainer review contains `deslop`. The session
-applies only the packet's mechanical items and runs `simplify-code`.
+session when a holistic packet without `VERDICT: NEEDS REWORK` is posted on a
+pull request carrying `agent-generated`, or when a maintainer review contains
+`deslop`. The session applies only the packet's mechanical items and runs
+`simplify-code`.
 It validates the cleanup under
 [Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
 The session pushes one `Deslop` commit after its checks pass and replies with

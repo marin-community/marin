@@ -1,0 +1,29 @@
+schema_version: 1
+code: ml-split-dependent-flags
+lane: interfaces
+title: Paired flags or config fields that allow conflicting combinations
+minimum_confidence: 0.75
+prompt: |-
+  **Why it's bad:** Splitting one logical target or mode across two sibling CLI
+  options or config fields (such as `--tokenizer` + `--tokenizer-revision`, or
+  `--vllm-version` + `--nightly`, or storing a setting in two places that can
+  disagree) creates invalid combinations, silent precedence surprises, and
+  extra validation branches. Prefer one composite identifier (`org/model@rev`,
+  `nightly@sha`) or a single authoritative field.
+
+  Fire when the diff introduces a second paired flag/field whose validity or
+  meaning depends on a sibling flag/field (or duplicates a setting owned
+  elsewhere) and a single composite identifier or single source of truth avoids
+  the conflict.
+
+  **When allowed:** Matching an external tool's existing CLI surface verbatim,
+  passing structured API kwargs required by a third-party library, or genuinely
+  orthogonal options that vary independently.
+
+  **Bad example:**
+  ```python
+  @click.option("--tokenizer", default=None)
+  @click.option("--tokenizer-revision", default=None)
+  # → prefer one `--tokenizer org/tokenizer[@revision]` option (or a single
+  # `vllm_version="nightly@sha"` over separate version + nightly flags).
+  ```

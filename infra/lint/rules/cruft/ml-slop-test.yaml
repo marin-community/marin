@@ -30,9 +30,15 @@ prompt: |-
   - **Is tautological / mirrors the implementation** — re-asserts a literal or
     constant, or recomputes the same expression the code does so it passes by
     construction.
-  - **Projects static configuration back onto itself** — loads checked-in YAML
-    or TOML and asserts the same selected values or membership written there,
-    without exercising the configured behavior or a cross-field invariant.
+  - **Projects static configuration back onto itself (including laundered argv/env echo fakes)** —
+    loads checked-in YAML/TOML and asserts the same selected values or membership
+    written there, OR replaces a subprocess executable with a fake recorder mode
+    that simply dumps `sys.argv` and `os.environ` to JSON so the test can assert
+    back the exact flags and env vars it passed in, without exercising real
+    downstream behavior or a cross-field invariant.
+  - **Tests third-party library mechanics** — checks only that Click/argparse
+    parses options, protobuf serializes a field, or a dataclass assigns its
+    attributes.
   - **Tests an obvious validation guard in isolation** — checks that a
     constructor rejects one missing or invalid scalar solely because a matching
     `if` / `raise` branch exists, with no reported regression or public contract
@@ -74,4 +80,10 @@ prompt: |-
       profiles = yaml.safe_load(PROFILE_PATH.read_text())["profiles"]
       assert {name for name, profile in profiles.items() if "remote" in profile["groups"]} == {"marina"}
       # Restates the checked-in groups; no configured behavior is exercised.
+
+  def test_launcher_passes_flags(fake_binary_recording_argv_and_env):
+      # fake binary simply dumps sys.argv and os.environ to launch.json and serves /v1/models
+      observed = json.loads(launch_record.read_text())
+      assert observed["argv"] == ["--tokenizer", "org/tok", "--tokenizer-revision", "abc"]
+      # Laundered config=config: crosses a subprocess only to echo back the test's own inputs.
   ```

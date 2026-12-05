@@ -1,0 +1,37 @@
+schema_version: 1
+code: ml-concept-sprawl
+lane: meta
+title: Overlapping concepts, parallel arrays, or policy baked into storage
+minimum_confidence: 0.75
+prompt: |-
+  **Why it's bad:** When a change introduces overlapping names for the same
+  domain idea (`claim`/`lease`/`acquire`, `close`/`release`, `primary`/`sample`,
+  multiple overlapping grade/tier/status types), splits one record into
+  parallel lists (`list[a]`, `list[b]`, `list[c]`) instead of `list[Record]`,
+  adds manual pointer/ref indirection on top of columnar/compressed storage
+  (Arrow/Parquet), or bakes derived business aggregates (`score_min`/`score_max`)
+  into an archival storage schema instead of storing raw facts (`scores: list[float]`),
+  every reader and downstream consumer pays the complexity forever.
+
+  Inspect all new/modified types, schema fields, enums, and public methods
+  across the diff as a unit. Fire when you can cite the overlapping symbols or
+  schema fields directly in the diff and name the concrete unified shape
+  (one domain type, `list[Record]`, raw facts without derived aggregates, or
+  direct nesting without manual ref tables). Anchor on the primary type or
+  schema definition.
+
+  **When allowed:** Distinct concepts with genuinely different lifecycles or
+  provenance, or external wire formats whose schema this repository does not
+  control.
+
+  **Bad example:**
+  ```python
+  class RolloutRecord(BaseModel):
+      score_min: float | None   # business aggregate in archival storage → store scores: list[float]
+      score_max: float | None
+      task_grade: Grade | None  # four overlapping grade fields on one record
+      grade: Grade | None
+      group_grade: Grade | None
+      harness_grade: Grade | None
+      message_refs: list[int]   # manual pointer indirection fighting Arrow compression
+  ```
