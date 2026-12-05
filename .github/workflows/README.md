@@ -84,8 +84,8 @@ superseded or already-reviewed heads exit early. The review is advisory and
 runs individual tests only to resolve a suspected finding.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
-session when a holistic packet without `VERDICT: NEEDS REWORK` is posted on a
-pull request carrying `agent-generated`, or when a maintainer review contains
+session when a holistic packet not flagged for rework is posted on a pull
+request carrying `agent-generated`, or when a maintainer review contains
 `deslop`. The session applies only the packet's mechanical items and runs
 `simplify-code`.
 It validates the cleanup under

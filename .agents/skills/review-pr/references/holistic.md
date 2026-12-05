@@ -233,8 +233,11 @@ mechanical test/doc cleanups when the overall scope and architecture are sound.
 Leave those as normal `Blocker`, `Should fix`, or `Drop test` findings without
 the `NEEDS REWORK` verdict.
 
-When flagged, place the exact literal string `VERDICT: NEEDS REWORK` on its own
-line immediately below the risk rationale (automation matches this literal):
+When flagged, display `🔁 VERDICT: NEEDS REWORK` immediately below the risk
+rationale and emit the HTML marker `<!-- marin-holistic-verdict:needs-rework -->`
+beside `<!-- marin-holistic-review:<sha> -->` (automation matches this marker,
+not free-form prose). Omit both the banner and the marker when the PR does not
+need rework:
 
 ```markdown
 🟡 RISK: MED
@@ -244,6 +247,10 @@ line immediately below the risk rationale (automation matches this literal):
 🔁 VERDICT: NEEDS REWORK
 
 <One or two sentences stating what must be reworked before human review.>
+
+...
+<!-- marin-holistic-verdict:needs-rework -->
+<!-- marin-holistic-review:<sha> -->
 ```
 
 ### Short form
@@ -430,13 +437,15 @@ Use the previous overview and delta as described in Load the context.
 ### Sync the `needs-rework` label
 
 With `--comment`, after creating or editing the overview, reconcile the
-`needs-rework` GitHub label on the pull request to match the overview's current
-verdict (rechecking that the PR head still matches the requested head):
+`needs-rework` GitHub label on the pull request to match the overview's
+`<!-- marin-holistic-verdict:needs-rework -->` marker (rechecking that the PR
+head still matches the requested head):
 
-- If the overview includes `VERDICT: NEEDS REWORK` and the PR does not carry
-  the `needs-rework` label, add it: `gh pr edit <PR> --add-label needs-rework`.
-- If the overview does not include `VERDICT: NEEDS REWORK` and the PR currently
-  carries the `needs-rework` label, remove it:
+- If the overview carries `<!-- marin-holistic-verdict:needs-rework -->` and
+  the PR does not carry the `needs-rework` label, add it:
+  `gh pr edit <PR> --add-label needs-rework`.
+- If the overview omits that marker and the PR currently carries the
+  `needs-rework` label, remove it:
   `gh pr edit <PR> --remove-label needs-rework`.
 - Never add or remove any other label. If the label edit fails (for example,
   because the `needs-rework` label does not exist on the repository), record
