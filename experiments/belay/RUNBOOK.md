@@ -325,7 +325,8 @@ fourth goes to a maintainer.
 Each week's branch starts fresh from `marin_belay_v1_recipe`, the last accepted recipe, and carries only the code
 of ideas still in play: ideas in progress (approved, planned or running, or with a stage still pending) and wins
 not yet adopted. Their code commits come from the registry (`code_commits`). Losses, noise, declined and closed
-ideas stay behind on the old branch; settings-only ideas carry nothing. A carried idea whose code calls code from an
+ideas stay behind on the old branch; settings-only ideas carry nothing. Each commit is carried as last week's branch
+carried it (its copy or port there), in that branch's order, and the registry is updated to the commit carried. A carried idea whose code calls code from an
 idea left behind brings that code too, with its flag off: the cut scans each carried commit for names only a
 left-behind idea defines (`carrying X#### as code X#### needs`). The cut also brings last week's run specs whose
 runs have no recorded result yet, so a run that ends after the cut is still recorded from this week's branch.

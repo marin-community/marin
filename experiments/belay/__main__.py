@@ -55,10 +55,12 @@ from experiments.belay.branch import (
     enter_week,
     finish_port,
     git,
+    last_weeks_copies,
     latest_week,
     load_rollover,
     mark_rollover_blocked,
     named_checkout,
+    registry_updates,
     remote_branch_exists,
     repo_root,
     require_clean_pushed_head,
@@ -2226,12 +2228,14 @@ def weekly_rollover(today: datetime.date, *, extra: list[str], drop: list[str], 
         for c in e.get("code_commits") or []
     }
     commits, owners, needed_by = with_dependencies(repo, chosen, others, f"origin/{CONFIG.base_branch}")
+    commits, recorded = last_weeks_copies(repo, commits, latest_week(repo, target))
+    owners |= {copy: owners[old] for copy, old in recorded.items()}
     print(f"carrying {len(carried)} idea(s): {', '.join(carried) or 'none'}")
     for idea, needer in needed_by.items():
         print(f"carrying {idea} as code {needer} needs (its flag stays off)")
     for idea in drop:
         print(f"leaving {idea} behind (--drop): its code stays on last week's branch")
-    rollover = Rollover(target, commits, owners, dropped=drop)
+    rollover = Rollover(target, commits, owners, dropped=drop, recorded=recorded)
     conflict = cut_fresh_week(repo, rollover, dry_run=dry_run)
     if conflict is not None:
         ask_for_port(repo, rollover, conflict)
@@ -2349,10 +2353,11 @@ def finish_rollover(repo: Path, rollover: Rollover, *, dry_run: bool) -> None:
     if not dry_run:
         clear_rollover_blocked(repo)
     print(f"on {rollover.target}: origin/{CONFIG.base_branch} plus {len(rollover.commits)} carried commit(s)")
-    if rollover.ports:
-        changed = [replace_code_commit(rollover.owners[old], old, new) for old, new in rollover.ports.items()]
-        ids = sorted({rollover.owners[old] for old in rollover.ports})
-        commit_and_push(changed, f"Belay registry: {', '.join(ids)} code ported to {CONFIG.recipe_tag}", dry_run=False)
+    updates = registry_updates(rollover)
+    if updates:
+        changed = [replace_code_commit(idea, old, new) for idea, old, new in updates]
+        ids = ", ".join(sorted({idea for idea, _, _ in updates}))
+        commit_and_push(changed, f"Belay registry: {ids} code as carried onto {CONFIG.recipe_tag}", dry_run=False)
     if rollover.dropped:
         ids = ", ".join(rollover.dropped)
         say_next(
