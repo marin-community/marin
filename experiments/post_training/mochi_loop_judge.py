@@ -90,20 +90,15 @@ _ROLE_PLAN = SkyRLRolePlan(
 # --tasks; the selection name is pinned once it is published.
 _SELECTION_NAME = "mochi-loop-judge-105@2026.12.04.2"
 
-# The six-family selection (#105 mix v2, user directive 2026-12-04): exact shares
-# per training update. 11/11/11/11/10/10 groups at train_batch_size 64 sum to 64.
-# calibforge, curriculum_easy, polaris v7, and reasoning_gym v11 take 11; math_tir
-# (back with #12862's local backend) and SWE-rebench V2.1 take 10. terminal_pivot
-# is out of the mix by user directive, so the remote-judge grading session left
-# with it; the treatment's loop-judge endpoint stays.
-SIX_FAMILY_BATCH_MIX = BatchMix(
+# Train on the five remaining mix-v2 families after removing math_tir.
+# Redistribute its ten groups across the remaining families at the same batch size.
+FIVE_FAMILY_BATCH_MIX = BatchMix(
     {
-        "calibforge": Fraction(11, 64),
-        "curriculum_easy": Fraction(11, 64),
-        "math_tir": Fraction(10, 64),
-        "polaris": Fraction(11, 64),
-        "reasoning_gym": Fraction(11, 64),
-        "swe_rebench": Fraction(10, 64),
+        "calibforge": Fraction(13, 64),
+        "curriculum_easy": Fraction(13, 64),
+        "polaris": Fraction(13, 64),
+        "reasoning_gym": Fraction(13, 64),
+        "swe_rebench": Fraction(12, 64),
     }
 )
 
@@ -114,10 +109,8 @@ SIX_FAMILY_BATCH_MIX = BatchMix(
 # SWE-rebench V2.1 runs in the Daytona RL org on 8 shared digest-pinned
 # per-language snapshot bases, sized from its sealed release's execution
 # requirements (4cpu/8192MB/10240MB, agent 3000s, verifier 2400s).
-# math_tir returns on the local backend: its digest-pinned private image is
-# warmed by the launch-time image preflight (#12862), and the bare local
-# session entry also provides the factory for non-judge grader environments
-# without a Docker image (package_verifier, default backend local).
+# Keep the local factory and its package-grader admission share after excluding
+# math_tir; the remaining families still use local package verifiers.
 # terminal_pivot left the mix by user directive (2026-12-04), so the
 # remote_judge grading session is gone with it; the treatment's loop-judge
 # endpoint stays.
@@ -136,11 +129,8 @@ _TASK_SESSIONS = RecipePatch(
                     "reserve_fraction": 0.1,
                 },
             },
-            # math_tir's rows pin a private ghcr.io image; the local backend's
-            # skopeo pull needs the read-only GHCR credential as an authfile.
-            # image_preflight warms that image into each rollout node's on-disk
-            # cache before any task start, so the first math_tir task does not
-            # pay the 5.8 GiB pull inside its 600s start budget (failure #8).
+            # Preserve the local session policy; excluded rows do not contribute
+            # images to the launch-time preflight.
             "local": {
                 "package_machine_share": 0.5,
                 "registry_pull_token_env": "GH_GHCR_PULL",
@@ -484,7 +474,8 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         # (terminal_pivot, the only judge-graded family, left by user directive),
         # so the remote-judge admission gate stays closed.
         admits_judged_training=False,
-        batch_mix=SIX_FAMILY_BATCH_MIX,
+        batch_mix=FIVE_FAMILY_BATCH_MIX,
+        excluded_training_families=("math_tir",),
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
         wandb_entity="marin-community",

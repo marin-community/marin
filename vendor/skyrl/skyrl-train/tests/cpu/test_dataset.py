@@ -21,7 +21,7 @@ from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskD
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
-from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
+from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader, TaskSpec
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
@@ -398,3 +398,31 @@ def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prom
         validate_prompt_and_response_fit(config(24, 10, max_model_len=30), dataset, None)
     # The fitted plan from the first case still fits an exactly sufficient model limit.
     validate_prompt_and_response_fit(config(24, 10, max_model_len=32), dataset, None)
+
+
+def test_family_exclusions_skip_cached_rows_and_preserve_original_task_identity(prepared_selection):
+    cache, configs = prepared_selection
+    rows = pq.read_table(cache.path)
+    tasks = [TaskSpec.model_validate_json(document) for document in rows.column(TASK_SPEC_COLUMN).to_pylist()]
+    write_selection_panel(Path(cache.path).parent, tasks, "fixture", "2026.11.19.1",
+                          lambda task: {"family": "math_tir" if task.id == "fixture:1" else "keep"})
+    rows = rows.set_column(rows.schema.get_field_index(FAMILY_COLUMN), FAMILY_COLUMN, pa.array(["keep", "math_tir", "keep"]))
+    pq.write_table(rows, cache.path)
+    source = {cache.path: ("s3://fixture/selection/train.parquet", cache.identity)}
+    full = SourceTaskDataset(
+        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs,
+        prepared_cache=cache, input_artifacts=source, num_workers=1,
+    )
+    config = get_default_config()
+    config.trainer.max_prompt_length = 1000
+    OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
+    OmegaConf.update(config, "runtime.input_artifacts", source, force_add=True)
+    OmegaConf.update(config, "runtime.input_excluded_families", {cache.path: ["math_tir"]}, force_add=True)
+    selected = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])
+    assert [selected.label(i) for i in range(len(selected))] == ["fixture:4", "fixture:3"]
+    selected_inputs = selected.collate_fn(list(selected))
+    full_inputs = full.collate_fn(list(full))
+    assert [item["input"] for item in selected_inputs] == [full_inputs[0]["input"], full_inputs[2]["input"]]
+    assert [(item["input"].input_row.uri, item["input"].input_row.index) for item in selected_inputs] == [
+        ("s3://fixture/selection/train.parquet", 0), ("s3://fixture/selection/train.parquet", 2),
+    ]

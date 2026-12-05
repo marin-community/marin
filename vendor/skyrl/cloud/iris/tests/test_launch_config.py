@@ -1692,3 +1692,39 @@ def test_local_backend_registry_images_derivation_reads_the_selection(tmp_path):
         ],
     }
     assert local_backend_registry_images(inputs) == [row["environment_requirements"]["docker_image"]]
+
+
+def test_family_exclusions_remove_rows_from_all_launch_preflights(tmp_path):
+    # The removed local-image family must neither enlarge the sampler pool nor
+    # demand a machine/provider/image preflight once it is excluded from training.
+    removed = json.loads(MATH_TIR_ROW.read_text())
+    kept = json.loads(_verifier_row())
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(pa.table({
+        "family": ["math"] * 9 + ["code"] * 9 + ["math_tir"],
+        TASK_SPEC_COLUMN: [json.dumps(kept)] * 18 + [json.dumps(removed)],
+    }), data_path)
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [{
+        "kind": "directory", "uri": str(tmp_path), "identity": "fixture",
+        "local_path": str(tmp_path), "relative_path": data_path.name, "excluded_families": ["math_tir"],
+    }]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    raw["skyrl"]["environment"] = {"task_sessions": {"local": {}, "task_spec": {}}}
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {"groups_per_family": {"math": 4, "code": 4}, "max_staleness_steps": 1}
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    resolved = load_launch_config(path)
+    assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
+    assert OmegaConf.select(resolved, "skyrl.environment.task_sessions.local.registry_images") in (None, [])
+    # Removing the selector exposes the extra family to the normal strict check.
+    del raw["inputs"]["train_data"][0]["excluded_families"]
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="training rows have families"):
+        load_launch_config(path)

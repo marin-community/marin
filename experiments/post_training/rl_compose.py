@@ -590,7 +590,8 @@ def run_spec(
         assert isinstance(workload, presets.Training)
         try:
             groups = preset.batch_mix.groups(
-                workload.plan.train_batch_size, set(summary.get("training_family_counts", {}))
+                workload.plan.train_batch_size,
+                set(summary.get("training_family_counts", {})) - set(preset.excluded_training_families),
             )
         except ValueError as error:
             raise click.BadParameter(str(error)) from error
@@ -666,7 +667,10 @@ def run_spec(
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_name=model_name,
-        train_data=workload.training_data(training_selection),
+        train_data=tuple(
+            replace(source, excluded_families=preset.excluded_training_families)
+            for source in workload.training_data(training_selection)
+        ),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),
         topology=SkyRLTopology(

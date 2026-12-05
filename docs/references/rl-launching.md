@@ -332,6 +332,12 @@ a slot in its own family.
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
+A directory training input can set `excluded_families` to select a view of an immutable
+Parquet selection. Launch preflights and runtime loading apply the same family predicate;
+remaining rows retain their TaskSpecs, selection identities, and original row indices.
+Set `Preset.excluded_training_families` when composing this view through an RL preset.
+The family group counts must cover exactly the remaining families.
+
 ## Artifact and runtime boundaries
 
 Identity-bearing inputs belong in `SkyRLSpec`: model and tokenizer,

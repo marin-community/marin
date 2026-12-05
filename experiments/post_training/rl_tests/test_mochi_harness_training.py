@@ -127,3 +127,11 @@ def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkey
             "identity"
         ]
         assert training["relative_path"] == "train.parquet"
+        assert training["excluded_families"] == ["math_tir"]
+        assert preset.batch_mix.groups(64, set(SIX_FAMILIES) - {"math_tir"}) == {
+            "calibforge": 13,
+            "curriculum_easy": 13,
+            "polaris": 13,
+            "reasoning_gym": 13,
+            "swe_rebench": 12,
+        }

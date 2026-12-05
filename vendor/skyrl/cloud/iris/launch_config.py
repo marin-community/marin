@@ -6,6 +6,7 @@ import json
 import os
 import posixpath
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any, Mapping
 
 from finestore.rl.rl_progress import GRADER_REPORTS_DIR
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
+import pyarrow as pa
+import pyarrow.compute as pc
 from pyarrow import parquet
 from rolloutengine.validation import task_machine_reason
 
@@ -404,6 +407,19 @@ def _validate_inputs(inputs: dict[str, Any]) -> None:
             data_source(value)
 
 
+def _selected_training_batches(
+    rows: parquet.ParquetFile, source: DirectoryDataSource, columns: list[str]
+) -> Iterator[pa.RecordBatch]:
+    selected_columns = list(dict.fromkeys([*columns, FAMILY_COLUMN])) if source.excluded_families else columns
+    for batch in rows.iter_batches(columns=selected_columns):
+        if source.excluded_families:
+            if FAMILY_COLUMN not in batch.schema.names:
+                raise ValueError("Training family exclusions require a family column")
+            families = batch.column(batch.schema.get_field_index(FAMILY_COLUMN))
+            batch = batch.filter(pc.invert(pc.is_in(families, value_set=pa.array(source.excluded_families))))
+        yield batch.select(columns)
+
+
 def _validate_launch_family_pools(
     inputs: dict[str, Any], groups_per_family: dict[str, int], max_staleness_steps: int
 ) -> None:
@@ -418,7 +434,7 @@ def _validate_launch_family_pools(
             rows = parquet.ParquetFile(stream)
             if FAMILY_COLUMN not in rows.schema_arrow.names:
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in {uri}")
-            for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
+            for batch in _selected_training_batches(rows, source, [FAMILY_COLUMN]):
                 counts.update(batch.column(0).to_pylist())
     validate_family_pools(groups_per_family, counts, max_staleness_steps)
 
@@ -451,7 +467,7 @@ def _validate_launch_task_machines(config: DictConfig) -> None:
             rows = parquet.ParquetFile(stream)
             if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
                 continue
-            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+            for batch in _selected_training_batches(rows, source, [TASK_SPEC_COLUMN]):
                 for document in batch.column(0).to_pylist():
                     task = TaskSpec.model_validate_json(document)
                     reason = task_machine_reason(task)
@@ -564,7 +580,7 @@ def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
             rows = parquet.ParquetFile(stream)
             if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
                 continue
-            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+            for batch in _selected_training_batches(rows, source, [TASK_SPEC_COLUMN]):
                 for document in batch.column(0).to_pylist():
                     task = json.loads(document)
                     environment = task.get("environment_requirements") or {}
@@ -627,7 +643,7 @@ def local_backend_registry_images(inputs: dict[str, Any]) -> list[str]:
             rows = parquet.ParquetFile(stream)
             if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
                 continue
-            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+            for batch in _selected_training_batches(rows, source, [TASK_SPEC_COLUMN]):
                 for document in batch.column(0).to_pylist():
                     task = json.loads(document)
                     environment = task.get("environment_requirements") or {}

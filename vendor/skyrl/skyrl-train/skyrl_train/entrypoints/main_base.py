@@ -429,6 +429,7 @@ class BasePPOExp:
             input_artifacts={
                 path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
             },
+            excluded_families=runtime.get("input_excluded_families", {}),
         )
 
     def get_eval_dataset(self, data_files: list[str] | None = None):
