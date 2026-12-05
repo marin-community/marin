@@ -20,6 +20,7 @@ dependencies = [
     "fsspec>=2024.0.0",
     "gcsfs>=2024.0.0",
     "google-auth>=2.0.0",
+    "hf-xet>=1.5.1",
     "huggingface-hub>=1.21.0",
     "httpx>=0.28.1",
     "msgspec>=0.20.0",
