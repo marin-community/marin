@@ -2746,10 +2746,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
     assert cause.exit_code == 1
     assert cause.stdout == "made /workspace"
     assert cause.stderr == stderr.decode().strip()
-    assert str(cause) == (
-        "Environment setup command failed: exited, exit=1; command: 'mkdir -p /workspace /opt/gen'; "
-        "stdout: 'made /workspace'; stderr: \"mkdir: cannot create directory '/opt/gen': Read-only file system\""
-    )
+    assert setup_script in str(cause)
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Environment values passed to task and verifier machines."""
-
 import subprocess
 from pathlib import Path
 
