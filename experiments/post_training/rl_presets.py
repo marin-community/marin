@@ -55,7 +55,7 @@ MINIMUM_TASK_COVERAGE = 0.99
 CHECKPOINT_EVALUATION = checkpoint_cohorts()
 STOP_TOKEN_IDS = (128001, 128009)
 RL_TRAINING_BASE = RecipePatch(
-    environment=sections.Environment(task_sessions={"local": {}}),
+    environment=sections.Environment(task_sessions={"factory_order": ["shellsim", "docker", "local"]}),
     data=sections.Data(kind="parquet", shuffle=True),
     trainer=sections.Trainer(
         strategy="megatron",

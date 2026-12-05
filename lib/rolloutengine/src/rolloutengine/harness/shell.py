@@ -38,7 +38,7 @@ from taskcompendium.submission import (
     submission_instruction,
 )
 
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
@@ -175,7 +175,7 @@ def _provider_tools(
 
 
 @dataclass(frozen=True, kw_only=True)
-class ShellHarness:
+class ShellHarness(Harness):
     """Serve a shell tool on the task machine and host tools from registered providers, and end on a final response."""
 
     context_recovery = ContextRecovery.NEVER
