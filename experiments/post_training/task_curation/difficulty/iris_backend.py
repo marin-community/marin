@@ -14,11 +14,10 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpe
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from rigging.filesystem.storage_path import StoragePath
-from rigging.timing import Duration
 
 from experiments.post_training.task_curation.difficulty.campaign import campaign_record
 from experiments.post_training.task_curation.difficulty.executor import Job, action_job_slots
-from experiments.post_training.task_curation.difficulty.launch import DAYTONA_API_URL, DAYTONA_TARGET, JOB_TIMEOUT
+from experiments.post_training.task_curation.difficulty.launch import DAYTONA_API_URL, DAYTONA_TARGET
 from experiments.post_training.task_curation.difficulty.ledger import (
     ACTIONS_DIRECTORY,
     LEDGER_VERSION,
@@ -26,22 +25,16 @@ from experiments.post_training.task_curation.difficulty.ledger import (
     read_rows,
 )
 from experiments.post_training.task_curation.difficulty.planner import (
-    MAX_GPU_HOURS_PER_JOB,
     Action,
     AttemptBatch,
-    QualifyJudgeRoute,
-    RecheckExecutabilityAdmission,
     action_from_payload,
     action_id,
 )
 from experiments.post_training.task_curation.difficulty.regional import REGION
 from experiments.post_training.task_curation.difficulty.state import Outcome
-from experiments.post_training.task_curation.difficulty_protocol import PINS
 
 JOB_COMPONENT = "difficulty-reconcile-"
-MAX_JUDGE_GPUS = 8
 JOB_NAMESPACE = "atlas-difficulty"
-ADMISSION_RECHECK_TIMEOUT = 3600
 
 
 @dataclass(frozen=True)
@@ -116,15 +109,6 @@ class IrisBackend:
         for job in existing:
             if str(job.job_id).endswith("/" + name):
                 return str(job.job_id)
-        timeout = int(JOB_TIMEOUT.to_seconds())
-        if isinstance(action, AttemptBatch) and self.serving_pool is None:
-            # Include the largest locally served judge in the reservation bound.
-            gpu_count = PINS[action.solver].gpus + MAX_JUDGE_GPUS
-            timeout = int(action.max_gpu_hours * 3600 / gpu_count)
-        elif isinstance(action, QualifyJudgeRoute):
-            timeout = int(MAX_GPU_HOURS_PER_JOB * 3600 / MAX_JUDGE_GPUS)
-        elif isinstance(action, RecheckExecutabilityAdmission):
-            timeout = ADMISSION_RECHECK_TIMEOUT
         command = [
             "python",
             "-m",
@@ -171,7 +155,10 @@ class IrisBackend:
             priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             egress_policy=job_pb2.EGRESS_POLICY_CLUSTER,
-            timeout=Duration.from_seconds(timeout),
+            # USER ruling: no artificial job timeouts. The child runs until its
+            # work completes; hangs are caught by the in-step guards (trial
+            # attempt timeout, judge caller timeout, sandbox startup timeout).
+            timeout=None,
             max_retries_failure=0,
             max_retries_preemption=0,
         )

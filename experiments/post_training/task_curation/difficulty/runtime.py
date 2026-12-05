@@ -43,7 +43,6 @@ from experiments.post_training.task_curation.difficulty.campaign import (
 from experiments.post_training.task_curation.difficulty.glm_forwarder import (
     FORWARDER_ENDPOINT,
 )
-from experiments.post_training.task_curation.difficulty.launch import JOB_TIMEOUT
 from experiments.post_training.task_curation.difficulty.ledger import record_action_failure
 from experiments.post_training.task_curation.difficulty.state import ActionFailure, GapReason
 from experiments.post_training.task_curation.difficulty_config import (
@@ -311,7 +310,10 @@ def solver_endpoint(solver: Solver, settings: SamplingSettings, priority: int):
         engine=replace(config.engine, gpu_release=solver_vllm_release(solver), startup_timeout_seconds=259200),
         iris=replace(
             config.iris,
-            worker_timeout=JOB_TIMEOUT,
+            # USER ruling: no artificial job timeouts. The solver serves until the
+            # batch completes; startup and readiness hang guards stay (3-day
+            # engine startup, endpoint-ready, and the 1800s caller patience).
+            worker_timeout=None,
             # The explicitly targeted root has already federated. Its whole job tree
             # stays on that peer; another cluster directive would request a second handoff.
             worker_resources=replace(config.iris.worker_resources, target_cluster=None, regions=None),
@@ -351,7 +353,9 @@ def judge_serving(tier: JudgeTier | None, priority: int, shared_model: str | Non
         accelerator=AcceleratorChoice(Platform.GPU, gpu_type="H100", gpu_count=gpu_count, target_cluster=TARGET_CLUSTER),
         priority=priority,
         env_vars={"MARIN_TEMP_PREFIX": MODEL_CACHE_ROOT},
-        worker_timeout=JOB_TIMEOUT,
+        # USER ruling: no artificial job timeouts. The judge tier serves until
+        # the batch completes; startup and readiness hang guards stay.
+        worker_timeout=None,
     )
     with endpoint.serve() as session:
         serving = session.model.endpoint
@@ -646,10 +650,7 @@ def run_batch(args: argparse.Namespace) -> None:
     )
     has_daytona = any(task.backend == "daytona" and task.reason is None for source in prepared for task in source.tasks)
     misrouted = [
-        task.task_id
-        for source in prepared
-        for task in source.tasks
-        if task.reason is None and task.backend != "daytona"
+        task.task_id for source in prepared for task in source.tasks if task.reason is None and task.backend != "daytona"
     ]
     if misrouted:
         # The 2026-12-04 ruling: every difficulty grader runs on Daytona. A prepared
