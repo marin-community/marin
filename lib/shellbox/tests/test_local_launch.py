@@ -9,11 +9,13 @@ import select
 import signal
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from shellbox.backends.local import machine as local
+from shellbox.backends.local.images import image_process_defaults
 from shellbox.machine import Command, HostImage, MachineSpec
 
 # Inject a failing kernel boundary in the separately executed launcher. Keeper
@@ -269,6 +271,14 @@ def keeper_boundary(monkeypatch, tmp_path):
         "import json, os, signal, sys\n"
         f"proc={str(proc)!r}; accepted={str(accepted)!r}\n"
         "args=sys.argv[1:]\n"
+        "if os.path.exists(proc+'/root-caller') and '--unshare-user' in args:\n"
+        " os.write(2,b'proc mount denied: EPERM\\n'); sys.exit(1)\n"
+        "if os.path.exists(proc+'/nonroot-caller'):\n"
+        " if '--unshare-user' not in args or '--uid' not in args or '--gid' not in args: sys.exit(43)\n"
+        " if args[args.index('--uid')+1]!='0' or args[args.index('--gid')+1]!='0': sys.exit(44)\n"
+        "if '--info-fd' not in args:\n"
+        " upper=args[args.index('--overlay')+1]\n"
+        " os.makedirs(upper+'/etc'); open(upper+'/etc/shellbox-overlay-probe','w').write('probe'); sys.exit(0)\n"
         "information=int(args[args.index('--info-fd')+1])\n"
         "barrier=int(args[args.index('--block-fd')+1])\n"
         "inode=os.stat(proc+'/ns/pid').st_ino\n"
@@ -429,6 +439,37 @@ async def test_keeper_unready_live_init_keeps_the_existing_startup_deadline(keep
             await asyncio.wait_for(pending, 5)
         assert not accepted.exists()
         assert all(p.returncode is not None for p in processes)
+    finally:
+        await machine.close()
+        await asyncio.gather(*monitors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_uid", [0, 1000])
+async def test_image_start_and_overlay_probe_use_the_callers_mount_authority(
+    keeper_boundary, monkeypatch, oci_image, caller_uid
+):
+    _unused, proc, root, accepted, _opened, processes, monitors = keeper_boundary
+    monkeypatch.setattr(local.os, "geteuid", lambda: caller_uid)
+    (proc / ("root-caller" if caller_uid == 0 else "nonroot-caller")).touch()
+    (proc / "uid_map").write_text(f"0 {caller_uid} 1\n")
+    (proc / "root").symlink_to(root, target_is_directory=True)
+    image = oci_image((), {"User": "0:0"})
+    bwrap = proc.parent / "bwrap"
+    machine = local.LocalMachine(
+        MachineSpec(image),
+        bwrap=bwrap,
+        root=root,
+        layers=None,
+        mounts=(),
+        environment={"PATH": os.environ.get("PATH", "")},
+        image=replace(image_process_defaults(image), root=root),
+    )
+    try:
+        await asyncio.wait_for(machine._start_keeper(), 5)
+        await asyncio.gather(*(p.wait() for p in processes))
+        assert accepted.read_text() == "ready"
+        assert local._probe_overlay_support(bwrap)
     finally:
         await machine.close()
         await asyncio.gather(*monitors)

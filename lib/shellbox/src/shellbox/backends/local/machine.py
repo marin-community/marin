@@ -235,6 +235,15 @@ def _overlaid_directories() -> tuple[str, ...]:
     )
 
 
+def _image_user_namespace_argv() -> tuple[str, ...]:
+    # Root uses the same mount authority as HostImage: a new user namespace
+    # locks inherited proc overmounts (for example NVIDIA's) against a fresh
+    # procfs mount. Non-root callers still need a namespace mapping guest UID 0.
+    if os.geteuid() == 0:
+        return ()
+    return ("--unshare-user", "--uid", "0", "--gid", "0")
+
+
 def _probe_overlay_support(bwrap: Path) -> bool:
     """Whether this bwrap can mount a private overlay root over a shared lower layer.
 
@@ -257,11 +266,7 @@ def _probe_overlay_support(bwrap: Path) -> bool:
             result = subprocess.run(
                 [
                     str(bwrap),
-                    "--unshare-user",
-                    "--uid",
-                    "0",
-                    "--gid",
-                    "0",
+                    *_image_user_namespace_argv(),
                     "--unshare-pid",
                     "--unshare-ipc",
                     "--unshare-uts",
@@ -682,11 +687,7 @@ class LocalMachine:
         else:
             arguments = [
                 str(self._bwrap),
-                "--unshare-user",
-                "--uid",
-                "0",
-                "--gid",
-                "0",
+                *_image_user_namespace_argv(),
                 "--unshare-ipc",
                 "--unshare-pid",
                 "--unshare-uts",
@@ -721,8 +722,8 @@ class LocalMachine:
             ]
             if peer is None and self.spec.network is NetworkPolicy.DENY:
                 arguments.append("--unshare-net")
-        # A new user namespace is needed for each independent mount namespace,
-        # including members that inherit a peer's network namespace.
+        # Non-root members need their own user namespace, including members
+        # that inherit a peer's network namespace.
         if os.geteuid() != 0 and "--unshare-user" not in arguments:
             arguments.insert(1, "--unshare-user")
         if self.image is None and os.geteuid() != 0:

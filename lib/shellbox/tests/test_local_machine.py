@@ -1867,3 +1867,73 @@ def test_reflink_required_fails_closed_when_clones_would_full_copy(tmp_path, mon
     monkeypatch.setattr(images_module, "image_bundle_parent", lambda cache: Path(tempfile.gettempdir()))
     with pytest.raises(SandboxUnavailable, match="reflink"):
         LocalMachineFactory(image_cache=tmp_path / "cache", reflink_required=True)
+
+
+@root_commands
+def test_root_image_starts_under_a_proc_overmount_without_losing_guest_isolation(
+    factory, executable_oci_image, tmp_path
+):
+    umoci = shutil.which("umoci")
+    unshare = shutil.which("unshare")
+    if umoci is None or unshare is None or shutil.which("mount") is None:
+        pytest.skip("The root proc-overmount regression needs umoci, unshare, and mount")
+    program = """
+import asyncio, json, os, subprocess, sys
+from pathlib import Path
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.image import PreparedImage, RegistryImage
+from shellbox.machine import Command, MachineSpec
+
+# The caller's new private mount namespace contains a proc overmount just like
+# NVIDIA's runtime. No host mount or running task is changed.
+subprocess.run(['mount', '--bind', '/dev/null', '/proc/uptime'], check=True)
+image = PreparedImage(Path(sys.argv[3]), sys.argv[4], RegistryImage('offline-fixture'))
+factory = LocalMachineFactory(bwrap=Path(sys.argv[1]), umoci=Path(sys.argv[2]), image_cache=Path(sys.argv[5]))
+async def check():
+    machine = await factory.create(MachineSpec(image))
+    try:
+        results = {}
+        for name, argv in [
+            ('uid', ('id', '-u')),
+            ('init', ('cat', '/proc/1/status')),
+            ('command', ('/bin/sh', '-c', 'printf \"%s\\n\" \"$$\"; exec cat /proc/self/status')),
+            ('user_namespace', ('/bin/busybox', 'readlink', '/proc/self/ns/user')),
+        ]:
+            result = await machine.run(Command(argv))
+            assert result.exit_code == 0, result.stderr
+            results[name] = result.stdout.decode().strip()
+        results['outer_user_namespace'] = os.readlink('/proc/self/ns/user')
+        return results
+    finally:
+        await machine.close()
+print(json.dumps(asyncio.run(check())))
+"""
+    result = subprocess.run(
+        [
+            unshare,
+            "--mount",
+            "--propagation",
+            "private",
+            sys.executable,
+            "-c",
+            program,
+            str(factory.bwrap),
+            umoci,
+            str(executable_oci_image.layout),
+            executable_oci_image.manifest_digest,
+            str(tmp_path / "cache"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    init = dict(line.split(":", 1) for line in observed["init"].splitlines() if ":" in line)
+    command = dict(line.split(":", 1) for line in observed["command"].splitlines() if ":" in line)
+    assert observed["uid"] == "0"
+    assert init["Pid"].strip() == "1"
+    assert command["Pid"].strip() == observed["command"].splitlines()[0]
+    assert command["CapEff"].strip() == "0000000000000000"
+    assert command["CapBnd"].strip() == "0000000000000000"
+    assert command["NoNewPrivs"].strip() == "1"
+    assert observed["user_namespace"] == observed["outer_user_namespace"]

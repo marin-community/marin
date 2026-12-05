@@ -416,6 +416,13 @@ Host-program machines on NixOS expose `/nix/store` and the system program profil
 Host configuration stored there is also readable by its store path.
 Managed Python requires the host to enable `programs.nix-ld.enable = true` so generic Linux executables can run.
 
+Root image guests and host/package guests retain the caller's user namespace while creating
+private mount and PID namespaces. Non-root image guests create a user namespace mapping the
+caller to guest UID/GID 0. The overlay-support probe follows this same policy. Creating an extra
+user namespace as root makes inherited procfs overmounts, such as NVIDIA's
+`/proc/driver/nvidia/params`, prevent a fresh procfs mount. Guests still receive their own procfs;
+command capability dropping and `no_new_privs` apply in either case.
+
 The keeper's existing 30-second readiness budget starts after sandbox admission. Bubblewrap's
 status document precedes filesystem setup and pivot, so startup waits for the guest root and
 UID mapping through the pinned init's proc directory. Temporary missing proc entries are
