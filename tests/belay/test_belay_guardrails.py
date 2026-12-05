@@ -565,7 +565,7 @@ def test_idea_with_prior_trials_is_held_unless_retest_requested() -> None:
 
 
 WB = "https://wandb.ai/marin-community/marin_moe/runs"
-RECIPE = "[Belay Ckpt Oct 20 2026](https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20)"
+RECIPE = "[Belay Ckpt Dec 05 2026](https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05)"
 
 
 @pytest.mark.parametrize("track", [t for t in Track if t is not Track.CUSTOM])
@@ -587,7 +587,7 @@ def test_control_rows_name_and_link_the_control() -> None:
     assert control_label(Track.SPEEDRUN, "abc") == f"control: current recipe, {RECIPE} (speedrun d512)"
     assert (
         control_label(Track.COMPETITIVE_D1024, "abc")
-        == f"control: current recipe, {RECIPE} (competitive d1024, its finished run `s7n-d1024`)"
+        == f"control: current recipe, {RECIPE} (competitive d1024, its finished run `belay-X0281d1024-seed0`)"
     )
     tracks = "https://github.com/marin-community/marin/blob/abc/experiments/grug/fast_track/belay_tracks.py"
     assert control_label(Track.MOE_D768, "abc") == f"control: [Basic MoE d768]({tracks})"

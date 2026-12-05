@@ -56,7 +56,7 @@ class BelayConfig:
 
 PRODUCTION = BelayConfig(
     recipe_branch="marin_belay_v1_recipe",
-    recipe_tag="belay-ckpt-2026-10-20",
+    recipe_tag="belay-ckpt-2026-12-05",
     base_branch="marin_belay_v1_recipe",
     week_branch_prefix="marin_belay_v1_w",
     registry_branch="marin_belay_v1_registry",
@@ -231,9 +231,14 @@ COMPETITIVE_STEPS = {"d512": 10767, "d768": 30389, "d1024": 39210, "d1280": 2002
 # Rough wall minutes of one run per rung, submission to final eval (estimates; the overdue check allows 30 more).
 VANILLA_MOE_MINUTES = {"d512": 30, "d768": 90, "d1024": 150, "d1280": 360}
 COMPETITIVE_MINUTES = {"d512": 180, "d768": 720, "d1024": 1080, "d1280": 1440}
-# The recipe's own ladder (Belay Ckpt Oct 20 2026, s7n): every rung finished at COMPETITIVE_STEPS on the same launch
-# and data cache as the competitive Tracks, so a variant is compared against it rather than a fresh control.
-COMPETITIVE_BASELINE_RUNS = {"d512": "s7n-d512", "d768": "s7n-d768", "d1024": "s7n-d1024", "d1280": "s7n-d1280L16"}
+# The recipe's own ladder (Belay Ckpt Dec 05 2026, s7n-muonc): every rung finished at COMPETITIVE_STEPS on the same
+# launch and data cache as the competitive Tracks, so a variant is compared against it rather than a fresh control.
+COMPETITIVE_BASELINE_RUNS = {
+    "d512": "belay-X0281d512-seed0",
+    "d768": "belay-X0281d768-seed0",
+    "d1024": "belay-X0281d1024-seed0",
+    "d1280": "belay-X0281d1280-seed0",
+}
 
 
 @dataclass(frozen=True)
@@ -253,11 +258,11 @@ class ProjectionBasis:
 
 
 PROJECTION_BASIS = ProjectionBasis(
-    recipe="Belay Ckpt Oct 20 2026 (s7n)",
-    fitted="2026-11-01, on s7n-d512, s7n-d768, s7n-d1024 and s7n-d1280L16",
+    recipe="Belay Ckpt Dec 05 2026 (s7n-muonc)",
+    fitted="2026-12-05, on the belay-X0281d{512,768,1024,1280}-seed0 runs",
     floor=1.2,
-    a=62.036,
-    alpha=0.08657,
+    a=64.034,
+    alpha=0.08757,
     rung_flops={
         "d512": 1.3854098248748237e18,
         "d768": 9.387976435672547e18,
@@ -291,9 +296,9 @@ def _vanilla_or_moe(track: str, size: str) -> Baseline:
 def _competitive(size: str, nodes: int, shape: str = "") -> Baseline:
     """The competitive ladder at ``size``; ``shape`` notes a rung whose shape differs from the default."""
     return Baseline(
-        f"{PRODUCTION.recipe_name} (s7n) at {size}" + (f" ({shape})" if shape else ""),
+        f"{PRODUCTION.recipe_name} (s7n-muonc) at {size}" + (f" ({shape})" if shape else ""),
         WEEKLY_BRANCH,
-        (S7, "--ladder", "s7n", "--size", size),
+        (S7, "--ladder", "s7n-muonc", "--size", size),
         H100_CLUSTER,
         nodes,
         H100,
@@ -325,10 +330,10 @@ TRACKS: dict[Track, Baseline] = {
     Track.COMPETITIVE_D1024: _competitive("d1024", 1),
     Track.COMPETITIVE_D1280: _competitive("d1280", 4, "16 layers · batch 1,024 · 4 nodes"),
     Track.SPEEDRUN: Baseline(
-        "8-minute d512 run of the current recipe; baseline belay-8min-ckpt-oct20: 3,030 steps, Paloma macro 3.0441, "
-        "BPB 1.2590 (measured at 0dd84c79f9)",
+        "8-minute d512 run of the current recipe; baseline belay-X0281-seed0: 3,030 steps, Paloma macro 3.0249, "
+        "BPB 1.2513 (measured at d4fc626ece)",
         WEEKLY_BRANCH,
-        (S7, "--ladder", "s7n", "--size", "d512", "--num-steps", "3030"),
+        (S7, "--ladder", "s7n-muonc", "--size", "d512", "--num-steps", "3030"),
         H100_CLUSTER,
         1,
         H100,

@@ -2,8 +2,8 @@
 
 Marin Belay (marin#9451) tests one idea at a time against the baseline its Track names (Vanilla, Basic MoE or the
 current recipe at a rung, or the 8-minute speedrun) and records every result, good or bad, in the experiment
-registry. The current recipe is Belay Ckpt Oct 20 2026: branch `marin_belay_v1_recipe`, tag
-`belay-ckpt-2026-10-20`, launched with `belay_s7.py --ladder s7n`.
+registry. The current recipe is Belay Ckpt Dec 05 2026: branch `marin_belay_v1_recipe`, tag
+`belay-ckpt-2026-12-05`, launched with `belay_s7.py --ladder s7n-muonc`.
 
 **Agent sessions follow [`RUNBOOK.md`](RUNBOOK.md) exactly.** The runbook and its commands
 (`uv run python -m experiments.belay <section>`) are the procedure. [`config.py`](config.py) holds every fixed
