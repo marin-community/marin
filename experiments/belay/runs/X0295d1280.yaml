@@ -1,0 +1,14 @@
+experiment: X0295d1280
+track: competitive-d1280
+runs:
+  seed0:
+    seed: 0
+    variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+    flags:
+    - --model-set
+    - next2_target_alpha=0.3
+  control:
+    seed: 0
+    variant: competitive-d1280 control
+    control: true
+    shared: s7n-d1280L16
