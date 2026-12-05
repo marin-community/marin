@@ -106,8 +106,10 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
+    AssistantToolCalls,
     CommandSemantics,
     ConversationInput,
+    ConversationToolCall,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -120,6 +122,7 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    ToolResult,
 )
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -330,7 +333,13 @@ def convert_next_action(row: RawRow, _context: ConversionContext):
     expected = PredictedActionSpec(expected_calls=(CandidateCall("lookup", {"key": row.data["key"]}),))
     return TaskSpec(
         id=row.id,
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Find {row.data['key']}."),)),
+        context=ConversationInput(
+            events=(
+                TextMessage(role="user", content=f"Find {row.data['key']}."),
+                AssistantToolCalls(calls=(ConversationToolCall(call_id="c0", name="lookup", arguments={"key": "z"}),)),
+                ToolResult(call_id="c0", content="no match"),
+            )
+        ),
         environment_requirements=EnvironmentRequirements(),
         final_tools=(LOOKUP,),
         answer_type=AnswerType.NATIVE_ACTION,
@@ -391,7 +400,7 @@ async def test_final_action_generation_advertises_final_tools_and_archives_the_s
     output = str(tmp_path / "results")
     await run_evaluation((corpus,), output, run_config, model, machine_factories={})
 
-    assert {request.messages[-1]["content"] for request in requests} == {"Find a.", "Find b."}
+    assert {request.messages[0]["content"] for request in requests} == {"Find a.", "Find b."}
     assert all(request.options["tools"][0]["function"]["name"] == "lookup" for request in requests)
     assert all(
         (request.options["tool_choice"], request.options["parallel_tool_calls"]) == ("required", False)
@@ -401,6 +410,9 @@ async def test_final_action_generation_advertises_final_tools_and_archives_the_s
     assert [row["grading"]["score"] for row in samples] == [1.0, 0.0]
     [archived] = json.loads(samples[0]["extracted"])
     assert archived["function"] == {"name": "lookup", "arguments": '{"key": "a"}'}
+    _user, earlier, _result = samples[0]["prompt_messages"]
+    [earlier_call] = json.loads(earlier["content"])
+    assert (earlier["role"], earlier_call["function"]["name"]) == ("assistant", "lookup")
 
 
 @pytest.mark.asyncio
