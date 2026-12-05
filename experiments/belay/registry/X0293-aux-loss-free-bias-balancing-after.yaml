@@ -4,7 +4,7 @@ name: Aux-loss-free bias balancing after sigmoid
 category: MoE and routing
 summary: 'Track speedrun:'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7422432528
@@ -52,3 +52,10 @@ trials:
     aux_free_bias_rate: '0.01'
   commit: c97af6d29b
   priority: interactive
+  loss:
+  - 3.046
+  delta:
+  - 0.0019
+  steps: 3030
+  baseline: belay-X0293v1-control 3.0441 (same commit, seed 0)
+  step_time_change: +1%
