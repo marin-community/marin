@@ -63,6 +63,7 @@ pytestmark = pytest.mark.usefixtures("source_provenance")
     "case, steps, elapsed, gpu_hours, failed",
     [
         ("composed", 2, 3600, 40, []),
+        ("control-archive-provenance", 2, 3600, 40, []),
         ("missing-evaluation", None, 3600, 40, ["evaluation_records_available"]),
         ("lineage", 2, 7200, 80, []),
         ("unknown-grandparent", None, None, None, []),
@@ -76,10 +77,28 @@ def test_publish_cli_rebuilds_stored_measurements(
     preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=2, measured=range(1, 3))
     table = preset_table(preset)
     untracked = case in {"missing-evaluation", "untracked"}
+    control = case == "control-archive-provenance"
     fields = {"config.skyrl.trainer.logger": ["console", "files"]} if untracked else {}
-    path = recorded_runs(preset.name, "tests/stored-progress", attempt_id="native-attempt", table=table, receipt=fields)
+    path = recorded_runs(
+        preset.name, "tests/stored-progress", attempt_id="native-attempt", table=table, receipt=fields, control=control
+    )
     export = str(path / "exports")
     record = read_stored_skyrl_attempts(str(path))[1]["native-attempt"]
+    if control:
+        config = deepcopy(record.native.config)
+        [source] = config["inputs"]["train_data"]
+        staged = str(Path(source["local_path"]) / source["relative_path"])
+        artifact = str(Path(source["uri"]) / source["relative_path"])
+        model = config["inputs"]["model"]
+        config["skyrl"]["data"]["train_data"] = [staged]
+        config["skyrl"].setdefault("runtime", {}).update(
+            input_artifacts={staged: [artifact, source["identity"]]},
+            tokenizer_source={
+                "uri": (model.get("tokenizer_uri") or model["uri"]).removeprefix("hf://"),
+                "revision": model.get("tokenizer_revision"),
+            },
+        )
+        write_attempt(export, record.model_copy(update={"config": config}))
     if case in {"lineage", "unknown-grandparent", "unknown-allocation"}:
         config = deepcopy(record.native.config)
         config["run"]["attempt_id"] = "ancestor"
@@ -130,6 +149,9 @@ def test_publish_cli_rebuilds_stored_measurements(
     row = marina.by_attempt("native-attempt")
     assert (row.optimizer_steps, row.elapsed_seconds, row.failed_facts) == (steps, elapsed, failed)
     assert row.status == ("failed" if failed else "succeeded")
+    if control:
+        assert record.index is not None
+        assert row.is_control and row.preset_version == record.index.preset_version
     if case in {"lineage", "unknown-grandparent", "unknown-allocation"}:
         attempt = read_stored_skyrl_attempts(str(path))[1]["native-attempt"]
         assert lineage_gpu_hours(attempt, recorded_launch(attempt)) == gpu_hours
