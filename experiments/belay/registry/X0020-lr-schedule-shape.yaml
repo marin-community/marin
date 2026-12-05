@@ -558,6 +558,13 @@ events:
   comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20
   note: 'In the Belay Ckpt Oct 20 2026 config: lr_schedule=cosine, muonh_decay_power=0.7'
   checkpoint: belay-ckpt-2026-10-20
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config: lr_schedule=cosine, muonh_decay_power=0.7 (the head and Adam groups follow
+    it; the matrix LR is X0281''s AIR path matched to it)'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'in belay-ckpt-2026-10-20: cosine Adam schedule'

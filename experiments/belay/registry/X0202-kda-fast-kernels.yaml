@@ -101,6 +101,12 @@ events:
   comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20
   note: 'In the Belay Ckpt Oct 20 2026 config: kda_chunk_size=32, kda_onchip_decay_gate=true, kda_state_grads=pallas, kda_state_block_v=64'
   checkpoint: belay-ckpt-2026-10-20
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config: kda_chunk_size=32, kda_onchip_decay_gate=true, kda_state_grads=pallas, kda_state_block_v=64'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'adopted: faster KDA kernels -3.5% step; candidate 11 fixed time -0.0058/-0.0047'

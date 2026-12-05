@@ -4,7 +4,7 @@ name: MuonH / AdamH hyperball optimizer routing
 category: Optimizers
 summary: Matrices use Muon steps projected back onto their init Frobenius sphere; lm_head uses AdamH; the rest use Adam.
 source: baseline
-status: adopted
+status: removed
 author: WhenWen
 first_batch: 0
 tags:
@@ -40,6 +40,13 @@ events:
   comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20
   note: 'In the Belay Ckpt Oct 20 2026 config: MuonH/AdamH optimizer (optimizer.py, adamh.py)'
   checkpoint: belay-ckpt-2026-10-20
+- type: removed
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'Not in the Belay Ckpt Dec 05 2026 config: MuonC matrices and an AdamC head (X0250) replace the MuonH/AdamH hyperball
+    projection; the Muon direction itself stays'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'in belay-ckpt-2026-10-20: MuonH/AdamH'

@@ -4,7 +4,7 @@ name: MuonC anneal 0.2 + AdamC head/router/embed
 category: Optimizers
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: done
+status: adopted
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7023898181
@@ -129,6 +129,14 @@ trials:
   steps: 20023
   baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
   step_time_change: 0%
+events:
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config (ladder s7n-muonc): MuonC matrices, muonc_anneal_decay=0.2 with muonc_anneal_decay_lr_steps=145.16
+    (lambda*lr_max*N held across rungs), AdamC head muonc_anneal_adamc=12.5, router/embed adamc_adam_decay=0.3'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 8
   rationale: −0.0203 at equal time; wins on all 4 rungs (−0.0178 to −0.0107), projected −0.0044 (1.10x) at hero; hero-mfu

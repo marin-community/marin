@@ -26,6 +26,13 @@ events:
   note: 'hero-scale (GB200) only; H100 ladder runs bf16. In mfl-mp-qall (marin_belay_v1_hero_mfu, 36.8% MFU): moe_shared_placement=overlap,
     scan_layers, scan_offload_partials, scan_save_routed_output (no value embeds, so value_embed_fsdp does not apply)'
   checkpoint: belay-ckpt-2026-10-20
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'hero-scale (GB200) only; H100 ladder runs bf16. In mfl-mp-qall (marin_belay_v1_hero_mfu, 36.8% MFU): moe_shared_placement=overlap,
+    scan_layers, scan_offload_partials, scan_save_routed_output (no value embeds, so value_embed_fsdp does not apply)'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'adopted: GB200 memory/overlap schedule fits recipe on one rack'

@@ -26,9 +26,9 @@ uv run python -m experiments.belay.registry new --slug ... --name ... --category
 | `report` | a study (track `custom`): its report is `analysis/<id>/report.md`; a study has no verdict |
 
 `adopted` always means "in the current recipe": when a new checkpoint drops a feature, its entry gets a `removed`
-event naming the checkpoint, and a feature added by the checkpoint gets an `adopted` event. The `adopted` entries
-today were adopted into Belay Ckpt 1; the Oct 20 2026 checkpoint's `adopted` and `removed` events are not recorded
-yet.
+event naming the checkpoint, and a feature added by the checkpoint gets an `adopted` event. Each checkpoint's events
+carry its tag in `checkpoint`; the current one is `belay-ckpt-2026-12-05` (Belay Ckpt Dec 05 2026), which carries the
+Oct 20 2026 adoptions forward, adds X0250, X0259 and X0281, and removes X0007.
 
 ## Where things live
 

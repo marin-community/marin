@@ -421,6 +421,12 @@ events:
   comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-10-20
   note: 'In the Belay Ckpt Oct 20 2026 config: intermediate_dim=0.75·d (maintainer decision)'
   checkpoint: belay-ckpt-2026-10-20
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config: intermediate_dim=0.75·d (maintainer decision)'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'adopted into belay-ckpt-2026-10-20: routed expert width 0.75x hidden'

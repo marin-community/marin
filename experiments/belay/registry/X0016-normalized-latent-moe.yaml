@@ -39,6 +39,13 @@ events:
   note: 'In the Belay Ckpt Oct 20 2026 config: latent_dim=0.5·d; the latent RMSNorm is created whenever latent_dim is set
     (model.py latent_norm)'
   checkpoint: belay-ckpt-2026-10-20
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config: latent_dim=0.5·d; the latent RMSNorm is created whenever latent_dim is set
+    (model.py latent_norm)'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 10
   rationale: 'adopted into belay-ckpt-2026-10-20: K3 latent RMSNorm in the live recipe'

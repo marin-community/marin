@@ -4,7 +4,7 @@ name: MuonC control-matched AIR matrix LR
 category: Training dynamics and schedules
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: done
+status: adopted
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7247677624
@@ -141,6 +141,13 @@ trials:
   steps: 20023
   baseline: s7n-d1280L16 2.2706 (same commit, seed 0)
   step_time_change: +4%
+events:
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config (ladder s7n-muonc): muonc_anneal_air=true'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 8
   rationale: −0.0193 at equal time; ladder wins all 4 rungs (d1280 −0.0167), projected −0.0121 at hero (1.31x); MFU not run
