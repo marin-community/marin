@@ -1594,7 +1594,7 @@ class _PostgresAtlasTx:
                         receipt_id, source_id, stage, status, stage_commit_sha,
                         input_pin, output_ref, created_at
                     ) VALUES (
-                        :receipt_id, :source_id, :stage, :status, :stage_commit_sha,
+                        CAST(:receipt_id AS uuid), :source_id, :stage, :status, :stage_commit_sha,
                         CAST(:input_pin AS jsonb), CAST(:output_ref AS jsonb), :created_at
                     )
                     """
@@ -1645,7 +1645,7 @@ class _PostgresAtlasTx:
                     text(
                         """
                     SELECT * FROM atlas_stage_receipts
-                    WHERE source_id = :sid AND status = 'valid' AND stage = ANY(:stages)
+                    WHERE source_id = :sid AND status = 'valid' AND stage = ANY(CAST(:stages AS text[]))
                     """
                     ),
                     {"sid": source_id, "stages": [s.value for s in stages]},
@@ -1797,7 +1797,7 @@ class _PostgresAtlasTx:
                     final_tasks_uri = :uri,
                     final_tasks_sha256 = :sha,
                     final_task_count = :cnt,
-                    commit_receipt_id = :cid,
+                    commit_receipt_id = CAST(:cid AS uuid),
                     updated_at = :now
                 WHERE source_id = :sid
                 """
@@ -1836,7 +1836,7 @@ class _PostgresAtlasTx:
                     revoked_by_stage = :by_stage,
                     revoked_at = :now,
                     revoked_reason = :reason
-                WHERE source_id = :sid AND status = 'valid' AND stage = ANY(:stages)
+                WHERE source_id = :sid AND status = 'valid' AND stage = ANY(CAST(:stages AS text[]))
                 RETURNING stage
                 """
                 ),
@@ -1949,7 +1949,7 @@ class _PostgresAtlasTx:
                         item_id, run_id, source_id, stage, signature, diagnosis,
                         affected_task_count, evidence_uri, evidence_sha256, created_at
                     ) VALUES (
-                        :item_id, :run_id, :source_id, :stage, :signature, :diagnosis,
+                        CAST(:item_id AS uuid), CAST(:run_id AS uuid), :source_id, :stage, :signature, :diagnosis,
                         :cnt, :uri, :sha, :now
                     )
                     """
@@ -1970,7 +1970,7 @@ class _PostgresAtlasTx:
 
     def release_source_lock(self, lock: SourceLock) -> None:
         self._conn.execute(
-            text("DELETE FROM atlas_source_locks WHERE source_id = :sid AND run_id = :rid"),
+            text("DELETE FROM atlas_source_locks WHERE source_id = :sid AND run_id = CAST(:rid AS uuid)"),
             {"sid": lock.source_id, "rid": str(lock.run_id)},
         )
 
@@ -2041,7 +2041,7 @@ class _PostgresAtlasTx:
                     load_id, main_commit_sha, run_id,
                     available_sources, pending_sources, excluded_sources,
                     deprecated_sources, total_tasks, created_at
-                ) VALUES (:lid, :sha, :rid, :avail, :pend, :excl, :depr, :tasks, :now)
+                ) VALUES (:lid, :sha, CAST(:rid AS uuid), :avail, :pend, :excl, :depr, :tasks, :now)
                 """
             ),
             {
@@ -2066,7 +2066,7 @@ class _PostgresAtlasTx:
                         load_id, source_id, status, final_tasks_uri, final_tasks_sha256,
                         final_task_count, commit_receipt_id, receipts_json
                     ) VALUES (
-                        :lid, :sid, :status, :uri, :sha, :cnt, :cid, CAST(:rjson AS jsonb)
+                        :lid, :sid, :status, :uri, :sha, :cnt, CAST(:cid AS uuid), CAST(:rjson AS jsonb)
                     )
                     """
                 ),
@@ -2131,7 +2131,7 @@ class _PostgresAtlasTx:
                         receipt_id, load_id, stage, app_sha, status,
                         stage_commit_sha, input_pin, output_ref, created_at
                     ) VALUES (
-                        :rid, :lid, :stage, :app_sha, 'valid',
+                        CAST(:rid AS uuid), :lid, :stage, :app_sha, 'valid',
                         :sha, CAST(:ipin AS jsonb), CAST(:oref AS jsonb), :now
                     )
                     """
@@ -2179,7 +2179,7 @@ class _PostgresAtlasTx:
                 INSERT INTO atlas_current (
                     singleton_id, load_id, previous_load_id, app_sha,
                     marina_revision, flipped_by_run_id, updated_at
-                ) VALUES (1, :lid, :prev, :app_sha, :rev, :rid, :now)
+                ) VALUES (1, :lid, :prev, :app_sha, :rev, CAST(:rid AS uuid), :now)
                 ON CONFLICT (singleton_id) DO UPDATE SET
                     load_id = excluded.load_id,
                     previous_load_id = excluded.previous_load_id,
@@ -2209,7 +2209,7 @@ class _PostgresAtlasTx:
 
     def release_release_lock(self, lock: ReleaseLock) -> None:
         self._conn.execute(
-            text("DELETE FROM atlas_release_locks WHERE lock_key = :k AND run_id = :rid"),
+            text("DELETE FROM atlas_release_locks WHERE lock_key = :k AND run_id = CAST(:rid AS uuid)"),
             {"k": lock.lock_key, "rid": str(lock.run_id)},
         )
 
@@ -2287,7 +2287,7 @@ class PostgresAtlasDb:
                     """
                     INSERT INTO atlas_source_locks (
                         source_id, stage, run_id, iris_job_id, acquired_at, lease_expires_at
-                    ) VALUES (:sid, :stage, :rid, :jid, :now, :exp)
+                    ) VALUES (:sid, :stage, CAST(:rid AS uuid), :jid, :now, :exp)
                     ON CONFLICT (source_id) DO UPDATE SET
                         stage = excluded.stage,
                         run_id = excluded.run_id,
@@ -2295,7 +2295,7 @@ class PostgresAtlasDb:
                         acquired_at = excluded.acquired_at,
                         lease_expires_at = excluded.lease_expires_at
                     WHERE atlas_source_locks.lease_expires_at <= :now
-                       OR atlas_source_locks.run_id = :rid
+                       OR atlas_source_locks.run_id = CAST(:rid AS uuid)
                     RETURNING source_id
                     """
                 ),
@@ -2328,7 +2328,7 @@ class PostgresAtlasDb:
                     """
                     UPDATE atlas_source_locks
                     SET lease_expires_at = :exp
-                    WHERE source_id = :sid AND run_id = :rid
+                    WHERE source_id = :sid AND run_id = CAST(:rid AS uuid)
                     """
                 ),
                 {"exp": expires, "sid": lock.source_id, "rid": str(lock.run_id)},
@@ -2347,7 +2347,7 @@ class PostgresAtlasDb:
     def release_source_lock(self, lock: SourceLock) -> None:
         with self._engine.begin() as conn:
             conn.execute(
-                text("DELETE FROM atlas_source_locks WHERE source_id = :sid AND run_id = :rid"),
+                text("DELETE FROM atlas_source_locks WHERE source_id = :sid AND run_id = CAST(:rid AS uuid)"),
                 {"sid": lock.source_id, "rid": str(lock.run_id)},
             )
 
@@ -2391,7 +2391,7 @@ class PostgresAtlasDb:
                     """
                     INSERT INTO atlas_release_locks (
                         lock_key, stage, run_id, iris_job_id, acquired_at, lease_expires_at
-                    ) VALUES (:k, :stage, :rid, :jid, :now, :exp)
+                    ) VALUES (:k, :stage, CAST(:rid AS uuid), :jid, :now, :exp)
                     ON CONFLICT (lock_key) DO UPDATE SET
                         stage = excluded.stage,
                         run_id = excluded.run_id,
@@ -2399,7 +2399,7 @@ class PostgresAtlasDb:
                         acquired_at = excluded.acquired_at,
                         lease_expires_at = excluded.lease_expires_at
                     WHERE atlas_release_locks.lease_expires_at <= :now
-                       OR atlas_release_locks.run_id = :rid
+                       OR atlas_release_locks.run_id = CAST(:rid AS uuid)
                     RETURNING lock_key
                     """
                 ),
@@ -2426,7 +2426,7 @@ class PostgresAtlasDb:
     def release_release_lock(self, lock: ReleaseLock) -> None:
         with self._engine.begin() as conn:
             conn.execute(
-                text("DELETE FROM atlas_release_locks WHERE lock_key = :k AND run_id = :rid"),
+                text("DELETE FROM atlas_release_locks WHERE lock_key = :k AND run_id = CAST(:rid AS uuid)"),
                 {"k": lock.lock_key, "rid": str(lock.run_id)},
             )
 
@@ -2497,7 +2497,7 @@ class PostgresAtlasDb:
                     SELECT source_id, spec_digest, upstream_digest, converter_digest,
                            env_digest, grader_digest, modes_digest, modes_json
                     FROM atlas_source_registry
-                    WHERE source_id = ANY(:sids) AND spec_digest IS NOT NULL
+                    WHERE source_id = ANY(CAST(:sids AS text[])) AND spec_digest IS NOT NULL
                     """
                     ),
                     {"sids": list(source_ids)},
@@ -2579,7 +2579,7 @@ class PostgresAtlasDb:
                     SELECT signature, diagnosis, affected_task_count, source_id, stage,
                            evidence_uri, evidence_sha256
                     FROM atlas_ingest_action_items
-                    WHERE run_id = :rid
+                    WHERE run_id = CAST(:rid AS uuid)
                     ORDER BY created_at ASC
                     """
                     ),
