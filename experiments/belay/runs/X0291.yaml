@@ -3,7 +3,7 @@ track: competitive-d768
 runs:
   seed0:
     seed: 0
-    variant: X0281 d768 + num_experts 512 (top-8 kept)
+    variant: X0281 t003 settings + num_experts=512 (top-8)
     flags:
     - --opt-set
     - muonc_anneal_decay=0.2
