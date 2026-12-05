@@ -810,4 +810,11 @@ message RunTaskRequest {
   // The job's destinations beyond the cluster allowlist. Workers apply them
   // only under EGRESS_POLICY_ALLOWLIST.
   repeated EgressRule egress_allow = 18;
+
+  // Controller-minted incarnation key shared by every sibling in a coscheduled
+  // gang (derived from rank 0's attempt_uid at this attempt_id). Embedded in
+  // the Kueue pod-group-name so a resubmitted gang gets a distinct Workload
+  // from any lingering previous incarnation. Empty for non-coscheduled tasks or
+  // callers predating this field.
+  string pod_group_uid = 20;
 }

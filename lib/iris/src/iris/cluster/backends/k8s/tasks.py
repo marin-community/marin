@@ -403,16 +403,20 @@ def _job_path(task_id: JobName) -> str:
     return wire.rsplit("/", 1)[0] if "/" in wire else wire
 
 
-def _pod_group_name(task_id: JobName, attempt_id: int) -> str:
+def _pod_group_name(task_id: JobName, attempt_id: int, pod_group_uid: str = "") -> str:
     """Kueue pod-group-name shared by every sibling of a coscheduled gang.
 
-    Keyed by the job (parent path) so all siblings join one group, and by
-    attempt_id as the generation key. A full-gang requeue bumps every
-    sibling's attempt in lockstep (drain_for_dispatch promotes the gang
-    all-or-none), so the retry gets a fresh pod-group-name and a fresh atomic
-    admission; Kueue never resurrects the prior generation's Workload.
+    Keyed by the job (parent path) so all siblings join one group, by
+    ``attempt_id`` as the retry generation key, and by ``pod_group_uid``
+    (rank 0's ``attempt_uid``) as the incarnation key. A full-gang requeue
+    bumps every sibling's attempt in lockstep (drain_for_dispatch promotes the
+    gang all-or-none), and a job resubmit reuses ``attempt_id=0`` with a fresh
+    ``pod_group_uid`` so Kueue never merges or deletes a new incarnation's
+    Workload alongside a lingering previous run. Empty ``pod_group_uid`` keeps
+    the pre-uid name for callers predating this field.
     """
-    return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}"
+    uid_part = f"-{pod_group_uid}" if pod_group_uid else ""
+    return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}{uid_part}"
 
 
 def _constraints_to_node_placement(
@@ -553,6 +557,11 @@ def _pod_name_candidates(task_id: JobName, attempt_id: int, attempt_uid: str, *,
         return [current]
     legacy = _pod_name(task_id, attempt_id)
     return [current] if legacy == current else [current, legacy]
+
+
+def _dispatched_attempt_key(task_id: str, attempt_id: int, attempt_uid: str) -> str:
+    """In-process identity key for an attempt dispatched under uid-embedded pod naming."""
+    return attempt_uid or f"{task_id}:{attempt_id}"
 
 
 def _lookup_pod(
@@ -875,9 +884,16 @@ def _build_pdb_manifest(
     namespace: str,
     task_hash: str,
     priority_band: int,
+    *,
+    attempt_uid: str = "",
     managed_label: str = "",
 ) -> dict:
-    """Build a priority-aware PodDisruptionBudget for a coordinator task pod."""
+    """Build a priority-aware PodDisruptionBudget for a coordinator task pod.
+
+    Selects by ``iris.attempt_uid`` when present so a stale PDB awaiting GC
+    never selects a resubmitted job's pod; falls back to ``iris.task_hash``
+    when ``attempt_uid`` is empty.
+    """
     labels = {
         _LABEL_MANAGED: "true",
         _LABEL_RUNTIME: _RUNTIME_LABEL_VALUE,
@@ -885,6 +901,7 @@ def _build_pdb_manifest(
     }
     if managed_label:
         labels[managed_label] = "true"
+    selector_labels = {_LABEL_ATTEMPT_UID: attempt_uid} if attempt_uid else {_LABEL_TASK_HASH: task_hash}
     availability = {"minAvailable": 1} if priority_band in ADMIN_PRIORITY_BAND_VALUES else {"maxUnavailable": 1}
     return {
         "apiVersion": "policy/v1",
@@ -896,7 +913,7 @@ def _build_pdb_manifest(
         },
         "spec": {
             **availability,
-            "selector": {"matchLabels": {_LABEL_TASK_HASH: task_hash}},
+            "selector": {"matchLabels": selector_labels},
         },
     }
 
@@ -1230,7 +1247,7 @@ def _build_pod_manifest(
                 "group_by must name a topology level the cluster provisioned; configure "
                 "kubernetes_provider.kueue.topologies or use a known level."
             )
-        labels[_KUEUE_POD_GROUP_NAME] = _pod_group_name(task_id, attempt_id)
+        labels[_KUEUE_POD_GROUP_NAME] = _pod_group_name(task_id, attempt_id, run_req.pod_group_uid)
         pod_index = task_id.task_index
         group_size = run_req.num_tasks
         if run_req.coscheduling.group_sizes:
@@ -2673,10 +2690,11 @@ class K8sTaskProvider:
     # incarnation (a resubmit reuses task_id/attempt_id under a fresh uid) and
     # dropped once the attempt leaves the poll set.
     _disruption_reasons: dict[RunningTaskEntry, str] = field(default_factory=dict, init=False, repr=False)
-    # (task_id_wire, attempt_id) this process has dispatched a pod for. Those pods
-    # were created under the current name, so their lookups must never consider the
-    # pre-uid name — see _pod_name_candidates.
-    _dispatched_attempts: set[tuple[str, int]] = field(default_factory=set, init=False, repr=False)
+    # Attempt keys (attempt_uid, or "task_id:attempt_id" when attempt_uid is
+    # empty) this process has dispatched a pod for. Those pods were created
+    # under the current name, so their lookups must never consider the pre-uid
+    # name — see _pod_name_candidates. Pruned against active attempts on scan.
+    _dispatched_attempts: set[str] = field(default_factory=set, init=False, repr=False)
     _periodic_profiler: PeriodicProfiler | None = field(default=None, init=False, repr=False)
     _task_event_log: TaskEventLog | None = field(default=None, init=False, repr=False)
     _cluster_state: ClusterState = field(default_factory=ClusterState, init=False, repr=False)
@@ -2789,8 +2807,8 @@ class K8sTaskProvider:
         """Sync task state: apply new pods, delete strays, poll running pods.
 
         Kill targets are derived here, not buffered in the controller: any
-        managed pod whose ``(task_hash, attempt_id)`` is not in the desired
-        set (``tasks_to_run`` union ``running_tasks``) is deleted on this tick.
+        managed task pod whose name is not in the desired pod-name set
+        (``tasks_to_run`` union ``running_tasks``) is deleted on this tick.
         Producing transitions only need to update ``tasks.state``; the next
         sync sees the diff.
 
@@ -2851,12 +2869,26 @@ class K8sTaskProvider:
             field_selector=_ACTIVE_PODS_FIELD_SELECTOR,
         )
 
-        desired_keys: set[tuple[str, int]] = set()
+        pods_by_name: dict[str, dict] = {pod.get("metadata", {}).get("name", ""): pod for pod in managed_pods}
+        desired_pod_names: set[str] = set()
         for run_req in request.tasks_to_run:
-            desired_keys.add((_task_hash(run_req.task_id), int(run_req.attempt_id)))
+            desired_pod_names.add(_pod_name(JobName.from_wire(run_req.task_id), run_req.attempt_id, run_req.attempt_uid))
         for entry in request.running_tasks:
-            desired_keys.add((_task_hash(entry.task_id.to_wire()), int(entry.attempt_id)))
-        self._delete_stray_pods(managed_pods, desired_keys)
+            desired_pod_names.add(_pod_name(entry.task_id, entry.attempt_id, entry.attempt_uid))
+            # Retain a pre-uid legacy pod only when lookup resolves to it (not
+            # dispatched by this process and no uid-named pod exists).
+            matched_name, matched_pod = self._lookup_entry_pod(pods_by_name, entry)
+            if matched_pod is not None:
+                desired_pod_names.add(matched_name)
+        self._delete_stray_pods(managed_pods, desired_pod_names)
+        active_attempt_keys = {
+            _dispatched_attempt_key(run_req.task_id, run_req.attempt_id, run_req.attempt_uid)
+            for run_req in request.tasks_to_run
+        } | {
+            _dispatched_attempt_key(entry.task_id.to_wire(), entry.attempt_id, entry.attempt_uid)
+            for entry in request.running_tasks
+        }
+        self._dispatched_attempts.intersection_update(active_attempt_keys)
 
         # Fetched before polling so a still-Pending pod's status_message can carry the
         # Kueue admission verdict (why a gated pod is not being admitted). Tolerates an
@@ -2890,7 +2922,8 @@ class K8sTaskProvider:
             entry.task_id,
             entry.attempt_id,
             entry.attempt_uid,
-            allow_legacy=(entry.task_id.to_wire(), entry.attempt_id) not in self._dispatched_attempts,
+            allow_legacy=_dispatched_attempt_key(entry.task_id.to_wire(), entry.attempt_id, entry.attempt_uid)
+            not in self._dispatched_attempts,
         )
 
     def _live_pod_name(self, target: TaskTarget) -> str:
@@ -2904,7 +2937,8 @@ class K8sTaskProvider:
             JobName.from_wire(target.task_id),
             target.attempt_id,
             target.attempt_uid,
-            allow_legacy=(target.task_id, target.attempt_id) not in self._dispatched_attempts,
+            allow_legacy=_dispatched_attempt_key(target.task_id, target.attempt_id, target.attempt_uid)
+            not in self._dispatched_attempts,
         )
         for name in candidates[:-1]:
             if self.kubectl.get_json(K8sResource.PODS, name) is not None:
@@ -3043,7 +3077,7 @@ class K8sTaskProvider:
 
         task_id_name = JobName.from_wire(run_req.task_id)
         pod_name = _pod_name(task_id_name, run_req.attempt_id, run_req.attempt_uid)
-        self._dispatched_attempts.add((run_req.task_id, run_req.attempt_id))
+        self._dispatched_attempts.add(_dispatched_attempt_key(run_req.task_id, run_req.attempt_id, run_req.attempt_uid))
 
         init_containers, extra_volumes, configmap_name = _build_init_container_spec(
             run_req,
@@ -3103,6 +3137,7 @@ class K8sTaskProvider:
                 self.pods.namespace,
                 _task_hash(task_id),
                 run_req.priority,
+                attempt_uid=run_req.attempt_uid,
                 managed_label=self.pods.managed_label,
             )
             self.kubectl.apply_json(pdb)
@@ -3151,13 +3186,15 @@ class K8sTaskProvider:
             }
         )
 
-    def _delete_stray_pods(self, cached_pods: list[dict], desired_keys: set[tuple[str, int]]) -> None:
-        """Delete pods that aren't in the desired ``(task_hash, attempt_id)`` set.
+    def _delete_stray_pods(self, cached_pods: list[dict], desired_pod_names: set[str]) -> None:
+        """Delete managed task pods not in ``desired_pod_names``.
 
-        Stray = the controller no longer wants this attempt running (task is
-        terminal in ``tasks``, or the attempt has rolled to a newer one). The
-        producing transition has already updated ``tasks.state``; we observe
-        the absence here and tear the pod down.
+        Stray = the controller no longer wants this attempt incarnation running
+        (task is terminal in ``tasks``, rolled to a newer attempt, or replaced
+        by a resubmission with a fresh ``attempt_uid``). Matching on expected
+        pod name distinguishes incarnations while remaining compatible with
+        running pods created before ``iris.attempt_uid`` was added as a pod
+        label.
 
         ConfigMaps and PDBs are cleaned up by the periodic GC pass
         (_gc_terminal_resources) to avoid listing all configmaps/PDBs on
@@ -3166,29 +3203,38 @@ class K8sTaskProvider:
         """
         stray_pod_names: list[str] = []
         stray_pod_groups: set[str] = set()
+        desired_pod_groups: set[str] = set()
         stray_gang_pod_names: list[str] = []
         for pod in cached_pods:
-            labels = pod.get("metadata", {}).get("labels", {})
+            meta = pod.get("metadata", {})
+            pod_name = meta.get("name")
+            if not pod_name:
+                continue
+            labels = meta.get("labels", {})
+            pod_group = labels.get(_KUEUE_POD_GROUP_NAME)
+            if pod_name in desired_pod_names:
+                if pod_group:
+                    desired_pod_groups.add(pod_group)
+                continue
             task_hash = labels.get(_LABEL_TASK_HASH)
             attempt_str = labels.get(_LABEL_ATTEMPT_ID)
             if not task_hash or attempt_str is None:
                 continue
             try:
-                attempt_id = int(attempt_str)
+                int(attempt_str)
             except (ValueError, TypeError):
                 continue
-            if (task_hash, attempt_id) in desired_keys:
-                continue
-            pod_name = pod.get("metadata", {}).get("name")
-            if pod_name:
-                stray_pod_names.append(pod_name)
-                pod_group = labels.get(_KUEUE_POD_GROUP_NAME)
-                if pod_group:
-                    stray_pod_groups.add(pod_group)
-                    stray_gang_pod_names.append(pod_name)
+            stray_pod_names.append(pod_name)
+            if pod_group:
+                stray_pod_groups.add(pod_group)
+                stray_gang_pod_names.append(pod_name)
 
         if not stray_pod_names:
             return
+
+        # Never delete a Kueue Workload still referenced by a kept pod (e.g.
+        # during rolling upgrade before pod-group names carry a gang UID).
+        stray_pod_groups -= desired_pod_groups
 
         # Retain exact attempt names even if deletion or reservation release fails.
         with self._gc_lock:

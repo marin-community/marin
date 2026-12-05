@@ -266,7 +266,12 @@ def register_endpoint(
     )
 
     with dependencies.db.transaction() as cur:
-        outcome = cur.caches[EndpointsProjection].add(cur, endpoint, attempt_id=request.attempt_id)
+        outcome = cur.caches[EndpointsProjection].add(
+            cur,
+            endpoint,
+            attempt_id=request.attempt_id,
+            attempt_uid=request.attempt_uid or None,
+        )
     if outcome is AddEndpointOutcome.NOT_FOUND:
         raise ConnectError(Code.NOT_FOUND, f"Task {request.task_id} not found")
     if outcome is AddEndpointOutcome.TERMINAL:
@@ -275,9 +280,10 @@ def register_endpoint(
             f"Task {request.task_id} is already terminal; endpoint not registered",
         )
     if outcome is AddEndpointOutcome.STALE_ATTEMPT:
+        uid_detail = f" (uid={request.attempt_uid})" if request.attempt_uid else ""
         raise ConnectError(
             Code.FAILED_PRECONDITION,
-            f"Task {request.task_id} attempt {request.attempt_id} is no longer current",
+            f"Task {request.task_id} attempt {request.attempt_id}{uid_detail} is no longer current",
         )
 
     return controller_pb2.Controller.RegisterEndpointResponse(

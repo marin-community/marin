@@ -92,10 +92,16 @@ def build_run_request(
     # Propagate timeout for K8s activeDeadlineSeconds (Kubernetes-native enforcement).
     if row.timeout_ms is not None and row.timeout_ms > 0:
         run_req.timeout.milliseconds = row.timeout_ms
-    # Coscheduling drives Kueue gang admission on the direct path.
+    # Coscheduling drives Kueue gang admission on the direct path. Stamp the
+    # gang's rank-0 attempt_uid so every sibling shares one incarnation-unique
+    # pod-group-name and resubmitting the same job name never collides with a
+    # lingering previous Workload.
     if row.has_coscheduling:
         run_req.coscheduling.group_by = row.coscheduling_group_by
         run_req.coscheduling.group_sizes.extend(row.coscheduling_group_sizes)
+        gang_uid = reads.attempt_uid_for(cur, row.job_id.task(0), attempt_id)
+        if gang_uid is not None:
+            run_req.pod_group_uid = gang_uid
     # Stamp the attempt's uid so the K8s backend can label the pod with it and
     # tell this attempt's own pod apart from a stale pod a previous job left at
     # the same (task_hash, attempt_id) name. Visible in this tx for both paths:
@@ -338,15 +344,19 @@ def drain_for_dispatch(
             promote_units = _select_within_cap(units, effective_bands, max_promotions)
 
     # Load the runtime blobs for only the promoted rows, then stamp the effective
-    # band and build a request per row, keeping the ranked order.
+    # band and promote every row before building requests so every sibling in a
+    # coscheduled gang can read rank 0's newly minted attempt_uid for pod_group_uid.
     promote_ids = [row.task_id for unit in promote_units for row in unit]
     if promote_ids:
         heavy = {row.task_id: row for row in _dispatch_query(cur, local_tasks.c.task_id.in_(promote_ids))}
+        promoted_rows: list[tuple[PendingDispatchRow, int]] = []
         for task_id in promote_ids:
             band = effective_bands[heavy[task_id].job_id]
             row = replace(heavy[task_id], priority_band=band)
             attempt_id = row.current_attempt_id + 1
             writes.promote_for_dispatch(cur, row.task_id, attempt_id, now_ms, priority_band=band)
+            promoted_rows.append((row, attempt_id))
+        for row, attempt_id in promoted_rows:
             tasks_to_run.append(build_run_request(cur, row, attempt_id))
 
     # Redrive: pods for these rows may not exist yet (crash between

@@ -55,12 +55,14 @@ def make_run_req(
     coscheduling_group_by: str = "",
     priority: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
     attempt_uid: str = "",
+    pod_group_uid: str = "",
 ) -> job_pb2.RunTaskRequest:
     req = job_pb2.RunTaskRequest()
     req.termination_grace.milliseconds = DEFAULT_TERMINATION_GRACE.to_ms()
     req.task_id = task_id
     req.attempt_id = attempt_id
     req.attempt_uid = attempt_uid
+    req.pod_group_uid = pod_group_uid
     req.num_tasks = num_tasks
     req.entrypoint.run_command.argv.extend(["python", "train.py"])
     req.environment.env_vars["IRIS_JOB_ID"] = "test-job"
