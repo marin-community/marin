@@ -4781,9 +4781,7 @@ async def test_shared_rollout_evidence_materializes_logical_ranges_for_json():
             await session.reply(({"role": "tool", "content": "next"},), token_ids=(101, 102, 103, 104))
 
     async def model(request):
-        return ModelTurn(
-            {"role": "assistant", "content": "answer"}, request.prompt_token_ids, (103,), (-0.5,), "stop"
-        )
+        return ModelTurn({"role": "assistant", "content": "answer"}, request.prompt_token_ids, (103,), (-0.5,), "stop")
 
     record = await harness_rollout(Harness(), arithmetic_task(), model, limits=rollout_limits())
     raw = json.loads(json.dumps(asdict(record)))
