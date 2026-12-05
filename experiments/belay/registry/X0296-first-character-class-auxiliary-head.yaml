@@ -26,6 +26,13 @@ trials:
     char_class_target_offset: '1'
   commit: d4ca91e40e
   priority: interactive
+  loss:
+  - 3.045
+  delta:
+  - -0.0003
+  steps: 3030
+  baseline: belay-X0296v1-control 3.0452 (same commit, seed 0)
+  step_time_change: 0%
 - id: t002
   variant: first-char class head, char_class_target_offset=2
   rung: speedrun
