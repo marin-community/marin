@@ -67,6 +67,19 @@ trials:
   commit: 335254b749
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t004
+  variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+  rung: competitive-d768
+  protocol: equal_steps
+  batch: X0295
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0295
+  wandb: []
+  settings:
+    next2_target_alpha: '0.3'
+  commit: 46e78f962b
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 6
   rationale: -0.0065 at equal data, -0.0052 at equal time (small win, holds); ladder and MFU not run -> 6
