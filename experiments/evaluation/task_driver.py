@@ -10,7 +10,7 @@ from pathlib import Path
 
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient, Job
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -64,6 +64,7 @@ def submit_evaluation(
         container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
+        tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
     )
 
 

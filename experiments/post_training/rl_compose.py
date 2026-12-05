@@ -77,6 +77,7 @@ from experiments.post_training.task_curation.selection import (
     TASK_MANIFEST_FILENAME,
     TASK_SPEC_COLUMN,
     GraderKind,
+    curriculum_holdout_step,
 )
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
 
@@ -576,6 +577,9 @@ def run_spec(
     summary = selection_summary(selection)
     _refuse_judged(summary, "train")
     training_selection = _training_selection(selection, summary, authored)
+    holdout = preset.training_holdout
+    if holdout is not None:
+        training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
     if preset.batch_mix is not None:
         assert isinstance(workload, presets.Training)
@@ -598,8 +602,12 @@ def run_spec(
     profiles = {}
     expected_tasks = 0
     for index, evaluation in enumerate(chosen):
-        evaluation_tasks = evaluation_source(evaluation, selection, default, preset.held_out_tasks)
-        _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+        evaluation_tasks = evaluation_source(
+            evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
+        )
+        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
+        if holdout is None:
+            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
@@ -613,7 +621,11 @@ def run_spec(
         sampling = evaluation.profile.sampling_params
         if index == 0:
             validation_data = sources
-            answer_count = evaluation_answer_count(evaluation, evaluation_tasks)
+            answer_count = (
+                holdout.count * evaluation.answers
+                if holdout is not None
+                else evaluation_answer_count(evaluation, evaluation_tasks)
+            )
             expected_tasks = answer_count // evaluation.answers
             config = config.merge(
                 RecipePatch(

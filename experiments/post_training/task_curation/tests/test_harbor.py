@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
@@ -20,6 +21,7 @@ from finestore.rl.source_identity import canonical_source_id
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task
+from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -39,7 +41,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.grade import grade, read_output
+from verifyit.grade import Status, grade, read_output
 from verifyit.spec import ExactSpec, JsonSchemaSpec, MathSpec, McqSpec, PytestSpec, ScriptSpec, parse_spec, render_spec
 
 from experiments.post_training.task_curation.datasets.arc import arc
@@ -175,6 +177,39 @@ def test_harbor_mcqa_file_format_matches_its_grader(normalized_row, tmp_path, le
     (tmp_path / "answer.txt").write_text(letter)
     spec = parse_spec(files["tests/taskcompendium-verifier.toml"].decode())
     assert grade(spec, tmp_path, tmp_path).reward == reward
+
+
+def test_harbor_pytest_scores_missing_declared_package(normalized_row, tmp_path):
+    row, original = normalized_row
+    workspace = tmp_path / "submission"
+    workspace.mkdir()
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    environment = EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_IMAGE)
+    task = workspace_task(
+        RawRow(original.id, original.source, {}),
+        instruction="Implement add in arithmetic/__init__.py.",
+        spec=PytestSpec(paths=("../tests/test_solution.py",), python=sys.executable, workspace=str(workspace)),
+        environment=environment,
+        grader_environment=environment,
+        output_paths=(str(workspace / "arithmetic" / "__init__.py"),),
+        verifier=(
+            inline_resource(
+                "test_solution.py", b"from arithmetic import add\n\ndef test_add(): assert add(2, 3) == 5\n"
+            ),
+        ),
+    )
+    record = harbor_record(
+        {**row, "task_json": task.model_dump_json()},
+        fallback_actor_image=BASE_IMAGE,
+        grader_image=GRADER_IMAGE,
+        family="fixture",
+    )
+    files = archive_files(record.task_binary)
+    (tests / "test_solution.py").write_bytes(files["tests/test_solution.py"])
+    spec = parse_spec(files["tests/taskcompendium-verifier.toml"].decode())
+    verdict = grade(spec, tests, workspace)
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 0.0), verdict.detail
 
 
 def test_harbor_rejects_simulated_shell_semantics(normalized_row):

@@ -286,7 +286,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                         turn,
                         TrainingTransition(done=last, reward=float(last)),
                         i,
-                        (),
+                        i,
                     )
                     for i, last in enumerate((False,) * (turn_count - 1) + (True,))
                 ),

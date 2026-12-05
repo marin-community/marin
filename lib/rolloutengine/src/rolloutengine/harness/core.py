@@ -27,6 +27,10 @@ def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bo
     }
 
 
+class UnsupportedTask(ValueError):
+    """The harness cannot run this task, such as a task whose context or tools it does not accept."""
+
+
 class HarnessCleanup(Protocol):
     """The attempt's cleanup scope: it stops the agent before grading and releases what grading may use after it.
 
@@ -131,7 +135,10 @@ class Harness(Protocol):
         ...
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts."""
+        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts.
+
+        ``UnsupportedTask`` reports a task that the harness cannot run under any limits.
+        """
         ...
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:

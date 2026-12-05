@@ -22,8 +22,10 @@ from evalrecords.records import (
     TaskEvidence,
     TaskMachineSettings,
 )
+from fray.types import JobTags
 from iris.client.client import IrisClient
 from iris.cluster.client import remote_client
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation.hardware import Platform
 from marin.evaluation.runner import (
@@ -613,6 +615,83 @@ def test_curated_group_submission_declares_resources_and_source_egress(
     assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
     assert request.constraints[0].value.string_value == "cw-rno2a"
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
+
+
+_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("description", "launch_tags", "tags"),
+    [
+        (None, None, job_pb2.JobTags(category="evaluation")),
+        ("Made-up sweep note.", None, job_pb2.JobTags(category="evaluation")),
+        (
+            "Made-up sweep note.",
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+            job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+        ("x" * MAX_JOB_DESCRIPTION_CHARS + " past the limit", None, job_pb2.JobTags(category="evaluation")),
+    ],
+    ids=["untagged", "description-only", "tracking-flags", "long-note"],
+)
+def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluation_unless_a_flag_says_otherwise(
+    tmp_path, monkeypatch, description, launch_tags, tags
+):
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tags=launch_tags))
+    assert batch.description == description
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert request.tags == tags
+    # Iris holds a limited description; the batch, and so the evaluation records, keep the whole note.
+    assert request.description == (description or "")[:MAX_JOB_DESCRIPTION_CHARS]
+
+
+@pytest.mark.parametrize(
+    ("flags", "tags"),
+    [
+        (["--description", "Made-up sweep note."], JobTags()),
+        (
+            [
+                "--description",
+                "Made-up sweep note.",
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+            ],
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+    ],
+    ids=["description-only", "tracking-flags"],
+)
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
+
+
+def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):
+    note = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", note])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert batch.description == note
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])

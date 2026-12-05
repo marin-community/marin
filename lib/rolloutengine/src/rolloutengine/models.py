@@ -338,8 +338,8 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
-    """The chat at this step, through the turn's message."""
+    message_index: int
+    """The index of the turn's message in the conversation's ``messages``."""
     request_options: dict[str, Any] = field(default_factory=dict)
 
 

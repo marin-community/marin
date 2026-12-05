@@ -13,6 +13,7 @@ from evalrecords.records import (
     CuratedSettings,
     TaskMachineSettings,
 )
+from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
@@ -170,6 +171,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
     assert (args[2].deployment.order[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    assert submitted["tags"] == job_pb2.JobTags(category="evaluation")
     environment = submitted["environment"]
     assert (environment.secrets.get(DAYTONA_EVAL_API_KEY_ENV) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona

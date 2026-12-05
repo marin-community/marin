@@ -34,6 +34,7 @@ GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
 GET /finelog/marin/v1/fleet/allocated            fleet accelerator chips allocated, by cluster, chip type, band and user
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
+GET /finelog/{cluster}/v1/serving/overview       per-job vLLM serve load and served volume
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
 GET /finelog/{cluster}/v1/rl/gpu                 node-GPU detail for ranges up to 7h
@@ -83,6 +84,21 @@ time column without casting. finelog has JSON SQL UDFs, so a panel groups by a l
 — `json_get(labels,'region')`; the bridge also flattens a `labels` column into
 `label_<key>` fields. Jobs uses the hub datasource for a bounded recent view of
 `iris.task_event`, beside Clusters' live API server events.
+
+`v1/serving/overview` backs Serving utilization, which compares standing vLLM
+serves side by side over up to seven days. Its job picker lists root Iris jobs
+that match a `LIKE` filter (default `/karan/snowball-%`) and reported vLLM
+telemetry in the range. One `telemetry_v1.vllm` scan returns per-job buckets of
+reset-aware counter increments and gauge statistics. One small read of the Iris
+controller mirror gives each job's chips and the chip-hours its task attempts
+held in the range, keyed by submission because Iris reuses job IDs. Held time
+follows the Fleet utilization rules: from `started_at` to `finished_at`, and an
+unfinished attempt counts only if it wrote an `iris.task` sample in the last ten
+minutes of the range. Generated
+tokens per chip-hour divide by held chip-hours. Observed hours (vLLM scrape
+coverage) sit beside held hours, so their gap shows time the chips were held
+while vLLM was loading, down, or silent. Busy % is the share of engine scrapes
+with a running request. The charts show the same counters per bucket.
 
 `v1/vllm/overview` backs the inference dashboard with a bounded, entity-scoped
 Finelog query. Operators select a job, root effort, or execution and a raw time
@@ -334,6 +350,7 @@ message and HTTP classification. Grafana's Cloud Run container has 4 GiB.
 ```
 src/server.py          the bridge routes (Starlette): finelog SQL, Iris, GitHub, k8s
 src/finelog_source.py  finelog query over its internal IP (LogClient)
+src/segment_backlog.py finelog hub table segment counts and the backlog alert projection
 src/hero_runs.py       hero-run enrollment from Iris state and Levanter telemetry
 src/hero_health.py     run-health signal scan and the telemetry/optimizer/health projections
 src/iris_source.py     live controller RPCs: jobs, workers, health, federation peers, ad-hoc query
@@ -581,7 +598,8 @@ redeploy.
 
 Critical rules notify operators immediately: an unreachable cluster or
 federation peer, a crash-looping watched component, an admission webhook with no ready endpoints, a
-dead production Iris controller, an unhealthy finelog hub or mirror, CoreWeave
+dead production Iris controller, an unhealthy finelog hub or mirror, a finelog hub
+table with a segment backlog, CoreWeave
 storage above 80 percent of quota, or stalled training, a loss spike, silent
 telemetry, or an unstable optimizer on an enrolled hero run.
 Warning rules remain in Grafana's home alert list without sending email, Slack,
@@ -662,13 +680,10 @@ window suppresses storage notifications outside 15:00–16:00 Pacific.
 GPUs stay idle for 30 minutes; the thresholds are the constants in
 `src/b200_utilization_alert.py`. A cluster with incomplete telemetry or an
 unreadable node inventory does not fire, and its `state` label says why.
-`IrisPreemptibleCapacityHigh` checks Iris federation capacity every five
-minutes and posts to Slack when the counted share exceeds 40% of allocatable
-GPUs for 30 minutes. Every peer counts idle and Scavenger-held GPUs. Peers
-other than `cw-rno2a` and `cw-us-east-02a` also count Batch-held GPUs. The
-notification shows all three counts. The rule evaluates each Kubernetes peer
-and chip type with current capacity data. The total includes GPUs on cordoned
-nodes. Iris subtracts admitted GPU requests to estimate idle capacity.
+`IrisPreemptibleCapacityHigh` sends one daily Slack digest from 15:00–16:00
+Pacific, with one row per cluster and chip type above 40% of allocatable
+capacity for 30 minutes. The threshold counts idle, Batch, and Scavenger GPUs,
+with Batch excluded on `cw-rno2a` and `cw-us-east-02a`.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email
@@ -682,6 +697,20 @@ other execution errors. Finelog alert endpoints convert only retryable service
 failures into valid non-firing results because `FinelogFleetUnhealthy` reports
 that shared failure. The CoreWeave storage rules stay normal when a successful
 query returns no data.
+
+`FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
+`L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
+reads the per-level counts from `ListNamespaces`, a metadata call that opens no
+segments, so the rule keeps evaluating while queries miss their deadlines. The
+threshold of 500 is a judgment: compaction promotes L0 at 32 segments, and no
+healthy maximum was measured when it was set. The rule reads only the hub.
+
+If the hub returns no per-level counts for a table that has segments, the rule
+fires one `no_level_counts` alert for the hub. While it fires there are no
+per-table rows, so a real backlog is not reported.
+
+The Clusters dashboard lists the current counts per level under "Finelog hub table
+segments".
 
 Federation peer reachability comes from `ListPeers` on the Marin controller.
 The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP

@@ -171,6 +171,16 @@ class SpeculativeServingRef(BaseModel):
     num_speculative_tokens: int
 
 
+class VllmNightlyRef(BaseModel):
+    """Upstream vLLM nightly commit build a model was served with."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    commit: str
+    torch_backend: str
+    cuda_toolchain_version: str
+
+
 class ModelServeConfig(BaseModel):
     """Normalized model-server configuration preserved in an evaluation record."""
 
@@ -199,6 +209,7 @@ class ModelServeConfig(BaseModel):
     hf_hub_disable_xet: bool = False
     vllm_source: str | None = None
     vllm_version: str | None = None
+    vllm_nightly: VllmNightlyRef | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
@@ -415,6 +426,8 @@ class ResolvedEvaluationSelection(BaseModel):
     benchmark: str
     protocol: str
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The selected trial count; None runs the benchmark's default, which the corpus protocol records."""
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
 
@@ -428,6 +441,7 @@ class EvaluationSelection(BaseModel):
     label: str | None = None
     protocol: str | None = None
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0)
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
     run: EvaluationOverrides = Field(default_factory=EvaluationOverrides)
@@ -441,6 +455,8 @@ class EvaluationSelection(BaseModel):
             parts.append(self.protocol)
         if self.num_fewshot is not None:
             parts.append(f"{self.num_fewshot}shot")
+        if self.trials is not None:
+            parts.append(f"{self.trials}trial")
         if self.prompt_format is not None:
             parts.append(self.prompt_format)
         return "-".join(parts)
