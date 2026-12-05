@@ -573,6 +573,14 @@ class GrugModelConfig:
     weight 0), so step time and routing balance are unchanged. ``Transformer.__call__``'s ``active_k`` overrides the
     draw with any per-token count. Needs ``attn_res`` and routed experts, an even ``num_experts_per_token``, and no
     ``middle_loop``."""
+    middle_loop_pass_queries: bool = False
+    """Under ``middle_loop``, each middle pass after the first gets its own AttnRes queries for the middle layers'
+    attention and MLP gates (``middle_loop_attn_res_query_pass``), and under ``cross_x*`` each pass after the second
+    its own cross-loop queries (``middle_loop_attn_res_query_cross_pass``); all zero-initialised like the first pass's,
+    with every other middle-layer weight still shared. The query bank is laid out in the order of
+    ``middle_loop_schedule`` (one attention and one MLP gate per layer application, then the final gate), and each
+    source is scored only against the queries from its first possible reader on, as the plain AttnRes stack does.
+    No effect without ``middle_loop``."""
 
     def __post_init__(self) -> None:
         if self.random_active_experts and (
@@ -2213,6 +2221,10 @@ class Transformer(eqx.Module):
     middle_loop_down: Float[Array, "N E R"] | None
     middle_loop_w_f: Float[Array, "N R D"] | None
     middle_loop_w_g: Float[Array, "N R D"] | None
+    # cfg.middle_loop_pass_queries: the middle gates' AttnRes queries of passes 2.. ([passes - 1, N, D]) and, under
+    # cross_x*, the cross-loop queries of passes 3.. ([passes - 2, N, D], None at two passes); N gates as above.
+    middle_loop_attn_res_query_pass: Float[Array, "P N D"] | None
+    middle_loop_attn_res_query_cross_pass: Float[Array, "P N D"] | None
     config: GrugModelConfig = eqx.field(static=True)
 
     @staticmethod
@@ -2261,6 +2273,17 @@ class Transformer(eqx.Module):
             )
             cross_w_f = reshard(jnp.zeros((num_gates, rank, hidden), jnp.float32), P(None, None, None))
             cross_w_g = reshard(jnp.zeros((num_gates, rank, hidden), jnp.float32), P(None, None, None))
+        pass_query = pass_cross_query = None
+        if design is not None and cfg.middle_loop_pass_queries:
+            # Zero, like every AttnRes query (``Block.init``): each pass starts from the first pass's queries.
+            num_gates = 2 * MIDDLE_LOOP_LAYERS
+            pass_query = reshard(
+                jnp.zeros((design.passes - 1, num_gates, cfg.hidden_dim), jnp.float32), P(None, None, None)
+            )
+            if design.cross and design.passes > 2:
+                pass_cross_query = reshard(
+                    jnp.zeros((design.passes - 2, num_gates, cfg.hidden_dim), jnp.float32), P(None, None, None)
+                )
 
         softmax_layers, kda_layers, full_out_softmax_layers, full_out_kda_layers = _stack_layer_indices(cfg)
         stacked_blocks = stack(softmax_layers, False)
@@ -2331,6 +2354,8 @@ class Transformer(eqx.Module):
             middle_loop_down=cross_down,
             middle_loop_w_f=cross_w_f,
             middle_loop_w_g=cross_w_g,
+            middle_loop_attn_res_query_pass=pass_query,
+            middle_loop_attn_res_query_cross_pass=pass_cross_query,
             config=cfg,
         )
 
@@ -2748,17 +2773,32 @@ class Transformer(eqx.Module):
         for layer in layers:
             assert layer.attn_res_query_attn is not None and layer.attn_res_query_mlp is not None
             gate_queries.append(jnp.stack([layer.attn_res_query_attn, layer.attn_res_query_mlp]))
-        queries = jnp.concatenate([*gate_queries, self.attn_res_query_final[None]])
+        # ``middle_loop_pass_queries``: one query pair per layer application, in schedule order, so a source's
+        # readers are the trailing queries from the next application on.
+        per_application = cfg.middle_loop_pass_queries
+        if per_application:
+            assert self.middle_loop_attn_res_query_pass is not None
+            rows = [gate_queries[i] for i in prelude]
+            for p in range(design.passes):
+                for j, i in enumerate(middle):
+                    pass_rows = None if p == 0 else self.middle_loop_attn_res_query_pass[p - 1, 2 * j : 2 * j + 2]
+                    rows.append(gate_queries[i] if pass_rows is None else pass_rows)
+            rows += [gate_queries[i] for i in coda]
+            queries = jnp.concatenate([*rows, self.attn_res_query_final[None]])
+        else:
+            queries = jnp.concatenate([*gate_queries, self.attn_res_query_final[None]])
         layer_fn = (
             _attn_res_layer_remat
             if cfg.attn_res_layer_backward == AttnResLayerBackward.RECOMPUTE
             else _attn_res_layer_passthrough
         )
-        # Every source by name: the block and its logits against every query (``_logit_rows``).
+        # Every source by name: the block and its logits against every query from row ``first_reader`` on
+        # (``_logit_rows``; every query unless ``middle_loop_pass_queries``).
         pool: dict[str, tuple[jax.Array, tuple[jax.Array, ...]]] = {}
 
-        def add(name: str, source: jax.Array) -> str:
-            pool[name] = (source, _logit_rows(_attn_res_source_logits(source, queries, eps)))
+        def add(name: str, source: jax.Array, first_reader: int = 0) -> str:
+            scored = queries[first_reader:] if per_application else queries
+            pool[name] = (source, _logit_rows(_attn_res_source_logits(source, scored, eps)))
             return name
 
         stats_out: list[dict[str, jax.Array]] = []
@@ -2768,13 +2808,16 @@ class Transformer(eqx.Module):
             use_long = _is_long_layer(i, cfg.num_layers, cfg.global_every)
             blocks = tuple(pool[n][0] for n in sources)
             block_logits = tuple(pool[n][1] for n in sources)
+            application = len(stats_out)
+            # The layer's gates are rows 2 g and 2 g + 1 of the query bank.
+            gate = application if per_application else i
             out, blocks, block_logits, stats = layer_fn(
                 (layers[i], blocks, block_logits, None, queries, extras),
                 long_layer_mask if use_long else short_layer_mask,
                 token_ids,
                 head_ve,
                 use_long,
-                i,
+                gate,
                 eps,
             )
             # The history comes back through the layer (``_attn_res_layer_remat`` threads its cotangents).
@@ -2783,7 +2826,7 @@ class Transformer(eqx.Module):
             stats.pop(_ATTN_RES_W_ATTN)
             stats.pop(_ATTN_RES_W_MLP)
             stats_out.append(stats)
-            return add(name, out)
+            return add(name, out, 2 * (application + 1))
 
         base = [add(f"spelling{n}", source) for n, source in enumerate(spelling_sources)] + [add("embed", hidden)]
         prelude_blocks: list[str] = []
@@ -2800,9 +2843,13 @@ class Transformer(eqx.Module):
                     assert self.middle_loop_down is not None
                     assert self.middle_loop_w_f is not None and self.middle_loop_w_g is not None
                     gates = slice(2 * j, 2 * j + 2)
+                    cross_queries = self.middle_loop_attn_res_query_cross
+                    if per_application and p >= 2:
+                        assert self.middle_loop_attn_res_query_cross_pass is not None
+                        cross_queries = self.middle_loop_attn_res_query_cross_pass[p - 2]
                     cross = MiddleLoopCross(
                         tuple(pool[n][0] for n in previous),
-                        self.middle_loop_attn_res_query_cross[gates],
+                        cross_queries[gates],
                         self.middle_loop_down[gates],
                         self.middle_loop_w_f[gates],
                         self.middle_loop_w_g[gates],
