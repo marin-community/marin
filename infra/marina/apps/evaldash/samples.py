@@ -894,7 +894,13 @@ def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> 
         conversations = list(read_rollout_conversations(reader, attempt_id=attempt_id, rollout_id=rollout_id))
         if not conversations:
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
-        text = json.dumps(conversations_trajectory(conversations))
+        attempt_row = (
+            reader.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+            if ROLLOUT_ATTEMPTS_TABLE in reader.table_names()
+            else None
+        )
+        harness = attempt_row.get("harness") if attempt_row is not None else None
+        text = json.dumps(conversations_trajectory(conversations, harness=harness))
     except (OSError, KeyError, ValueError, TypeError) as exc:
         logger.info("rollout conversation resolve failed for %s: %s", uri, exc)
         return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
