@@ -1,0 +1,14 @@
+experiment: X0296v2
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: first-char class head, char_class_target_offset=2
+    flags:
+    - --model-set
+    - char_class_target_offset=2
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+    shared: belay-X0296v1-control
