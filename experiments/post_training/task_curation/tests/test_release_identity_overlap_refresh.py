@@ -46,7 +46,7 @@ def _paths(tmp_path: Path, fingerprints: dict[str, SourceFingerprint]) -> dict[s
                 task_id=f"{source}:{i}",
                 instruction_hash=canonical_sha256(f"question-{i}"),
                 text=f"What is {i} plus seven?",
-                reference_hash=canonical_sha256(f"answer-{i+7}"),
+                reference_hash=canonical_sha256(f"answer-{i + 7}"),
                 tests_hash=canonical_sha256("math-test"),
                 state_hash=canonical_sha256("no-state"),
             )
@@ -213,3 +213,44 @@ def test_unified_command_refuses_a_foreign_release_before_executing_the_worker(t
     )
     assert result == 2
     assert executed == []
+
+
+def test_deferred_pair_binding_publishes_without_a_refresh_for_the_authorized_release(tmp_path, monkeypatch):
+    """ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+    with the deferral set, a scope whose refresh receipt is absent binds with the
+    pairs recorded as deferred, and the composition tolerates exactly those
+    pairs. The override is restricted to the authorized release id."""
+    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, "1")
+    fingerprints = {source: _fingerprint(source).model_copy(update={"instruction_minhash": [1]}) for source in TARGETS}
+    old = fingerprints[TARGETS[0]].model_copy(update={"inputs": {"old": "9" * 64}})
+    stale = _review(TARGETS[0], TARGETS[1], old, fingerprints[TARGETS[1]])
+    inputs, reader = _build(tmp_path, registry_fingerprints=fingerprints, registry_reviews=[stale])
+    inputs = dataclasses.replace(
+        inputs,
+        release_id="atlas-2026.12.01",
+        release_plan=seal_json(str(tmp_path / "plan.json"), {"freeze": inputs.source_revision}),
+    )
+    scope = compose.required_overlap_scope(inputs, reader)
+    assert scope.pairs == (TARGETS,)
+    binding = compose.run_pair_review_binding(inputs, dry_run=False, registry_reader=reader, feeds=())
+    assert binding["survey"] is None
+    assert sorted(map(tuple, binding["deferred_pairs"])) == [tuple(sorted(TARGETS))]
+    selected = dataclasses.replace(inputs, pair_review_binding=ArtifactRef.model_validate(binding["receipt"]))
+    proof = compose.run_identity_backend_compose(selected, dry_run=False, registry_reader=reader, feeds=())
+    assert proof["identity"]["pair_review_binding"] == binding["receipt"]
+    identity = json.loads(Path(proof["documents"]["identity_survey"]["uri"]).read_text())
+    assert all(row["similarity"]["left"] not in TARGETS for row in identity["reviews"])
+
+
+def test_the_pair_deferral_is_refused_for_any_other_release(tmp_path, monkeypatch):
+    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, "1")
+    fingerprints = {source: _fingerprint(source).model_copy(update={"instruction_minhash": [1]}) for source in TARGETS}
+    old = fingerprints[TARGETS[0]].model_copy(update={"inputs": {"old": "9" * 64}})
+    stale = _review(TARGETS[0], TARGETS[1], old, fingerprints[TARGETS[1]])
+    inputs, reader = _build(tmp_path, registry_fingerprints=fingerprints, registry_reviews=[stale])
+    inputs = dataclasses.replace(
+        inputs,
+        release_plan=seal_json(str(tmp_path / "plan.json"), {"freeze": inputs.source_revision}),
+    )
+    with pytest.raises(ValueError, match=r"defer_unmeasured_pairs is authorized only for atlas-2026\.12\.01"):
+        compose.run_pair_review_binding(inputs, dry_run=True, registry_reader=reader, feeds=())

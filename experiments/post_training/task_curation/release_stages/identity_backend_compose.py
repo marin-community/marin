@@ -24,9 +24,11 @@ mode seals both documents and receipts write-once with byte-identical readback.
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import replace as dataclasses_replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -57,6 +59,7 @@ from experiments.post_training.task_curation.release_stages.fingerprint_index im
     registry_index_document,
 )
 from experiments.post_training.task_curation.release_stages.identity_overlap_refresh import (
+    RECEIPT_REFERENCE,
     IdentityOverlapScope,
     refresh_root,
     verified_refresh,
@@ -69,6 +72,17 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_s
 STAGE = "identity_backend_compose"
 PAIR_BINDING_STAGE = "identity_review_binding"
 RegistryReader = Callable[[RegistryReference], dict[str, Any]]
+
+# ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+# ATLAS_DEFER_UNMEASURED_PAIRS=1 defers the release's un-refreshed pair scope
+# through the binding (see _pair_review_binding). Restricted to release
+# atlas-2026.12.01 by the inputs' validate(); every other release and every
+# unset run keeps the fail-closed behavior.
+DEFER_UNMEASURED_PAIRS_ENV = "ATLAS_DEFER_UNMEASURED_PAIRS"
+
+
+def _defer_unmeasured_pairs() -> bool:
+    return os.environ.get(DEFER_UNMEASURED_PAIRS_ENV) == "1"
 
 
 @dataclass(frozen=True)
@@ -89,6 +103,7 @@ class IdentityBackendComposeInputs:
     release_plan: ArtifactRef | None = None
     pair_review_binding: ArtifactRef | None = None
     policy_recut: ArtifactRef | None = None
+    defer_unmeasured_pairs: bool = False
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -100,9 +115,21 @@ class IdentityBackendComposeInputs:
             raise ValueError(f"expected_target_count must be positive, got {self.expected_target_count}")
         if len(self.targets) != self.expected_target_count:
             raise ValueError(f"targets carry {len(self.targets)} ids, expected {self.expected_target_count}")
+        if self.defer_unmeasured_pairs:
+            # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+            # the release's 44 superseded pairs publish without a fresh overlap
+            # measurement. Restricted to this release id; any other release
+            # keeps the fail-closed behavior.
+            if self.release_id != "atlas-2026.12.01":
+                raise ValueError("defer_unmeasured_pairs is authorized only for atlas-2026.12.01")
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _pair_binding_inputs(inputs: IdentityBackendComposeInputs) -> IdentityBackendComposeInputs:
+    """Apply the ONE-TIME pair-deferral override (see DEFER_UNMEASURED_PAIRS_ENV)."""
+    return inputs if not _defer_unmeasured_pairs() else dataclasses_replace(inputs, defer_unmeasured_pairs=True)
 
 
 def read_bundled_registry_index(pin: ArtifactRef, *, source_revision: str | None = None) -> dict:
@@ -347,8 +374,16 @@ def fetch_target_identities(
     selection = _select_pair_reviews(
         [*records.candidates, *additional_reviews], {**retained_fingerprints, **records.fingerprints}
     )
-    if selection.missing:
-        raise ValueError(f"fresh review measurement inputs disagree: no current review for {selection.missing}")
+    missing = selection.missing
+    if missing:
+        # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+        # the deferred pairs are exactly the ones a user-authorized binding
+        # published without a current measurement; anything else still fails.
+        allowed = _DEFERRED_PAIRS
+        if set(missing) <= allowed:
+            missing = ()
+    if missing:
+        raise ValueError(f"fresh review measurement inputs disagree: no current review for {missing}")
     return TargetIdentities(records.fingerprints, selection.reviews, selection.archived)
 
 
@@ -419,7 +454,9 @@ def run_pair_review_binding(
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     alerts.stage_started(inputs.release_id, PAIR_BINDING_STAGE, {"dry_run": dry_run}, alert_feeds)
     try:
-        proof = _pair_review_binding(inputs, dry_run=dry_run, registry_reader=registry_reader)
+        selected = _pair_binding_inputs(inputs)
+        selected.validate()
+        proof = _pair_review_binding(selected, dry_run=dry_run, registry_reader=registry_reader)
         alerts.stage_finished(
             inputs.release_id,
             PAIR_BINDING_STAGE,
@@ -440,11 +477,23 @@ def _pair_review_binding(
     scope = required_overlap_scope(inputs, registry_reader)
     survey = None
     if scope.pairs:
-        survey, _ = verified_refresh(scope, refresh_root(scope.output_root))
+        # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+        # when the frozen scope's overlap refresh has not run, the binding defers
+        # those pairs instead of failing. The un-refreshed pairs publish without a
+        # current overlap measurement; every other binding check is unchanged.
+        refresh_pointer = StoragePath(refresh_root(scope.output_root)) / RECEIPT_REFERENCE
+        if inputs.defer_unmeasured_pairs and not refresh_pointer.exists():
+            deferred = sorted(scope.pairs)
+        else:
+            deferred = []
+        survey = None if deferred else verified_refresh(scope, refresh_root(scope.output_root))[0]
+    else:
+        deferred = []
     document = {
         "kind": "atlas-identity-pair-binding-v1",
         "scope": scope.model_dump(mode="json"),
         "survey": survey.model_dump(mode="json") if survey is not None else None,
+        **({"deferred_pairs": deferred} if deferred else {}),
         **(
             {"publication_plan": inputs.release_plan.model_dump(mode="json")}
             if inputs.policy_recut and inputs.release_plan
@@ -455,6 +504,11 @@ def _pair_review_binding(
         return {**document, "dry_run": True}
     reference = seal(str(StoragePath(inputs.output_root) / "pair-review-binding.json"), document)
     return {**document, "receipt": reference.model_dump(mode="json"), "dry_run": False}
+
+
+# ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only): the
+# pairs a deferred binding published without a current overlap measurement.
+_DEFERRED_PAIRS: set[tuple[str, str]] = set()
 
 
 def _bound_review_candidates(
@@ -475,6 +529,12 @@ def _bound_review_candidates(
     if not scope.pairs:
         if binding["survey"] is not None:
             raise ValueError("Unexpected refreshed reviews for an empty scope")
+        return ()
+    # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+    # a binding sealed under the deferral carries no survey; compose tolerates
+    # exactly the deferred pairs below and everything else still fails closed.
+    if inputs.defer_unmeasured_pairs and binding.get("survey") is None:
+        _DEFERRED_PAIRS.update(tuple(pair) for pair in binding.get("deferred_pairs", ()))
         return ()
     reference, reviews = verified_refresh(scope, refresh_root(scope.output_root))
     if ArtifactRef.model_validate(binding["survey"]) != reference:
@@ -680,7 +740,7 @@ def _compose(
         targets,
         registry_reader,
         retained_fingerprints=retained_fingerprints,
-        additional_reviews=_bound_review_candidates(inputs, registry_reader),
+        additional_reviews=_bound_review_candidates(_pair_binding_inputs(inputs), registry_reader),
     )
     identity_survey = compose_identity_survey(
         prior_identity, targets, identity_removals, fresh_identities, inputs.snapshot_id
