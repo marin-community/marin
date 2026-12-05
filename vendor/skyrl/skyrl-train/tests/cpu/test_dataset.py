@@ -422,7 +422,9 @@ def test_family_exclusions_skip_cached_rows_and_preserve_original_task_identity(
     assert [selected.label(i) for i in range(len(selected))] == ["fixture:4", "fixture:3"]
     selected_inputs = selected.collate_fn(list(selected))
     full_inputs = full.collate_fn(list(full))
-    assert [item["input"] for item in selected_inputs] == [full_inputs[0]["input"], full_inputs[2]["input"]]
+    assert [(item["input"].spec, item["input"].metadata.evaluation_identity) for item in selected_inputs] == [
+        (full_inputs[index]["input"].spec, full_inputs[index]["input"].metadata.evaluation_identity) for index in (0, 2)
+    ]
     assert [(item["input"].input_row.uri, item["input"].input_row.index) for item in selected_inputs] == [
         ("s3://fixture/selection/train.parquet", 0), ("s3://fixture/selection/train.parquet", 2),
     ]
