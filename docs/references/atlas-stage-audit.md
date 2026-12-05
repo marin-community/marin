@@ -12,7 +12,10 @@ The release cut reads S and passing R in one SQL snapshot and writes an unselect
 
 Consolidate ingest into four execution units: intake (claim, license, regional upstream/archive), convert plus dedup, verify plus grade (census, overlap, controls, lexical and sample QC under their required resource profiles), and retained publication plus the DB qualification transaction. Kept library modules remain helpers within those units; KEEP does not justify a separate scheduler node for each helper. Different regional/runtime requirements may require child workers inside a unit.
 
-Consolidate release into a SQL snapshot and admission transaction, package build plus bidirectional compatibility probes, and publication/selection plus hosted/exposure acceptance. Regional corpus, embedding, curriculum and text-codec compute runs only when its exact inputs changed; the release selects its passing receipts. Keep a failed target unselected and preserve the prior public cut.
+Consolidate release into a SQL snapshot and admission transaction, package build plus compatibility probes of the released factory against the staged load and the candidate factory against the selected live load, and publication/selection plus hosted/exposure acceptance. Regional corpus, embedding, curriculum and text-codec compute runs only when its exact inputs changed; the release selects its passing receipts. Keep a failed target unselected and preserve the prior public cut.
+
+The audited roots are `experiments/post_training/task_curation/ingest_stages/`
+and `experiments/post_training/task_curation/release_stages/`.
 
 ## Every ingest module
 
@@ -189,7 +192,7 @@ Coverage: 48 Python modules in `ingest_stages/`, 92 Python modules in `release_s
 
 ## Live migration verification
 
-On 2026-12-05, m0005 was applied to app `c9742a15-fb46-4d56-bc88-aa916351ebd3` in schema `applet_c9742a15fb464d56bc88aa916351ebd3`. The authenticated baseline joined full declarations and lifecycle rows at catalog load `5061655e52db47c5ca8b49be34dda4f7`; it contained 391 sources, including 47 marked as withheld. The import preserved 311 JSON documents, 4,856 resolved entries and 5,167 legacy receipt/archive rows, plus one baseline provenance receipt. The repository `verify_parity` function compared the live DB rows with the real datasets tree and passed. A repeated import left source timestamps unchanged. All imported receipts remain nonpassing archival evidence.
+On 2026-12-05, m0005 was applied to app `c9742a15-fb46-4d56-bc88-aa916351ebd3` in schema `applet_c9742a15fb464d56bc88aa916351ebd3`. The authenticated baseline joined full declarations and lifecycle rows at catalog load `5061655e52db47c5ca8b49be34dda4f7`; it contained 391 sources, including 47 marked as withheld. The import preserved 311 JSON documents, 4,856 resolved entries and 5,167 legacy receipt/archive rows, plus one baseline provenance receipt. The `verify_parity` function in `experiments/post_training/task_curation/atlas_db_store.py` compared the live DB rows with `experiments/post_training/task_curation/datasets/` and its sibling `retired-inventory-only.json` at commit `e4306366cd`, and passed. A repeated import left source timestamps unchanged. All imported receipts remain nonpassing archival evidence.
 
 The live server supports one transaction per SQL request. The authorized migration used its authenticated app-role SQL endpoint for additive DDL and conflict-preserving metadata insert batches, rather than the direct-connection CLI's single savepoint. Exact parity was checked through bounded SQL reads, including text chunks for individual JSON receipts above the response-size limit. No partial import was selected for serving.
 
