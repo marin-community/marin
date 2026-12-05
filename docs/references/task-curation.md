@@ -269,11 +269,14 @@ license and difficulty per task) and `summary.json`.
 `recipes/snowball-100k.json` selects the 100,000 training tasks from twelve
 admitted training sources, with a quota for each source. It excludes the
 development panel (`heldout`) and EvalLite (`exclusions`) by task ID, full
-conversation and whitespace-normalized final user statement, and refuses tasks
-that need a container image or a judge service. A recipe accepts other grader
-kinds by listing them in `grader_kinds` (default `["in_process", "package"]`).
-SkyRL grades `image` tasks on its Daytona `image_verifier` machine, so a launch
-that trains on them must give that machine the grader's memory and time.
+conversation, and whitespace-normalized final user statement. A recipe's
+`grader_kinds` defaults to `["in_process", "package"]`. Add `"image"` to admit
+tasks whose graders run in a container image.
+
+SkyRL grades `image` tasks on a Daytona verifier. For Lean tasks, set
+`task_spec.image_verifier.memory_mb` to `8192`. Raise
+`task_spec.session.verifier_timeout` above its 300-second default to cover
+the grader's 390-second timeout plus verifier startup and artifact transfer.
 
 The checked-in recipe names version `2026.11.10.1`, which is not yet published;
 build it before training on it. The published `snowball-100k@2026.11.04.1` was
