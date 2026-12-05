@@ -345,14 +345,10 @@ pub fn register_scan_object_store(
     Ok(())
 }
 
-/// Occupancy of the process-wide parquet metadata cache.
+/// Occupancy and cumulative hits for the process-wide Parquet metadata cache.
 ///
-/// The cache holds decoded footers, so it is what stands between a query and a
-/// re-parse of every segment's row-group statistics. `size_bytes` is what the
-/// cache charges against `limit_bytes`, keys included. `hits` counts lookups
-/// that found a footer cached since the process started. `size_bytes` at the
-/// limit with a hit count that barely moves says the working set of footers no
-/// longer fits.
+/// `size_bytes` includes keys. `hits` counts lookups that return a cached
+/// footer over the lifetime of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetadataCacheStats {
     pub limit_bytes: usize,
@@ -361,7 +357,7 @@ pub struct MetadataCacheStats {
     pub hits: usize,
 }
 
-/// Read the shared metadata cache's occupancy. Constant-time.
+/// Read the shared metadata cache's counters in constant time.
 pub fn metadata_cache_stats() -> MetadataCacheStats {
     shared_runtime().metadata_cache.stats()
 }
