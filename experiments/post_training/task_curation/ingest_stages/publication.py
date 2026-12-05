@@ -47,7 +47,11 @@ from experiments.post_training.task_curation.census_binding import (
     integrity_summary_for_actor,
     receipt_from_census,
 )
-from experiments.post_training.task_curation.ingest_registration import IngestAdmission, qualified_source
+from experiments.post_training.task_curation.ingest_registration import (
+    IngestAdmission,
+    original_recipe,
+    qualified_source,
+)
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.improve_binding import reconciliation_declare_record
@@ -82,7 +86,7 @@ from experiments.post_training.task_curation.lexical_artifacts import (
 from experiments.post_training.task_curation.lexical_binding import LexicalMeasurementReceipt
 from experiments.post_training.task_curation.oracle_filter import cohort_sha256
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.published_census import (
     population_documents,
 )
@@ -187,17 +191,7 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
     assessment = LicenseAssessment.model_validate(read_ref(job.inputs.artifacts["license/assessment"]))
     if assessment.receipt is None:
         raise ValueError("Publication requires the original permitted ingest license record")
-    recipe = CurationRecipe(
-        name=policy.source_id,
-        source=HfSource(
-            policy.upstream.repository, policy.upstream.revision, (policy.upstream.path,), binding.source_format
-        ),
-        convert=binding.convert,
-        version=actor.input.converter_version,
-        intended_use=policy.intended_use[0],
-        controls=binding.controls,
-        grader=binding.grader,
-    )
+    recipe = original_recipe(policy, binding, actor.input.converter_version)
     dedup = population.within_source_dedup
     assert dedup is not None
     starting = read_ref(job.inputs.artifacts["starting-declarations"]).get(policy.source_id)

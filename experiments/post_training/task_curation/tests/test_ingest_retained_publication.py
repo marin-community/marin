@@ -11,17 +11,37 @@ from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from huggingface_hub.hf_api import RepoFile
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.pipeline.sources import conversion_context, conversion_shards, staged_file_rows
 
 from experiments.post_training.task_curation import license_publication, remediation_publish, retained_release
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_registration import original_recipe
+from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
+from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.publication import publish_retained
 from experiments.post_training.task_curation.lexical_artifacts import LexicalMeasurements, SourceTextPopulation
 from experiments.post_training.task_curation.license_resolution import license_evidence
+from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
+
+
+@pytest.mark.parametrize(("component", "index"), [("hs3-multi", 0), ("safety-en", 1)])
+def test_rebuilt_nemotron_recipe_selects_its_blend_component(tmp_path: Path, component: str, index: int):
+    configs = Path(__file__).parents[1] / "ingest_stages" / "configs"
+    config = load_ingest_config(configs / f"nemotron-ultra-mopd-{component}-grader-repair.json")
+    binding = load_converter(config.converter_module)
+    recipe = source_recipe(original_recipe(config, binding, "fixture"), {}, None)
+    path = tmp_path / config.upstream.path
+    path.write_text('{"dataset":"hs3_multi"}\n{"dataset":"safety_en"}\n')
+
+    (shard,) = conversion_shards(str(tmp_path), recipe.source)
+    rows = staged_file_rows(str(tmp_path), shard, recipe.source, conversion_context(recipe))
+    assert [row["locator"] for row in rows] == [f"{config.upstream.path}:{index}"]
 
 
 def test_publish_retained_binds_fresh_and_cached_census_to_the_published_pin(measured_job, tmp_path, monkeypatch):
