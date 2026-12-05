@@ -35,6 +35,7 @@ from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
+TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -573,6 +574,9 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
         hash_attrs["repair_version"] = repair_version
     if _is_multilingual_math(family, partition_name):
         hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
+    # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
+    if family == _RESTORED_CHAT_FAMILY:
+        hash_attrs["train_messages"] = TRAIN_MESSAGES_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
