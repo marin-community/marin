@@ -12,11 +12,19 @@ from pathlib import Path
 import tomlkit
 from finestore.rl.difficulty import DifficultyGap, difficulty_gap_reason, require_difficulty_gaps
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from shellbox.machine import NetworkPolicy
 from taskcompendium.harbor.adapter import declared_execution_limits, unsupported_harbor_contract, write_harbor_task
 from taskcompendium.harbor.native_package import write_native_task
 from taskcompendium.harbor.runtime import write_source_runtime
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ExecutionRequirements, NoGrader, TaskSpec, judge_spec
+from taskcompendium.models import (
+    ExecutionRequirements,
+    NoGrader,
+    ScriptGrader,
+    TaskSpec,
+    VerifyitGrader,
+    judge_spec,
+)
 from taskcompendium.pipeline.resource_calibration import INITIAL_REQUIREMENTS
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -60,6 +68,36 @@ SERVED_JUDGE_MODELS = frozenset({"", GLM_MODEL, *(definition.spec.model for defi
 # Judges a frozen native bundle may declare for its own verifier on the lane's
 # Together route: the qualified declared pins and the standing-ruling substitute.
 SERVED_DECLARED_JUDGE_MODELS = frozenset(DECLARED_JUDGE_PINS) | {SUBSTITUTE_JUDGE_MODEL}
+
+
+def network_stamped_runtime(task: TaskSpec, runtime: dict) -> dict:
+    """Declare the network a lowered environment's machine setup requires.
+
+    A TaskSpec machine whose environment carries setup commands runs them at
+    machine start, where the original Docker build ran them with network (the
+    lowering in ``environment_fidelity`` moves build ``RUN`` steps there). The
+    TaskSpec trial path defaults an undeclared runtime machine to DENY, which
+    routes the sandbox through Daytona's egress-blocking proxy and fails every
+    install with ``403`` through ``172.20.0.1:18080``. Stamp ``allow`` for
+    exactly those machines, never overriding an explicit declaration: a native
+    package keeps its own ``task.toml`` ``allow_internet`` authoritative, and a
+    runtime that already declares a policy is preserved verbatim.
+    """
+    if isinstance(task.grader, NoGrader) and "harbor" in task.tags:
+        return runtime
+    machines = [("task_machine", task.environment_requirements)]
+    if isinstance(task.grader, (ScriptGrader, VerifyitGrader)):
+        machines.append(("verifier_machine", task.grader.environment))
+    stamped = dict(runtime)
+    for role, environment in machines:
+        if environment is None or not environment.setup_commands:
+            continue
+        machine = stamped.get(role)
+        if machine is None:
+            stamped[role] = {"network": NetworkPolicy.ALLOW.value}
+        elif isinstance(machine, dict) and "network" not in machine:
+            stamped[role] = {**machine, "network": NetworkPolicy.ALLOW.value}
+    return stamped
 
 
 def bundle_declared_judge_model(task: TaskSpec) -> str | None:
@@ -134,6 +172,7 @@ def prepare_source(source: DifficultySource, root: Path, *, judge_version: str |
     restore_source_locks(tasks)
     prepared = []
     for task, runtime in zip(tasks, runtimes, strict=True):
+        runtime = network_stamped_runtime(task, runtime)
         contract = difficulty_task_contract(task, runtime, vintage)
         selected = next(item for item in source.sample.tasks if item.task_id == task.id)
         if selected.task_sha256 != contract["task_sha256"]:
@@ -229,10 +268,14 @@ def prepare_source(source: DifficultySource, root: Path, *, judge_version: str |
                 # The 2026-12-04 ruling routes every difficulty grader to Daytona; a
                 # source's own backend verdict stays on its declaration and never
                 # selects the grading tier.
-                backend="daytona" if deviation is not None else grader_tier_backend(
-                    source.backend,
-                    native=native,
-                    requires_multi_uid=grader_requires_multi_uid(task.model_dump(mode="json")),
+                backend=(
+                    "daytona"
+                    if deviation is not None
+                    else grader_tier_backend(
+                        source.backend,
+                        native=native,
+                        requires_multi_uid=grader_requires_multi_uid(task.model_dump(mode="json")),
+                    )
                 ),
                 reason=reason,
                 resource_deviation=deviation,
