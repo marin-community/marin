@@ -27,14 +27,8 @@ from rltypes.grading import Outcome
 from rltypes.rollouts import ChatMessage
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.machine import Backend, HostImage, MachineSpec
-from taskcompendium.models import (
-    CommandSemantics,
-    EnvironmentRequirements,
-    FunctionDefinition,
-    ShellToolBinding,
-    TaskSpec,
-)
+from shellbox.machine import Backend, CommandSemantics, HostImage, MachineSpec
+from taskcompendium.models import EnvironmentRequirements, FunctionDefinition, ShellToolBinding, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Converter, ImportRejection, NormalizedTask, RawRow
 from taskcompendium.pipeline.source_processing import SourceProcessingMode

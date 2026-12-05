@@ -8,6 +8,7 @@ import json
 import pickle
 import tarfile
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,16 +27,17 @@ from rltypes.rollouts import (
     chat_messages_to_wire,
 )
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpResponse, serve_http
-from shellbox.image import DockerfileSource
+from shellbox.image import DockerBuildContext, DockerfileSource, stage_image
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
-    ExecutionRequirements,
     ExitReason,
     Machine,
     MachineSpec,
@@ -43,15 +45,16 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
+from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerCall,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
-    DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
@@ -88,10 +91,11 @@ import rolloutengine.engine as engine_runtime
 import rolloutengine.event_delivery as event_delivery_runtime
 from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
+from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     AttemptEnded,
@@ -142,7 +146,7 @@ GRADER_ENVIRONMENT = EnvironmentRequirements(
 async def test_artifact_collection_cannot_read_root_files_through_candidate_path_changes(attack):
     machines = []
 
-    class CandidateMachine:
+    class CandidateMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -210,6 +214,7 @@ async def test_artifact_collection_cannot_read_root_files_through_candidate_path
             docker_image=FIXTURE_IMAGE,
             working_directory="/workspace",
             environment_variables={"ARTIFACT_TASK_MACHINE": "1"},
+            execution_user="nobody",
         ),
         grader=workspace_grader(
             argv=("sh", "-c", "cmp /workspace/artifacts/answer /tests/expected"),
@@ -225,7 +230,7 @@ async def test_artifact_collection_cannot_read_root_files_through_candidate_path
         ),
         resources=ResourceGroups(verifier=(inline_resource("expected", b"public"),)),
     )
-    runtime = rollout_spec(task, machine=machine_runtime(user="nobody"), verifier_machine=machine_runtime())
+    runtime = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     rollout_engine = engine(ReplayModel([ChatMessage("assistant", "Done.")]), {"local": Factory()})
     record = await rollout_engine.run_task(runtime)
     if attack == "source":
@@ -257,9 +262,9 @@ class RecordingShellSimFactory(DockerMachineFactory):
 
     machines: list[Machine] = field(default_factory=list)
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
-        factory.check_environment(requirements, spec)
+        return factory.matches(spec)
 
     async def create(self, spec):
         machine = await FixtureImageFactory().create(spec)
@@ -319,6 +324,22 @@ def shell_harnesses(**options) -> dict:
     return {SHELL: ShellHarness(**{"command_timeout": None, **options})}
 
 
+def test_frozen_rollout_loads_a_verifier_user_from_before_grader_placement():
+    spec = rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
+    payload = spec.model_dump(mode="json")
+    legacy_task = payload["task"]
+    legacy_task["schema_version"] = "0.30"
+    grader = legacy_task["grader"]
+    placement = grader.pop("placement")
+    grader.update({key: placement[key] for key in ("environment", "collect", "artifacts")})
+    payload["verifier_machine"].update(backend="daytona", user="learner")
+
+    loaded = TaskRolloutSpec.from_artifact(json.dumps(payload))
+
+    assert loaded.task.grader.placement.environment.execution_user == "learner"
+    assert loaded.verifier_machine == spec.verifier_machine
+
+
 @pytest.mark.parametrize("answer,reward", [("12", 1.0), ("13", 0.0)])
 @pytest.mark.parametrize(
     "content", ["Solve the task.", [{"type": "text", "text": "Solve "}, {"type": "text", "text": "the task."}]]
@@ -328,7 +349,7 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
     for module in (engine_runtime, grading_runtime):
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    class TimedMachine:
+    class TimedMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -666,7 +687,9 @@ async def test_agent_harness_replays_exact_tokens_on_later_turns(change):
         assert (request.prompt_token_ids, request.continuation) == (replay, None)
         return ModelTurn(ChatMessage("assistant", "12"), replay, (21,), (-0.5,), "stop")
 
-    rollout_engine = RolloutEngine({}, {"agent": AgentHarness(lambda _context, complete: agent(complete))})
+    rollout_engine = RolloutEngine(
+        ShellboxContext(), {"agent": AgentHarness(lambda _context, complete: agent(complete))}
+    )
     result = await rollout_engine.run_task(rollout_spec(arithmetic_task(), harness="agent"), model)
 
     assert result.grade.reward == 1.0
@@ -689,7 +712,7 @@ async def test_agent_harness_is_cancelled_when_engine_generation_is_cancelled():
         model_entered.set()
         await asyncio.Future()
 
-    runner = RolloutEngine({}, {"agent": AgentHarness(lambda _context, complete: agent(complete))})
+    runner = RolloutEngine(ShellboxContext(), {"agent": AgentHarness(lambda _context, complete: agent(complete))})
     pending = asyncio.create_task(runner.run_task(rollout_spec(arithmetic_task(), harness="agent"), model))
     await asyncio.wait_for(model_entered.wait(), timeout=5)
     pending.cancel()
@@ -800,7 +823,7 @@ async def test_a_call_cancelled_while_the_model_generates_changes_nothing(retry_
             await asyncio.Future()
         return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20,), (-0.5,), "stop")
 
-    record = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+    record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
     )
     assert len(requests) == 2
@@ -833,7 +856,7 @@ async def test_a_reply_cancelled_while_the_model_generates_can_be_sent_again():
         served = (*request.continuation.served_token_ids, 90) if request.continuation is not None else (10, 11)
         return ModelTurn(ChatMessage("assistant", "12"), served, (20 + len(requests),), (-0.5,), "stop")
 
-    record = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+    record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
     )
     assert requests[1] == requests[2]
@@ -847,7 +870,7 @@ async def test_a_new_conversation_replaces_the_model_options(next_options):
     initial_options = {"tool_choice": "required", "parallel_tool_calls": False}
     revised_messages = (ChatMessage("user", "Return 12 without tools."),)
 
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -890,7 +913,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
         served = (*prefix[:-1], 99) if alter_prefix else prefix
         return ModelTurn(ChatMessage("assistant", "done"), served, (5, 6), (-0.1, -0.2), "stop")
 
-    runner = RolloutEngine({}, {"fixture": StepHarness(lambda _context: Episode())})
+    runner = RolloutEngine(ShellboxContext(), {"fixture": StepHarness(lambda _context: Episode())})
     task = rollout_spec(arithmetic_task(), harness="fixture", trace=trace)
     if alter_prefix:
         # A chat endpoint cannot serve pinned tokens either, so the replay check holds in every trace mode.
@@ -922,7 +945,7 @@ async def test_reasoning_only_response_grades_missing_answer_or_existing_files(s
             turn = await replay.complete(request)
             return replace(turn, stop_reason=stop_reason) if turn.message is empty else turn
 
-        return await RolloutEngine({"local": FixtureImageFactory()}, shell_harnesses()).run_task(
+        return await RolloutEngine(ShellboxContext((FixtureImageFactory(),)), shell_harnesses()).run_task(
             rollout_spec(task, **runtime), complete
         )
 
@@ -975,16 +998,17 @@ BUILD_ENVIRONMENT = EnvironmentRequirements(
 )
 
 
-def test_build_context_is_a_dockerfile_source_while_the_spec_is_open():
-    with _machine_spec(BUILD_ENVIRONMENT, machine_runtime()) as spec:
-        assert isinstance(spec.source, DockerfileSource)
-        context = spec.source.context
-        assert spec.source.dockerfile == context / "Dockerfile"
+def test_image_build_stages_files_with_their_modes():
+    spec = machine_spec(BUILD_ENVIRONMENT, package_workspace="/workspace")
+    assert isinstance(spec.source, DockerBuildContext)
+    # Like a registry image, a built image starts in its own working directory.
+    assert spec.workdir == ""
+    with stage_image(spec.source) as staged:
+        assert isinstance(staged, DockerfileSource)
+        context = staged.context
         assert (context / "Dockerfile").read_bytes().endswith(b"COPY tools /opt/tools\n")
         assert (context / "tools" / "run.sh").read_bytes() == b"echo run\n"
         assert (context / "tools" / "run.sh").stat().st_mode & 0o777 == 0o755
-        # Like a registry image, a built image starts in its own working directory.
-        assert spec.workdir == ""
     assert not context.exists()
 
 
@@ -995,10 +1019,15 @@ class BuildRecordingFactory(RecordingShellSimFactory):
     dockerfiles: list[bytes] = field(default_factory=list)
     contexts: list[Path] = field(default_factory=list)
 
+    def matches(self, spec) -> bool:
+        return isinstance(spec.source, DockerBuildContext) and super().matches(spec)
+
     async def create(self, spec):
-        assert isinstance(spec.source, DockerfileSource)
-        self.dockerfiles.append(spec.source.dockerfile.read_bytes())
-        self.contexts.append(spec.source.context)
+        assert isinstance(spec.source, DockerBuildContext)
+        with stage_image(spec.source) as staged:
+            assert isinstance(staged, DockerfileSource)
+            self.dockerfiles.append(staged.dockerfile.read_bytes())
+            self.contexts.append(staged.context)
         return await super().create(spec)
 
 
@@ -1007,14 +1036,15 @@ async def test_build_context_is_built_by_a_backend_that_builds(build_role):
     task = file_task()
     build = BuildRecordingFactory()
     factories = {"build": build, "local": RecordingShellSimFactory()}
+    build_runtime = machine_runtime()
     if build_role == "actor":
         task = task.model_copy(update={"environment_requirements": BUILD_ENVIRONMENT})
-        spec = rollout_spec(task, machine=machine_runtime(backend="build"), verifier_machine=machine_runtime())
+        spec = rollout_spec(task, machine=build_runtime, verifier_machine=machine_runtime())
     else:
         artifact = VerifierArtifact(source="/workspace/answer", target="/workspace/answer", kind=ArtifactKind.FILE)
         grader = workspace_grader(argv=("sh", "/tests/grade.sh"), environment=BUILD_ENVIRONMENT, artifacts=(artifact,))
         task = task.model_copy(update={"grader": grader})
-        spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime(backend="build"))
+        spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=build_runtime)
     model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
 
     record = await engine(model, factories).run_task(spec)
@@ -1030,8 +1060,8 @@ class NoBuildFactory(RecordingShellSimFactory):
 
     backend: Backend = Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        check_local_environment(requirements, spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return matches_local_environment(spec)
 
 
 @pytest.mark.parametrize("build_role", ["actor", "grader"])
@@ -1049,13 +1079,25 @@ async def test_backend_without_builds_rejects_build_context_before_machine_or_mo
     factory = NoBuildFactory()
     model = ReplayModel([ChatMessage("assistant", "Done.")])
     runner = engine(model, {"local": factory})
-    with pytest.raises(UnsupportedMachineSpec, match="not DockerfileSource"):
+    with pytest.raises(UnsupportedMachineSpec):
         if entrypoint == "check":
             runner.check(reloaded)
         else:
             await runner.run_task(reloaded)
     assert factory.machines == []
     assert model.requests == []
+
+
+def test_shellsim_rejects_timestamped_resources_before_startup():
+    resource = inline_resource("workspace/input", b"fixture").model_copy(update={"mtime_ns": 0})
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR),
+        resources=ResourceGroups(worker=(resource,)),
+    )
+    runner = RolloutEngine(ShellboxContext((ShellSimMachineFactory(),)), shell_harnesses())
+
+    with pytest.raises(UnsupportedMachineSpec):
+        runner.check(rollout_spec(task, machine=machine_runtime()))
 
 
 def agent_machine_task(script: bytes) -> TaskSpec:
@@ -1211,11 +1253,11 @@ async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
-async def test_unknown_provider_fails_before_startup(provider):
+async def test_unsupported_requirement_or_harness_fails_before_startup(provider):
     factory = RecordingShellSimFactory()
     spec = rollout_spec(
         arithmetic_task(),
-        machine=machine_runtime(backend="missing") if provider == "machine" else None,
+        machine=machine_runtime() if provider == "machine" else None,
         harness="missing" if provider == "harness" else SHELL,
     )
     with pytest.raises(ValueError):
@@ -1223,7 +1265,8 @@ async def test_unknown_provider_fails_before_startup(provider):
     assert factory.machines == []
 
 
-async def test_machine_user_applies_to_custom_episodes_without_replacing_explicit_command_users():
+@pytest.mark.parametrize("frozen", [False, True], ids=["task_requirements", "frozen_rollout"])
+async def test_machine_user_applies_to_custom_episodes_without_replacing_explicit_command_users(frozen):
     closed = asyncio.Event()
 
     class Machine:
@@ -1254,17 +1297,20 @@ async def test_machine_user_applies_to_custom_episodes_without_replacing_explici
         async def close(self):
             pass
 
+    requirements = GRADER_ENVIRONMENT if frozen else GRADER_ENVIRONMENT.model_copy(update={"execution_user": "learner"})
+    factories = {"bubblewrap": NoBuildFactory(), "container": Factory()}
+    spec = rollout_spec(
+        arithmetic_task(environment_requirements=requirements), machine=machine_runtime(), harness="identity"
+    )
+    if frozen:
+        payload = spec.model_dump(mode="json")
+        payload["task_machine"].update(backend="retired-backend", user="learner")
+        spec = TaskRolloutSpec.from_artifact(json.dumps(payload))
     record = await engine(
         ReplayModel([ChatMessage("assistant", "Done.")]),
-        {"local": Factory()},
+        factories,
         harnesses={"identity": StepHarness(Episode)},
-    ).run_task(
-        rollout_spec(
-            arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
-            machine=machine_runtime(user="learner"),
-            harness="identity",
-        )
-    )
+    ).run_task(spec)
     assert record.rollout.conversations[0].messages[0].content == "learner:0"
     assert closed.is_set()
 
@@ -1483,7 +1529,7 @@ async def test_unregistered_or_colliding_provider_rejects_before_machine_or_mode
 
 
 async def test_command_timeouts_return_observations_and_allow_the_model_to_finish():
-    class TimeoutMachine:
+    class TimeoutMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -1839,9 +1885,7 @@ async def test_private_verifier_receives_binary_artifacts_in_a_fresh_workspace(a
     record = await engine(model, {"local": factory, "simulator": simulator}).run_task(
         rollout_spec(
             task,
-            machine=machine_runtime(
-                backend="simulator" if command_semantics == CommandSemantics.SHELL_SIMULATOR else "local"
-            ),
+            machine=machine_runtime(),
             verifier_machine=machine_runtime(),
         )
     )
@@ -1921,7 +1965,7 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
 
 
 async def test_token_budget_skips_a_new_conversation_and_grades_the_last_response():
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -1979,7 +2023,7 @@ async def test_model_transport_must_preserve_exact_token_evidence(violation):
             "stop",
         )
 
-    runner = RolloutEngine({"local": FixtureImageFactory()}, shell_harnesses())
+    runner = RolloutEngine(ShellboxContext((FixtureImageFactory(),)), shell_harnesses())
     with pytest.raises(RolloutContractError):
         await runner.run_task(
             rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()), complete
@@ -2285,6 +2329,7 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
     entered = asyncio.Event()
     release = asyncio.Event()
     closed = asyncio.Event()
+    inputs_after_cancellation = []
 
     class LateMachine:
         async def close(self):
@@ -2294,12 +2339,16 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
         backend = Backend.DOCKER
 
         async def create(self, spec):
-            entered.set()
-            await release.wait()
+            assert isinstance(spec.source, DockerBuildContext)
+            with stage_image(spec.source) as staged:
+                assert isinstance(staged, DockerfileSource)
+                entered.set()
+                await release.wait()
+                inputs_after_cancellation.append(staged.dockerfile.read_bytes())
             return LateMachine()
 
     spec = rollout_spec(
-        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        arithmetic_task(environment_requirements=BUILD_ENVIRONMENT),
         machine=machine_runtime(startup_timeout=0.05 if interruption == "startup" else None),
         attempt_timeout=0.05 if interruption == "attempt" else None,
     )
@@ -2316,15 +2365,19 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
             assert caught.value.operation == (
                 RolloutOperation.START if interruption == "startup" else RolloutOperation.ATTEMPT
             )
+            assert caught.value.grade.diagnostics["cleanup_errors"] == [
+                {"operation": "machine_close", "exception_type": "CleanupPending"}
+            ]
         assert not closed.is_set()
     finally:
         release.set()
         await asyncio.wait_for(closed.wait(), timeout=5)
     assert closed.is_set()
+    assert len(inputs_after_cancellation) == 1
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(cancel):
+async def test_machine_cleanup_is_bounded_despite_repeated_cancellation(cancel):
     started = asyncio.Event()
     release = asyncio.Event()
     closed = asyncio.Event()
@@ -2348,7 +2401,6 @@ async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
         machine=machine_runtime(cleanup_timeout=0.05),
         cleanup_timeout=5,
-        attempt_timeout=0.01,
     )
     pending = asyncio.create_task(
         engine(ReplayModel([ChatMessage("assistant", "12")]), {"local": Factory()}).run_task(spec)
@@ -2377,7 +2429,7 @@ async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(
 async def test_startup_failure_cleanup_retains_primary_error_without_private_messages():
     closed = asyncio.Event()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         async def upload(self, source, target):
             raise ConnectionError("private-startup-detail")
 
@@ -2532,6 +2584,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
                 command_semantics=CommandSemantics.LINUX_PROCESS,
                 docker_image=FIXTURE_IMAGE,
                 setup_commands=("mkdir -p /logs/agent",),
+                execution_user="learner",
             )
         }
     )
@@ -2539,7 +2592,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
         ReplayModel([ChatMessage("assistant", "12")]),
         {"local": Factory()},
         harnesses={"fixture": StepHarness(Episode)},
-    ).run_task(rollout_spec(task, machine=machine_runtime(user="learner"), harness="fixture"))
+    ).run_task(rollout_spec(task, machine=machine_runtime(), harness="fixture"))
     assert record.grade.reward == 1.0
     assert closed.is_set()
 
@@ -2550,6 +2603,12 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
     relay_commands = []
     verifier_users = []
     startup_error = ValueError("Relay startup failed")
+    task = agent_machine_task(b"echo 1")
+    task = task.model_copy(
+        update={
+            "environment_requirements": task.environment_requirements.model_copy(update={"execution_user": "learner"})
+        }
+    )
 
     class Session:
         stderr = b""
@@ -2568,7 +2627,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         async def close(self):
             self.closed.set()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         async def run(self, command):
             if command.argv == ("sh", "/tests/grade.sh"):
                 verifier_users.append(command.user)
@@ -2584,7 +2643,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         async def close(self):
             pass
 
-    class ProcessMachine(Machine):
+    class ProcessMachine(Machine, ShellboxProcessMachine):
         async def open_process(self, command):
             relay_commands.append(command)
             if relay == "failed":
@@ -2627,7 +2686,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         ReplayModel([ChatMessage("assistant", "12")]),
         {"local": Factory()},
         harnesses={"fixture": StepHarness(Episode)},
-    ).run_task(rollout_spec(agent_machine_task(b"echo 1"), machine=machine_runtime(user="learner"), harness="fixture"))
+    ).run_task(rollout_spec(task, machine=machine_runtime(), harness="fixture"))
 
     assert [command.user for command in relay_commands] == ([] if relay == "unsupported" else ["learner"])
     assert verifier_users == [None]
@@ -2704,12 +2763,12 @@ async def test_execution_user_preflight_fails_during_start_before_model_inferenc
     task = arithmetic_task().model_copy(
         update={
             "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=FIXTURE_IMAGE
+                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=FIXTURE_IMAGE, execution_user="learner"
             )
         }
     )
     with pytest.raises(RolloutInterrupted) as caught:
-        await engine(model, {"local": Factory()}).run_task(rollout_spec(task, machine=machine_runtime(user="learner")))
+        await engine(model, {"local": Factory()}).run_task(rollout_spec(task, machine=machine_runtime()))
     assert caught.value.operation == RolloutOperation.START
     assert isinstance(caught.value.__cause__, cause_type)
     assert model.requests == []
@@ -2722,7 +2781,7 @@ async def test_artifact_archive_failures_fail_grading_and_close_machines(tmp_pat
     answer.write_bytes(b"12\n")
     factory = RecordingShellSimFactory()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -2820,7 +2879,7 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
 ):
     factory = RecordingShellSimFactory()
 
-    class VerifierMachine:
+    class VerifierMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
             self.verdict = None
@@ -3032,7 +3091,7 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
             if isinstance(event.payload, ToolCallCompleted):
                 room.set()
 
-    class Burst:
+    class Burst(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3174,7 +3233,7 @@ async def test_a_request_that_the_agent_cancels_and_leaves_stays_in_the_record_a
         await asyncio.Future()
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
-        await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+        await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
             rollout_spec(arithmetic_task(), harness="agent"), model
         )
     # The attempt has no model turn, as for a harness that returns before its first request.
@@ -3209,9 +3268,9 @@ async def test_an_attempt_that_ends_before_the_first_response_grades_the_work_on
         harness="agent",
         total_turn_timeout=0.1,
     )
-    record = await RolloutEngine({"local": RecordingShellSimFactory()}, {"agent": AgentHarness(agent)}).run_task(
-        spec, model
-    )
+    record = await RolloutEngine(
+        ShellboxContext((RecordingShellSimFactory(),)), {"agent": AgentHarness(agent)}
+    ).run_task(spec, model)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     assert all(conversation.steps == () for conversation in record.rollout.conversations)
 
@@ -3223,7 +3282,7 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
         except ContextWindowExceeded:
             return
 
-    record = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+    record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), context_rejection
     )
     assert (record.grade.status, record.grade.error) == (
@@ -3347,22 +3406,8 @@ async def test_an_ungraded_workspace_task_needs_no_task_machine():
     assert (record.grade.status, record.grade.error) == (Outcome.UNAVAILABLE, "No evaluator")
 
 
-async def test_a_harness_runs_alone_on_a_local_machine():
-    task = file_task()
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
-    async with task_machine(task, FixtureImageFactory(), machine_runtime(), cleanup_timeout=5) as machine:
-        rollout = await harness_rollout(
-            ShellHarness(command_timeout=None), task, model.complete, machine=machine, limits=rollout_limits()
-        )
-        written = await machine.run(Command(("cat", "/workspace/answer")))
-    assert written.stdout == b"12\n"
-    [conversation] = rollout.conversations
-    assert (conversation.response_token_ids, conversation.loss_mask) == ((20, 90, 91, 21), (1, 0, 0, 1))
-    assert rollout.stop_reason == "stop"
-
-
 async def test_a_harness_that_ignores_a_limit_runs_until_the_turn_deadline():
-    class Stubborn:
+    class Stubborn(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3444,7 +3489,7 @@ async def test_an_agent_that_does_not_stop_is_a_cleanup_error_and_is_kept_until_
 
 
 async def test_recorded_step_data_keeps_the_tool_deadline():
-    class SlowTool:
+    class SlowTool(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3464,7 +3509,7 @@ async def test_recorded_step_data_keeps_the_tool_deadline():
 
 @pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
 async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(error):
-    class FailingOnCancel:
+    class FailingOnCancel(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3488,7 +3533,7 @@ async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(er
 async def test_observations_recorded_before_a_new_conversation_stay_in_the_earlier_one():
     note = ChatMessage("user", "Noted.")
 
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3630,6 +3675,14 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     monkeypatch.setenv(BASE_URL_ENV, "http://judge.invalid/v1")
     monkeypatch.setenv(API_KEY_ENV, "runtime-private-key")
     monkeypatch.setenv(MODEL_ENV, "ambient-must-not-win" if source_model else "fixture-judge")
+    relay_credentials = []
+
+    @asynccontextmanager
+    async def relay(_machine, *, upstream, headers, **_options):
+        relay_credentials.append((upstream, headers["Authorization"]))
+        yield
+
+    monkeypatch.setattr(grading_runtime, "forward_http_posts", relay)
     source_task = judge_task()
     judge = JudgeSpec(
         references=("12",),
@@ -3639,12 +3692,12 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         model=source_model,
     )
     script = (
-        b'test "$VERIFYIT_JUDGE_API_KEY" = runtime-private-key || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_BASE_URL" = http://judge.invalid/v1 || exit 1\n'
-        b"test -f /tests/judge.toml || exit 1\n"
-        b'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
-    )
+        f'test "$VERIFYIT_JUDGE_API_KEY" = {grading_runtime.JUDGE_RELAY_KEY} || exit 1\n'
+        'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
+        f'test "$VERIFYIT_JUDGE_BASE_URL" = {grading_runtime.JUDGE_RELAY_URL} || exit 1\n'
+        "test -f /tests/judge.toml || exit 1\n"
+        'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
+    ).encode()
     task = source_task.model_copy(
         update={
             "grader": ScriptGrader(
@@ -3666,6 +3719,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     )
     record = await engine(ReplayModel([ChatMessage("assistant", "twelve")]), {"local": factory}).run_task(spec)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0), record.grade
+    assert relay_credentials == [("http://judge.invalid/v1", "Bearer runtime-private-key")]
     assert len(factory.machines) == 1
     assert "runtime-private-key" not in spec.model_dump_json()
     assert "runtime-private-key" not in json.dumps(record.grade.diagnostics)
@@ -3683,7 +3737,7 @@ def test_a_judge_connection_never_reaches_the_serialized_spec():
 
 
 async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_loop():
-    class SwallowsDeadline:
+    class SwallowsDeadline(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3710,7 +3764,7 @@ async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_l
 
 @pytest.mark.parametrize("asks_again", [False, True])
 async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(asks_again):
-    class SwallowsDeadline:
+    class SwallowsDeadline(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3739,7 +3793,7 @@ async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(as
 
 
 async def test_a_turn_with_recorded_observations_takes_no_reply():
-    class RecordsThenReplies:
+    class RecordsThenReplies(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3818,7 +3872,7 @@ async def test_the_engine_grades_a_service_the_agent_left_before_it_releases_the
 
 
 async def test_a_harness_that_fails_after_a_model_failure_is_a_harness_failure():
-    class GivesUp:
+    class GivesUp(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3945,7 +3999,7 @@ async def test_a_token_contract_error_in_a_handler_ends_the_attempt():
 
     with pytest.raises(RolloutContractError):
         await asyncio.wait_for(
-            RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+            RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
                 rollout_spec(arithmetic_task(), harness="agent"), model
             ),
             timeout=5,
@@ -3956,7 +4010,7 @@ async def test_a_token_contract_error_in_a_handler_ends_the_attempt():
 async def test_final_observations_replace_a_cancelled_reply():
     final = ChatMessage("user", "Final result.")
 
-    class CancelsItsReply:
+    class CancelsItsReply(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3978,7 +4032,7 @@ async def test_final_observations_replace_a_cancelled_reply():
 
 
 async def test_a_harness_cannot_change_the_record_after_its_turn_deadline():
-    class RecordsLate:
+    class RecordsLate(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4060,7 +4114,7 @@ async def test_a_cancelled_reply_starts_a_new_tool_deadline():
 
 
 async def test_a_harness_records_step_data_only_between_model_requests():
-    class RecordsDuringARequest:
+    class RecordsDuringARequest(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4106,7 +4160,7 @@ async def test_a_transport_that_catches_the_cancellation_of_a_call_adds_no_turn(
                     raise GenerationLimitReached((10, 11)) from None
         return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20 + len(requests),), (-0.5,), "stop")
 
-    record = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+    record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
     )
     # The cancelled call adds nothing, so the same prompt again makes a new generation.
@@ -4126,7 +4180,7 @@ async def test_a_turn_after_the_model_turn_deadline_is_a_model_failure(answers):
         return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20,), (-0.5,), "stop")
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
-        await RolloutEngine({}, shell_harnesses()).run_task(
+        await RolloutEngine(ShellboxContext(), shell_harnesses()).run_task(
             rollout_spec(arithmetic_task(), model_turn_timeout=0.05), model
         )
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.MODEL, TimeoutError)
@@ -4134,7 +4188,7 @@ async def test_a_turn_after_the_model_turn_deadline_is_a_model_failure(answers):
 
 
 async def test_a_new_conversation_cut_off_by_the_end_of_the_harness_is_recorded_once():
-    class StartsAgainInTheBackground:
+    class StartsAgainInTheBackground(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4182,59 +4236,6 @@ async def test_a_cleanup_action_starts_even_when_its_deadline_is_shorter_than_a_
     assert started.is_set()
 
 
-async def test_a_task_machine_reports_its_close_failure_when_the_body_fails():
-    class FailingClose:
-        async def run(self, command):
-            return Result(0, b"", b"", False, False, ExitReason.EXITED)
-
-        async def close(self):
-            raise OSError("close failed")
-
-    class Factory(DockerMachineFactory):
-        backend = Backend.DOCKER
-
-        async def create(self, spec):
-            return FailingClose()
-
-    with pytest.raises(ValueError, match="body failed") as caught:
-        task = arithmetic_task(environment_requirements=GRADER_ENVIRONMENT)
-        async with task_machine(task, Factory(), machine_runtime(), cleanup_timeout=1):
-            raise ValueError("body failed")
-    assert caught.value.__notes__ == ["Machine cleanup failed: ['machine_close']"]
-
-
-async def test_a_task_machine_raises_its_close_failure_after_a_clean_body():
-    class FailingClose:
-        async def run(self, command):
-            return Result(0, b"", b"", False, False, ExitReason.EXITED)
-
-        async def close(self):
-            raise OSError("close failed")
-
-    class Factory(DockerMachineFactory):
-        backend = Backend.DOCKER
-
-        async def create(self, spec):
-            return FailingClose()
-
-    task = arithmetic_task(environment_requirements=GRADER_ENVIRONMENT)
-    with pytest.raises(RuntimeError, match="machine_close"):
-        async with task_machine(task, Factory(), machine_runtime(), cleanup_timeout=1):
-            pass
-
-
-async def test_a_task_machine_closes_its_machine_when_setup_fails():
-    factory = RecordingShellSimFactory()
-    environment = GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("exit 3",)})
-    with pytest.raises(RuntimeError, match="setup command failed"):
-        async with task_machine(
-            arithmetic_task(environment_requirements=environment), factory, machine_runtime(), cleanup_timeout=5
-        ):
-            pass
-    with pytest.raises(RuntimeError):
-        await factory.machines[0].run(Command(("true",)))
-
-
 async def test_a_length_cut_tool_call_is_graded_without_execution():
     class BudgetCutModel(ReplayModel):
         async def complete(self, request):
@@ -4253,7 +4254,7 @@ async def test_a_length_cut_tool_call_is_graded_without_execution():
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 0.0)
 
 
-class StartsTwice:
+class StartsTwice(Harness):
     context_recovery = ContextRecovery.NEVER
 
     def check(self, task, limits):
@@ -4283,7 +4284,7 @@ async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
     assert caught.value.rollout.metrics == {"score": 1.0}
 
 
-class RecordsAfterARefusal:
+class RecordsAfterARefusal(Harness):
     """Records a final reward after the session refuses the second request."""
 
     context_recovery = ContextRecovery.NEVER
@@ -4336,7 +4337,7 @@ async def test_a_harness_records_a_final_reward_after_the_session_refuses_a_requ
 
 
 async def test_recording_after_a_failed_first_request_raises_the_refusal_again():
-    class RecordsAfterAFailedFirstRequest:
+    class RecordsAfterAFailedFirstRequest(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4366,7 +4367,7 @@ async def test_recording_after_a_failed_first_request_raises_the_refusal_again()
 async def test_a_pinned_prompt_that_does_not_start_with_the_served_tokens_is_not_sent():
     recorded = []
 
-    class PinsOtherTokens:
+    class PinsOtherTokens(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4520,7 +4521,7 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
         )
         await complete(Prompt(history, {}))
 
-    result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+    result = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent", max_turns=2), model
     )
     assert len(rejected) == 1
@@ -4538,10 +4539,10 @@ async def test_supplied_verifier_remains_caller_owned(fails):
     factory = RecordingShellSimFactory()
     borrowed = []
 
-    async def acquire(prepared):
-        assert prepared.workdir == "/workspace"
-        assert prepared.env["TASKCOMPENDIUM_STOP_REASON"] == "stop"
-        machine = await FixtureImageFactory().create(prepared)
+    async def verify(verifier):
+        assert verifier.request.workdir == "/workspace"
+        machine = await runner.machines.create_machine(verifier.request)
+        lifetime.push_async_callback(machine.close)
         borrowed.append(machine)
         if fails:
 
@@ -4549,17 +4550,18 @@ async def test_supplied_verifier_remains_caller_owned(fails):
                 raise RuntimeError("borrowed verifier interrupted")
 
             machine.run = fail
-        return machine
+        return await verifier.grade(machine)
 
     runner = engine(model, {"local": factory}).engine
     spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
-    try:
-        if fails:
-            with pytest.raises(GradedRolloutInterrupted):
-                await runner.run_task(spec, model.complete, verifier=acquire)
-        else:
-            assert (await runner.run_task(spec, model.complete, verifier=acquire)).grade.reward == 1
-        assert len(factory.machines) == len(borrowed) == 1
+    async with AsyncExitStack() as lifetime:
+        async with runner.machines:
+            if fails:
+                with pytest.raises(GradedRolloutInterrupted):
+                    await runner.run_task(spec, model.complete, verify=verify)
+            else:
+                assert (await runner.run_task(spec, model.complete, verify=verify)).grade.reward == 1
+        assert len(factory.machines) == 2 and borrowed == factory.machines[1:]
         with pytest.raises(RuntimeError):
             await factory.machines[0].run(Command(("true",)))
         # Unlike the task machine, the supplied verifier still accepts file operations.
@@ -4567,6 +4569,3 @@ async def test_supplied_verifier_remains_caller_owned(fails):
             source = Path(directory) / "proof"
             source.write_text("caller owns cleanup")
             await borrowed[0].upload(source, "/tmp/proof")
-    finally:
-        for machine in borrowed:
-            await machine.close()

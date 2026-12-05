@@ -11,7 +11,7 @@ from enum import StrEnum
 
 from pydantic import TypeAdapter
 from rltypes.grading import GradeResult, Outcome
-from taskcompendium.models import TaskResource
+from shellbox.image import TaskResource
 
 
 class ControlKind(StrEnum):

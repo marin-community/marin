@@ -179,7 +179,7 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
         (
             "long-loop-smartie-swesmith",
             ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",),
-            "SWESmith training requires the Pi harness and a task machine",
+            "Pi harness",
         ),
     ],
 )
@@ -202,7 +202,7 @@ def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
     spec = rl_compose.run_spec(preset, name="converted-wrapper-selection", tasks=selection)
     config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (training,) = config["inputs"]["train_data"]
-    assert training["identity"].startswith(f"{selection.name}-pi@")
+    assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"
 
 

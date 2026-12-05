@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
 
@@ -17,10 +19,8 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,

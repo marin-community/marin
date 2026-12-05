@@ -12,6 +12,7 @@ from finelog.client import FlushResult, LogClient
 from finelog.embedded import require_embedded_server
 from rltypes.grading import Outcome
 from rltypes.rollouts import ChatMessage, TokenUsage, ToolCall, chat_messages_to_wire
+from shellbox.context import ShellboxContext
 
 import rolloutengine.finelog_observer as finelog_observer
 from rolloutengine.engine import RolloutEngine
@@ -103,7 +104,7 @@ async def run_two_turns(
         return turn if len(replay.requests) == 1 else replace(turn, usage=TokenUsage(30, 4))
 
     observer = FinelogObserver(log, SCOPE, content_fraction=content_fraction)
-    return await RolloutEngine({}, {"agent": AgentHarness(agent)}, observer=observer).run_task(
+    return await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}, observer=observer).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model, rollout_id=rollout_id
     )
 
@@ -260,7 +261,7 @@ async def test_an_interrupted_task_attempt_records_the_failed_operation():
     client = FakeClient()
     observer = FinelogObserver(FinelogRolloutLog(client), SCOPE, content_fraction=1.0)
     with pytest.raises(RolloutInterrupted):
-        await RolloutEngine({}, {"agent": AgentHarness(agent)}, observer=observer).run_task(
+        await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}, observer=observer).run_task(
             rollout_spec(arithmetic_task(), harness="agent"), model, rollout_id=ROLLOUT_ID
         )
 
@@ -280,7 +281,7 @@ async def test_attempts_of_one_engine_carry_their_own_retry():
 
     client = FakeClient()
     log = FinelogRolloutLog(client)
-    engine = RolloutEngine({}, {"agent": AgentHarness(agent)})
+    engine = RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)})
     for retry in range(2):
         observer = FinelogObserver(log, replace(SCOPE, retry_index=retry), content_fraction=1.0)
         await engine.run_task(
