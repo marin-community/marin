@@ -4,7 +4,7 @@ name: Annealed t+2 target mixing
 category: Output head and loss
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429650377
@@ -46,6 +46,13 @@ trials:
     next2_target_alpha: '0.3'
   commit: 5ed279c4ed
   priority: interactive
+  loss:
+  - 3.0408
+  delta:
+  - -0.0052
+  steps: 2992
+  baseline: belay-X0295-control 3.0460 (same commit, seed 0)
+  step_time_change: 0%
 potential:
   score: 6
   rationale: -0.0065 at equal data (small win); equal-time run pending; ladder and MFU not run -> 6
