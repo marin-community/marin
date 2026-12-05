@@ -173,7 +173,7 @@ def recipe(tmp_path: Path) -> SelectionRecipe:
 
 
 def schema_030_json(task: TaskSpec) -> str:
-    """``task`` as an admitted schema 0.30 row, whose script grader names its machine's environment directly."""
+    """Encode a schema 0.30 row, where script graders store placement fields directly."""
     document = {**task.model_dump(mode="json"), "schema_version": UPGRADABLE_SCHEMA_VERSION}
     placement = document["grader"].pop("placement", None)
     if placement is not None:
@@ -182,7 +182,6 @@ def schema_030_json(task: TaskSpec) -> str:
 
 
 def released_agentic_json(task: TaskSpec, task_json: Callable[[TaskSpec], str] = schema_030_json) -> str:
-    """A released row as a selection stores it for an agentic source."""
     document = json.loads(task_json(task))
     tags = document["tags"]
     return json.dumps({**document, "tags": tags if "agentic" in tags else [*tags, "agentic"]})
@@ -427,7 +426,7 @@ def released_training(
 
 
 def released_probe(root, release, tasks, *, graded, pin=True, task_json=TaskSpec.model_dump_json):
-    """Attempts whose digests a trainer recorded from the probe selection's stored rows."""
+    """Write probe attempts and return their pinned admission record."""
     name, version = "probe", "2026.11.18.1"
     selection = root / selection_module.SELECTION_PREFIX / name / version
     selection.mkdir(parents=True)

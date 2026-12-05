@@ -425,7 +425,7 @@ def task_records(tasks: Iterator[TaskSpec], strata: Mapping[str, TaskStrata]) ->
 
 
 def _selection_row(task: TaskSpec, task_json: str, strata: TaskStrata, *, state: MembershipState) -> SelectionTaskRow:
-    """The manifest row of ``task``, whose digest identifies ``task_json``, the text its task file stores."""
+    """Build a manifest row with the canonical digest of the stored JSON document."""
     return SelectionTaskRow(
         task_id=task.id,
         task_digest=canonical_sha256(json.loads(task_json)),
@@ -516,7 +516,7 @@ def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) ->
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             task_json = raw
             if source.agentic and "agentic" not in task.tags:
-                # The released text with the agentic tag; every other field keeps its released value.
+                # Preserve the release schema when adding the tag.
                 document = {**json.loads(raw), "tags": [*task.tags, "agentic"]}
                 task_json = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
             released.add((task.id, canonical_sha256(json.loads(task_json))))
