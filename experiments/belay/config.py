@@ -261,8 +261,8 @@ PROJECTION_BASIS = ProjectionBasis(
     recipe="Belay Ckpt Dec 05 2026 (s7n-muonc)",
     fitted="2026-12-05, on the belay-X0281d{512,768,1024,1280}-seed0 runs",
     floor=1.2,
-    a=64.034,
-    alpha=0.08757,
+    a=64.01,
+    alpha=0.08756,
     rung_flops={
         "d512": 1.3854098248748237e18,
         "d768": 9.387976435672547e18,
