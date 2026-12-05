@@ -455,6 +455,10 @@ def _grading_retry_turn(reader: ReadView, old: Attempt | None) -> ModelTurn | No
     """Reuse one completed generation when its verifier, rather than the model, failed."""
     if old is None or old.phase is not AttemptPhase.FINISHED or old.outcome is not Outcome.INFRA_ERROR:
         return None
+    # An attempt without completion tokens produced no model turn to reuse. Skipping its evidence read keeps a resume
+    # after a server outage from reading every failed attempt's blob in turn before dispatching any work.
+    if old.completion_tokens is None:
+        return None
     assert old.result_blob is not None
     saved = reader.read_blob(old.result_blob)
     assert saved is not None
