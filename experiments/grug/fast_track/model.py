@@ -51,6 +51,7 @@ from levanter.kernels.pallas.short_conv import short_conv
 from levanter.tracker.histogram import SummaryStats
 from levanter.utils.activation import ActivationFunctionEnum
 
+from experiments.grug.fast_track.char_classes import NUM_CHAR_CLASSES, char_class_table
 from experiments.grug.fast_track.cplm import CopyHead, bound_case_tables, plus_nll
 from experiments.grug.fast_track.key_offset import partial_key_offset
 from experiments.grug.fast_track.ngram_cache import (
@@ -98,6 +99,8 @@ _INACTIVE_SLOT_LOGIT = -1e4
 # The entropy head's prediction (``entropy_skip_layers``), from the forward to the loss.
 _ENTROPY_PRED = "entropy_pred"
 _ENTROPY_CHUNK = 1024
+# ``char_class_target_offset``: weight of the class head's cross-entropy in the training loss.
+CHAR_CLASS_LOSS_WEIGHT = 0.1
 # Per-layer branch-output stats, stacked over layers like the router stats.
 _OUTSTAT_PREFIX = "outstat/"
 # ``full_bandwidth_passes``: each MoE layer's routing margins ``[T, E]`` (stop-gradient), pooled over the passes into
@@ -588,6 +591,12 @@ class GrugModelConfig:
     train step decays ``alpha`` linearly to 0 by ``NEXT2_TARGET_DECAY_FRAC`` of training; evals score the plain
     next-token loss. Positions whose t+2 target is past the row or in another document get only the next-token term.
     0: off. Excludes ``cplm_plus``, ``pointer_mixture`` and ``ngram_cache_mixture``."""
+    char_class_target_offset: int = 0
+    """Training-only head (``Transformer.char_class_w``, a zero-initialised ``[lm_head input, NUM_CHAR_CLASSES]``
+    linear on the lm_head input) that predicts the first-character class (``char_classes``) of token
+    ``t + offset``, by softmax cross-entropy added to the loss at weight ``CHAR_CLASS_LOSS_WEIGHT``: 1 targets the
+    next token, 2 the token after it (positions whose t+2 token is past the row or in another document are masked).
+    Evals score the plain next-token loss. 0: off."""
 
     def __post_init__(self) -> None:
         if self.random_active_experts and (
@@ -602,6 +611,8 @@ class GrugModelConfig:
             raise ValueError(
                 "next2_target_alpha must be in [0, 1), and excludes cplm_plus, pointer_mixture and ngram_cache_mixture"
             )
+        if self.char_class_target_offset not in (0, 1, 2):
+            raise ValueError(f"char_class_target_offset must be 0, 1 or 2, got {self.char_class_target_offset}")
         if self.id_balance_gain < 0 or (self.id_balance_gain and self.dense_mlp):
             raise ValueError("id_balance_gain must be >= 0, and needs routed experts (dense_mlp=False)")
         if self.aux_free_bias_rate < 0 or (self.aux_free_bias_rate and (self.dense_mlp or self.id_balance_gain)):
@@ -2238,6 +2249,7 @@ class Transformer(eqx.Module):
     # cross_x*, the cross-loop queries of passes 3.. ([passes - 2, N, D], None at two passes); N gates as above.
     middle_loop_attn_res_query_pass: Float[Array, "P N D"] | None
     middle_loop_attn_res_query_cross_pass: Float[Array, "P N D"] | None
+    char_class_w: Float[Array, "E C"] | None  # cfg.char_class_target_offset: the first-character class head
     config: GrugModelConfig = eqx.field(static=True)
 
     @staticmethod
@@ -2369,6 +2381,11 @@ class Transformer(eqx.Module):
             middle_loop_w_g=cross_w_g,
             middle_loop_attn_res_query_pass=pass_query,
             middle_loop_attn_res_query_cross_pass=pass_cross_query,
+            char_class_w=(
+                reshard(jnp.zeros((head_rows, NUM_CHAR_CLASSES), jnp.float32), P(None, None))
+                if cfg.char_class_target_offset
+                else None
+            ),
             config=cfg,
         )
 
@@ -3035,6 +3052,10 @@ class Transformer(eqx.Module):
                 "train/aux/next2_alpha": next2_alpha.astype(jnp.float32),
                 "train/aux/next2_logit_gap": jax.lax.stop_gradient(shift),
             }
+        if self.char_class_w is not None and train_terms:
+            char_ce = self._char_class_cross_entropy(head_in, token_ids, loss_weight, mask)
+            loss = loss + (CHAR_CLASS_LOSS_WEIGHT * char_ce).astype(loss.dtype)
+            copy_metrics = {**copy_metrics, "train/aux/char_class_ce": jax.lax.stop_gradient(char_ce)}
         full_bandwidth_metrics: dict[str, jax.Array] = {}
         if earlier_hidden is not None and train_terms:
             # Pass 1's CE plus the mean CE of the later passes; evals score the last pass alone.
@@ -3159,6 +3180,34 @@ class Transformer(eqx.Module):
             raise ValueError(f"next2_target_alpha needs reduction 'mean' or 'sum', got {reduction!r}")
         denom = jnp.sum(weight)
         return jnp.where(denom != 0, total / denom, jnp.zeros_like(denom))
+
+    def _char_class_cross_entropy(
+        self,
+        head_in: Float[Array, "B S E"],
+        token_ids: Int[Array, "B S"],
+        loss_weight: Float[Array, "B S"],
+        mask: AttentionMask | jax.Array | None,
+    ) -> jax.Array:
+        """``char_class_target_offset``: the class head's cross-entropy against the first-character class of token
+        ``t + offset``, the mean over the next-token loss weights of the positions that have that token."""
+        assert self.char_class_w is not None
+        offset = self.config.char_class_target_offset
+        seq = token_ids.shape[1]
+        targets = reshard(jnp.pad(token_ids[:, offset:], ((0, 0), (0, offset))), P(_BATCH_AXES, None))
+        valid = jnp.broadcast_to(jnp.arange(seq) < seq - offset, token_ids.shape)
+        segment_ids = _sconv_segment_ids(mask) if mask is not None else None
+        if offset > 1 and segment_ids is not None:
+            # The t+1 target follows the next-token loss weights; a later one must stay in t's document.
+            segments = jnp.broadcast_to(segment_ids, token_ids.shape)
+            valid = valid & (segments == jnp.pad(segments[:, offset:], ((0, 0), (0, offset)), constant_values=-1))
+        valid = reshard(valid, P(_BATCH_AXES, None))
+        table = jnp.asarray(char_class_table(self.config.vocab_size))
+        classes = table.at[targets].get(out_sharding=P(_BATCH_AXES, None))
+        logits = _proj(head_in, reshard(self.char_class_w.astype(head_in.dtype), P(None, None))).astype(jnp.float32)
+        target_logit = jnp.sum(logits * jax.nn.one_hot(classes, NUM_CHAR_CLASSES, dtype=jnp.float32), axis=-1)
+        ce = jax.nn.logsumexp(logits, axis=-1) - target_logit
+        weight = jnp.where(valid, loss_weight.astype(jnp.float32), 0.0)
+        return jnp.sum(weight * ce) / jnp.maximum(jnp.sum(weight), 1.0)
 
     def _copy_mixture_loss(
         self,
