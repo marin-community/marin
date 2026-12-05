@@ -15,6 +15,7 @@ from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
 from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
@@ -70,6 +71,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
+        *polaris.sources(),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),
