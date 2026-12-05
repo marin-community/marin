@@ -462,11 +462,13 @@ async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
     assert isinstance(spec, PytestSpec)
     assert spec.candidate_modules == expected_modules
 
-    empty = await grade_empty_in_sandbox(task, LocalGradingMachines(tmp_path / "empty"), GRADER_MACHINE)
+    empty_machines = ShellboxContext((LocalGradingMachines(tmp_path / "empty"),))
+    empty = await grade_empty_in_sandbox(task, empty_machines, GRADER_MACHINE)
     assert (empty.status, empty.reward) == (status, 0.0 if status is Outcome.GRADED else None), empty.error
     if status is Outcome.GRADED:
         attempt = GradingAttempt(finished(task), {"/app/calculator.py": b"def add(a, b): return a + b\n"})
-        complete = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path / "complete"), GRADER_MACHINE)
+        complete_machines = ShellboxContext((LocalGradingMachines(tmp_path / "complete"),))
+        complete = await grade_in_sandbox(task, attempt, complete_machines, GRADER_MACHINE)
         assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
 
 
