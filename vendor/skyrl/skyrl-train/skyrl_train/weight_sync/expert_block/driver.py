@@ -15,6 +15,7 @@ import time
 from marinskyrl.inference_placement import InferenceReplicaPlacement
 from skyrl_train.weight_sync.expert_block.groups import RendezvousStore
 from skyrl_train.weight_sync.expert_block.schedule import (
+    DenseDistribution,
     DenseSlice,
     ExpertEntry,
     ReceiverRank,
@@ -67,13 +68,14 @@ def plan_from_inventories(
     trainer_layers = {entry.layer for entries in expert_inventories.values() for entry in entries}
 
     receiver_ranks, participants_by_gpu = [], {}
-    receiver_eps, receiver_models = set(), set()
+    receiver_eps, receiver_models, dense_distributions = set(), set(), set()
     receiver_stages: dict[int, dict] = {}
     for report, placement in receivers:
         worker = placement.worker
         if report["gpu_uuid"] != worker.gpu_uuid or report["ep_rank"] != worker.ep_rank:
             raise ValueError(f"Receiver on {report['gpu_uuid']} does not match its verified placement {placement}")
         receiver_eps.add(report["expert_parallel_size"])
+        dense_distributions.add(DenseDistribution(report["dense_distribution"]))
         receiver_models.add(tuple(sorted(report["model"].items())))
         stage = report["pp_rank"]
         reference = receiver_stages.setdefault(stage, report)
@@ -93,6 +95,8 @@ def plan_from_inventories(
         participants_by_gpu[worker.gpu_uuid] = receiver_participant(len(trainers), receiver)
     if len(receiver_eps) != 1 or len(receiver_models) != 1:
         raise ValueError("Receivers disagree on expert-parallel size or model dimensions")
+    if len(dense_distributions) != 1:
+        raise ValueError("Receivers disagree on dense transfer distribution")
     receiver_ep = receiver_eps.pop()
     receiver_model = dict(receiver_models.pop())
     if any(receiver_model[key] != model[key] for key in model) or receiver_model["num_hidden_layers"] != len(
@@ -127,6 +131,7 @@ def plan_from_inventories(
         receiver_layers_by_pp=receiver_layers_by_pp,
         dense_holders=dense_holders,
         dense_numel=dense_numel,
+        dense_distribution=dense_distributions.pop(),
     )
     return schedule, participants_by_gpu
 
