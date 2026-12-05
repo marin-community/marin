@@ -61,6 +61,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
 )
 from rolloutengine.engine import RolloutEngine
+from rolloutengine.context_storage import SharedTokens, SharedPrefix
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from marinskyrl.image_preflight import preflight_from_config_async, registry_images
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
@@ -573,11 +574,33 @@ class TaskRolloutWorker:
             external_agent = lowered.harness in agents
             identity = request.rows[index].metadata.evaluation_identity
             retained_trace_bytes = 0
+            retained_turns: list[ModelTurn] = []
+            retained_requests: list[ModelRequest] = []
+            token_context = SharedTokens()
+            message_context: SharedPrefix[dict[str, Any]] = SharedPrefix(list)
 
             async def model(request):
                 nonlocal retained_trace_bytes
                 try:
-                    retained_trace_bytes += self.trace_memory.reserve(request)
+                    continuation = request.continuation
+                    if continuation is not None:
+                        continuation = replace(
+                            continuation, served_token_ids=token_context.retain(continuation.served_token_ids)
+                        )
+                    request = replace(
+                        request,
+                        messages=message_context.retain(request.messages),
+                        continuation=continuation,
+                        prompt_token_ids=None
+                        if request.prompt_token_ids is None
+                        else token_context.retain(request.prompt_token_ids),
+                    )
+                    retained_requests.append(request)
+                    retained_trace_bytes = self.trace_memory.replace(
+                        retained_trace_bytes,
+                        (retained_turns, retained_requests),
+                        context=f"dataset={task.source.dataset} task={task.id} turns={len(retained_turns)}",
+                    )
                     turn = await _model_turn(
                         self.model_client,
                         request,
@@ -587,7 +610,14 @@ class TaskRolloutWorker:
                         chat_template_kwargs=self.chat_template_kwargs,
                         session_id=attempt_id,
                     )
-                    retained_trace_bytes += self.trace_memory.reserve(turn)
+                    prompt_ids, response_ids = token_context.append(turn.prompt_token_ids, turn.response_token_ids)
+                    turn = replace(turn, prompt_token_ids=prompt_ids, response_token_ids=response_ids)
+                    retained_turns.append(turn)
+                    retained_trace_bytes = self.trace_memory.replace(
+                        retained_trace_bytes,
+                        (retained_turns, retained_requests),
+                        context=f"dataset={task.source.dataset} task={task.id} turns={len(retained_turns)}",
+                    )
                     return turn
                 except (GenerationLimitReached, ContextLengthExceededError) as error:
                     raise ContextRejected(
@@ -603,7 +633,11 @@ class TaskRolloutWorker:
             )
 
             async def run_attempt(retry_index: int) -> TrainingRollout:
-                nonlocal retained_trace_bytes
+                nonlocal retained_trace_bytes, token_context, message_context
+                retained_turns.clear()
+                retained_requests.clear()
+                token_context = SharedTokens()
+                message_context = SharedPrefix(list)
                 rollout_id = uuid4().hex
                 result = None
                 try:
@@ -651,6 +685,8 @@ class TaskRolloutWorker:
                     finally:
                         self.trace_memory.release(retained_trace_bytes)
                         retained_trace_bytes = 0
+                        retained_turns.clear()
+                        retained_requests.clear()
                     # The engine may classify model errors as task failures. A worker memory limit is fatal.
                     if self.trace_memory.failure is not None:
                         raise self.trace_memory.failure

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 
 import numpy as np
+from rolloutengine.context_storage import PrefixView
 
 TRACE_ATTRIBUTE_OVERHEAD_BYTES = 64
 
@@ -28,7 +29,9 @@ def trace_bytes(value: object) -> int:
             continue
         seen.add(identity)
         total += sys.getsizeof(item)
-        if is_dataclass(item) and not isinstance(item, type):
+        if isinstance(item, PrefixView):
+            pending.extend((item.values, item.start, item.stop))
+        elif is_dataclass(item) and not isinstance(item, type):
             members = fields(item)
             # Include instance attribute storage conservatively, including slotted records.
             total += sys.getsizeof({}) + TRACE_ATTRIBUTE_OVERHEAD_BYTES * len(members)
@@ -47,7 +50,7 @@ def trace_bytes(value: object) -> int:
 
 
 class TraceMemoryBudget:
-    """Conservatively account across turns; shared prefixes may be charged more than once."""
+    """Bound active evidence, replacing a trajectory's charge as its shared graph grows."""
 
     def __init__(self, limit_bytes: int):
         if limit_bytes <= 0:
@@ -57,17 +60,24 @@ class TraceMemoryBudget:
         self.failure: TraceMemoryLimitExceeded | None = None
 
     def reserve(self, turn: object) -> int:
+        return self.replace(0, turn)
+
+    def replace(self, previous_bytes: int, evidence: object, *, context: str = "") -> int:
+        """Charge a current live graph once, including storage shared by its earlier turns."""
         if self.failure is not None:
             raise self.failure
-        size = trace_bytes(turn)
-        if self.retained_bytes + size > self.limit_bytes:
+        size = trace_bytes(evidence)
+        retained = self.retained_bytes - previous_bytes
+        assert retained >= 0
+        if retained + size > self.limit_bytes:
             self.failure = TraceMemoryLimitExceeded(
                 f"RolloutWorker retained trace budget exceeded: retained={self.retained_bytes} "
-                f"incoming={size} limit={self.limit_bytes} bytes; "
+                f"incoming={size - previous_bytes} limit={self.limit_bytes} bytes; "
+                f"trajectory_bytes={size}; {context}; "
                 "trajectory_runner.rollout_workers.max_retained_trace_bytes"
             )
             raise self.failure
-        self.retained_bytes += size
+        self.retained_bytes = retained + size
         return size
 
     def release(self, size: int) -> None:

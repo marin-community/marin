@@ -3,8 +3,11 @@
 
 """Per-mode token bookkeeping for the recorder."""
 
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Protocol
 
+from rolloutengine.context_storage import SharedTokens
 from rolloutengine.models import ModelTurn, RolloutContractError, TraceMode
 
 
@@ -12,13 +15,13 @@ class _TokenTrace(Protocol):
     """Token fields of the current training record and the prefix for the next request."""
 
     @property
-    def prefix(self) -> tuple[int, ...]: ...
+    def prefix(self) -> Sequence[int]: ...
 
     @property
-    def prompt(self) -> tuple[int, ...]: ...
+    def prompt(self) -> Sequence[int]: ...
 
     @property
-    def response(self) -> tuple[int, ...]: ...
+    def response(self) -> Sequence[int]: ...
 
     @property
     def loss_mask(self) -> tuple[int, ...]: ...
@@ -29,7 +32,9 @@ class _TokenTrace(Protocol):
     @property
     def response_end(self) -> int: ...
 
-    def append(self, turn: ModelTurn) -> None: ...
+    def append(self, turn: ModelTurn) -> ModelTurn: ...
+
+    def pin(self, tokens: Sequence[int]) -> Sequence[int]: ...
 
 
 class _ExactTokenTrace:
@@ -38,15 +43,16 @@ class _ExactTokenTrace:
     Masks and log probabilities grow by each turn's new tokens; the tuples are built only when read.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, context: SharedTokens | None = None) -> None:
         self.started = False
-        self.prompt: tuple[int, ...] = ()
-        self.prefix: tuple[int, ...] = ()
+        self.prompt: Sequence[int] = ()
+        self.prefix: Sequence[int] = ()
+        self.context = context if context is not None else SharedTokens()
         self._loss_mask: list[int] = []
         self._logprobs: list[float] | None = []
 
     @property
-    def response(self) -> tuple[int, ...]:
+    def response(self) -> Sequence[int]:
         return self.prefix[len(self.prompt) :]
 
     @property
@@ -61,23 +67,28 @@ class _ExactTokenTrace:
     def response_end(self) -> int:
         return len(self.prefix) - len(self.prompt) - 1
 
-    def append(self, turn: ModelTurn) -> None:
+    def pin(self, tokens: Sequence[int]) -> Sequence[int]:
+        return self.context.pin(tokens)
+
+    def append(self, turn: ModelTurn) -> ModelTurn:
         if turn.logprobs is not None and len(turn.logprobs) != len(turn.response_token_ids):
             raise RolloutContractError("Model logprobs must align with response tokens")
         if not turn.response_token_ids:
             raise RolloutContractError("Model response contains no token evidence")
+        if self.started and turn.prompt_token_ids[: len(self.prefix)] != self.prefix:
+            raise RolloutContractError("Model transport changed the served token prefix")
+        observation_count = len(turn.prompt_token_ids) - len(self.prefix) if self.started else 0
+        prompt, response = self.context.append(turn.prompt_token_ids, turn.response_token_ids)
         if not self.started:
             self.started = True
-            self.prompt = self.prefix = turn.prompt_token_ids
-        if turn.prompt_token_ids[: len(self.prefix)] != self.prefix:
-            raise RolloutContractError("Model transport changed the served token prefix")
-        observation_count = len(turn.prompt_token_ids) - len(self.prefix)
+            self.prompt = prompt
         self._loss_mask += [0] * observation_count + [1] * len(turn.response_token_ids)
         if turn.logprobs is None:
             self._logprobs = None
         elif self._logprobs is not None:
             self._logprobs += [0.0] * observation_count + list(turn.logprobs)
-        self.prefix = turn.prompt_token_ids + turn.response_token_ids
+        self.prefix = prompt + response
+        return replace(turn, prompt_token_ids=prompt, response_token_ids=response)
 
 
 class _MessageTrace:
@@ -92,13 +103,14 @@ class _MessageTrace:
     prefix: tuple[int, ...] = ()
     logprobs: tuple[float, ...] | None = None
 
-    def __init__(self) -> None:
+    def __init__(self, context: SharedTokens | None = None) -> None:
         self.started = False
-        self.prompt: tuple[int, ...] = ()
-        self.tokens: tuple[int, ...] = ()
+        self.prompt: Sequence[int] = ()
+        self.tokens: Sequence[int] = ()
+        self.context = context if context is not None else SharedTokens()
 
     @property
-    def response(self) -> tuple[int, ...]:
+    def response(self) -> Sequence[int]:
         return self.tokens[len(self.prompt) :]
 
     @property
@@ -109,16 +121,21 @@ class _MessageTrace:
     def response_end(self) -> int:
         return len(self.tokens) - len(self.prompt) - 1
 
-    def append(self, turn: ModelTurn) -> None:
+    def pin(self, tokens: Sequence[int]) -> Sequence[int]:
+        return self.context.pin(tokens)
+
+    def append(self, turn: ModelTurn) -> ModelTurn:
+        prompt, response = self.context.append(turn.prompt_token_ids, turn.response_token_ids)
         if not self.started:
             self.started = True
-            self.prompt = turn.prompt_token_ids
-        self.tokens = turn.prompt_token_ids + turn.response_token_ids
+            self.prompt = prompt
+        self.tokens = prompt + response
+        return replace(turn, prompt_token_ids=prompt, response_token_ids=response)
 
 
-def _token_trace(mode: TraceMode) -> _TokenTrace:
+def _token_trace(mode: TraceMode, context: SharedTokens | None = None) -> _TokenTrace:
     match mode:
         case TraceMode.EXACT_TOKENS:
-            return _ExactTokenTrace()
+            return _ExactTokenTrace(context)
         case TraceMode.MESSAGES:
-            return _MessageTrace()
+            return _MessageTrace(context)

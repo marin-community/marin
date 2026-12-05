@@ -5,7 +5,7 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
@@ -63,7 +63,7 @@ def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
 
 
 def _grading_attempt(
-    messages: tuple[dict[str, Any], ...],
+    messages: Sequence[dict[str, Any]],
     model_message_indices: tuple[int, ...],
     outputs: dict[str, bytes],
     *,

@@ -1,5 +1,6 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -46,7 +47,7 @@ class TrainingStep:
     turn: ModelTurn
     transition: TrainingTransition
     response_end: int
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -54,9 +55,9 @@ class TrainingRollout:
     """One trainable conversation and its task verdict."""
 
     task_id: str
-    messages: tuple[dict[str, Any], ...]
-    prompt_token_ids: tuple[int, ...]
-    response_token_ids: tuple[int, ...]
+    messages: Sequence[dict[str, Any]]
+    prompt_token_ids: Sequence[int]
+    response_token_ids: Sequence[int]
     loss_mask: tuple[int, ...]
     logprobs: tuple[float, ...] | None
     grade: GradeResult

@@ -387,7 +387,10 @@ prompt copies; step-wise training keeps the served prompts it optimizes. Final c
 update the archived attempt without rewriting conversation evidence.
 `trajectory_runner.rollout_workers.max_retained_trace_bytes` bounds each worker's active model
 request and turn evidence and its completed training records until their group finishes.
-Accounting is conservative across shared prefixes. Exceeding this
+Active token and message prefixes share unchanged storage, including across conversation resets;
+each turn keeps ranges and new suffixes. Expert-route response arrays own their data so they release
+the prompt capture. The budget replaces each trajectory's live graph charge instead of accumulating
+full-context request sizes every turn. Accounting remains conservative across trajectories. Exceeding this
 budget raises `TraceMemoryLimitExceeded` and fails the run; it does not discard samples or
 change rollout admission, lookahead, staleness, or batch geometry.
 

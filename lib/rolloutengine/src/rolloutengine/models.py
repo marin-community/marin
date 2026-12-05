@@ -4,7 +4,7 @@
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -39,7 +39,7 @@ class Continuation:
     The transport keeps them unchanged, so that it never tokenizes sampled text again.
     """
 
-    served_token_ids: tuple[int, ...]
+    served_token_ids: Sequence[int]
     """The prompt and sampled response tokens of the earlier turns, as served."""
     assistant_message_index: int
     """Where the served tokens end in ``messages``: the last assistant message."""
@@ -55,13 +55,13 @@ class ModelRequest:
     are sampling settings. A request never has both.
     """
 
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
     """The chat so far, one dict per message. New observations come last."""
     options: dict[str, Any]
     """Other request fields, such as tools and sampling settings. The engine does not read them."""
     continuation: Continuation | None = None
     """Tokens to keep unchanged. Tokenize only the messages after them."""
-    prompt_token_ids: tuple[int, ...] | None = None
+    prompt_token_ids: Sequence[int] | None = None
     """A full prompt that the harness pinned. Serve it unchanged."""
     submission_schema: dict[str, Any] | None = None
     """The harness's advertised raw JSON contract, for diagnostics rather than constrained decoding."""
@@ -71,9 +71,9 @@ class ModelRequest:
 class Prompt:
     """Messages and model options for a request; ``token_ids`` pins the exact prompt tokens to serve."""
 
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
     options: dict[str, Any]
-    token_ids: tuple[int, ...] | None = None
+    token_ids: Sequence[int] | None = None
     submission_schema: dict[str, Any] | None = None
 
 
@@ -102,13 +102,13 @@ class ModelResponseError(ValueError):
 class ModelRequestError(RuntimeError):
     """A request failure that can carry the tokens rendered by the transport."""
 
-    prompt_token_ids: tuple[int, ...] | None = None
+    prompt_token_ids: Sequence[int] | None = None
 
 
 class RenderedRequestFailure(ModelRequestError):
     """Carry the rendered prompt while preserving the transport's failure identity."""
 
-    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+    def __init__(self, error: Exception, prompt_token_ids: Sequence[int]):
         self.error = error
         self.prompt_token_ids = prompt_token_ids
         super().__init__(str(error))
@@ -125,9 +125,9 @@ class ModelTurn:
 
     message: dict[str, Any]
     """The assistant message that the transport parsed, for example with tool calls. The engine adds it to the chat."""
-    prompt_token_ids: tuple[int, ...]
+    prompt_token_ids: Sequence[int]
     """The exact prompt tokens that the model got. They start with the served tokens, or equal a pinned prompt."""
-    response_token_ids: tuple[int, ...]
+    response_token_ids: Sequence[int]
     """The tokens that the model sampled. Training uses them as the response."""
     logprobs: tuple[float, ...] | None
     """The log probability of each response token when it was sampled, or ``None`` if the transport gives none."""
@@ -187,7 +187,7 @@ class GenerationLimitReached(Exception):
     before rendering it.
     """
 
-    def __init__(self, prompt_token_ids: tuple[int, ...]):
+    def __init__(self, prompt_token_ids: Sequence[int]):
         self.prompt_token_ids = prompt_token_ids
         super().__init__("The prompt reached the configured generation limit")
 
@@ -196,11 +196,11 @@ class GenerationLimitReached(Exception):
 class ConversationRecord:
     """One conversation of an attempt: from a ``ModelSession.start`` to the next one, or to the end."""
 
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
     """The chat of this conversation, through its last model response. The grader reads the last one with a turn."""
-    prompt_token_ids: tuple[int, ...]
+    prompt_token_ids: Sequence[int]
     """The tokens of the first prompt of this conversation."""
-    response_token_ids: tuple[int, ...]
+    response_token_ids: Sequence[int]
     """All tokens after the first prompt: each sampled response and the observation tokens between them."""
     loss_mask: tuple[int, ...]
     """One value per response token: 1 for a sampled token, 0 for an observation. All 0 in a messages trace."""
@@ -328,7 +328,7 @@ class Transition:
     """True when the harness ended after this turn."""
     observations: tuple[dict[str, Any], ...] = ()
     """New messages after the model's message, for example tool results. The last step's never reach the model."""
-    token_ids: tuple[int, ...] | None = None
+    token_ids: Sequence[int] | None = None
     """Pins the exact tokens of the next prompt. They must start with the tokens served so far."""
     metrics: dict[str, Any] = field(default_factory=dict)
     """The step's metrics. ``Rollout.metrics`` starts from the metrics of the last step."""
@@ -342,7 +342,7 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
     """The chat at this step, through the turn's message."""
     request_options: dict[str, Any] = field(default_factory=dict)
 
@@ -389,7 +389,7 @@ class ConversationStarted:
     ``duration`` is the time from the start of the harness, or from the last model turn, to this request.
     """
 
-    messages: tuple[dict[str, Any], ...]
+    messages: Sequence[dict[str, Any]]
     options: dict[str, Any]
     duration: float
     type: RolloutEventType = field(default=RolloutEventType.CONVERSATION_STARTED, init=False)

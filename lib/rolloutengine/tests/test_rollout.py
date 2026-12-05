@@ -4,10 +4,12 @@
 """Single-stage execution, grading, deadlines, and exact token evidence."""
 
 import asyncio
+import gc
 import json
 import pickle
 import tarfile
 import time
+import tracemalloc
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -4696,3 +4698,72 @@ async def test_supplied_verifier_remains_caller_owned(fails):
     finally:
         for machine in borrowed:
             await machine.close()
+
+
+@pytest.mark.parametrize("reset_conversation", [False, True])
+@pytest.mark.timeout(180)  # Each case traces allocations across 175 long model turns.
+async def test_active_hundred_turn_history_has_linear_retained_memory(reset_conversation):
+    class LongHarness:
+        context_recovery = ContextRecovery.NEVER
+
+        def __init__(self, count):
+            self.count = count
+
+        def check(self, task, limits):
+            pass
+
+        async def run(self, context, session):
+            tokens = tuple(range(1000, 5096))
+            messages = [{"role": "user", "content": "initial context"}]
+            for index in range(self.count):
+                observation = {"role": "tool", "content": f"{index}:" + "o" * 3584}
+                if index == 0 or reset_conversation:
+                    if index:
+                        # A new conversation may change a token near the old context's end.
+                        cut = len(tokens) - 897
+                        tokens = (*tokens[:cut], 900000 + index, *tokens[cut + 1 :])
+                    prompt = Prompt(tuple(json.loads(json.dumps(messages))), {}, tokens)
+                    turn = await session.start(prompt)
+                else:
+                    turn = await session.reply((messages[-1],), token_ids=tokens)
+                messages.extend((turn.message, observation))
+                tokens = (*turn.prompt_token_ids, *turn.response_token_ids, *range(300000, 300896))
+
+    async def model(request):
+        prompt = tuple(int(str(token)) for token in request.prompt_token_ids)
+        return ModelTurn(
+            {"role": "assistant", "content": "answer"},
+            prompt,
+            tuple(range(200000, 200128)),
+            tuple(float("-0.5") for _ in range(128)),
+            "stop",
+        )
+
+    sizes = {}
+    tracemalloc.start()
+    try:
+        for count in (25, 50, 100):
+            gc.collect()
+            before = tracemalloc.get_traced_memory()[0]
+            record = await harness_rollout(
+                LongHarness(count), arithmetic_task(), model, limits=rollout_limits(max_turns=count + 1)
+            )
+            gc.collect()
+            sizes[count] = tracemalloc.get_traced_memory()[0] - before
+            steps = [step for conversation in record.conversations for step in conversation.steps]
+            assert len(steps) == count
+            assert len(record.conversations) == (count if reset_conversation else 1)
+            assert sum(sum(conversation.loss_mask) for conversation in record.conversations) == count * 128
+            assert len(record.conversations[-1].messages) == 2 * count
+            if reset_conversation:
+                assert len(record.conversations[0].messages) == 2
+            assert tuple(steps[0].turn.prompt_token_ids) == tuple(range(1000, 5096))
+            assert len(steps[-1].turn.prompt_token_ids) == 4096 + (count - 1) * 1024
+            assert all(tuple(step.turn.response_token_ids) == tuple(range(200000, 200128)) for step in steps)
+            assert pickle.loads(pickle.dumps(record)) == record
+            del record, steps
+        # Doubling the turns doubles new evidence; the old full-prefix copies grew nearly fourfold.
+        assert sizes[100] < sizes[50] * 2.5, sizes
+        assert sizes[50] < sizes[25] * 2.5, sizes
+    finally:
+        tracemalloc.stop()

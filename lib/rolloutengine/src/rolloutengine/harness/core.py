@@ -8,7 +8,7 @@ through its ``ModelSession``, which records the exact tokens and applies the tur
 The harness does not grade: the engine grades the rollout with the task's grader after the harness ends.
 """
 
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -96,7 +96,7 @@ class ModelSession(Protocol):
         self,
         observations: tuple[dict[str, Any], ...],
         *,
-        token_ids: tuple[int, ...] | None = None,
+        token_ids: Sequence[int] | None = None,
         options: dict[str, Any] | None = None,
     ) -> ModelTurn:
         """Send ``observations`` after the model's last message, and return the next turn.

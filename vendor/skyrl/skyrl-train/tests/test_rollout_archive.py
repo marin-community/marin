@@ -8,6 +8,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+import numpy as np
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
     GradeFailure,
@@ -751,3 +752,58 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     [artifact] = stored.attempt.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"
+
+
+@pytest.mark.asyncio
+async def test_hundred_turn_worker_keeps_live_trace_charge_within_linear_budget():
+    class Episode:
+        def __init__(self, _spec, _machine):
+            self.turns = 0
+
+        async def prepare(self):
+            return Prompt(({"role": "user", "content": "Question"},), {}, tuple(range(1000, 5096)))
+
+        async def advance(self, turn):
+            self.turns += 1
+            return TaskTransition(
+                self.turns == 100,
+                observations=({"role": "tool", "content": f"{self.turns}:" + "o" * 3584},),
+                token_ids=(*turn.prompt_token_ids, *turn.response_token_ids, *range(300000, 300896)),
+            )
+
+        async def grade(self, _messages, *, stop_reason, outputs):
+            return GradeResult(Outcome.GRADED, 1.0)
+
+        async def close(self):
+            pass
+
+    class LongModel(Model):
+        async def generate(self, request):
+            output = await super().generate(request)
+            output["prompt_ids"] = request["prompt_token_ids"]
+            output["response_ids"] = [list(range(200000, 200128))]
+            output["response_logprobs"] = [[-0.5] * 128]
+            output["routed_experts"] = [np.zeros((128, 1, 1), dtype=np.uint8)]
+            return output
+
+    cfg = get_default_config().generator
+    cfg.max_input_length = 131072
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        LongModel(),
+        {},
+        RetrySettings(),
+        sessions={"cat_count": Episode},
+        max_retained_trace_bytes=16 * 2**20,
+        shutdown_timeout=5,
+    )
+    row = task_input(lowered_task(text_task(), "cat_count", max_turns=100))
+    try:
+        [rollout] = await worker.generate(TaskRequestBatch(rows=(row,)))
+        assert len(rollout.steps) == 100
+        assert len(rollout.response_token_ids) == 100 * 128 + 99 * 896
+        assert sum(rollout.loss_mask) == 100 * 128
+        assert rollout.grade.reward == 1.0
+    finally:
+        await worker.shutdown()

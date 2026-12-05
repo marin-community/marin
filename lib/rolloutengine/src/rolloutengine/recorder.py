@@ -6,7 +6,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
@@ -17,6 +17,7 @@ from shellbox.task_errors import ERROR_CATEGORIES
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _Cleanup
+from rolloutengine.context_storage import SharedPrefix, SharedTokens
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS, Harness, HarnessContext, reply_options_match
 from rolloutengine.models import (
     BUDGET_STOP_REASON,
@@ -82,24 +83,31 @@ NO_EVENTS: EventSink = _NoEvents()
 class _Conversation:
     """One conversation as it grows: its chat through the last response, its token trace, and its steps."""
 
-    def __init__(self, prompt: Prompt, mode: TraceMode):
+    def __init__(
+        self,
+        prompt: Prompt,
+        mode: TraceMode,
+        message_context: SharedPrefix[dict[str, Any]] | None = None,
+        token_context: SharedTokens | None = None,
+    ):
         self.mode = mode
-        self.messages: list[dict[str, Any]] = list(prompt.messages)
+        self.message_context = message_context if message_context is not None else SharedPrefix(list)
+        self.messages = self.message_context.retain(prompt.messages)
         self.options = prompt.options
         self.prompt_token_ids = prompt.token_ids
         self.submission_schema = prompt.submission_schema
-        self.trace = _token_trace(mode)
+        self.trace = _token_trace(mode, token_context)
         self.steps: list[RolloutStep] = []
         self.pending: RolloutStep | None = None
         self.assistant_index: int | None = None
-        self.unserved_prompt: tuple[int, ...] | None = None
+        self.unserved_prompt: Sequence[int] | None = None
         self.unanswered_request: ModelRequest | None = None
 
     @property
     def has_turn(self) -> bool:
         return bool(self.steps) or self.pending is not None
 
-    def request(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> ModelRequest:
+    def request(self, observations: tuple[dict[str, Any], ...], token_ids: Sequence[int] | None) -> ModelRequest:
         messages = (*self.messages, *observations)
         if token_ids is not None:
             return ModelRequest(
@@ -115,23 +123,26 @@ class _Conversation:
             submission_schema=self.submission_schema,
         )
 
-    def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> None:
+    def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> ModelTurn:
         # The last step's transition holds the observations and the pinned tokens of the request that this turn answers.
         last = self.steps[-1].transition if self.steps else None
         pinned = self.prompt_token_ids if last is None else last.token_ids
         if pinned is not None and turn.prompt_token_ids != pinned:
             raise RolloutContractError("Model transport changed the replay token prefix")
-        self.trace.append(turn)
+        turn = self.trace.append(turn)
+        if not self.steps and self.prompt_token_ids is not None:
+            self.prompt_token_ids = self.trace.prompt
         if last is not None:
-            self.messages.extend(last.observations)
+            self.messages = self.message_context.extend(self.messages, last.observations)
         self.assistant_index = len(self.messages)
-        self.messages.append(turn.message)
-        self.pending = RolloutStep(
-            turn, Transition(done=True), self.trace.response_end, tuple(self.messages), request_options
-        )
+        self.messages = self.message_context.extend(self.messages, (turn.message,))
+        self.pending = RolloutStep(turn, Transition(done=True), self.trace.response_end, self.messages, request_options)
+        return turn
 
     def complete(self, transition: Transition) -> None:
         assert self.pending is not None
+        if transition.token_ids is not None:
+            transition = replace(transition, token_ids=self.trace.pin(transition.token_ids))
         self.steps.append(replace(self.pending, transition=transition))
         self.pending = None
 
@@ -142,7 +153,7 @@ class _Conversation:
             steps = (*steps, replace(self.pending, transition=incomplete))
         prompt = self.trace.prompt if self.unserved_prompt is None else self.unserved_prompt
         return ConversationRecord(
-            tuple(self.messages),
+            self.messages,
             prompt,
             self.trace.response,
             self.trace.loss_mask,
@@ -189,7 +200,7 @@ class _Request:
     """
 
     observations: tuple[dict[str, Any], ...]
-    token_ids: tuple[int, ...] | None
+    token_ids: Sequence[int] | None
     conversation: _Conversation | None
     waited: float
 
@@ -219,6 +230,8 @@ class _Recorder:
         self.events = events
         self.context_recovery = context_recovery
         self.earlier: list[ConversationRecord] = []
+        self.message_context: SharedPrefix[dict[str, Any]] = SharedPrefix(list)
+        self.token_context = SharedTokens()
         self.conversation: _Conversation | None = None
         self.request: tuple[_Request, ModelRequest] | None = None
         self.turns = 0
@@ -259,7 +272,7 @@ class _Recorder:
             self._stop_at_limit(self.step_observations, None)
         if current is None:
             self.begin_turn_budget()
-        conversation = _Conversation(prompt, self.mode)
+        conversation = _Conversation(prompt, self.mode, self.message_context, self.token_context)
         request = _Request(self.step_observations, None, conversation, self._waited())
         return await self._send(request, conversation.request((), prompt.token_ids))
 
@@ -273,7 +286,7 @@ class _Recorder:
         self,
         observations: tuple[dict[str, Any], ...],
         *,
-        token_ids: tuple[int, ...] | None = None,
+        token_ids: Sequence[int] | None = None,
         options: dict[str, Any] | None = None,
     ) -> ModelTurn:
         await self._enter()
@@ -380,7 +393,7 @@ class _Recorder:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
 
-    def _stop_at_limit(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> NoReturn:
+    def _stop_at_limit(self, observations: tuple[dict[str, Any], ...], token_ids: Sequence[int] | None) -> NoReturn:
         """Refuse the request at a limit, and record the observations as the end of the last turn's step."""
         self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
         self._set_tool_deadline(None)
@@ -456,7 +469,7 @@ class _Recorder:
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
-            conversation.add_turn(turn, model_request.options)
+            turn = conversation.add_turn(turn, model_request.options)
         except RolloutContractError as error:
             conversation.unanswered_request = model_request
             self.model_error = error
@@ -501,7 +514,7 @@ class _Recorder:
         self.events.emit(ConversationStarted(tuple(new.messages), new.options, request.waited))
 
     def _end_step(
-        self, *, done: bool, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None, waited: float
+        self, *, done: bool, observations: tuple[dict[str, Any], ...], token_ids: Sequence[int] | None, waited: float
     ) -> None:
         conversation = self.conversation
         if conversation is None or conversation.pending is None:
