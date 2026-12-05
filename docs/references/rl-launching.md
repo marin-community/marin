@@ -394,6 +394,15 @@ full-context request sizes every turn. Accounting remains conservative across tr
 budget raises `TraceMemoryLimitExceeded` and fails the run; it does not discard samples or
 change rollout admission, lookahead, staleness, or batch geometry.
 
+Mochi's `environment.task_sessions.local.package_machine_share` reserves half the local
+machine allowance for package verifiers, with the remainder reserved for image tasks.
+Both shares use node-wide file-lock leases held for each machine's lifetime. On a
+704 GiB node, the existing 50% memory headroom and 8 GiB machine reservation permit
+44 machines: 22 image tasks and 22 package graders. Image rollouts cannot occupy
+the graders' slots. Queue time is excluded from machine startup budgets, including
+fresh grader machines; environment preparation, admitted startup, staging and the
+grader command retain their own limits.
+
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to
 warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the

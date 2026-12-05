@@ -142,6 +142,7 @@ _TASK_SESSIONS = RecipePatch(
             # cache before any task start, so the first math_tir task does not
             # pay the 5.8 GiB pull inside its 600s start budget (failure #8).
             "local": {
+                "package_machine_share": 0.5,
                 "registry_pull_token_env": "GH_GHCR_PULL",
                 "image_preflight": {"max_pull_attempts": 3, "stall_seconds": 300},
             },

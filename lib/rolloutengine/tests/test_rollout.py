@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import check_local_environment, local_admission_pools
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import DockerfileSource
@@ -44,6 +44,7 @@ from taskcompendium.models import (
     ArtifactKind,
     CommandSemantics,
     ConversationInput,
+    ConversationTrace,
     DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
@@ -51,6 +52,7 @@ from taskcompendium.models import (
     FinalAction,
     FunctionDefinition,
     GraderMachine,
+    GradingAttempt,
     JsonValueAnswer,
     NoGrader,
     ProviderRequirement,
@@ -2406,6 +2408,101 @@ async def test_queued_start_waits_outside_the_startup_budget():
         release.set()
         await asyncio.wait_for(closed.wait(), timeout=5)
     await pending
+
+
+@pytest.mark.parametrize("stuck_after_admission", [False, True])
+@pytest.mark.parametrize("via_rollout", [False, True])
+async def test_grader_admission_preserves_startup_budget_and_reserved_share(
+    tmp_path, stuck_after_admission, via_rollout
+):
+    images, packages = local_admission_pools(2, 1, tmp_path)
+    image_holder = await images.acquire()
+    package_holder = await packages.acquire()
+    queued = asyncio.Event()
+    admitted = asyncio.Event()
+    release_start = asyncio.Event()
+    closed = asyncio.Event()
+
+    class GradingMachine:
+        def __init__(self, machine, handle):
+            self.machine = machine
+            self.handle = handle
+
+        async def run(self, command):
+            return await self.machine.run(command)
+
+        async def upload(self, source, target):
+            await self.machine.upload(source, target)
+
+        async def download(self, source, target):
+            await self.machine.download(source, target)
+
+        async def close(self):
+            await self.machine.close()
+            packages.release(self.handle)
+            closed.set()
+
+    class QueuingFactory(FixtureImageFactory):
+        queues_starts = True
+
+        async def create(self, spec):
+            queued.set()
+            handle = await packages.acquire()
+            try:
+                asyncio.current_task().queue_released.set_result(None)
+                admitted.set()
+                await release_start.wait()
+                return GradingMachine(await super().create(spec), handle)
+            except BaseException:
+                packages.release(handle)
+                closed.set()
+                raise
+
+    task = arithmetic_task(
+        grader=ScriptGrader(
+            argv=("sh", "-c", "echo 1"), placement=GraderMachine(environment=GRADER_ENVIRONMENT), timeout=1
+        )
+    )
+    spec = rollout_spec(task, verifier_machine=machine_runtime(startup_timeout=0.05), verifier_timeout=None)
+    if via_rollout:
+        operation = engine(ReplayModel([{"role": "assistant", "content": "12"}]), {"local": QueuingFactory()}).run_task(
+            spec
+        )
+    else:
+        attempt = GradingAttempt(
+            ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="12")))
+        )
+        operation = grading_runtime.grade_in_sandbox(
+            task, attempt, QueuingFactory(), MachineSpec(DockerImage(FIXTURE_IMAGE), startup_timeout=0.05)
+        )
+    pending = asyncio.create_task(operation)
+    try:
+        await asyncio.wait_for(queued.wait(), timeout=5)
+        # Observe a queue wait longer than the startup budget, without sleeping.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(pending), timeout=0.15)
+        assert not pending.done()
+        packages.release(package_holder)
+        package_holder = None
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        if stuck_after_admission:
+            with pytest.raises(RolloutInterrupted if via_rollout else TimeoutError) as caught:
+                await asyncio.wait_for(asyncio.shield(pending), timeout=5)
+            if via_rollout:
+                assert caught.value.operation is RolloutOperation.GRADE
+        else:
+            release_start.set()
+            result = await asyncio.wait_for(pending, timeout=5)
+            grade = result.grade if via_rollout else result
+            assert (grade.status, grade.reward) == (Outcome.GRADED, 1.0)
+    finally:
+        release_start.set()
+        packages.release(package_holder)
+        images.release(image_holder)
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        await asyncio.wait_for(closed.wait(), timeout=5)
 
 
 async def test_start_after_the_queue_fails_within_the_startup_budget():

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from omegaconf import OmegaConf
-from shellbox.backends.local.machine import MachineAdmission, SandboxUnavailable
+from shellbox.backends.local.machine import MachineAdmission, SandboxUnavailable, local_admission_pools
 from shellbox.machine import Backend
 from marinskyrl.task_machine_factories import local_admission_limit, task_machine_factories
 from skyrl_gym.rollout_specs import shell_harness
@@ -67,6 +67,37 @@ async def test_local_admission_uses_the_task_sessions_reservation(monkeypatch, t
             await asyncio.gather(queued, return_exceptions=True)
         admission.release(first)
         admission.release(second)
+
+
+@pytest.mark.asyncio
+async def test_composed_package_share_reserves_grader_capacity_within_node_budget(monkeypatch, tmp_path):
+    config = composed_config({"local": {"package_machine_share": 0.5}})
+    monkeypatch.setattr("marinskyrl.task_machine_factories._node_memory_mb", lambda: 704 * 1024)
+    pools = {}
+
+    def factory(**settings):
+        image, package = local_admission_pools(
+            settings["max_concurrent_machines"], settings["package_machine_slots"], tmp_path
+        )
+        pools["image"] = image
+        return package
+
+    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
+    package = task_machine_factories(config.environment.task_sessions)[Backend.LOCAL]
+    images = [await pools["image"].acquire() for _ in range(22)]
+    packages = [await asyncio.wait_for(package.acquire(), timeout=1) for _ in range(22)]
+    queued = asyncio.create_task(package.acquire())
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(queued), timeout=0.05)
+        assert len(images) + len(packages) == 44
+    finally:
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        for handle in images:
+            pools["image"].release(handle)
+        for handle in packages:
+            package.release(handle)
 
 
 def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):

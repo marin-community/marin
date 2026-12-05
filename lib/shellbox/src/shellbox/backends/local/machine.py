@@ -1329,6 +1329,21 @@ def admission_limit(
     return max(1, int(node_memory_mb * headroom_fraction) // int(per_machine_mb))
 
 
+def local_admission_pools(
+    limit: int | None, package_slots: int | None, directory: Path
+) -> tuple["MachineAdmission", "MachineAdmission"]:
+    """Return image and package pools whose combined capacity fits the node budget."""
+    if package_slots is None:
+        admission = MachineAdmission(limit, directory)
+        return admission, admission
+    if limit is None or not 0 < package_slots < limit:
+        raise ValueError("Partitioned local admission requires positive image and package shares within the node cap")
+    return (
+        MachineAdmission(limit - package_slots, directory, slot_prefix="admission-image-"),
+        MachineAdmission(package_slots, directory, slot_prefix="admission-package-"),
+    )
+
+
 class MachineAdmission:
     """Bound concurrent local machines so starts queue instead of overcommitting node memory.
 
@@ -1463,6 +1478,7 @@ class LocalMachineFactory:
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
         max_concurrent_machines: int | None = None,
+        package_machine_slots: int | None = None,
         reflink_required: bool = False,
     ):
         if ttl is not None and ttl <= 0:
@@ -1495,7 +1511,9 @@ class LocalMachineFactory:
         }
         self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
-        self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
+        self.image_admission, self.admission = local_admission_pools(
+            max_concurrent_machines, package_machine_slots, self.image_cache.directory
+        )
         self.unpack_cache = self.image_cache.directory / UNPACK_CACHE_SUBDIR
         self._bundle_parent = image_bundle_parent(self.image_cache.directory)
         self._overlay_supported = _probe_overlay_support(self.bwrap)
@@ -1621,7 +1639,8 @@ class LocalMachineFactory:
         that bound startup work (rolloutengine's startup budget) exclude the queue wait
         by awaiting it.
         """
-        handle = await self.admission.acquire()
+        admission = self.image_admission if isinstance(spec.source, PreparedImage | RegistryImage) else self.admission
+        handle = await admission.acquire()
         task = asyncio.current_task()
         if task is not None:
             # Tell callers timing startup work (rolloutengine's startup budget)
@@ -1633,9 +1652,9 @@ class LocalMachineFactory:
         try:
             machine = await self._create(spec, peer=peer, aliases=aliases)
         except BaseException:
-            self.admission.release(handle)
+            admission.release(handle)
             raise
-        machine._admission = self.admission
+        machine._admission = admission
         machine._admission_handle = handle
         return machine
 

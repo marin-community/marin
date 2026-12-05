@@ -18,12 +18,39 @@ import asyncio
 import sys
 
 import pytest
-from shellbox.backends.local.machine import LocalMachineFactory, MachineAdmission, admission_limit
+from shellbox.backends.local.machine import LocalMachineFactory, MachineAdmission, admission_limit, local_admission_pools
 from shellbox.machine import HostImage, MachineSpec
 from shellbox.task import single_container_task
 
 WAIT_DEADLINE = 5
 """Long enough for any legitimate wait; short enough to fail a leaked or starved slot."""
+
+
+@pytest.mark.parametrize("saturated", ["image", "package"])
+async def test_partitioned_admission_preserves_each_family_share_across_workers(tmp_path, saturated):
+    image, package = local_admission_pools(4, 2, tmp_path)
+    other_image, other_package = local_admission_pools(4, 2, tmp_path)
+    full, peer, independent = (
+        (image, other_image, other_package) if saturated == "image" else (package, other_package, other_image)
+    )
+    holders = [await full.acquire() for _ in range(2)]
+    queued = asyncio.create_task(peer.acquire())
+    independent_holders = []
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(queued), timeout=0.05)
+        # A full image share cannot consume the reserved grader share, or vice versa.
+        independent_holders = [await asyncio.wait_for(independent.acquire(), timeout=1) for _ in range(2)]
+        full.release(holders.pop())
+        granted = await asyncio.wait_for(queued, timeout=1)
+        peer.release(granted)
+    finally:
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        for handle in holders:
+            full.release(handle)
+        for handle in independent_holders:
+            independent.release(handle)
 
 
 def test_admission_caps_concurrent_machines_at_the_budget(tmp_path):

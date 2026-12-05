@@ -106,9 +106,17 @@ def task_machine_factories(
         # never clone a rootfs and must keep constructing on any host.
         raw_images = task_sessions.local.get("registry_images")
         registry_images = [str(image) for image in raw_images] if raw_images is not None else []
+        machine_limit = local_admission_limit(task_sessions)
+        package_share = task_sessions.local.get("package_machine_share")
+        package_slots = None
+        if package_share is not None:
+            if not 0 < float(package_share) < 1:
+                raise ValueError("The local package-machine share must be strictly between zero and one")
+            package_slots = max(1, int(machine_limit * float(package_share)))
         factories[Backend.LOCAL] = LocalMachineFactory(
             authfile=authfile,
-            max_concurrent_machines=local_admission_limit(task_sessions),
+            max_concurrent_machines=machine_limit,
+            package_machine_slots=package_slots,
             image_cache=local_image_cache_root(),
             reflink_required=bool(registry_images),
         )

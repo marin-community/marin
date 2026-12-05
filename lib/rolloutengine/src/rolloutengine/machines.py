@@ -28,6 +28,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine_startup import wait_for_machine_start
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskResource, TaskSpec
 from taskcompendium.runtime.environment import prepare_machine_spec, setup_command
 from taskcompendium.runtime.resources import resource_bytes, write_build_context
@@ -150,7 +151,9 @@ async def _acquire_machine(
         machine_cleanup = _Cleanup(runtime.cleanup_timeout, cleanup.errors)
     factory = factories[runtime.backend]
     queues = getattr(factory, "queues_starts", False)
-    queue_released = asyncio.get_running_loop().create_future()
+    queue_released = getattr(asyncio.current_task(), "queue_released", None)
+    if queue_released is None:
+        queue_released = asyncio.get_running_loop().create_future()
     creation = asyncio.create_task(factory.create(spec))
     # The factory's create resolves this future when its start leaves the node's
     # admission queue. It is armed before the task runs so the factory sees it
@@ -166,7 +169,7 @@ async def _acquire_machine(
         elif queues:
             # Wait out the queue untimed, then bound the machine's own startup work.
             try:
-                machine = await _start_within_budget(creation, queue_released, queue_timeout)
+                machine = await wait_for_machine_start(creation, queue_released, queue_timeout)
             except TimeoutError:
                 # The start left the queue but missed its budget. The creation
                 # keeps running shielded, so ownership of its eventual machine
@@ -191,35 +194,6 @@ async def _acquire_machine(
     if isinstance(machine, ProcessMachine):
         return _UserProcessMachine(machine, runtime.user)
     return _UserMachine(machine, runtime.user)
-
-
-async def _start_within_budget(
-    creation: asyncio.Task[Machine], queue_released: asyncio.Future, timeout: float
-) -> Machine:
-    """Bound the creation's own startup work while its admission-queue wait stays untimed.
-
-    ``queue_released`` is armed on the creation task before the factory runs, and the
-    factory resolves it when its start leaves the node's admission queue. Until then
-    the wait is unbounded on purpose, because queue time is not startup work. From
-    the moment the queue releases — or the task's end if it never does — the
-    remaining wait runs under ``timeout``, so a genuinely stuck start fails with
-    ``TimeoutError``, labeled EnvironmentStartTimeoutError by the recorder,
-    instead of blocking a rollout forever.
-    """
-
-    def resolve(_):
-        if not queue_released.done():
-            queue_released.set_result(None)
-
-    if creation.done():
-        resolve(None)
-    else:
-        creation.add_done_callback(resolve)
-    await asyncio.wait({creation, queue_released}, return_when=asyncio.FIRST_COMPLETED)
-    if creation.done():
-        return creation.result()
-    async with asyncio.timeout(timeout):
-        return await asyncio.shield(creation)
 
 
 def _output_tail(output: bytes) -> str:
@@ -341,6 +315,10 @@ class _AttemptMachineFactory:
     @property
     def backend(self) -> Backend:
         return self.factories[self.runtime.backend].backend
+
+    @property
+    def queues_starts(self) -> bool:
+        return self.verifier is None and getattr(self.factories[self.runtime.backend], "queues_starts", False)
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         self.factories[self.runtime.backend].check_environment(requirements, spec)

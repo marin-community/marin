@@ -29,6 +29,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.machine_startup import create_machine
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
@@ -759,7 +760,7 @@ async def _grade_staged(
                 if environment.working_directory is None and grading.workspace is not None:
                     prepared = replace(prepared, workdir=grading.workspace)
                 prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
-                machine = await factory.create(prepared)
+            machine = await create_machine(factory, prepared)
             try:
                 async with (
                     _relay_script_judge(machine, relay_connection, judge.request_timeout)
