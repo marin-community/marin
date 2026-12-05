@@ -363,11 +363,14 @@ def _sample(
     case: EvaluationCase, protocol: EvaluationProtocol, task: TaskSpec, rollout: Rollout, grade: GradeResult
 ) -> EvalSample:
     output = ""
+    tool_calls = None
     if rollout.conversations and rollout.conversations[-1].steps:
         turn = rollout.conversations[-1].steps[-1].turn
-        output = completion_text(turn.metadata.get("evaluation_raw_message", turn.message), turn.stop_reason, "combine")
+        message = turn.metadata.get("evaluation_raw_message", turn.message)
+        output = completion_text(message, turn.stop_reason, "combine")
+        tool_calls = message.get("tool_calls")
     detail = grade.detail or {}
-    extracted = detail.get("extracted")
+    extracted = detail.get("extracted", tool_calls or None)
     metrics = detail.get("metrics", {})
     if not metrics and grade.reward is not None and grade.status in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE):
         if len(protocol.metrics) == 1:
