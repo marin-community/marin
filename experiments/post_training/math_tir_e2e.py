@@ -136,7 +136,7 @@ async def main() -> int:
         authfile.write_text(json.dumps({"auths": {"ghcr.io": {"auth": base64.b64encode(pair.encode()).decode()}}}))
         authfile.chmod(0o600)
         cache_directory = Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
-        cache = process_image_cache(cache_directory, authfile)
+        cache = process_image_cache(cache_directory, authfile, None)
         print(json.dumps(report), flush=True)
         prepared = await asyncio.to_thread(cache.prepare, RegistryImage(image))
         factory = LocalMachineFactory(
