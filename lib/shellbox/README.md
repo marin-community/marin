@@ -308,8 +308,6 @@ Docker and Daytona stop the command's process group on a timeout. A successful s
 A failed stop without confirmed completion raises an infrastructure error and closes the machine.
 Docker and Daytona also stop the process group on caller cancellation. Daytona preserves the machine only after confirming the stop and removing private command files; otherwise it closes the machine.
 
-Iris enforces timed commands in the guest whether or not `timeout_in_guest` is set;
-the flag does not add another timeout wrapper or deadline allowance.
 Iris runs timed commands in the foreground inside a new session and process group
 (via `setsid`, or `python3` when `setsid` cannot preserve the child's exit status). Supervisor
 helpers use the image's environment; caller environment overrides apply inside

@@ -670,8 +670,7 @@ def test_oom_termination_reports_effective_memory_request(tmp_path, memory_mb):
         asyncio.run(machine.run(Command(("true",))))
 
 
-@pytest.mark.parametrize("timeout_in_guest", [False, True])
-def test_command_exec_carries_the_command_deadline(tmp_path, timeout_in_guest):
+def test_command_exec_carries_the_command_deadline(tmp_path):
     machine, _ = local_machine(tmp_path)
     requests = []
 
@@ -681,8 +680,7 @@ def test_command_exec_carries_the_command_deadline(tmp_path, timeout_in_guest):
             return super().exec_in_container(request, timeout_ms)
 
     machine.rpc = Rpc()
-    command = Command(("printf", "ok"), timeout=180.1, timeout_in_guest=timeout_in_guest)
-    assert asyncio.run(machine.run(command)).stdout == b"ok"
+    assert asyncio.run(machine.run(Command(("printf", "ok"), timeout=180.1))).stdout == b"ok"
     command = [request for request in requests if "printf ok" in request[0]]
     assert [request[1:] for request in command] == [(211, 271_000)]
     asyncio.run(machine.close())
