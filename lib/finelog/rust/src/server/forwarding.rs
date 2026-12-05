@@ -27,10 +27,9 @@
 //!
 //! # Relay durability
 //!
-//! A forwarding deployment is a durable relay spool. Retryable hub failures never
-//! advance its cursor, and object-native maintenance retains every unsettled segment.
-//! Once the hub settles a whole segment, maintenance may retire it from the current
-//! state; normal snapshot, rollback, and orphan windows delay physical collection.
+//! An object-native relay retains unsettled spool segments. Settlement retires
+//! fully covered segments from the live view. Physical collection waits for
+//! HEAD publication and the query and rollback retention window.
 //!
 //! - A new legacy cursor seeds at its current tip, preserving the historical behavior
 //!   used when a node-local version-0 store is rebuilt from its archive. A new
@@ -38,19 +37,14 @@
 //! - It materializes at most [`FORWARD_LOG_BATCH_ROWS`] log rows or
 //!   [`FORWARD_BATCH_ROWS`] other rows per read, and packs them into
 //!   requests of at most [`FORWARD_BATCH_BYTES`] unless one row alone exceeds the limit.
-//! - It advances a namespace's cursor after the hub acks the batch or permanently
-//!   rejects malformed content. A crash or retryable rejection re-forwards it
-//!   (at-least-once; tolerable for logs and append-only stats).
-//! - A backlog is only a cursor into durable table segments, not a separate in-memory
-//!   queue. The forwarder drains it without an age or row-count cap. It also skips a
-//!   batch the hub identifies as permanently invalid, so one poison row cannot wedge
-//!   every later row in that namespace.
-//! - Node-local deployments acknowledge writes after object-state publication. A
-//!   replacement resumes the periodic loop from that state and the durable cursor;
+//! - The cursor covers batches the hub acknowledges or rejects as permanently
+//!   invalid. Retryable failures leave the failed batch pending for a later turn.
+//!   Turns use the local catalog cursor while the publisher checkpoints it.
+//!   Cold recovery can replay delivered spool rows past the published cursor.
+//! - The forwarder drains the durable segment backlog without an age or row-count cap.
+//! - A node-local relay acknowledges fresh writes at the hub or after object-state
+//!   publication. A replacement resumes from the published state and durable cursor;
 //!   shutdown does not run a separate forwarding drain.
-//!
-//! A retryable push failure leaves the cursor in place and yields to the next namespace;
-//! nothing here can take the store down.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +56,7 @@ use arrow::compute::{concat, concat_batches};
 use arrow::datatypes::{Field, Int64Type, Schema as ArrowSchema};
 use connectrpc::client::{CallOptions, ClientConfig, ServiceTransport};
 use connectrpc::compression::{CompressionRegistry, GzipProvider, ZstdProvider};
+use futures::future::BoxFuture;
 use futures::StreamExt;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::TokioExecutor;
@@ -89,6 +84,7 @@ use crate::store::schema::{
     MAX_WRITE_ROWS_BYTES,
 };
 use crate::store::store::LOG_NAMESPACE_NAME;
+use crate::store::table::{RelayDelivery, RelayIngest};
 use crate::store::Store;
 use crate::telemetry_policy::{FINELOG_NAMESPACE, TELEMETRY_NAMESPACE};
 
@@ -96,6 +92,9 @@ use crate::telemetry_policy::{FINELOG_NAMESPACE, TELEMETRY_NAMESPACE};
 /// progress. Backlogged namespaces trigger another round immediately, so throughput
 /// does not depend on this cadence.
 const FORWARD_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Give the hub time to coalesce and durably flush before falling back to the spool.
+const RELAY_INGEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Relay liveness travels independently of row delivery. This cadence is short enough
 /// for a two-minute missing-heartbeat alert to tolerate several dropped reports.
@@ -610,10 +609,7 @@ where
                 "finelog forwarder: rows evicted before they were forwarded; skipping ahead"
             );
             cursor = resume_at;
-            if !self
-                .persist_cursor(name, starting_cursor, cursor, turn_started)
-                .await
-            {
+            if !self.persist_cursor(name, starting_cursor, cursor, turn_started) {
                 return ForwardTurn::Wait;
             }
         }
@@ -623,10 +619,7 @@ where
             // or the loop rereads them forever. Safe against a concurrent writer:
             // `scanned_through` is a captured bound, and later rows arrive with a later
             // watermark.
-            if !self
-                .persist_cursor(name, starting_cursor, batch.scanned_through, turn_started)
-                .await
-            {
+            if !self.persist_cursor(name, starting_cursor, batch.scanned_through, turn_started) {
                 return ForwardTurn::Wait;
             }
             return if batch.scanned_through < persisted {
@@ -680,15 +673,13 @@ where
                 }
                 Err(PushError::Stopping(e)) => {
                     tracing::warn!(namespace = name, cursor, error = %e, "finelog forwarder: push interrupted");
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::Retryable(e)) => {
                     progress.record_batch(name, OUTCOME_RETRYABLE_FAILURE);
                     tracing::warn!(namespace = name, cursor, error = %e, "finelog forwarder: push failed; retrying next sweep");
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::SchemaConflict(e)) => {
@@ -702,8 +693,7 @@ where
                         error = %e,
                         "finelog forwarder: batch conflicts with the hub schema; preserving the cursor and refreshing registration next sweep"
                     );
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::Permanent(e)) => {
@@ -743,10 +733,7 @@ where
         if batch.complete_window && cursor < batch.scanned_through {
             cursor = batch.scanned_through;
         }
-        if !self
-            .persist_cursor(name, starting_cursor, cursor, turn_started)
-            .await
-        {
+        if !self.persist_cursor(name, starting_cursor, cursor, turn_started) {
             return ForwardTurn::Wait;
         }
         if cursor < persisted {
@@ -782,6 +769,11 @@ where
             }
             None => {
                 if self.store.namespace_uses_object_state(name)? {
+                    // A fresh table can deliver its first sealed batch before
+                    // an empty checkpoint is ever published.
+                    if persisted <= 0 {
+                        return Ok(0);
+                    }
                     let cursor = self
                         .store
                         .query_snapshot(name)?
@@ -855,9 +847,9 @@ where
 
     /// Commit `cursor` and retire object-native relay segments it covers.
     ///
-    /// `false` leaves the previous durable cursor selected, so the next sweep
-    /// retries the same unsettled prefix.
-    async fn persist_cursor(
+    /// The next turn can use this local checkpoint while publication is owed.
+    /// Returns false on a settlement error so the caller yields the turn.
+    fn persist_cursor(
         &self,
         name: &str,
         previous_cursor: i64,
@@ -868,7 +860,6 @@ where
         let settlement = match self
             .store
             .settle_forwarding(&self.config.target, name, cursor)
-            .await
         {
             Ok(settlement) => settlement,
             Err(e) => {
@@ -908,7 +899,7 @@ where
         true
     }
 
-    async fn persist_accepted_prefix(
+    fn persist_accepted_prefix(
         &self,
         name: &str,
         starting_cursor: i64,
@@ -916,8 +907,7 @@ where
         turn_started: Instant,
     ) {
         if cursor > starting_cursor {
-            self.persist_cursor(name, starting_cursor, cursor, turn_started)
-                .await;
+            self.persist_cursor(name, starting_cursor, cursor, turn_started);
         }
     }
 
@@ -1142,6 +1132,39 @@ where
         }
     }
 
+    async fn deliver_fresh_batch(
+        &self,
+        namespace: &str,
+        schema: &Schema,
+        batch: RecordBatch,
+    ) -> Result<RelayDelivery, String> {
+        if !self.ensure_registered(namespace, schema).await {
+            return Ok(RelayDelivery::Unacknowledged);
+        }
+        let cluster = self.config.cluster.clone();
+        let ipc = tokio::task::spawn_blocking(move || encode_fresh_batch(batch, &cluster))
+            .await
+            .map_err(|error| format!("fresh relay batch encoding task failed: {error}"))?
+            .map_err(|error| error.to_string())?;
+        if ipc.len() > FORWARD_BATCH_BYTES {
+            return Ok(RelayDelivery::Ineligible);
+        }
+
+        let (_stop, stop) = watch::channel(false);
+        match self.push(namespace, ipc, stop).await {
+            Ok(()) => Ok(RelayDelivery::Acknowledged),
+            Err(PushError::SchemaConflict(error)) => {
+                self.registered.lock().unwrap().remove(namespace);
+                Err(error)
+            }
+            Err(
+                PushError::Permanent(error)
+                | PushError::Retryable(error)
+                | PushError::Stopping(error),
+            ) => Err(error),
+        }
+    }
+
     /// Ship one encoded chunk to `name` on the hub and wait for it to durably ack.
     /// Retry transient failures at most [`PUSH_ATTEMPTS_PER_TURN`] times, then return the
     /// chunk still owed so the caller can give the next namespace its turn.
@@ -1230,6 +1253,71 @@ where
         }
         unreachable!("the bounded push loop always returns on its last attempt")
     }
+}
+
+impl<T> RelayIngest for Forwarder<T>
+where
+    T: connectrpc::client::ClientTransport,
+    <T::ResponseBody as http_body::Body>::Error: std::fmt::Display,
+{
+    fn target(&self) -> &str {
+        &self.config.target
+    }
+
+    fn deliver<'a>(
+        &'a self,
+        namespace: &'a str,
+        schema: &'a Schema,
+        batch: RecordBatch,
+    ) -> BoxFuture<'a, RelayDelivery> {
+        Box::pin(async move {
+            if !fresh_batch_eligible(&batch, &self.config.cluster) {
+                return RelayDelivery::Ineligible;
+            }
+            match tokio::time::timeout(
+                RELAY_INGEST_TIMEOUT,
+                self.deliver_fresh_batch(namespace, schema, batch),
+            )
+            .await
+            {
+                Ok(Ok(delivery)) => delivery,
+                Ok(Err(error)) => {
+                    tracing::debug!(namespace, %error, "hub-first delivery failed; using the spool");
+                    RelayDelivery::Unacknowledged
+                }
+                Err(error) => {
+                    tracing::debug!(namespace, %error, "hub-first deadline elapsed; using the spool");
+                    RelayDelivery::Unacknowledged
+                }
+            }
+        })
+    }
+}
+
+fn fresh_batch_eligible(batch: &RecordBatch, cluster: &str) -> bool {
+    batch.num_rows() > 0
+        && batch.get_array_memory_size() <= FORWARD_BATCH_BYTES
+        && batch
+            .column_by_name(IMPLICIT_CLUSTER_COLUMN)
+            .is_none_or(|column| {
+                column.as_string::<i32>().iter().all(|origin| {
+                    origin.is_none_or(|origin| origin.is_empty() || origin == cluster)
+                })
+            })
+}
+
+fn encode_fresh_batch(batch: RecordBatch, cluster: &str) -> Result<Vec<u8>, StatsError> {
+    let result = QueryResult {
+        schema: batch.schema(),
+        batches: vec![batch],
+        timings: Default::default(),
+    };
+    let rows = prepare_forward_batches(result, cluster)?;
+    let (ship, _) = rows
+        .first()
+        .ok_or_else(|| StatsError::Internal("empty sealed relay batch".into()))?;
+    encode_ipc(&ship.schema(), std::slice::from_ref(ship))
+        .map_err(|error| StatsError::Internal(format!("encoding fresh relay batch: {error}")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
