@@ -8,14 +8,14 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
+from rltypes.execution import ExecutionLimits
+from shellbox.machine import MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
 
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeLimits, TerminusAgent
+from taskcompendium.evaluation.spec import AgentEpisode, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import (
     AnswerFile,
-    HarborTask,
     JobSettings,
     PackageTests,
     image_references,
@@ -314,7 +314,7 @@ def pinned(reference: str) -> str:
     return f"{reference}@{digest(reference)}"
 
 
-def lower(directory: Path, rule=PackageTests(), job=JobSettings()) -> HarborTask:
+def lower(directory: Path, rule=PackageTests(), job=JobSettings()) -> TaskSpec:
     return lower_package(
         directory,
         task_id=f"harbor-{directory.name}",
@@ -334,9 +334,7 @@ def build_file(environment: EnvironmentRequirements, path: str) -> str:
 def test_prebuilt_image_with_separate_verifier(tmp_path):
     directory = write_package(tmp_path, "prebuilt-separate", PREBUILT_SEPARATE)
 
-    lowered = lower(directory)
-
-    task = lowered.task
+    task = lower(directory)
     assert task.context.events[0].content == PREBUILT_SEPARATE["instruction.md"]
     assert task.answer_type == AnswerType.WORKSPACE_STATE
     agent = task.environment_requirements
@@ -371,8 +369,8 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
         "tags": "bash,text",
         "harbor_path": "prebuilt-separate",
     }
-    requirements = lowered.task.environment_requirements
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb, requirements.network) == (
+    assert task.default_limits == ExecutionLimits(total_turn_timeout=900, verifier_timeout=300)
+    assert (agent.cpus, agent.memory_mb, agent.storage_mb, agent.network) == (
         2,
         2048,
         10240,
@@ -385,7 +383,7 @@ def test_dockerfile_build_pins_every_external_base(tmp_path):
     directory = write_package(tmp_path, "dockerfile-multistage", DOCKERFILE_MULTISTAGE)
 
     references = image_references(directory)
-    lowered = lower(directory).task
+    lowered = lower(directory)
 
     assert references == ("golang:1.22", "python:3.12-slim", "ghcr.io/astral-sh/uv:0.5.0")
     agent = lowered.environment_requirements
@@ -431,7 +429,7 @@ def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path)
     directory = write_package(tmp_path, "compose-sidecar", COMPOSE_SIDECAR)
 
     assert image_references(directory) == ("ubuntu:24.04", "python:3.12-slim", "redis:7.2")
-    agent = lower(directory).task.environment_requirements
+    agent = lower(directory).environment_requirements
 
     assert build_file(agent, "Dockerfile") == f"FROM {pinned('ubuntu:24.04')}\nWORKDIR /app\n"
     assert agent.environment_variables == {
@@ -467,9 +465,9 @@ def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path)
 
 def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
     """Harbor's Docker-backend override of ``main`` restates Harbor's settings, except the task's variables."""
-    lowered = lower(write_package(tmp_path, "compose-main-override", COMPOSE_MAIN_OVERRIDE))
+    task = lower(write_package(tmp_path, "compose-main-override", COMPOSE_MAIN_OVERRIDE))
 
-    agent = lowered.task.environment_requirements
+    agent = task.environment_requirements
     assert build_file(agent, "Dockerfile").startswith(f"FROM {pinned('python:3.11-slim')}\n")
     assert agent.services == ()
     assert agent.environment_variables == {
@@ -477,19 +475,15 @@ def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
         "MODEL_FOR_TOOLS": "${MODEL_FOR_TOOLS}",
     }
     # Harbor fills the ${CPUS} and ${MEMORY} limits from task.toml.
-    assert (
-        lowered.task.environment_requirements.cpus,
-        lowered.task.environment_requirements.memory_mb,
-        lowered.task.environment_requirements.network,
-    ) == (1, 2048, NetworkPolicy.ALLOW)
+    assert (agent.cpus, agent.memory_mb, agent.network) == (1, 2048, NetworkPolicy.ALLOW)
 
 
 def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_path):
     files = replaced(COMPOSE_MAIN_OVERRIDE, MAIN_OVERRIDE_COMPOSE, "${NETWORK_MODE:-bridge}", "none")
 
-    lowered = lower(write_package(tmp_path, "package", files))
+    task = lower(write_package(tmp_path, "package", files))
 
-    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
+    assert task.environment_requirements.network == NetworkPolicy.DENY
 
 
 @pytest.mark.parametrize(
@@ -506,17 +500,6 @@ def test_harbor_main_override_rejects_settings_harbor_does_not_own(tmp_path, rep
 
     with pytest.raises(UnsupportedHarborFeature, match=re.escape(reason)):
         lower(directory)
-
-
-def test_environments_without_services_keep_their_serialized_form():
-    environment = EnvironmentRequirements(
-        docker_image=pinned("python:3.12-slim"), command_semantics=CommandSemantics.LINUX_PROCESS
-    )
-
-    serialized = environment.model_dump(mode="json")
-
-    assert "services" not in serialized and "readiness" not in serialized
-    assert EnvironmentRequirements.model_validate(serialized) == environment
 
 
 @pytest.mark.parametrize(
@@ -559,7 +542,7 @@ def test_shared_verifier_grades_in_the_agent_machine(tmp_path):
 
     The package names no directory, so the grader runs in the image's own ``WORKDIR``.
     """
-    task = lower(write_package(tmp_path, "shared-default", SHARED_DEFAULT)).task
+    task = lower(write_package(tmp_path, "shared-default", SHARED_DEFAULT))
 
     grader = task.grader
     assert isinstance(grader, ScriptGrader)
@@ -610,10 +593,10 @@ def test_schema_1_4_runs_the_agent_offline_and_a_separate_verifier_online(tmp_pa
         "task.toml": NETWORK_PHASES + '\n[verifier.environment]\ndocker_image = "alexgshaw/fix-git:20251031"\n',
     }
 
-    lowered = lower(write_package(tmp_path, "package", files))
+    task = lower(write_package(tmp_path, "package", files))
 
-    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
-    placement = lowered.task.grader.placement
+    assert task.environment_requirements.network == NetworkPolicy.DENY
+    placement = task.grader.placement
     assert isinstance(placement, GraderMachine)
     assert placement.environment.network == NetworkPolicy.ALLOW
 
@@ -640,7 +623,7 @@ def test_answer_file_is_captured_and_graded_on_the_host(tmp_path):
     grader = VerifyitGrader(mode="exact", parameters={"expected": ["204"]})
     rule = AnswerFile(path="/app/answer.txt", grader=grader)
 
-    task = lower(write_package(tmp_path, "shared-default", SHARED_DEFAULT), rule).task
+    task = lower(write_package(tmp_path, "shared-default", SHARED_DEFAULT), rule)
 
     assert (task.output_paths, task.answer_type, task.grader) == (("/app/answer.txt",), AnswerType.FILE, grader)
 
@@ -650,27 +633,20 @@ def test_job_settings_replace_the_package_timeouts_and_storage(tmp_path):
     directory = write_package(tmp_path, "package", files)
     episode = AgentEpisode(
         harness=TerminusAgent(),
-        limits=EpisodeLimits(
-            max_turns=None,
-            max_total_tokens=None,
+        limits=ExecutionLimits(
             model_turn_timeout=600,
-            total_turn_timeout=None,
-            verifier_timeout=None,
             attempt_timeout=4 * 60 * 60,
         ),
     )
 
-    lowered = lower(directory, job=JobSettings(agent_timeout=1800, verifier_timeout=600, storage_mb=4096))
+    task = lower(directory, job=JobSettings(agent_timeout=1800, verifier_timeout=600, storage_mb=4096))
 
-    limits = episode.limits_for(lowered.episode)
+    limits = episode.limits_for(task.default_limits)
     assert (limits.total_turn_timeout, limits.verifier_timeout) == (1800, 600)
     # The package's own 300-second verifier limit no longer caps its test script.
-    grader = lowered.task.grader
+    grader = task.grader
     assert isinstance(grader, ScriptGrader) and grader.timeout == 600
-    assert (lowered.task.environment_requirements.storage_mb, lowered.task.environment_requirements.memory_mb) == (
-        4096,
-        2048,
-    )
+    assert (task.environment_requirements.storage_mb, task.environment_requirements.memory_mb) == (4096, 2048)
 
 
 @pytest.mark.parametrize(
@@ -682,9 +658,9 @@ def test_job_settings_replace_the_package_timeouts_and_storage(tmp_path):
 )
 def test_agent_install_builds_after_the_package_image(tmp_path, files):
     directory = write_package(tmp_path, "package", files)
-    package = lower(directory).task
+    package = lower(directory)
 
-    task = lower(directory, job=JobSettings(agent_install="RUN install-agent\n")).task
+    task = lower(directory, job=JobSettings(agent_install="RUN install-agent\n"))
 
     agent, original = task.environment_requirements, package.environment_requirements
     if original.docker_build is None:

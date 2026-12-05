@@ -3,12 +3,11 @@
 
 """Harbor task packages as agent-episode evaluation corpora.
 
-A declaration pins a package source, a grading rule, the agent and its token limits. Each package
-lowers to a TaskSpec through ``taskcompendium.importers.harbor``; the package's own timeouts,
-resources and network policy become the item's ``EpisodeInputs``. A source's ``JobSettings``
-replace a package's timeouts or storage, as a Harbor job's overrides do, and can install an agent,
-such as Pi, that the package's image lacks. Container images are pinned by a
-checked-in lock, ``harbor_images/<lock>.json``, so a rebuild lowers the same images. Datasets whose
+A declaration pins a package source, a grading rule, the agent and its token limits.
+``taskcompendium.importers.harbor`` lowers each package's timeouts, resources and network policy
+to the task's ``default_limits`` and ``environment_requirements``. A source's ``JobSettings`` can
+override package timeouts and storage and install agents such as Pi. The checked-in
+``harbor_images/<lock>.json`` pins container images across rebuilds. Datasets whose
 packages name the same images share a lock. Refresh a lock after changing a source revision::
 
     uv run python -m experiments.evaluation.benchmarks.agentic lock <lock>
@@ -24,11 +23,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
+from rltypes.execution import ExecutionLimits
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeAgent,
-    EpisodeInputs,
-    EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
     Metric,
@@ -67,7 +65,6 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 logger = logging.getLogger(__name__)
 
-EPISODE_LABEL = "harbor_episode"
 IMAGE_LOCKS = Path(__file__).with_name("harbor_images")
 REWARD = Metric(name="reward", kind=MetricKind.CONTINUOUS, higher_is_better=True)
 MODEL_TURN_TIMEOUT = 600
@@ -151,7 +148,7 @@ class HarborConversion:
             extract_package(row.data["archive"], directory)
             edit_package(directory, edits)
             try:
-                lowered = lower_package(
+                task = lower_package(
                     directory,
                     task_id=row.id,
                     source=row.source,
@@ -161,15 +158,12 @@ class HarborConversion:
                 )
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
-        task = lowered.task
-        labels = {**task.labels, EPISODE_LABEL: lowered.episode.model_dump_json(exclude_unset=True)}
-        return task.model_copy(update={"labels": labels, "tags": ("eval",)})
+        return task.model_copy(update={"tags": ("eval",)})
 
 
 def harbor_item(task: TaskSpec, *, agent: AgentEpisode) -> EvaluationItem:
-    """Run ``agent`` with the episode inputs the package declared."""
-    episode = EpisodeInputs.model_validate_json(task.labels[EPISODE_LABEL])
-    return EvaluationItem(task_id=task.id, source_row=task.source.row, operation=agent, episode=episode)
+    """Run ``agent`` on ``task`` with the limits and resources declared on the task."""
+    return EvaluationItem(task_id=task.id, source_row=task.source.row, operation=agent)
 
 
 def image_lock(recipe: str) -> dict[str, str]:
@@ -180,6 +174,7 @@ def harbor_protocol(
     benchmark: str,
     version: str,
     *,
+    agent: AgentEpisode,
     max_output_tokens: int,
     requires_judge: bool,
     trials: int,
@@ -194,6 +189,7 @@ def harbor_protocol(
         requires_judge=requires_judge,
         version=version,
         operation=OperationKind.AGENT_EPISODE,
+        agent=agent,
         sampling=Sampling(
             temperature=None, top_p=None, top_k=None, max_tokens=max_output_tokens, stop=(), chat_template_kwargs={}
         ),
@@ -276,12 +272,8 @@ def harbor_source(
         **({"edits": dataset.edits} if dataset.edits else {}),
     }
     # Harbor's limits: each package sets its agent and verifier timeouts, and Harbor caps no turns or tokens.
-    limits = EpisodeLimits(
-        max_turns=None,
-        max_total_tokens=None,
+    limits = ExecutionLimits(
         model_turn_timeout=MODEL_TURN_TIMEOUT,
-        total_turn_timeout=None,
-        verifier_timeout=None,
         attempt_timeout=dataset.attempt_timeout,
     )
     episode = AgentEpisode(harness=agent, limits=limits, max_input_tokens=max_input_tokens)
@@ -309,13 +301,13 @@ def harbor_source(
             harbor_protocol(
                 dataset.benchmark,
                 dataset.version,
+                agent=episode,
                 max_output_tokens=max_output_tokens,
                 requires_judge=dataset.requires_judge,
                 trials=trials,
             ),
             partial(harbor_item, agent=episode),
             protocol_name=protocol or agent.kind,
-            agent=episode,
         ),
         pipeline=prepare_evaluation,
     )

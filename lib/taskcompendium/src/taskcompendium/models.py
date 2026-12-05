@@ -21,6 +21,7 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
+from rltypes.execution import ExecutionLimits
 from shellbox.image import TaskResource
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
@@ -934,6 +935,7 @@ class TaskSpec(BaseModel):
     source: Source
     schema_version: str = SCHEMA_VERSION
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
+    default_limits: ExecutionLimits | None = Field(default=None, exclude_if=lambda value: value is None)
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 

@@ -133,12 +133,14 @@ class RolloutEngine:
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
         events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)
+        cleanup_timeout = spec.limits.cleanup_timeout
+        assert cleanup_timeout is not None
         attempt = _Attempt(
             spec,
             harness,
             rollout_id,
             _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
-            _Cleanup(spec.limits.cleanup_timeout),
+            _Cleanup(cleanup_timeout),
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
@@ -154,7 +156,7 @@ class RolloutEngine:
                 events.emit(AttemptEnded(attempt.recorder.stop_reason, None, None, duration, turns, total_tokens))
             else:
                 events.emit(AttemptEnded(None, failure[0], repr(failure[1]), duration, turns, total_tokens))
-            delivery = await events.close(spec.limits.cleanup_timeout)
+            delivery = await events.close(cleanup_timeout)
         finally:
             events.cancel()
         rollout = attempt.recorder.rollout(rollout_id, attempt.outputs)

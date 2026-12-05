@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from pydantic import JsonValue
+from rltypes.execution import ExecutionLimits
 from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
@@ -45,7 +46,6 @@ from rolloutengine.models import (
     ContextRecovery,
     EventSink,
     Prompt,
-    RolloutLimits,
     ToolCallCompleted,
 )
 
@@ -195,7 +195,7 @@ class ShellHarness(Harness):
         if self.output_limit_bytes <= 0:
             raise ValueError(f"The output limit must be a positive number of bytes: {self.output_limit_bytes!r}")
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         shell_tool = resolve_shell_tool(task, self.shell_tool)
         turn_limit = limits.tool_turn_timeout
         if self.command_timeout is not None and turn_limit is not None and self.command_timeout >= turn_limit:

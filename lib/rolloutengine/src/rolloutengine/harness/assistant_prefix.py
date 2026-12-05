@@ -6,11 +6,12 @@
 from dataclasses import dataclass
 from typing import Any
 
+from rltypes.execution import ExecutionLimits
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, TextMessage
 from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
-from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt
 
 ASSISTANT_PREFIX_HARNESS = "assistant_prefix"
 
@@ -34,7 +35,7 @@ class AssistantPrefixHarness(Harness):
 
     context_recovery = ContextRecovery.NEVER
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         assistant_prefix_prompt(task)
         if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
             raise UnsupportedTask("An assistant-prefix task must submit a plain-text continuation")

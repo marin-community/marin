@@ -6,12 +6,13 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from rltypes.execution import ExecutionLimits
 from taskcompendium.direct_chat import unsupported_direct_chat_features
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
 from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
-from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt
 
 EXACT_CHAT_HARNESS = "exact_chat"
 
@@ -24,7 +25,7 @@ class ExactChatHarness(Harness):
 
     options: dict[str, Any] = field(default_factory=dict)
 
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
+    def check(self, task: TaskSpec, limits: ExecutionLimits) -> None:
         unsupported = tuple(
             feature for feature in unsupported_direct_chat_features(task) if feature != "grader.placement"
         )

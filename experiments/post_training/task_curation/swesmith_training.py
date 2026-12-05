@@ -65,7 +65,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
         lock = json.loads((package / _PI_LOCK).read_text())
         if lock.get("packages", {}).get(_PI_LOCK_PACKAGE, {}).get("version") != SWESMITH_PI_VERSION:
             raise ValueError(f"SWESmith package does not lock Pi {SWESMITH_PI_VERSION}: {task.id}")
-        lowered = lower_package(
+        native = lower_package(
             package,
             task_id=task.id,
             source=task.source,
@@ -73,7 +73,6 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             image_digests=image_digests,
             job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
         )
-    native = lowered.task
     requirements = native.environment_requirements
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
         raise ValueError(f"Archived setup does not match the admitted SWESmith setup: {task.id}")

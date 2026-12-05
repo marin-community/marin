@@ -160,6 +160,8 @@ def build_resources(
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
+    if settings.limits.cleanup_timeout is None:
+        raise ValueError("Environment cleanup timeout must be explicit")
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}

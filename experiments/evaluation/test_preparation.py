@@ -209,13 +209,13 @@ def test_agent_corpus_publishes_only_its_declared_agent(local_graph, agent_sourc
     root, options = local_graph
     (root / "rows.jsonl").write_text(json.dumps({"prompt": "Name a color"}) + "\n")
     dataset = agent_source.config
-    assert dataset is not None and dataset.agent is not None
+    assert dataset is not None and dataset.protocol.agent is not None
 
     artifact = run(prepare_evaluation(agent_source, options), max_concurrent=1)[0]
-    assert next(evaluation_cases(artifact.path)).item.operation == dataset.agent
+    assert next(evaluation_cases(artifact.path)).item.operation == dataset.protocol.agent
 
     # Launchers record the declared agent, so an item running another harness must not publish.
-    other = dataset.agent.model_copy(update={"harness": ShellAgent()})
+    other = dataset.protocol.agent.model_copy(update={"harness": ShellAgent()})
     mismatched = replace(agent_source, config=replace(dataset, item_builder=partial(dataset.item_builder, agent=other)))
     step = prepare_evaluation(mismatched, options)
     with pytest.raises(RuntimeError):

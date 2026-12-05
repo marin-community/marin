@@ -10,7 +10,7 @@ import pytest
 from finestore.rl.rollouts import iter_rollout_attempts, iter_rollouts, rollout_message_to_chat
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
-from rolloutengine.models import RolloutLimits
+from rltypes.execution import ExecutionLimits
 from taskcompendium.convert.answers import answer_task, exact_answer_task, ifeval_task, numeric_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
@@ -112,9 +112,8 @@ def run_floor(tmp_path, monkeypatch, capsys):
             max_tokens=16,
             concurrency=2,
             source_limit=source_limit,
-            limits=RolloutLimits(
+            limits=ExecutionLimits(
                 max_turns=1,
-                max_total_tokens=None,
                 model_turn_timeout=10,
                 tool_turn_timeout=10,
                 total_turn_timeout=20,

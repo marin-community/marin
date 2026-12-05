@@ -959,9 +959,14 @@ def test_agent_launch_requires_the_served_context_window(agent_command, submitte
 @pytest.mark.parametrize("thinking_format", [None, "qwen-chat-template"])
 def test_pi_benchmarks_require_the_models_pi_thinking_format(agent_command, agent_source, monkeypatch, thinking_format):
     dataset = agent_source.config
-    pi = dataset.agent.model_copy(update={"harness": PiAgent(version="0.87.0")})
+    pi = dataset.protocol.agent.model_copy(update={"harness": PiAgent(version="0.87.0")})
     pi_source = replace(
-        agent_source, config=replace(dataset, agent=pi, item_builder=partial(dataset.item_builder, agent=pi))
+        agent_source,
+        config=replace(
+            dataset,
+            protocol=dataset.protocol.model_copy(update={"agent": pi}),
+            item_builder=partial(dataset.item_builder, agent=pi),
+        ),
     )
     catalog = {**evaluation_benchmarks(), **{benchmark.name: benchmark for benchmark in fixed_benchmarks([pi_source])}}
     monkeypatch.setattr("experiments.evaluation.curated.evaluation_benchmarks", lambda: catalog)

@@ -85,7 +85,7 @@ def lowered_task(directory: Path, rule: AnswerFile) -> TaskSpec:
     source = Source(dataset="fixture", revision="fixture", row=directory.name, importer_revision="1")
     return lower_package(
         directory, task_id=directory.name, source=source, rule=rule, image_digests=digests, job=JobSettings()
-    ).task
+    )
 
 
 def grade(directory: Path, rule: AnswerFile, files: dict[str, bytes], server: ResponsesServer) -> GradeResult:
