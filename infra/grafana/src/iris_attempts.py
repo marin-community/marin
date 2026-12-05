@@ -83,3 +83,25 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
           AND (a.finished_at IS NOT NULL
                OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
     ) WHERE started < ended"""
+
+
+def attempt_may_hold_sql(in_clusters: str, start_ms: int, end_ms: int) -> str:
+    """Return a ``task_attempts`` filter keeping every row of each attempt that can hold chips in the range.
+
+    Kept are attempts with a row written in the range or a live sample in the window before its end. This relies
+    on a row's ``ts`` never being earlier than the ``finished_at`` it carries, as the controller writes them. The
+    filter is on the recency window's partition key, so ``held_attempts_sql`` keeps or drops each attempt whole.
+    """
+    attempts = '"iris.controller_db__task_attempts"'
+    return f"""EXISTS (
+        SELECT 1 FROM (
+            SELECT "cluster", task_id, attempt_id FROM {attempts} r
+            WHERE r.ts >= to_timestamp_millis({start_ms}) AND r.ts < to_timestamp_millis({end_ms})
+              AND r."cluster" {in_clusters}
+            UNION
+            SELECT {ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
+            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
+              AND {ROW_CLUSTER} {in_clusters}
+        ) k
+        WHERE k."cluster" = {attempts}."cluster" AND k.task_id = {attempts}.task_id
+          AND k.attempt_id = {attempts}.attempt_id)"""
