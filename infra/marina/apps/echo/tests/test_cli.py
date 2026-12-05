@@ -203,7 +203,7 @@ def test_bearer_token_quiets_only_the_known_missing_email_scope_warning(monkeypa
 
     monkeypatch.setattr(cli, "cached_login_provider", lambda: Provider())
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING, logger="google.oauth2.credentials"):
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [pool.submit(cli.bearer_token) for _ in range(4)]
             tokens = [future.result() for future in futures]

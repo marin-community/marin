@@ -14,12 +14,16 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import pandas as pd
 from huggingface_hub import HfApi, hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.license_publication import publish_licensed_population
+
+SOURCE_ID = "Nemotron:Nemotron-Cascade-2-RL-data/MOPD"
 PARENT_REPO = "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-retained-20261116-b-v1"
 CANDIDATE_REPO = "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1"
 EVIDENCE_PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd"
@@ -105,17 +109,16 @@ def main() -> None:
     with open(lineage_path, "w") as stream:
         json.dump(lineage, stream, indent=1)
 
-    api.create_repo(CANDIDATE_REPO, repo_type="dataset", private=True, exist_ok=True)
-    api.upload_file(
-        path_or_fileobj=candidate_path, path_in_repo="tasks.parquet", repo_id=CANDIDATE_REPO, repo_type="dataset"
+    published = publish_licensed_population(
+        SOURCE_ID,
+        CANDIDATE_REPO,
+        Path(root),
+        ("tasks.parquet", "improvement-lineage.json"),
+        body="# Cascade-2 MOPD\n\n" + lineage["ruling"] + "\n",
+        pretty_name="Cascade-2 MOPD ruled-row-exclusion candidate",
+        use="train",
     )
-    api.upload_file(
-        path_or_fileobj=lineage_path,
-        path_in_repo="improvement-lineage.json",
-        repo_id=CANDIDATE_REPO,
-        repo_type="dataset",
-    )
-    print("candidate revision:", api.repo_info(CANDIDATE_REPO, repo_type="dataset").sha)
+    print("candidate revision:", published.revision)
 
 
 if __name__ == "__main__":

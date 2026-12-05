@@ -34,6 +34,8 @@ def checkout(tmp_path: Path) -> Path:
     repo = tmp_path / "checkout"
     repo.mkdir()
     git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
     (repo / "seed.txt").write_text("seed\n")
     git(repo, "add", "seed.txt")
     git(repo, "commit", "-m", "base")

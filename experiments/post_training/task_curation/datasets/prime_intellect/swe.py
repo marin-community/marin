@@ -132,6 +132,7 @@ def native_package(
         "files": {name: base64.b64encode(content).decode() for name, content in files.items()},
         "file_metadata": {name: {"mode": "0755" if name.endswith(".sh") else "0644", "mtime_ns": 0} for name in files},
         "archive_links": {},
+        "directory_metadata": {},
         "archive_sha256": hashlib.sha256(json.dumps(row.data, sort_keys=True).encode()).hexdigest(),
     }
     task = native_task(replace(row, data=decoded), context)

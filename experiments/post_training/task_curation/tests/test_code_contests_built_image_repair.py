@@ -53,6 +53,7 @@ def test_binding_declares_the_campaign_controls():
     )
 
 
+@pytest.mark.data_integration
 def test_convert_rebinds_the_v4_reward_payload_and_keeps_the_built_image(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -78,6 +79,7 @@ def test_convert_rebinds_the_v4_reward_payload_and_keeps_the_built_image(first_r
     assert task.context == result.task.context
 
 
+@pytest.mark.data_integration
 def test_oracleless_population_runs_the_no_oracle_control(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)

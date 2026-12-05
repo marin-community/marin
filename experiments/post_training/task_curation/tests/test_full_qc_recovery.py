@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from marin.inference import iris as inference
@@ -86,6 +87,7 @@ def test_review_reconnects_after_serving_moves_and_preserves_valid_cache(review_
     assert session.model.endpoint.base_url == first_url + "/v1"
 
 
+@pytest.mark.usefixtures("serving_model_config")
 def test_initial_connection_recovers_registration_lost_after_ready_probe(review_server, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     spec = local_reviewer(ReviewerVersion.V2)

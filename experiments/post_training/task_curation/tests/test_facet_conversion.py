@@ -45,6 +45,7 @@ def test_pristine_image_replaces_the_build_without_changing_native_task_contract
             ),
             data={
                 "archive_links": {},
+                "directory_metadata": {},
                 "archive_sha256": hashlib.sha256(b"original native archive").hexdigest(),
                 "files": {name: base64.b64encode(value).decode() for name, value in files.items()},
                 "file_metadata": {

@@ -3,6 +3,7 @@
 
 """Full pinned long-context populations and run-time eligibility policy."""
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     CohortOrder,
@@ -93,6 +94,7 @@ GRAPHWALKS_CONTEXT_POLICY = ContextPolicy(
 def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             id="Evalchemy:" + name.lower(),
             upstream_dataset=name.lower(),
@@ -150,6 +152,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         mrcr_source(name="MRCR-65k", max_context=65472),
         RlDataSource(
             info=SourceInfo(
+                task_format=TaskFormat.TASKSPEC,
                 data_restriction=DataRestriction.OPEN,
                 id="Evalchemy:graphwalks",
                 upstream_dataset="graphwalks",

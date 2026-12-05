@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -41,6 +42,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
     rows = 500 if mini else 4326
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             id="Evalchemy:" + name,
             upstream_dataset=name,
@@ -101,6 +103,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
     name = "simpleqa-verified-thinking" if thinking else "simpleqa-verified"
     return RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             id="Evalchemy:" + name,
             upstream_dataset=name,

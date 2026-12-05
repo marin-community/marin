@@ -72,13 +72,13 @@ class RecordingCluster:
 
         Values are the wire job-state enum numbers; SUCCEEDED decodes without a prefix.
         """
-        return {job_id.to_wire(): job_pb2.JobState.Value("JOB_STATE_SUCCEEDED") for job_id in job_ids}
+        return {job_id.to_wire(): job_pb2.JOB_STATE_SUCCEEDED for job_id in job_ids}
 
     def wait_for_job(self, job_id, timeout=300.0, poll_interval=30.0):
         """The fake cluster reports every job succeeded, so a blocking wait returns at once."""
         status = job_pb2.JobStatus()
         status.job_id = job_id.to_wire()
-        status.state = job_pb2.JobState.Value("JOB_STATE_SUCCEEDED")
+        status.state = job_pb2.JOB_STATE_SUCCEEDED
         return status
 
     def submit_job(
@@ -476,8 +476,7 @@ def test_a_builder_without_a_target_cluster_pins_no_cluster(tmp_path, monkeypatc
 
     assert submitted.job_id
     build_name = sorted(cluster.env_vars)[0]
-    proto_constraints = [constraint for constraint in submitted_build_constraints(cluster, build_name)]
-    assert not proto_constraints
+    assert not cluster.kwargs[build_name].get("constraints")
 
 
 def test_the_publish_path_raises_the_build_job_memory_when_asked(tmp_path, monkeypatch):
@@ -556,9 +555,3 @@ def test_the_build_driver_reports_failures_on_stdout(tmp_path):
     assert result.returncode == 1
     assert "Traceback" in result.stdout
     assert result.stderr == ""
-
-
-def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:
-    """The cluster constraints the build job for ``name`` was submitted with."""
-    recorded: dict[str, dict[str, object]] = getattr(cluster, "kwargs", {})
-    return list(recorded.get(name, {}).get("constraints", []))

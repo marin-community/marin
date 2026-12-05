@@ -4,6 +4,7 @@
 """Detect one row's task format from its payload structure; declared must equal detected."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,11 +67,11 @@ class FormatRow:
     comes from its TaskSpec's own layout, or from the blend-record schema.
     """
 
-    raw: dict[str, Any]
+    raw: Mapping[str, Any]
     task: TaskSpec | None = None
 
 
-def cohort_row_task(record: dict[str, Any]) -> TaskSpec | None:
+def cohort_row_task(record: Mapping[str, Any]) -> TaskSpec | None:
     """Read one cohort-carrier row's TaskSpec, unwrapping the lowered envelope.
 
     The public reader for cohort-carrier rows: a ``task_spec`` row parses
@@ -98,7 +99,7 @@ def _parsed_task(row: FormatRow) -> TaskSpec | None:
     return None
 
 
-def _is_blend_record(record: dict[str, Any]) -> bool:
+def _is_blend_record(record: Mapping[str, Any]) -> bool:
     """The MarinSkyRL blend-record schema the existing blend reader decodes.
 
     Blend rows carry a request with its input events and one component identity:

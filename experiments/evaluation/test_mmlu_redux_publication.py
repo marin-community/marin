@@ -7,6 +7,7 @@ import json
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from finestore.rl.curation import TaskFormat
 from fray.local_backend import LocalClient
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
@@ -54,7 +55,15 @@ def test_publication_renders_zeroeval_prompt_with_subject_groups(tmp_path):
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            publish_evaluation_corpus(recipe, protocol, dataset.item_builder, context, str(source_root), str(output))
+            publish_evaluation_corpus(
+                recipe,
+                protocol,
+                dataset.item_builder,
+                context,
+                str(source_root),
+                str(output),
+                declared_task_format=TaskFormat.TASKSPEC,
+            )
     finally:
         client.shutdown()
     cases = sorted(evaluation_cases(str(output)), key=lambda case: case.item.source_ordinal)

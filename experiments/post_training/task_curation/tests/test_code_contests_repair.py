@@ -66,6 +66,7 @@ def test_binding_declares_the_campaign_controls():
     )
 
 
+@pytest.mark.data_integration
 def test_convert_verifies_the_hash_and_keeps_the_pinned_grader(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -83,6 +84,7 @@ def test_convert_verifies_the_hash_and_keeps_the_pinned_grader(first_row):
     assert {change.field for change in result.changes} == {"source"}
 
 
+@pytest.mark.data_integration
 def test_oracleless_population_runs_the_no_oracle_control(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -105,6 +107,7 @@ def test_convert_rejects_a_row_that_differs_from_its_recorded_hash():
         convert(row, parent_context())
 
 
+@pytest.mark.data_integration
 def test_parse_refuses_a_grader_environment_with_a_rebuild_surface(first_row):
     # The TaskSpec model itself refuses image + lock combinations before the repair runs.
     task = convert(first_row, parent_context()).task
@@ -116,6 +119,7 @@ def test_parse_refuses_a_grader_environment_with_a_rebuild_surface(first_row):
         TaskSpec.model_validate_json(locked.model_dump_json())
 
 
+@pytest.mark.data_integration
 def test_convert_rejects_a_grader_environment_without_a_pinned_image(first_row):
     # A lock-only grader environment parses; the repair refuses any surface that is
     # not the release's own digest-pinned image.

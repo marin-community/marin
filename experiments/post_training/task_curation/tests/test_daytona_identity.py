@@ -188,3 +188,35 @@ def test_actor_capacity_keeps_separate_grader_snapshot_resources():
     }
     measured = count_lowered_spec_identities([("independent", {"task": task, "runtime": runtime})])
     assert measured.distinct == 2 and not measured.execution_failures
+
+
+def test_native_task_toml_controls_snapshot_resources(tmp_path):
+    task_toml = b"""[environment]
+cpus = 4
+memory_mb = 8192
+storage_mb = 4096
+
+[verifier]
+timeout_sec = 750.0
+
+[agent]
+timeout_sec = 1800.0
+"""
+    dockerfile = b"FROM ubuntu:24.04\nWORKDIR /testbed\n"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in (("task.toml", task_toml), ("environment/Dockerfile", dockerfile)):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    result = count_task_identities([("native-fixture", buffer.getvalue())])
+
+    staged = tmp_path / "environment"
+    staged.mkdir()
+    (staged / "Dockerfile").write_bytes(dockerfile)
+    (staged / "Dockerfile").chmod(0o644)
+    expected = snapshot_name(DockerfileSource(staged, staged / "Dockerfile"), Resources(cpu=4, memory=8, disk=4))
+    assert result.distinct == 1
+    assert result.sizes == {expected: 1}
+    assert not result.failures
+    assert not result.execution_failures

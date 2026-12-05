@@ -1078,8 +1078,8 @@ class TaskSpec(BaseModel):
         )
         task = handler(value)
         if source_json is not None:
-            task._source_json = source_json
-            task._validated_model_json = task.model_dump_json()
+            assert task.__pydantic_private__ is not None
+            task.__pydantic_private__.update(_source_json=source_json, _validated_model_json=task.model_dump_json())
         return task
 
     def source_document(self, *, exclude: frozenset[str] = frozenset()) -> dict[str, Any]:

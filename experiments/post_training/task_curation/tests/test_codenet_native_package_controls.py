@@ -1,43 +1,38 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The codenet native-package control route, against the real post-repair row bytes."""
+"""Native-package control reward handling at the machine boundary."""
 
 
-import pyarrow.parquet as pq
+import json
+
 import pytest
-from huggingface_hub import hf_hub_download
 from shellbox.backends.daytona.machine import MachineTerminated
 from shellbox.machine import Command
-from taskcompendium.pipeline.models import RawRow, Source
+from taskcompendium.models import NoGrader, ResourceGroups, TaskSpec
+from taskcompendium.runtime.resources import inline_resource
 
 import experiments.post_training.task_curation.ingest_stages.backend as backend
-from experiments.post_training.task_curation.datasets.tasktrove.codenet_case_regeneration_repair import convert
 from experiments.post_training.task_curation.ingest_stages.backend import (
     native_package_control_checks,
     native_package_verifier,
 )
-
-RELEASE_REPO = "open-athena/task-trove-laion-exp-rpt-codenet-python-v4-36a8f53c-taskcompendium-20261112"
-RELEASE_REVISION = "339b44af844aa0742706a9f8ab8a4d6a145f36f0"
+from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
 
 
 @pytest.fixture(scope="module")
 def repaired_task():
-    """The real first pinned row through the repair binding: the post-repair TaskSpec."""
-    file_path = hf_hub_download(
-        repo_id=RELEASE_REPO, repo_type="dataset", filename="tasks.parquet", revision=RELEASE_REVISION
+    """A local native-package fixture exercises reward handling without a release download."""
+    task = TaskSpec.model_validate(json.loads(prebuilt_task("native-control")["lowered_task_spec"])["task"])
+    return task.model_copy(
+        update={
+            "grader": NoGrader(reason="Native package verifier"),
+            "resources": ResourceGroups(
+                verifier=(inline_resource("tests/test.sh", b"test -f /app/result\n"),),
+                oracle=(inline_resource("solution/solve.sh", b"touch /app/result\n"),),
+            ),
+        }
     )
-    row = RawRow(
-        pq.read_table(file_path).slice(0, 1).to_pylist()[0]["path"],
-        Source(dataset=RELEASE_REPO, revision=RELEASE_REVISION, row="tasks.parquet:0", importer_revision="repair"),
-        pq.read_table(file_path).slice(0, 1).to_pylist()[0],
-    )
-    result = convert(
-        row, __import__("taskcompendium.pipeline.inputs", fromlist=["ConversionContext"]).ConversionContext({}, None)
-    )
-    assert not hasattr(result, "kind"), "the first pinned row must convert (24 sealed cases)"
-    return result.task
 
 
 class FakeMachine:

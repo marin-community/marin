@@ -56,6 +56,7 @@ def test_the_binding_keeps_row_contracts_and_declares_the_oracle_golden():
     assert INGEST_CONVERTER.grader is None
 
 
+@pytest.mark.data_integration
 def test_every_drift_excluded_row_yields_its_recorded_answer_reply(row_specs):
     """Each row excluded by the drift run carries its oracle; the declared golden runs the row's
     solve script and submits its recorded answer — the delivery contract the 2026-11-29 controls
@@ -75,6 +76,7 @@ def test_every_drift_excluded_row_yields_its_recorded_answer_reply(row_specs):
             assert golden.answer_file == "/solution/answer.txt", f"{task.id}: the golden drops the recorded answer"
 
 
+@pytest.mark.data_integration
 def test_every_workspace_graded_row_lets_the_solve_script_files_be_the_submission(row_specs):
     """A workspace-graded row's golden captures the solve script's files; the recorded answer
     file is absent, so a declared answer path would score the unreadable-file zero the first

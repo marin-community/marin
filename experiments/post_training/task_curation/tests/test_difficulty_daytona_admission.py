@@ -39,7 +39,7 @@ def test_data_gate_reads_all_inventory_and_reserves_two_thirds_of_total(monkeypa
         async def __aexit__(self, *_):
             pass
 
-        def list(self, *, request_timeout):
+        def list(self, *, request_timeout, query=None):
             async def pages():
                 identifier = 0
                 for state, count in (

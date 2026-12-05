@@ -159,18 +159,10 @@ def declared_native_requirements(
 def native_requirements(path: Path) -> ExecutionRequirements:
     document = tomllib.loads((path / "task.toml").read_text())
     complete = native_execution_limits(document).requirements
-    if complete is not None:
+    if complete is not None and not {"memory", "storage"}.intersection(document["environment"]):
         return complete
-    from harbor_config.models.task.config import EnvironmentConfig as NativeEnvironmentConfig  # noqa: PLC0415
-
-    environment = NativeEnvironmentConfig.model_validate(document["environment"])
-    return ExecutionRequirements(
-        cpus=environment.cpus,
-        memory_mb=environment.memory_mb,
-        storage_mb=environment.storage_mb,
-        agent_timeout_sec=document["agent"]["timeout_sec"],
-        verifier_timeout_sec=document["verifier"]["timeout_sec"],
-    )
+    inspected = harbor_inspection("native-requirements", [str(path)])
+    return ExecutionRequirements.model_validate(inspected[str(path)])
 
 
 def native_verifier_profile(path: Path, source_runtime: TaskSpecRuntimeBinding | None = None) -> VerifierResourceProfile:
@@ -1222,8 +1214,13 @@ def calibrate_cohort(
     initial_verifier_execution_requirements: dict[str, ExecutionRequirements | None] | None = None,
     *,
     trial_cleanup_grace_sec: float | None = None,
-) -> None:
-    """Fold calibration into full-population oracle filtering; collect the same trials afterward."""
+) -> int:
+    """Calibrate the population and persist its task map for collection or retry.
+
+    Returns:
+        Number of trials with verifier rewards and no exception. Zero is returned
+        after saving failed-attempt evidence; callers decide whether to fail.
+    """
     mappings = json.loads(task_map.read_text())
     # Finish the complete identity preflight before any trial can create a machine.
     task_ids = [task.id for task, _runtime in calibration_contracts(cohort, mappings)]
@@ -1269,13 +1266,9 @@ def calibrate_cohort(
         document = json.loads(result_path.read_text())
         if document.get("exception_info") is None and (document.get("verifier_result") or {}).get("rewards"):
             graded += 1
-    if graded == 0:
-        raise RuntimeError(
-            f"Calibration graded no oracle trials across {len(calibrated)} tasks: every control failed "
-            "before its verifier ran. Read the attempts' result.json exception_info for the cause."
-        )
     ordered = {task_id: calibrated[task_id] for task_id in task_ids}
     (destination / "task-map.json").write_text(json.dumps(ordered, indent=2) + "\n")
+    return graded
 
 
 def backend_code_files(root: Path) -> dict[str, str]:
@@ -1542,8 +1535,13 @@ def retry_cohort(
     concurrency: int,
     prepare_attempt: Callable[[Path, ExecutionRequirements], None] | None = None,
     host_admission: LocalHostAdmission | None = None,
-) -> None:
-    """Run one approved fixed-backend phase using the normal three-attempt infrastructure budget."""
+) -> int:
+    """Run an approved retry phase and persist its merged calibration history.
+
+    Returns:
+        Number of retry trials with verifier rewards and no exception. Zero is
+        returned after saving the retry evidence rather than raising.
+    """
     if destination.exists():
         raise FileExistsError(destination)
     plan = InfrastructureRetryPlan.model_validate_json(plan_path.read_text())
@@ -1610,7 +1608,7 @@ def retry_cohort(
         )
         for task_id, approval in plan.approvals.items()
     }
-    calibrate_cohort(
+    graded = calibrate_cohort(
         cohort,
         parent_map,
         phase,
@@ -1641,6 +1639,7 @@ def retry_cohort(
             transitions[task_id].model_dump(mode="json"),
         ]
     (destination / "task-map.json").write_text(json.dumps(current, indent=2) + "\n")
+    return graded
 
 
 def merge_retry_maps(original: Path, retries: list[Path], output: Path) -> None:
@@ -1668,6 +1667,14 @@ def merge_retry_maps(original: Path, retries: list[Path], output: Path) -> None:
                 raise ValueError(f"Retry changed source task/environment checksum: {task_id}")
             merged[task_id] = mapping
     output.write_text(json.dumps(merged, indent=2) + "\n")
+
+
+def require_graded_trials(graded: int) -> None:
+    if graded == 0:
+        raise RuntimeError(
+            "Calibration graded no oracle trials: every control failed before its verifier ran. "
+            "The task map preserves failed attempts for approved retries; no task is qualified."
+        )
 
 
 def main() -> None:
@@ -1792,7 +1799,8 @@ def main() -> None:
         )
         return
     if args.command == "retry":
-        retry_cohort(args.plan, args.output_dir, args.concurrency, host_admission=host_admission)
+        graded = retry_cohort(args.plan, args.output_dir, args.concurrency, host_admission=host_admission)
+        require_graded_trials(graded)
         return
     if args.command == "merge-retries":
         merge_retry_maps(args.task_map, args.retry_map, args.output)
@@ -1801,7 +1809,7 @@ def main() -> None:
         write_task_map(args.cohort, args.tasks_dir, args.output)
         return
     if args.command == "calibrate":
-        calibrate_cohort(
+        graded = calibrate_cohort(
             args.cohort,
             args.task_map,
             args.output_dir,
@@ -1811,6 +1819,7 @@ def main() -> None:
             args.calibration_solutions,
             host_admission=host_admission,
         )
+        require_graded_trials(graded)
         return
     trial_inputs = ([args.jobs_dir] if args.jobs_dir is not None else []) + args.trial_input
     if not trial_inputs:

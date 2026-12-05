@@ -20,8 +20,6 @@ from pathlib import Path
 
 from taskforge.sandbox import image_archive, image_build
 
-from .test_image_archive import FakeObjectStore
-
 
 def rootfs_tar(path: Path, argv: Path | None = None) -> Path:
     """A synthetic kaniko-style rootfs: an executor script and its ssl certs under kaniko/.
@@ -92,10 +90,10 @@ def test_extract_prefix_matches_dot_slash_members(tmp_path):
     assert (target / "kaniko" / "executor").read_bytes() == b"executor-bytes\n"
 
 
-def test_the_full_archive_path_runs_end_to_end(tmp_path, monkeypatch):
+def test_the_full_archive_path_runs_end_to_end(tmp_path, monkeypatch, object_store: str):
     """crane fetch, rootfs extraction, executor placement, the kaniko invocation, the
     upload, and the manifest — one local pass, no cluster."""
-    endpoint, _server = FakeObjectStore().serve()
+    endpoint = object_store
     monkeypatch.setattr(image_archive, "ENDPOINT", endpoint)
     monkeypatch.setattr(
         image_archive,

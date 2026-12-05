@@ -66,7 +66,7 @@ def recipe_repo(tmp_path: Path) -> RecipeRepo:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
 
-    _git(repo, "init", "-q")
+    _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "fixture@example.org")
     _git(repo, "config", "user.name", "fixture")
     write(RECIPE, "SEALED\n")

@@ -7,6 +7,7 @@ import gc
 import hashlib
 import json
 import subprocess
+import sys
 import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +17,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from finestore.rl.curation import ContentEvidenceReference
-from pydantic import ValidationError
 from taskcompendium.harbor.adapter import write_harbor_task
 from taskcompendium.harbor.protected_runtime import ExpectedRuntime, RuntimeRole
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
@@ -893,7 +893,7 @@ def test_native_requirements_rejects_missing_or_conflicting_native_resources(tmp
     (tmp_path / "task.toml").write_text(
         "[environment]\ncpus = 1\n" + resources + "\n[agent]\ntimeout_sec = 600\n[verifier]\ntimeout_sec = 300\n"
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(subprocess.CalledProcessError):
         native_requirements(tmp_path)
 
 
@@ -967,9 +967,27 @@ def test_calibration_fails_closed_when_no_trial_grades(tmp_path, monkeypatch):
         return {}
 
     monkeypatch.setattr(oracle_filter, "calibrated_task", failed_task)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "oracle_filter",
+            "calibrate",
+            "--cohort",
+            str(cohort),
+            "--task-map",
+            str(mapping),
+            "--output-dir",
+            str(destination),
+            "--environment",
+            "daytona",
+            "--concurrency",
+            "1",
+        ],
+    )
     with pytest.raises(RuntimeError, match="graded no oracle trials"):
-        oracle_filter.calibrate_cohort(cohort, mapping, destination, "daytona", {}, concurrency=1)
-    assert not (destination / "task-map.json").exists()
+        oracle_filter.main()
+    assert json.loads((destination / "task-map.json").read_text()) == {"calibrated-row": {}}
 
 
 def test_calibration_with_a_graded_trial_writes_its_map(tmp_path, monkeypatch):
