@@ -3,9 +3,17 @@
 
 """Concrete Stage 5 Daytona EnvBuilder and Stage 6 concurrent RuntimeControlExecutor adapters."""
 
+import asyncio
+import tempfile
+import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
+
+from shellbox.image import DockerfileSource
 
 from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
@@ -35,6 +43,113 @@ class DaytonaBuildBackend(Protocol):
         declared_startup_timeout: float,
         push_ghcr: bool,
     ) -> DaytonaBuildOutcome: ...
+
+
+class DaytonaSandboxClient(Protocol):
+    """Minimal AsyncDaytona surface required for Stage 5 build & cold-start timing."""
+
+    async def create(self, params: Any) -> Any: ...
+
+    async def delete(self, sandbox: Any) -> Any: ...
+
+
+type SnapshotEnsurer = Callable[[DaytonaSandboxClient, DockerfileSource], Awaitable[str]]
+
+
+async def _shellbox_ensure_snapshot(
+    client: DaytonaSandboxClient,
+    source: DockerfileSource,
+    *,
+    cpu: int,
+    memory: int,
+    disk: int,
+) -> str:
+    # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
+    from daytona import Resources  # noqa: PLC0415  # type: ignore[import-not-found]
+    from shellbox.backends.daytona.snapshot import SnapshotRequest, ensure_snapshot  # noqa: PLC0415
+
+    request = SnapshotRequest(source=source, resources=Resources(cpu=cpu, memory=memory, disk=disk))
+    return await ensure_snapshot(client, request)  # type: ignore[arg-type]
+
+
+def _build_snapshot_sandbox_params(snapshot_name: str) -> Any:
+    # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
+    from daytona import CreateSandboxFromSnapshotParams  # noqa: PLC0415  # type: ignore[import-not-found]
+
+    return CreateSandboxFromSnapshotParams(snapshot=snapshot_name)
+
+
+class DaytonaSdkBuildBackend:
+    """Concrete DaytonaBuildBackend reusing shellbox.backends.daytona.snapshot.ensure_snapshot."""
+
+    def __init__(
+        self,
+        *,
+        client_factory: Callable[[], AbstractAsyncContextManager[DaytonaSandboxClient]],
+        cpu: int = 2,
+        memory: int = 4,
+        disk: int = 10,
+        snapshot_ensurer: SnapshotEnsurer | None = None,
+        params_factory: Callable[[str], Any] = _build_snapshot_sandbox_params,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._client_factory = client_factory
+        self._cpu = cpu
+        self._memory = memory
+        self._disk = disk
+        self._ensure_snapshot = snapshot_ensurer
+        self._params_factory = params_factory
+        self._clock = clock
+
+    async def _build_and_start_async(self, *, dockerfile: str) -> DaytonaBuildOutcome:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            context_dir = Path(tmp_dir)
+            dockerfile_path = context_dir / "Dockerfile"
+            dockerfile_path.write_text(dockerfile, encoding="utf-8")
+            source = DockerfileSource(context_dir, dockerfile_path)
+
+            t0 = self._clock()
+            build_seconds = 0.0
+            try:
+                async with self._client_factory() as client:
+                    if self._ensure_snapshot is not None:
+                        snapshot_name = await self._ensure_snapshot(client, source)
+                    else:
+                        snapshot_name = await _shellbox_ensure_snapshot(
+                            client, source, cpu=self._cpu, memory=self._memory, disk=self._disk
+                        )
+                    build_seconds = max(0.0, self._clock() - t0)
+
+                    t_start = self._clock()
+                    sandbox = await client.create(self._params_factory(snapshot_name))
+                    startup_seconds = max(0.0, self._clock() - t_start)
+                    try:
+                        return DaytonaBuildOutcome(
+                            ok=True,
+                            build_seconds=build_seconds,
+                            startup_seconds=startup_seconds,
+                            ghcr_uri=f"daytona://{snapshot_name}",
+                        )
+                    finally:
+                        await client.delete(sandbox)
+            except Exception as exc:
+                elapsed = max(0.0, self._clock() - t0)
+                return DaytonaBuildOutcome(
+                    ok=False,
+                    build_seconds=build_seconds or elapsed,
+                    startup_seconds=0.0,
+                    error=str(exc),
+                )
+
+    def build_and_start(
+        self,
+        *,
+        env_digest: str,
+        dockerfile: str,
+        declared_startup_timeout: float,
+        push_ghcr: bool,
+    ) -> DaytonaBuildOutcome:
+        return asyncio.run(self._build_and_start_async(dockerfile=dockerfile))
 
 
 class DaytonaEnvBuilder:

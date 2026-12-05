@@ -4,20 +4,26 @@
 """Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
 
 import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     ConcurrentRuntimeControlExecutor,
     DaytonaBuildOutcome,
     DaytonaEnvBuilder,
+    DaytonaSdkBuildBackend,
     GradeExecutionResult,
 )
 from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
 from experiments.post_training.atlas_v2.adapters.llm_judges import (
+    OpenAICompatibleLlmClient,
     QcPanelJudge,
     RuntimeFailureTriageJudge,
 )
@@ -41,10 +47,13 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageName,
     TaskSpec,
+    TriageClassification,
     UpstreamHost,
     UpstreamPin,
     sha256_bytes,
 )
+from experiments.post_training.atlas_v2.projection import project_api_sources
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.stages.build_env import (
     UniqueEnvSpec,
     static_check_dockerfile,
@@ -425,3 +434,145 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
     assert ctrl.oracle_tested == 1
     assert ctrl.oracle_pass_rate == 1.0
     assert ctrl.failures == []
+
+
+class _FakeDaytonaClient:
+    def __init__(self, *, fail_create: bool = False) -> None:
+        self.created: list[str] = []
+        self.deleted: list[str] = []
+        self._fail_create = fail_create
+
+    async def create(self, params: Any) -> str:
+        if self._fail_create:
+            raise RuntimeError("daytona sandbox launch failed")
+        snap = str(params.snapshot)
+        self.created.append(snap)
+        return f"sbx-{snap}"
+
+    async def delete(self, sandbox: Any) -> None:
+        self.deleted.append(str(sandbox))
+
+
+def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -> None:
+    ticks = iter([100.0, 112.5, 112.5, 115.5])
+    fake_client = _FakeDaytonaClient()
+
+    @asynccontextmanager
+    async def _factory() -> AsyncIterator[_FakeDaytonaClient]:
+        yield fake_client
+
+    async def _fake_ensurer(client: Any, source: Any) -> str:
+        assert source.dockerfile.is_file()
+        return "shellbox-test-snap"
+
+    backend = DaytonaSdkBuildBackend(
+        client_factory=_factory,
+        snapshot_ensurer=_fake_ensurer,
+        params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
+        clock=lambda: next(ticks),
+    )
+    outcome = backend.build_and_start(
+        env_digest="d" * 64,
+        dockerfile="FROM python:3.12-slim\nRUN echo ok\n",
+        declared_startup_timeout=60.0,
+        push_ghcr=False,
+    )
+    assert outcome.ok is True
+    assert outcome.build_seconds == 12.5
+    assert outcome.startup_seconds == 3.0
+    assert outcome.ghcr_uri == "daytona://shellbox-test-snap"
+    assert fake_client.created == ["shellbox-test-snap"]
+    assert fake_client.deleted == ["sbx-shellbox-test-snap"]
+
+    failing_client = _FakeDaytonaClient(fail_create=True)
+
+    @asynccontextmanager
+    async def _failing_factory() -> AsyncIterator[_FakeDaytonaClient]:
+        yield failing_client
+
+    failing_backend = DaytonaSdkBuildBackend(
+        client_factory=_failing_factory,
+        snapshot_ensurer=_fake_ensurer,
+        params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
+        clock=lambda: 10.0,
+    )
+    err_outcome = failing_backend.build_and_start(
+        env_digest="e" * 64,
+        dockerfile="FROM python:3.12-slim\n",
+        declared_startup_timeout=60.0,
+        push_ghcr=False,
+    )
+    assert err_outcome.ok is False
+    assert err_outcome.error is not None and "launch failed" in err_outcome.error
+
+
+class _FakeChatTransport:
+    def __init__(self, response: dict[str, Any] | Exception) -> None:
+        self._response = response
+        self.seen_bodies: list[Mapping[str, Any]] = []
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self.seen_bodies.append(body)
+        if isinstance(self._response, Exception):
+            raise self._response
+        return self._response
+
+
+def test_openai_compatible_llm_client_with_triage_failsafe_and_qc_panel() -> None:
+    qc_payload = json.dumps({"verdict": "Good", "defective_task_ids": [], "defect_counts": {}})
+    ok_transport = _FakeChatTransport({"choices": [{"message": {"content": qc_payload}}]})
+    ok_client = OpenAICompatibleLlmClient(
+        base_url="https://ortet.example/v1",
+        api_key="test-key",
+        timeout=30.0,
+        transport=ok_transport,
+    )
+    qc_judge = QcPanelJudge(ok_client, model_id="gpt-5-mini")
+    judgment = qc_judge.review_panel([TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED)])
+    assert judgment.verdict == "Good"
+    assert ok_transport.seen_bodies[0]["model"] == "gpt-5-mini"
+
+    err_client = OpenAICompatibleLlmClient(
+        base_url="https://ortet.example/v1",
+        api_key="test-key",
+        timeout=30.0,
+        transport=_FakeChatTransport(ConnectionError("Chat request returned HTTP 500")),
+    )
+    triage = RuntimeFailureTriageJudge(err_client, model_pin="gpt-5-mini")
+    summary = triage.judge(
+        failures=[ControlFailure(task_id="t1", control_kind="infra", reward=None, exit_code=1, stderr="500")],
+        backend="daytona",
+    )
+    assert len(summary.decisions) == 1
+    assert summary.decisions[0].classification == TriageClassification.INFRA_OR_NON_SOURCE
+
+
+def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_db: LocalAtlasDb) -> None:
+    sha = "c" * 40
+    src = make_source(source_id="org/frontend-contract", spec_commit_sha=sha)
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(
+            source_id=src.source_id,
+            status=SourceStatus.AVAILABLE,
+            upstream=src.upstream,
+            digests=src.component_digests(),
+            spec_commit_sha=sha,
+            on_main=True,
+        )
+    snap = run_snapshot_db(
+        db=atlas_db,
+        specs=[src],
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=sha,
+        main_commit_sha=sha,
+    )
+    load_id = str(snap.output_ref["load_id"])
+    payload = project_api_sources(atlas_db, load_id)
+    assert payload["load_id"] == load_id
+    assert payload["snapshot_id"] == load_id
+    assert payload["created_at"] is not None
+    assert payload["synced_at"] == payload["created_at"]
+    assert payload["daytona_snapshot_limit"] == DAYTONA_SAFE_SNAPSHOT_LIMIT
+    assert payload["count"] == 1
+    assert payload["sources"][0]["id"] == "org/frontend-contract"

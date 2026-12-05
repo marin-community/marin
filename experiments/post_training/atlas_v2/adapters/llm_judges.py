@@ -4,8 +4,11 @@
 """Concrete Stage 6 Failure-Triage Judge and Stage 7 QC Panel Judge adapters."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any, Protocol
+
+from marin.inference.openai_chat import OpenAIChatClient
 
 from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification
 from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
@@ -37,6 +40,53 @@ class CompletionClient(Protocol):
     """Minimal injectable LLM completion interface for offline-testable judges."""
 
     def complete(self, *, system_prompt: str, user_prompt: str, model: str) -> str: ...
+
+
+class ChatTransport(Protocol):
+    """Single-request OpenAI chat transport matching marin.inference.openai_chat.OpenAIChatClient."""
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]: ...
+
+
+class OpenAICompatibleLlmClient:
+    """CompletionClient backed by marin.inference.openai_chat.OpenAIChatClient with explicit parameters."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout: float = 60.0,
+        priority: str = "bulk",
+        temperature: float = 0.0,
+        transport: ChatTransport | None = None,
+    ) -> None:
+        self._transport: ChatTransport = (
+            transport
+            if transport is not None
+            else OpenAIChatClient(base_url=base_url, token=api_key, timeout=timeout, priority=priority)
+        )
+        self._temperature = temperature
+
+    def complete(self, *, system_prompt: str, user_prompt: str, model: str) -> str:
+        response = self._transport.complete(
+            {
+                "model": model,
+                "temperature": self._temperature,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+        )
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("Chat completion response missing non-empty 'choices'")
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ValueError("Chat completion response missing string message content")
+        return content
 
 
 def _strip_code_fences(raw: str) -> str:

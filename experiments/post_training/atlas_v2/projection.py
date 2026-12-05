@@ -7,6 +7,8 @@ from collections import Counter
 from dataclasses import asdict
 from typing import Any
 
+from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import InfraActionItem, SourceStatus
 from experiments.post_training.atlas_v2.runner import group_action_items
@@ -34,6 +36,7 @@ def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
 
 def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
     """Project /api/sources purely from immutable atlas_v2_load_sources rows."""
+    meta = db.get_load_metadata(load_id)
     load_sources = db.list_load_sources(load_id)
     children_by_parent: dict[str, list[dict[str, Any]]] = {}
     for rec in load_sources:
@@ -63,8 +66,13 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
         for rec in load_sources
     ]
 
+    created_iso = meta.created_at.isoformat() if meta is not None else None
     return {
         "load_id": load_id,
+        "snapshot_id": load_id,
+        "created_at": created_iso,
+        "synced_at": created_iso,
+        "daytona_snapshot_limit": DAYTONA_SAFE_SNAPSHOT_LIMIT,
         "count": len(sources_payload),
         "sources": sources_payload,
     }
