@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from experiments.post_training.task_curation.atlas_db_models import SourceRegistryRow
+from experiments.post_training.task_curation.atlas_db_store import configured_atlas_store
 from experiments.post_training.task_curation.ingest_stages import __main__ as driver
 from experiments.post_training.task_curation.ingest_stages.ingest_config import load_ingest_config
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
@@ -16,8 +18,8 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 CONFIG = Path(__file__).parents[1] / "ingest_stages/configs/laion-nemotron-gym-litmus-bench-v2-taskspec-repair.json"
 
 
-def _served_declarations_document(tmp_path: Path, policy) -> ArtifactRef:
-    """The served declarations document marking the config's source Available."""
+def _stale_starting_document(tmp_path: Path, policy) -> ArtifactRef:
+    """Keep a stale Excluded snapshot beside the current Available DB state."""
     served = {
         policy.source_id: {
             "id": policy.source_id,
@@ -27,12 +29,15 @@ def _served_declarations_document(tmp_path: Path, policy) -> ArtifactRef:
             "exclusion_claims": [],
         }
     }
+    with configured_atlas_store() as store:
+        store.upsert_source(SourceRegistryRow.from_declaration(served[policy.source_id]))
+    served[policy.source_id]["status"] = "Excluded"
     document = tmp_path / "starting-declarations.json"
     document.write_text(json.dumps(served))
     return ArtifactRef(uri=str(document), sha256=hashlib.sha256(document.read_bytes()).hexdigest())
 
 
-def test_resume_refuses_an_available_source_before_freezing(tmp_path, monkeypatch):
+def test_resume_refuses_an_available_source_before_freezing(tmp_path, monkeypatch, ingest_registry_database):
     """The resume path runs the eligibility guard against the CURRENT served
     declarations before freezing the execution to its sealed artifacts.
 
@@ -42,7 +47,7 @@ def test_resume_refuses_an_available_source_before_freezing(tmp_path, monkeypatc
     before frozen_execution touches the sealed artifacts.
     """
     policy = load_ingest_config(CONFIG)
-    references = {"starting-declarations": _served_declarations_document(tmp_path, policy)}
+    references = {"starting-declarations": _stale_starting_document(tmp_path, policy)}
 
     monkeypatch.setattr(driver, "metadata_inputs", lambda *args, **kwargs: references)
 
@@ -56,10 +61,10 @@ def test_resume_refuses_an_available_source_before_freezing(tmp_path, monkeypatc
         driver.execute(args)
 
 
-def test_fresh_entry_keeps_the_state_check(tmp_path, monkeypatch):
+def test_fresh_entry_keeps_the_state_check(tmp_path, monkeypatch, ingest_registry_database):
     """The fresh path's guard is the same check: an Available source refuses there too."""
     policy = load_ingest_config(CONFIG)
-    references = {"starting-declarations": _served_declarations_document(tmp_path, policy)}
+    references = {"starting-declarations": _stale_starting_document(tmp_path, policy)}
 
     monkeypatch.setattr(driver, "metadata_inputs", lambda *args, **kwargs: references)
 
