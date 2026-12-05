@@ -1,0 +1,13 @@
+experiment: X0293v1
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: QB -> aux-free sigmoid bias, aux_free_bias_rate=0.001
+    flags:
+    - --model-set
+    - aux_free_bias_rate=0.001
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
