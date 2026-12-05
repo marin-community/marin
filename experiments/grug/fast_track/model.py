@@ -80,6 +80,11 @@ _ATTN_RES_W_ATTN = "attn_res_weights_attn"
 _ATTN_RES_W_MLP = "attn_res_weights_mlp"
 # Per-layer extras key carrying the token mask of a skipped layer (``LayerSkip``, entropy skip, skip router).
 _SKIP_KEEP = "layer_skip_keep"
+# Per-layer extras key carrying each token's active routed-expert count (``random_active_experts``), float32 ``[B, S]``.
+_ACTIVE_K = "active_k"
+# Router logit of an inactive slot under ``random_active_experts``: every combine gives it weight 0 (the result is also
+# masked), so a renormalizing combine spreads the token's weight over its active slots only.
+_INACTIVE_SLOT_LOGIT = -1e4
 # The entropy head's prediction (``entropy_skip_layers``), from the forward to the loss.
 _ENTROPY_PRED = "entropy_pred"
 _ENTROPY_CHUNK = 1024
@@ -447,8 +452,16 @@ class GrugModelConfig:
     ``relu2`` for ReLU^2-GLU as in Primer / ReMoE)."""
     learnable_qk_mult: bool = False
     """A learnable scalar per softmax-attention layer (init ``qk_mult``) in place of the fixed ``qk_mult``."""
+    random_active_experts: bool = False
+    """Each token uses 0, K/2 or K of its top-K routed experts (``random_active_k``), drawn with equal probability by
+    a fixed hash of (sequence position, token id, previous token id) and shared by every layer. A token with fewer
+    than K keeps its highest-scoring experts, renormalized like a top-k combine; the dropped slots still run (combine
+    weight 0), so step time and routing balance are unchanged. ``Transformer.__call__``'s ``active_k`` overrides the
+    draw with any per-token count. Needs ``attn_res`` and routed experts, and an even ``num_experts_per_token``."""
 
     def __post_init__(self) -> None:
+        if self.random_active_experts and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
+            raise ValueError("random_active_experts needs attn_res, routed experts and an even num_experts_per_token")
         if self.lm_head_grad_dump_every and not self.lm_head_grad_probe:
             raise ValueError("lm_head_grad_dump_every needs lm_head_grad_probe")
         if self.lm_head_grad_clip is not None and (not self.lm_head_grad_probe or self.lm_head_grad_clip <= 0):
@@ -1175,10 +1188,14 @@ class MoEMLP(eqx.Module):
 
     @named_call
     def __call__(
-        self, x: Float[Array, "B S D"], projected: list[jax.Array] | None = None
+        self,
+        x: Float[Array, "B S D"],
+        projected: list[jax.Array] | None = None,
+        active_k: Float[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``projected`` holds ``x_flat @ w`` for each of ``input_projection_weights`` when the caller computed them
-        already (fused with other projections of the same input)."""
+        already (fused with other projections of the same input). ``active_k`` (``random_active_experts``) is each
+        token's number of top-K experts that contribute; the rest get combine weight 0."""
         b, s, _ = x.shape
         x_flat = rearrange(x, "b s d -> (b s) d")
         if projected is None:
@@ -1193,7 +1210,14 @@ class MoEMLP(eqx.Module):
         selected_experts = selected_experts[:, :-1]
         # Combine weights on unbiased logits for selected experts.
         unbiased_topk = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
-        combine_weights_f = self._combine_weights(unbiased_topk)
+        if active_k is None:
+            combine_weights_f = self._combine_weights(unbiased_topk)
+        else:
+            # The top-K come sorted by biased logit, so the first active_k slots are the token's top experts.
+            active_flat = reshard(rearrange(active_k, "b s -> (b s)"), P(_BATCH_AXES))
+            slot_on = jnp.arange(k, dtype=jnp.float32)[None, :] < active_flat[:, None]
+            masked_topk = jnp.where(slot_on, unbiased_topk, _INACTIVE_SLOT_LOGIT)
+            combine_weights_f = jnp.where(slot_on, self._combine_weights(masked_topk), 0.0)
         combine_weights = combine_weights_f.astype(x.dtype)
         mesh = get_abstract_mesh()
         # Per-shard partials only; the cross-device reduction happens once after the layer loop.
@@ -1259,7 +1283,7 @@ def _shared_experts_tail(
 
 
 def moe_and_shared_fused(
-    mlp: MoEMLP, shared: tuple[DenseMLP, ...], x: Float[Array, "B S D"]
+    mlp: MoEMLP, shared: tuple[DenseMLP, ...], x: Float[Array, "B S D"], active_k: Float[Array, "B S"] | None = None
 ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
     """Routed MoE plus the shared SwiGLU experts with every projection of ``x`` in one GEMM.
 
@@ -1279,7 +1303,7 @@ def moe_and_shared_fused(
     ]
     w_down = jnp.concatenate([reshard(e.w_down, replicated) for e in shared], axis=0)
     parts = list(_fused_projection(x_flat, tuple(moe_weights + shared_weights)))
-    routed, stats = mlp(x, projected=parts[: len(moe_weights)])
+    routed, stats = mlp(x, projected=parts[: len(moe_weights)], active_k=active_k)
     shared_out = _shared_experts_tail(mlp.cfg, parts[len(moe_weights) :], len(shared), gated, w_down, _batch_spec())
     shared_out = _batch_reshard(rearrange(shared_out, "(b s) d -> b s d", b=b, s=s))
     return routed + shared_out, stats
@@ -1387,16 +1411,18 @@ class Block(eqx.Module):
         return out, stats
 
     def mlp_branch(
-        self, h: Float[Array, "B S D"], mask: AttentionMask | jax.Array
+        self, h: Float[Array, "B S D"], mask: AttentionMask | jax.Array, active_k: Float[Array, "B S"] | None = None
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
+        """``active_k`` (``random_active_experts``): each token's number of contributing routed experts."""
         mlp_in = self._mlp_input(h)
         stats: dict[str, jax.Array] = {}
         if isinstance(self.mlp, DenseMLP):
+            assert active_k is None, "active_k needs routed experts"
             out = self.mlp(mlp_in)
         elif self.shared is not None:
-            out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in)
+            out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in, active_k)
         else:
-            out, stats = self.mlp(mlp_in)
+            out, stats = self.mlp(mlp_in, active_k=active_k)
         if self.sconv_mlp is not None:
             out = self.sconv_mlp(out, _sconv_segment_ids(mask))
         return out, stats
@@ -1705,7 +1731,7 @@ def _attn_res_layer(
         attn_out = attn_out * skip_keep[..., None].astype(attn_out.dtype)
     partial = attn_out if partial is None else partial + attn_out
     h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
-    mlp_out, router_stats = layer.mlp_branch(h, mask)
+    mlp_out, router_stats = layer.mlp_branch(h, mask, None if extras is None else extras.get(_ACTIVE_K))
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
     return partial + mlp_out, {
@@ -1820,6 +1846,22 @@ def attn_res_block_starts(cfg: GrugModelConfig) -> tuple[int, ...]:
     return starts
 
 
+def random_active_k(token_ids: Int[Array, "B S"], num_experts_per_token: int) -> Float[Array, "B S"]:
+    """``random_active_experts``' per-token count of contributing routed experts: 0, K/2 or K with equal probability,
+    from a fixed hash of (sequence position, token id, previous token id). It reads no later token."""
+    pos = jnp.broadcast_to(jnp.arange(token_ids.shape[1], dtype=jnp.uint32), token_ids.shape)
+    tokens = token_ids.astype(jnp.uint32)
+    previous = jnp.pad(tokens[:, :-1], ((0, 0), (1, 0)))
+    h = pos * jnp.uint32(2654435761) + tokens * jnp.uint32(2246822519) + previous * jnp.uint32(3266489917)
+    h = h ^ (h >> 15)
+    h = h * jnp.uint32(2246822519)
+    h = h ^ (h >> 13)
+    h = h * jnp.uint32(3266489917)
+    h = h ^ (h >> 16)
+    choice = (h % jnp.uint32(3)).astype(jnp.float32)
+    return _batch_reshard(choice * jnp.float32(num_experts_per_token // 2))
+
+
 class LayerSkip(NamedTuple):
     """An eval ablation: on ``layers``, tokens with ``keep`` False contribute no attention or MLP output. Their
     K/V are still computed (other tokens attend to them as before), so with ``attn_res_kv_layers`` on those
@@ -1928,8 +1970,11 @@ class Transformer(eqx.Module):
         layer_skip: LayerSkip | None = None,
         extra_mlp_active: jax.Array | bool = True,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
+        active_k: Float[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``extra_mlp_active`` (traced bool) turns on the entropy-head skip of ``entropy_skip_layers``.
+        ``active_k`` (a study ablation, AttnRes only) sets each token's number of contributing routed experts in
+        every layer; with ``random_active_experts`` it defaults to ``random_active_k``.
         ``pre_norm_grad_probe`` (zeros ``[B, S]``) passes the stream entering ``final_norm`` through
         ``lm_head_grad_probe`` and adds each token's RMS of it as ``FINAL_NORM_INPUT_RMS_KEY``.
         ``layer_skip`` (an eval ablation, AttnRes only) drops the listed layers' attention and MLP outputs for
@@ -1938,6 +1983,8 @@ class Transformer(eqx.Module):
             mask = AttentionMask.causal()
 
         cfg = self.config
+        if active_k is None and cfg.random_active_experts:
+            active_k = random_active_k(token_ids, cfg.num_experts_per_token)
         hidden = _embedding_gather(self.token_embed, token_ids)
         hidden = self.embed_norm(hidden)
         if self.embed_gated_norm is not None:
@@ -1974,6 +2021,7 @@ class Transformer(eqx.Module):
                 long_mask.with_fa4_bounds(short_lower_bounds, valid),
                 layer_skip,
                 extra_mlp_active,
+                active_k=active_k,
             )
         else:
             if layer_skip is not None:
@@ -2035,6 +2083,7 @@ class Transformer(eqx.Module):
         short_layer_mask: AttentionMask,
         layer_skip: LayerSkip | None,
         extra_mlp_active: jax.Array | bool,
+        active_k: Float[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array], dict[str, jax.Array]]:
         """Block AttnRes over the layers, unrolled so each gate reads only its valid sources.
 
@@ -2099,6 +2148,8 @@ class Transformer(eqx.Module):
             if i in cfg.skip_router_layers:
                 keeps.append(extra_state["router_keep"])
             layer_extras = {_SKIP_KEEP: functools.reduce(jnp.multiply, keeps)} if keeps else None
+            if active_k is not None:
+                layer_extras = {**(layer_extras or {}), _ACTIVE_K: active_k}
             partial, blocks, block_logits, stats = layer_fn(
                 (layer, blocks, block_logits, partial, queries, layer_extras),
                 long_layer_mask if use_long else short_layer_mask,
@@ -2208,18 +2259,20 @@ class Transformer(eqx.Module):
         extra_mlp_active: jax.Array | bool = True,
         head_grad_probe: Float[Array, "B S"] | None = None,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
+        active_k: Float[Array, "B S"] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
         score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
         input through ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and
         ``lm_head_grad_clip`` clips that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
-        entering ``final_norm`` (``Transformer.__call__``)."""
+        entering ``final_norm`` (``Transformer.__call__``). ``active_k`` is ``Transformer.__call__``'s."""
         hidden, router_metrics = self(
             token_ids,
             mask=mask,
             layer_skip=layer_skip,
             extra_mlp_active=extra_mlp_active,
             pre_norm_grad_probe=pre_norm_grad_probe,
+            active_k=active_k,
         )
         final_norm_rms = router_metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
