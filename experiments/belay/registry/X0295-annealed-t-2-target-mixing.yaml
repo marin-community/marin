@@ -4,7 +4,7 @@ name: Annealed t+2 target mixing
 category: Output head and loss
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7429650377
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 59c3408b476a7a4ddd4f410fb4cc2f56c30ed5c4
+trials:
+- id: t001
+  variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0295
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0295
+  wandb: []
+  settings:
+    next2_target_alpha: '0.3'
+  commit: bf06a6bdf8
+  priority: interactive
