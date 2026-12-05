@@ -64,7 +64,7 @@ supports spawning independent reviewers). Keep proposed verdicts and prior
 review comments out of their inputs. For a fork PR, tell each reviewer that the
 checkout holds the base and to inspect the verified head with `git show` and
 `git diff` without executing fork code. The main reviewer owns all posting,
-labeling, and telemetry.
+review-state updates, and telemetry.
 
 1. **Caller-side interface design** ([design review](design.md)) — for any
    change to an interface, config surface, or module ownership. Sketches the
@@ -432,22 +432,48 @@ Use the previous overview and delta as described in Load the context.
   fallback. Leave historical duplicate comments alone and use the original
   overview for future updates.
 
-### Sync the `needs-rework` label
+### Sync the Request Changes review
 
-With `--comment`, after creating or editing the overview, reconcile the
-`needs-rework` GitHub label on the pull request to match the overview's
+With `--comment`, after creating or editing the overview, reconcile GitHub's
+`REQUEST_CHANGES` review state on the pull request to match the overview's
 `<!-- marin-holistic-verdict:needs-rework -->` marker (rechecking that the PR
-head still matches the requested head):
+head still matches the requested head). Fetch existing reviews with
+`gh api repos/marin-community/marin/pulls/<PR>/reviews --paginate` and find any
+active `CHANGES_REQUESTED` reviews authored by `loom-oa-dev[bot]` whose body
+contains `<!-- marin-holistic-verdict:needs-rework -->`:
 
-- If the overview carries `<!-- marin-holistic-verdict:needs-rework -->` and
-  the PR does not carry the `needs-rework` label, add it:
-  `gh pr edit <PR> --add-label needs-rework`.
-- If the overview omits that marker and the PR currently carries the
-  `needs-rework` label, remove it:
-  `gh pr edit <PR> --remove-label needs-rework`.
-- Never add or remove any other label. If the label edit fails (for example,
-  because the `needs-rework` label does not exist on the repository), record
-  the error in the session result without aborting the posted overview.
+- **Flagged for rework (`<!-- marin-holistic-verdict:needs-rework -->` present):**
+  - If the pull request author is `loom-oa-dev[bot]`, skip submitting a review
+    (GitHub rejects requesting changes on a pull request you authored); the
+    overview banner and marker remain the signal.
+  - Otherwise, if `loom-oa-dev[bot]` does not already have an active
+    `CHANGES_REQUESTED` review carrying that marker on this PR, submit one
+    pinned to the reviewed head:
+
+    ```bash
+    gh api --method POST repos/marin-community/marin/pulls/<PR>/reviews \
+      -f commit_id=<sha> \
+      -f event=REQUEST_CHANGES \
+      -f body="🤖 Holistic review flagged this PR as needing rework before human review. See the [overview](<overview-url>).
+
+    <!-- marin-holistic-verdict:needs-rework -->"
+    ```
+
+    If an active rework review from `loom-oa-dev[bot]` already exists, do not
+    submit a duplicate review; the edited overview already reflects the new head.
+- **Rework resolved (marker absent):**
+  - Dismiss every active `CHANGES_REQUESTED` review authored by
+    `loom-oa-dev[bot]` that carries `<!-- marin-holistic-verdict:needs-rework -->`:
+
+    ```bash
+    gh api --method PUT repos/marin-community/marin/pulls/<PR>/reviews/<review-id>/dismissals \
+      -f message="Rework findings resolved in holistic review of <sha>."
+    ```
+
+- **Never submit an `APPROVE` review.** Dismissing the bot's own
+  `CHANGES_REQUESTED` review clears the bot's block without substituting for a
+  human approval. If a review submission or dismissal fails, record the error in
+  the session result without aborting the posted overview.
 
 ### Optional new comment with follow-up findings
 

@@ -68,11 +68,12 @@ runs independent caller-side design and premise/simplification passes, and
 maintains one overview with a colored
 [risk rating](../../.agents/skills/review-pr/references/holistic.md#risk-rating)
 and a one-sentence rationale near the top. When a PR's scope, premise,
-abstraction, or compounded slop requires rethinking before human review, the
-overview adds a
+abstraction, or compounded low-signal code requires rethinking before human
+review, the overview adds a
 [needs-rework verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict)
-and reconciles the `needs-rework` GitHub label (adding it when flagged and
-removing it on re-review once resolved). The overview ends in
+and submits a GitHub `REQUEST_CHANGES` review (skipping self-authored bot PRs
+and dismissing its own `CHANGES_REQUESTED` review on re-review once resolved,
+never approving). The overview ends in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
