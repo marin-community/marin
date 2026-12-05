@@ -101,7 +101,9 @@ jobs:
         run: python3 scripts/rust_mode.py dev
 
       - env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Task curation reads the private Atlas registry during pytest collection.
+          # Hugging Face returns a masked 404 when the token lacks access.
+          HF_TOKEN: ${{ secrets.ATLAS_REGISTRY_HF_TOKEN }}
         # pytest exits 5 when it collects no tests. The diff-based selector can hand a lane
         # only tests that its default marker filter deselects (integration, slow,
         # requires_cluster, ...) — e.g. a PR that touches just an integration test file —
