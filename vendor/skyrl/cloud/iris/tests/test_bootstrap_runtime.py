@@ -86,7 +86,6 @@ def test_policy_bootstrap_rejects_runtime_without_flash_attention_extension(
 def test_export_bootstrap_does_not_require_rollout_or_telemetry_packages(tmp_path: Path) -> None:
     environment, process_environment = fake_frozen_runtime(tmp_path)
     site_packages = next((environment / "lib").glob("python*/site-packages"))
-    (site_packages / "shellbox/backends/daytona/machine.py").unlink()
     (site_packages / "memray.py").unlink()
     (site_packages / "rolloutengine/engine.py").unlink()
     shutil.rmtree(site_packages / "vllm")
@@ -195,7 +194,6 @@ def test_bootstrap_exposes_cuda_linker_compatibility_paths(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("missing_module", "expected_error"),
     [
-        ("shellbox/backends/daytona/machine.py", "shellbox.backends.daytona.machine"),
         ("rolloutengine/engine.py", "rolloutengine.engine"),
         ("memray.py", "No module named 'memray'"),
         ("megatron/bridge", "megatron.bridge"),

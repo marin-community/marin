@@ -129,7 +129,9 @@ Shot count configures the benchmark's protocol builder. Curation compiles the
 selected demonstrations before inference. `prompt_format: chat` or `completion`
 selects a supported request format; otherwise planning resolves it for the model
 and records the explicit choice. `protocol` selects a named benchmark-owned preset,
-such as GSM8K's `cot` protocol. Unsupported combinations fail before launch.
+such as GSM8K's `cot` protocol. `trials` selects a trial count the benchmark
+declares, such as `trials: 1` for GPQA Diamond; without it the benchmark runs its
+default count. Unsupported combinations fail before launch.
 MMLU owns its subject partitions; `partitions: [abstract_algebra]` selects one
 without naming a separate smoke dataset. Likelihood evaluations score supplied
 continuations and have no generation output budget.
@@ -238,7 +240,7 @@ Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 Curated agent benchmarks on Daytona use the same eval-org key as Harbor:
 `DAYTONA_EVAL_API_KEY` from the launch environment, then the `DAYTONA_EVAL_API_KEY`
 secret in the `hai-gcp-models` GCP project. The evaluation worker receives it as its
-`DAYTONA_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on
+`DAYTONA_EVAL_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on
 Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
 the agent's changes execute only on Daytona. Graders run on the task machines' backend
 in general, and in the worker's local sandbox when a run has no task machines. Judged agent graders use the

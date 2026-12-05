@@ -69,20 +69,22 @@ watch(
 
     <EmptyState v-if="!sample.summary_uri && !sample.trajectory_uri" message="No episode artifact recorded for this sample." icon="○" />
     <p v-else-if="loading" class="text-sm text-text-muted py-6 text-center">Loading episode…</p>
-    <div
-      v-else-if="error"
-      class="rounded border border-status-danger-border bg-status-danger-bg text-status-danger text-sm px-3 py-2"
-    >{{ error }}</div>
-    <p
-      v-else-if="unavailableReason"
-      class="rounded border border-status-warning-border bg-status-warning-bg text-status-warning text-sm px-3 py-2"
-    >Episode unavailable — {{ unavailableReason }}</p>
+    <template v-else-if="error || unavailableReason">
+      <div
+        v-if="error"
+        class="rounded border border-status-danger-border bg-status-danger-bg text-status-danger text-sm px-3 py-2"
+      >{{ error }}</div>
+      <p
+        v-else
+        class="rounded border border-status-warning-border bg-status-warning-bg text-status-warning text-sm px-3 py-2"
+      >Episode unavailable — {{ unavailableReason }}</p>
+      <slot name="fallback" />
+    </template>
     <SotopiaSummary v-else-if="sotopiaSummary" :summary="sotopiaSummary" />
-    <TranscriptView
-      v-else-if="trajectory"
-      :trajectory="trajectory"
-      :step="step"
-      @update:step="$emit('update:step', $event)"
-    />
+    <slot v-else-if="trajectory && !trajectory.steps.length && $slots.fallback" name="fallback" />
+    <template v-else-if="trajectory">
+      <TranscriptView :trajectory="trajectory" :step="step" @update:step="$emit('update:step', $event)" />
+      <slot name="after" />
+    </template>
   </section>
 </template>

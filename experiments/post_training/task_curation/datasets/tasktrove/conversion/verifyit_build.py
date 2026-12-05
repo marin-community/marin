@@ -8,7 +8,7 @@ import shlex
 from functools import cache
 from pathlib import Path
 
-from taskcompendium.models import DockerBuildContext, TaskResource
+from shellbox.image import DockerBuildContext, TaskResource
 from taskcompendium.runtime.local import context_paths
 from taskcompendium.runtime.resources import inline_resource
 
