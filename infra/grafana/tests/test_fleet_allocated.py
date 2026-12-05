@@ -493,4 +493,33 @@ def test_fleet_allocated_hub_query_reads_each_table_at_most_twice():
         "iris.controller_db__job_config": 1,
         "iris.controller_db__jobs": 1,
     }
-    assert sql.count("JOIN cfg ") == 1 and sql.count("JOIN owner ") == 1
+    assert sql.count("FROM held ") == 1 and sql.count("FROM configured ") == 1
+
+
+def test_fleet_allocated_gives_each_held_task_its_jobs_newest_config_and_owner_rows():
+    database = _database()
+    submitted = START - DAY
+    _job(database, GPU_CLUSTER, "/user-u/gpu", "user-u", "PRIORITY_BAND_BATCH", "gpu", "H100", 2, submitted)
+    # Reconfigured to 4 chips and handed to another user later in the lookback; the newest of each wins.
+    for table, values, seq in (
+        ("iris.controller_db__job_config", "1000, 0, 'gpu', 'H100', 4", 2),
+        ("iris.controller_db__jobs", "'/user-u/gpu', 'user-v'", 2),
+    ):
+        columns = (
+            "res_cpu_millicores, res_memory_bytes, accelerator_kind, accelerator_type, accelerators_per_task"
+            if "config" in table
+            else "name, user_id"
+        )
+        band = ", priority_band" if "config" in table else ""
+        band_value = ", 'PRIORITY_BAND_BATCH'" if "config" in table else ""
+        database.execute(
+            f"""INSERT INTO "{table}" (cluster, root_job_id, root_submitted_at_ms, job_id, submitted_at_ms, {columns},
+                   ts, seq{band}) VALUES ('{GPU_CLUSTER}', '/user-u/gpu', 0, '/user-u/gpu', {submitted}, {values},
+                   {_at(submitted + 60 * MINUTE)}, {seq}{band_value})"""
+        )
+    # Two tasks of the job hold the same interval: each counts its 4 chips.
+    for task in ("/user-u/gpu/0", "/user-u/gpu/1"):
+        _attempt(database, GPU_CLUSTER, task, submitted)
+
+    chips = _chips_by_user(database)
+    assert chips.get("user-v") == pytest.approx(8) and "user-u" not in chips
