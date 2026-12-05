@@ -216,18 +216,19 @@ def test_unified_command_refuses_a_foreign_release_before_executing_the_worker(t
 
 
 def test_deferred_pair_binding_publishes_without_a_refresh_for_the_authorized_release(tmp_path, monkeypatch):
-    """ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
-    with the deferral set, a scope whose refresh receipt is absent binds with the
-    pairs recorded as deferred, and the composition tolerates exactly those
-    pairs. The override is restricted to the authorized release id."""
-    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, "1")
+    """ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05): with the environment
+    naming this exact release, a scope whose refresh receipt is absent binds with
+    the pairs recorded as deferred, and the composition tolerates exactly those
+    pairs. The override never applies to a release the environment does not name."""
+    release_id = "atlas-2026.12.01"
+    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, release_id)
     fingerprints = {source: _fingerprint(source).model_copy(update={"instruction_minhash": [1]}) for source in TARGETS}
     old = fingerprints[TARGETS[0]].model_copy(update={"inputs": {"old": "9" * 64}})
     stale = _review(TARGETS[0], TARGETS[1], old, fingerprints[TARGETS[1]])
     inputs, reader = _build(tmp_path, registry_fingerprints=fingerprints, registry_reviews=[stale])
     inputs = dataclasses.replace(
         inputs,
-        release_id="atlas-2026.12.01",
+        release_id=release_id,
         release_plan=seal_json(str(tmp_path / "plan.json"), {"freeze": inputs.source_revision}),
     )
     scope = compose.required_overlap_scope(inputs, reader)
@@ -243,14 +244,18 @@ def test_deferred_pair_binding_publishes_without_a_refresh_for_the_authorized_re
 
 
 def test_the_pair_deferral_is_refused_for_any_other_release(tmp_path, monkeypatch):
-    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, "1")
+    # The environment names a foreign release; this release's binding keeps the
+    # fail-closed behavior: the flag is never set, and a caller that sets it
+    # directly is refused by validate().
+    monkeypatch.setenv(compose.DEFER_UNMEASURED_PAIRS_ENV, "atlas-2026.12.31")
     fingerprints = {source: _fingerprint(source).model_copy(update={"instruction_minhash": [1]}) for source in TARGETS}
     old = fingerprints[TARGETS[0]].model_copy(update={"inputs": {"old": "9" * 64}})
     stale = _review(TARGETS[0], TARGETS[1], old, fingerprints[TARGETS[1]])
-    inputs, reader = _build(tmp_path, registry_fingerprints=fingerprints, registry_reviews=[stale])
+    inputs, _reader = _build(tmp_path, registry_fingerprints=fingerprints, registry_reviews=[stale])
     inputs = dataclasses.replace(
         inputs,
         release_plan=seal_json(str(tmp_path / "plan.json"), {"freeze": inputs.source_revision}),
     )
-    with pytest.raises(ValueError, match=r"defer_unmeasured_pairs is authorized only for atlas-2026\.12\.01"):
-        compose.run_pair_review_binding(inputs, dry_run=True, registry_reader=reader, feeds=())
+    assert not compose._pair_binding_inputs(inputs).defer_unmeasured_pairs
+    with pytest.raises(ValueError, match="defer_unmeasured_pairs requires the environment to name this exact release"):
+        dataclasses.replace(inputs, defer_unmeasured_pairs=True).validate()

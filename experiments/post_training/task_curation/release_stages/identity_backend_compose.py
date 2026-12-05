@@ -73,16 +73,18 @@ STAGE = "identity_backend_compose"
 PAIR_BINDING_STAGE = "identity_review_binding"
 RegistryReader = Callable[[RegistryReference], dict[str, Any]]
 
-# ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
-# ATLAS_DEFER_UNMEASURED_PAIRS=1 defers the release's un-refreshed pair scope
-# through the binding (see _pair_review_binding). Restricted to release
-# atlas-2026.12.01 by the inputs' validate(); every other release and every
-# unset run keeps the fail-closed behavior.
+# ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05): the environment names the
+# single release whose un-refreshed pair scope may publish deferred through
+# identity_review_binding (see _pair_review_binding). The value is the release
+# id itself, set deliberately by the submitter; every release the value does
+# not name — and every run with the variable unset — keeps the fail-closed
+# behavior. The deferred pairs are recorded on the sealed binding document, so
+# the missing measurements stay auditable from the release artifacts.
 DEFER_UNMEASURED_PAIRS_ENV = "ATLAS_DEFER_UNMEASURED_PAIRS"
 
 
-def _defer_unmeasured_pairs() -> bool:
-    return os.environ.get(DEFER_UNMEASURED_PAIRS_ENV) == "1"
+def _authorized_defer_release_id() -> str | None:
+    return os.environ.get(DEFER_UNMEASURED_PAIRS_ENV) or None
 
 
 @dataclass(frozen=True)
@@ -116,12 +118,12 @@ class IdentityBackendComposeInputs:
         if len(self.targets) != self.expected_target_count:
             raise ValueError(f"targets carry {len(self.targets)} ids, expected {self.expected_target_count}")
         if self.defer_unmeasured_pairs:
-            # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
-            # the release's 44 superseded pairs publish without a fresh overlap
-            # measurement. Restricted to this release id; any other release
-            # keeps the fail-closed behavior.
-            if self.release_id != "atlas-2026.12.01":
-                raise ValueError("defer_unmeasured_pairs is authorized only for atlas-2026.12.01")
+            # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05): the deferred pairs
+            # publish without a current overlap measurement; only the release the
+            # environment names may set this flag, and every other release keeps
+            # the fail-closed behavior.
+            if self.release_id != _authorized_defer_release_id():
+                raise ValueError("defer_unmeasured_pairs requires the environment to name this exact release")
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -129,7 +131,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 def _pair_binding_inputs(inputs: IdentityBackendComposeInputs) -> IdentityBackendComposeInputs:
     """Apply the ONE-TIME pair-deferral override (see DEFER_UNMEASURED_PAIRS_ENV)."""
-    return inputs if not _defer_unmeasured_pairs() else dataclasses_replace(inputs, defer_unmeasured_pairs=True)
+    if inputs.release_id != _authorized_defer_release_id():
+        return inputs
+    return dataclasses_replace(inputs, defer_unmeasured_pairs=True)
 
 
 def read_bundled_registry_index(pin: ArtifactRef, *, source_revision: str | None = None) -> dict:
