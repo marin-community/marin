@@ -48,7 +48,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | `mixture-262k-32node` | Snowball SFT with the published [supervised mixture](https://github.com/marin-community/marin/pull/11120) and its packed chat format. | 32 nodes × 8 H100s | The H100 smoke used a five-update override. | Final Levanter HF export with FP32 weights. |
 | `v10-1-262k-32node` | 360 updates on the V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
 | `exp7-262k-32node` | Experiment 7: one epoch (1,680 updates) of the V10.1 mix with Experiment 6's SFT controls. | 32 nodes × 8 H100s on `cw-rno2a` | CPU plan only. | Final Levanter HF export in BF16. |
-| `exp7-adam-banks-262k-32node` | Experiment 7 with the routed expert banks on Adam instead of MuonH. | 32 nodes × 8 H100s on `cw-rno2a` | CPU plan only. | Final Levanter HF export in BF16. |
+| `exp7-adam-banks-262k-32node` | Experiment 7 with Adam on the routed expert banks. | 32 nodes × 8 H100s on `cw-rno2a` | CPU plan only. | Final Levanter HF export in BF16. |
 
 ### Mochi
 
@@ -90,9 +90,10 @@ scale on those tokens' embedding and LM-head updates and a z-loss of 1e-4. The l
 up for 30 updates and cools linearly to 0.1× over the final 15% of updates. Experiment 6's
 token-weighted accumulation, expert sharding over the context axis, optimizer offload, diagnostic
 settings, initial C4 loss check and retry budget are not part of the preset.
-`exp7-adam-banks-262k-32node` differs only in routing each layer's routed expert gate, up and down
-banks to the Adam group, which trains them at `adam_lr` on the same schedule. The shared expert and
-other matrices stay on MuonH.
+
+`exp7-adam-banks-262k-32node` trains each layer's routed expert gate, up and down banks with Adam
+at `adam_lr` on the same schedule. Adam applies neither weight decay nor MuonH's fixed-norm
+constraint to those banks. MuonH trains the shared expert and the other matrices.
 
 The 176-node preset uses the original production training artifact and checkpoint schedule. Pass
 `--export` to request its associated export. Use `--steps` to run a bounded variant in scratch storage.
