@@ -8,14 +8,12 @@ network.
 """
 
 import asyncio
-import json
 import tempfile
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pyarrow.parquet as pq
 import pytest
 from marinskyrl import image_preflight as preflight_module
 from marinskyrl.image_preflight import (
@@ -26,7 +24,6 @@ from marinskyrl.image_preflight import (
     preflight_cache_root,
     preflight_images,
     present_image,
-    resolve_umoci,
 )
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
@@ -221,6 +218,7 @@ async def test_preflight_fails_closed_when_the_pull_stalls(tmp_path, fake_unpack
 @pytest.mark.asyncio
 async def test_preflight_retries_transient_errors(tmp_path, fake_unpack):
     """A pull that fails once then succeeds does not fail the job."""
+
     class FlakyCache(FakeCache):
         def __init__(self, directory):
             super().__init__(directory)
@@ -310,6 +308,7 @@ async def test_worker_startup_awaits_the_preflight_before_returning():
         {"shellsim": SimpleFactory()},
         retry=RetrySettings(max_retries=0),
         retry_wait=asyncio.sleep,
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=1,
         preflight=slow_preflight(),
     )

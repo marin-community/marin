@@ -153,6 +153,7 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
         DirectModelClient(Engine()),
         {},
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:
@@ -229,6 +230,7 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
         DirectModelClient(Engine()),
         {},
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:
@@ -283,6 +285,7 @@ async def test_a_malformed_turn_is_rejected_or_penalized_by_reward_shaping(
         Client(),
         {},
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:

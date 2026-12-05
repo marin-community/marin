@@ -1,7 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
+import weakref
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -41,9 +43,16 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
-from skyrl_train.rollouts.task_projections import WholeTaskProjection
+from skyrl_train.rollouts.task_projections import WholeTaskProjection, StepTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
-from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.rollouts.trace_memory import TraceMemoryLimitExceeded
+from skyrl_train.rollouts.training_record import (
+    TrainingRollout,
+    TrainingStep,
+    TrainingTransition,
+    without_archived_evidence,
+)
+from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
@@ -60,6 +69,190 @@ from verifyit.reasoning_markup import ReasoningViolation
 from verifyit.spec import ExactSpec
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
+
+
+@pytest.mark.asyncio
+async def test_completed_multiturn_evidence_is_persisted_and_released_before_slow_sibling(tmp_path):
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+    traces_released = asyncio.Event()
+    finalizers = []
+    released = 0
+    count = 24
+    loop = asyncio.get_running_loop()
+
+    def trace_collected():
+        nonlocal released
+        released += 1
+        if released == count:
+            loop.call_soon_threadsafe(traces_released.set)
+
+    class Archive(RolloutArchive):
+        def write_trajectory(self, finished, metadata, sampling):
+            if finished.rollout.task_id != "slow":
+                finalizers.append(weakref.finalize(finished.rollout.conversations[0], trace_collected))
+            return super().write_trajectory(finished, metadata, sampling)
+
+    class Episode:
+        def __init__(self, spec, _machine):
+            self.slow = spec.task.id == "slow"
+            self.turns = 0
+
+        async def prepare(self):
+            if self.slow:
+                slow_started.set()
+                await release_slow.wait()
+            return Prompt(({"role": "user", "content": "Question"},), {}, tuple(range(4096)))
+
+        async def advance(self, turn):
+            self.turns += 1
+            return TaskTransition(
+                self.turns == 8,
+                observations=({"role": "user", "content": "Continue"},),
+                token_ids=turn.prompt_token_ids + turn.response_token_ids + (11,),
+            )
+
+        async def grade(self, _messages, *, stop_reason, outputs):
+            return GradeResult(Outcome.GRADED, 1.0)
+
+        async def close(self):
+            pass
+
+    class LongModel(Model):
+        async def generate(self, request):
+            output = await super().generate(request)
+            output["prompt_ids"] = request["prompt_token_ids"]
+            output["response_ids"] = [list(range(256))]
+            output["response_logprobs"] = [[-0.5] * 256]
+            return output
+
+    cfg = get_default_config().generator
+    cfg.max_input_length = 16384
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        LongModel(),
+        {},
+        RetrySettings(),
+        sessions={"cat_count": Episode},
+        archive=Archive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=64 * 2**20,
+        shutdown_timeout=5,
+    )
+    fast = task_input(lowered_task(text_task(), "cat_count", max_turns=8))
+    slow = task_input(lowered_task(text_task().model_copy(update={"id": "slow"}), "cat_count", max_turns=8))
+    pending = asyncio.create_task(worker.generate(TaskRequestBatch(rows=(*([fast] * count), slow))))
+    try:
+        await asyncio.wait_for(slow_started.wait(), 5)
+        await asyncio.wait_for(traces_released.wait(), 20)
+        assert not pending.done()
+        records = list(iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt"))
+        assert len(records) == count
+        assert all(
+            sum(message.generation is not None for message in record.conversations[0].messages) == 8
+            for record in records
+        )
+        release_slow.set()
+        rollouts = await asyncio.wait_for(pending, 10)
+        assert all(not rollout.conversations for rollout in rollouts)
+        assert all(not step.turn.prompt_token_ids for rollout in rollouts for step in rollout.steps)
+        assert all(len(rollout.response_token_ids) == 8 * 256 + 7 for rollout in rollouts)
+        assert all(rollout.logprobs is not None for rollout in rollouts)
+    finally:
+        for finalizer in finalizers:
+            finalizer.detach()
+        release_slow.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_worker_trace_budget_fails_closed_and_archives_partial_attempt(tmp_path):
+    class LargeModel(Model):
+        async def generate(self, request):
+            output = await super().generate(request)
+            output["assistant_messages"][0]["content"] = "x" * 200_000
+            output["responses"] = [output["assistant_messages"][0]["content"]]
+            return output
+
+    class Episode:
+        def __init__(self, _spec, _machine):
+            pass
+
+        async def prepare(self):
+            return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
+
+        async def advance(self, turn):
+            return TaskTransition(False, token_ids=turn.prompt_token_ids + turn.response_token_ids)
+
+        async def close(self):
+            pass
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        LargeModel(),
+        {},
+        RetrySettings(),
+        sessions={"cat_count": Episode},
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=300_000,
+        shutdown_timeout=5,
+    )
+    row = task_input(lowered_task(text_task(), "cat_count"))
+    try:
+        with pytest.raises(ExceptionGroup) as caught:
+            await worker.generate(TaskRequestBatch(rows=(row,)))
+        assert isinstance(caught.value.exceptions[0], TraceMemoryLimitExceeded)
+        [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+        assert record.attempt.failure.exception_type == "TraceMemoryLimitExceeded"
+        assert sum(message.generation is not None for message in record.conversations[0].messages) == 1
+        assert record.attempt.outcome.reward is None
+    finally:
+        await worker.shutdown()
+
+
+@pytest.mark.parametrize("projection_type", [WholeTaskProjection, StepTaskProjection])
+def test_archive_compaction_preserves_all_projected_training_fields(projection_type):
+    cfg = get_default_config().generator
+    messages = ({"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"})
+    turn = ModelTurn(
+        messages[-1],
+        (1, 2),
+        (3, 4),
+        (-0.1, -0.2),
+        "stop",
+        text="Answer",
+        metadata={RESPONSE_POLICY_STEPS_KEY: [0, 0]},
+        reasoning_violation=ReasoningViolation.STRAY_END,
+    )
+    transition = TrainingTransition(done=True, reward=0.5, token_credit=(0.25, 0.75))
+    conversation = ConversationRecord(
+        messages, (1, 2), (3, 4), (1, 1), (-0.1, -0.2), (RolloutStep(turn, Transition(done=True), 1, messages),)
+    )
+    rollout = TrainingRollout(
+        "fixture",
+        messages,
+        (1, 2),
+        (3, 4),
+        (1, 1),
+        (-0.1, -0.2),
+        GradeResult(Outcome.GRADED, 0.5),
+        "stop",
+        steps=(TrainingStep(turn, transition, 1, messages),),
+        conversations=(conversation, conversation),
+        outputs={"file": b"evidence"},
+        rollout_id="rollout",
+    )
+    row = task_input(lowered_task(text_task().model_copy(update={"id": "fixture"})))
+    request = TaskRequestBatch(rows=(row,), trajectory_ids=(TrajectoryID("fixture", 0),))
+    projection = projection_type(cfg, SimpleNamespace(eos_token_id=99))
+    before = projection.project([rollout], request)
+    after = projection.project(
+        [without_archived_evidence(rollout, step_wise=projection_type is StepTaskProjection)], request
+    )
+    assert to_jsonable(after) == to_jsonable(before)
 
 
 class Model:
@@ -107,6 +300,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         {"shellsim": ShellSimMachineFactory()},
         RetrySettings(),
         archive=archive,
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
 
@@ -142,13 +336,13 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
             assert record is not None
             group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id)
             assert [member.attempt.repetition_index for member in group] == [0, 1]
-            assert {member.attempt.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
+            assert {member.attempt.rollout_id for member in group} == {
+                answer.rollout_id for answer in task_result.answers
+            }
             assert {
                 row.attempt.rollout_id
                 for row in iter_rollouts(records_uri, attempt_id="attempt", evaluation_step=task_result.step)
-            } == {
-                answer.rollout_id for answer in task_result.answers
-            }
+            } == {answer.rollout_id for answer in task_result.answers}
             assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
     finally:
         await worker.shutdown()
@@ -165,7 +359,9 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
     assert (grade.status, grade.failure, grade.verdict) == (
-        GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
+        GradeStatus.INFRA_ERROR,
+        GradeFailure.GRADER_EXIT,
+        GradeVerdict.NOT_REPORTED,
     )
     assert grade.score is None
     assert grade.process.exit_code == 1
@@ -217,6 +413,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         RetrySettings(),
         sessions={"cat_count": Episode},
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     row = task_input(lowered_task(text_task(), "cat_count"))
@@ -230,9 +427,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     assert record.attempt.stop_reason == "error"
     assert record.attempt.failure.operation == "model"
     [chat] = record.conversations
-    assert [entry.message.content for entry in chat.messages] == [
-        "Question", "sample response", "Follow-up"
-    ]
+    assert [entry.message.content for entry in chat.messages] == ["Question", "sample response", "Follow-up"]
     if pinned_prompt == (1, 2, 3):
         assert error is model_error
         assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
@@ -267,6 +462,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
         {},
         RetrySettings(max_retries=0),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -297,6 +493,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         {},
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     verifier = verifyit_package(ExactSpec(expected=("sample response",)))
@@ -312,7 +509,9 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
     [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.score) == (
-        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, 0.0
+        GraderSource.SUBMISSION_VALIDATION,
+        GradeStatus.SUBMISSION_FAILURE,
+        0.0,
     )
 
 
@@ -334,6 +533,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
         {},
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -369,7 +569,12 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     )
     second = RolloutStep(
         ModelTurn(
-            answer, (1, 2, 3), (4, 5, 6), (-0.2, -0.3, -0.4), "stop", text="42",
+            answer,
+            (1, 2, 3),
+            (4, 5, 6),
+            (-0.2, -0.3, -0.4),
+            "stop",
+            text="42",
             metadata={RESPONSE_POLICY_STEPS_KEY: [4, 5, UNSTAMPED_POLICY_STEP]},
         ),
         Transition(done=False, observations=(followup,)),
@@ -424,13 +629,25 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
     )
     try:
-        archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
+        metadata = BatchMetadata(4, "train")
+        provisional = replace(
+            completed, rollout=replace(rollout, grade=GradeResult(Outcome.GRADED, 0.1), grade_from_group=False)
+        )
+        artifacts = archive.write_trajectory(provisional, metadata, {})
+        archive.write_group((peer,), metadata, {})
+        archive.write_attempts(
+            (replace(completed, rollout=without_archived_evidence(rollout, step_wise=False), artifacts=artifacts),),
+            metadata,
+            {},
+        )
     finally:
         archive.close()
     records_uri = run_records_root(str(tmp_path))
     stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert [row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")] == [
+    assert [
+        row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")
+    ] == [
         "rollout",
         "peer",
     ]
@@ -440,7 +657,10 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (group_grade.source, group_grade.score) == (GraderSource.GROUP_GRADER, 0.5)
     assert stored.attempt.outcome.reward == group_grade.score
     chat, rejected = stored.conversations
-    assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
+    assert (
+        read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1)
+        == rejected
+    )
     assert list(iter_rollout_conversations(records_uri, attempt_id="attempt", rollout_id="rollout")) == [chat, rejected]
     system, call, tool, reply, pending = chat.messages
     [turn_grade] = call.generation.grades

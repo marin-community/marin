@@ -40,6 +40,7 @@ from rigging.task_errors import (
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
 from shellbox.machine import MachineFactory
+from shellbox.process_session import finish_owned
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
@@ -102,7 +103,9 @@ from skyrl_train.rollouts.training_record import (
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
     training_rollout,
+    without_archived_evidence,
 )
+from skyrl_train.rollouts.trace_memory import TraceMemoryBudget
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
 from skyrl_train.task_errors import (
@@ -198,20 +201,14 @@ async def _model_turn(
     return ModelTurn(
         message=message,
         prompt_token_ids=(
-            request.prompt_token_ids
-            if request.prompt_token_ids is not None
-            else tuple(output["prompt_ids"][0])
+            request.prompt_token_ids if request.prompt_token_ids is not None else tuple(output["prompt_ids"][0])
         ),
         response_token_ids=tuple(output["response_ids"][0]),
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
         text=output.get("responses", [message.get("content") or ""])[0],
         metadata={
-            **(
-                {"submission_schema": request.submission_schema}
-                if request.submission_schema is not None
-                else {}
-            ),
+            **({"submission_schema": request.submission_schema} if request.submission_schema is not None else {}),
             **{
                 name: output[name][0]
                 for name in (
@@ -223,12 +220,8 @@ async def _model_turn(
                 )
                 if output.get(name) is not None
             },
-            "generation_token_budget": (
-                output.get("generation_token_budgets") or [None]
-            )[0],
-            REASONING_VIOLATION_TOKEN_METADATA_KEY: (
-                output.get(REASONING_VIOLATION_TOKENS_KEY) or [None]
-            )[0],
+            "generation_token_budget": (output.get("generation_token_budgets") or [None])[0],
+            REASONING_VIOLATION_TOKEN_METADATA_KEY: (output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
     )
@@ -471,6 +464,7 @@ class TaskRolloutWorker:
         sessions: Mapping[str, EpisodeFactory] | None = None,
         *,
         shutdown_timeout: float,
+        max_retained_trace_bytes: int,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
@@ -490,6 +484,8 @@ class TaskRolloutWorker:
         self.task_health_export = task_health_export
         self.preflight = preflight
         self.archive = archive
+        self.archive_lock = asyncio.Lock()
+        self.trace_memory = TraceMemoryBudget(max_retained_trace_bytes)
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -555,7 +551,8 @@ class TaskRolloutWorker:
         completed = group.rollouts
         trajectory_ids = request.trajectory_ids or _unkeyed_trajectory_ids([spec.task.id for spec in lowered_tasks])
         group_ids = {
-            instance: group.group_id or uuid4().hex for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
+            instance: group.group_id or uuid4().hex
+            for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
         }
         require_logprobs = logprobs_requested(request, self.trajectory_runner_cfg)
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
@@ -574,10 +571,13 @@ class TaskRolloutWorker:
             attempt_id = session_id
             external_agent = lowered.harness in agents
             identity = request.rows[index].metadata.evaluation_identity
+            retained_trace_bytes = 0
 
             async def model(request):
+                nonlocal retained_trace_bytes
                 try:
-                    return await _model_turn(
+                    retained_trace_bytes += self.trace_memory.reserve(request)
+                    turn = await _model_turn(
                         self.model_client,
                         request,
                         sampling_params=sampling,
@@ -586,6 +586,8 @@ class TaskRolloutWorker:
                         chat_template_kwargs=self.chat_template_kwargs,
                         session_id=attempt_id,
                     )
+                    retained_trace_bytes += self.trace_memory.reserve(turn)
+                    return turn
                 except (GenerationLimitReached, ContextLengthExceededError) as error:
                     raise ContextRejected(
                         error,
@@ -598,7 +600,9 @@ class TaskRolloutWorker:
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
             )
+
             async def run_attempt(retry_index: int) -> TrainingRollout:
+                nonlocal retained_trace_bytes
                 rollout_id = uuid4().hex
                 result = None
                 try:
@@ -612,14 +616,14 @@ class TaskRolloutWorker:
                                 )
                             raise
                         except GradedRolloutInterrupted as interruption:
-                            graded = GradedRollout(
-                                interruption.rollout, interruption.grade, interruption.grade_source
-                            )
+                            graded = GradedRollout(interruption.rollout, interruption.grade, interruption.grade_source)
                             # Preserve the partial attempt if failure classification raises.
                             result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
                             result = _failed_rollout(interruption, lowered, result)
                         else:
                             result = training_rollout(graded, lowered)
+                        # The training record now owns the evidence; do not retain the engine result as well.
+                        graded = None
                     result = _finish_task_attempt(result, lowered)
                     if external_agent:
                         result = _reject_unconfirmed_cleanup(result)
@@ -629,15 +633,37 @@ class TaskRolloutWorker:
                         result = _failed_attempt(task.id, rollout_id, error)
                     raise
                 finally:
-                    if self.archive is not None and result is not None:
-                        completed[index] = CompletedRollout(
-                            result,
-                            request.rows[index],
-                            trajectory,
-                            group_ids[trajectory.instance_id],
-                            retry_index,
-                            time.time_ns() // 1_000_000,
-                        )
+                    try:
+                        if self.archive is not None and result is not None:
+                            finished = CompletedRollout(
+                                result,
+                                request.rows[index],
+                                trajectory,
+                                group_ids[trajectory.instance_id],
+                                retry_index,
+                                time.time_ns() // 1_000_000,
+                            )
+                            # Keep serialization copies bounded to one trajectory per worker.
+                            async with self.archive_lock:
+                                writing = asyncio.create_task(
+                                    asyncio.to_thread(self.archive.write_trajectory, finished, group.metadata, sampling)
+                                )
+                                try:
+                                    artifacts = await asyncio.shield(writing)
+                                except BaseException:
+                                    await finish_owned(writing)
+                                    raise
+                            result = without_archived_evidence(
+                                result, step_wise=isinstance(self.projection, StepTaskProjection)
+                            )
+                            completed[index] = replace(finished, rollout=result, artifacts=artifacts)
+                    finally:
+                        self.trace_memory.release(retained_trace_bytes)
+                        retained_trace_bytes = 0
+                    # The engine may classify model errors as task failures. A worker memory limit is fatal.
+                    if self.trace_memory.failure is not None:
+                        raise self.trace_memory.failure
+                assert result is not None
                 return result
 
             while True:
@@ -658,11 +684,8 @@ class TaskRolloutWorker:
                 if delay is None:
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
-                    # The write can complete after cancellation, so transfer ownership before awaiting it.
-                    finished = completed.pop(index)
-                    await asyncio.to_thread(
-                        self.archive.write_group, (finished,), group.metadata, sampling
-                    )
+                    # Every attempt was already archived before releasing its trace payload.
+                    completed.pop(index)
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -726,7 +749,7 @@ class TaskRolloutWorker:
     async def _write_group(self, group: _CompletedGroup) -> None:
         if self.archive is not None:
             await asyncio.to_thread(
-                self.archive.write_group,
+                self.archive.write_attempts,
                 group.finished(),
                 group.metadata,
                 group.sampling,
@@ -740,9 +763,7 @@ class TaskRolloutWorker:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
-    async def training_batch(
-        self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]
-    ) -> TrajectoryBatch:
+    async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
@@ -828,9 +849,7 @@ class TaskRolloutWorkerSpec:
         client = DirectModelClient(
             inference,
             (
-                ClosureCompilerConfig.from_section(
-                    shaping.get("closure_compiler") or {}
-                )
+                ClosureCompilerConfig.from_section(shaping.get("closure_compiler") or {})
                 if shaping.get("enabled")
                 else ClosureCompilerConfig()
             ),
@@ -861,6 +880,7 @@ class TaskRolloutWorkerSpec:
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),
             sessions=self.sessions,
             shutdown_timeout=float(self.config.trajectory_runner.shutdown_timeout),
+            max_retained_trace_bytes=int(self.config.trajectory_runner.rollout_workers.max_retained_trace_bytes),
             concurrent_training_machine_tasks=None
             if machine_task_limit is None
             else max(1, machine_task_limit // shard.count),

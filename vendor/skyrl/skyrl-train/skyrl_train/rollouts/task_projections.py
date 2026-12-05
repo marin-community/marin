@@ -585,8 +585,10 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     if not ends_attempt:
         return count
     earlier = rollout.conversations[:-1]
-    return count + sum(
-        step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps
+    return (
+        count
+        + rollout.earlier_reasoning_violations
+        + sum(step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps)
     )
 
 
@@ -599,19 +601,12 @@ def _attach_structural_violations(
         _reasoning_violation_count(row, last) for row, last in zip(rows, ends_attempt, strict=True)
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
-    if any(
-        step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY)
-        for row in rows
-        for step in row.steps
-    ):
+    if any(step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY) for row in rows for step in row.steps):
         batch[CLOSURE_VIOLATIONS_KEY] = [
             [
                 replace(
                     StructuralViolation(**error),
-                    token_index=step.response_end
-                    + 1
-                    - len(step.turn.response_token_ids)
-                    + error["token_index"],
+                    token_index=step.response_end + 1 - len(step.turn.response_token_ids) + error["token_index"],
                 )
                 for step in row.steps
                 for error in step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY, ())
@@ -640,9 +635,7 @@ def _prompt_groups(
     final_steps = batch.get("is_last_step") or [True] * len(excluded)
     ids = batch.get("trajectory_ids") or request.trajectory_ids
     prompts = (
-        [identifier.instance_id for identifier in ids]
-        if ids is not None
-        else [rollout.task_id for rollout in rollouts]
+        [identifier.instance_id for identifier in ids] if ids is not None else [rollout.task_id for rollout in rollouts]
     )
     groups: dict[str, list[bool]] = {}
     for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):

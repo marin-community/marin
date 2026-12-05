@@ -170,6 +170,7 @@ async def rollout_evidence(
         factories,
         retry_wait=wait,
         retry=retry,
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     lowered = lowered_task(task, max_turns=2, backend="shellsim", verifier_backend="verifier" if grader else None)
@@ -316,11 +317,17 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     assert waits == [1, 2]
     final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
     assert final is not None
-    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id)
+    records = read_rollout_group(
+        run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id
+    )
     assert [record.attempt.retry_index for record in records] == [0, 1, 2]
     assert all(not record.conversations for record in records[:2])
     assert len({record.attempt.rollout_id for record in records}) == 3
-    assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == ["start", "start", None]
+    assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == [
+        "start",
+        "start",
+        None,
+    ]
     assert {metric.name: metric.value for metric in final.attempt.metrics}["rollout_retries"] == 2
 
 
@@ -396,6 +403,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
         {"shellsim": factory},
         retry=RETRY_SETTINGS,
         retry_wait=wait,
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     request = TaskRequestBatch(rows=(task_input(lowered_task(task, backend="shellsim")),))

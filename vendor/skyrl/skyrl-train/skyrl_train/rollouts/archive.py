@@ -57,6 +57,7 @@ class CompletedRollout:
     group_id: str
     retry_index: int
     finished_at_ms: int
+    artifacts: tuple[RolloutArtifact, ...] = ()
 
 
 class RolloutArchive:
@@ -67,6 +68,30 @@ class RolloutArchive:
 
     def close(self) -> None:
         self._log.close()
+
+    def write_trajectory(
+        self, finished: CompletedRollout, metadata: BatchMetadata, sampling: Mapping[str, object]
+    ) -> tuple[RolloutArtifact, ...]:
+        """Durably publish one trajectory before its siblings finish."""
+        self.write_group((finished,), metadata, sampling)
+        return tuple(
+            RolloutArtifact(
+                path=path,
+                uri=build_uri(
+                    BlobTables.DESCRIPTORS, f"rollout-artifacts/{self.attempt_id}/{finished.rollout.rollout_id}/{index}"
+                ),
+                size_bytes=len(content),
+            )
+            for index, (path, content) in enumerate(sorted(finished.rollout.outputs.items()))
+        )
+
+    def write_attempts(
+        self, completed: tuple[CompletedRollout, ...], metadata: BatchMetadata, sampling: Mapping[str, object]
+    ) -> None:
+        """Update final cohort grades without rewriting archived conversation evidence."""
+        sampling_json = _json(sampling)
+        records = [self._record(item, metadata, sampling_json, list(item.artifacts)) for item in completed]
+        self._log.write(records, {})
 
     def write_group(
         self,

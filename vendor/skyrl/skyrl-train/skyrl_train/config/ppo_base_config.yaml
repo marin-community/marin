@@ -585,6 +585,7 @@ trajectory_runner:
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.
+    max_retained_trace_bytes: 17179869184 # Hard per-worker evidence budget; exceeding it fails the run.
     progress_timeout_seconds: 21600 # fail a worker's requests when none of them completes for this long
     # Zero starts workers together; a positive interval staggers their imports and tokenizer loads.
     start_interval_seconds: 0.0

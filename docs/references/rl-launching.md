@@ -381,6 +381,15 @@ the event loop's executor. The Iris task runtime reclaims the training cluster
 after the driver exits. The trainer still closes external resources and
 flushes reports and trajectory retention before returning.
 
+Rollout workers archive each finished trajectory before waiting for its siblings, then release
+its archived conversations and captured files. Whole-trajectory training also releases per-turn
+prompt copies; step-wise training keeps the served prompts it optimizes. Final cohort grades
+update the archived attempt without rewriting conversation evidence.
+`trajectory_runner.rollout_workers.max_retained_trace_bytes` bounds each worker's active model
+request and turn evidence. Accounting is conservative across shared prefixes. Exceeding this
+budget raises `TraceMemoryLimitExceeded` and fails the run; it does not discard samples or
+change rollout admission, lookahead, staleness, or batch geometry.
+
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to
 warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the
