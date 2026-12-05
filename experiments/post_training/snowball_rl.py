@@ -25,6 +25,7 @@ from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.rl_agentic_recipe import (
+    IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
     agentic_limits,
@@ -555,7 +556,11 @@ _PRESETS = (
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
         # Eleven agentic checkpoint evaluations of about 47 minutes each run inside the training job.
-        recipe=replace(_TRAIN_LONG.recipe, layout=replace(_TRAIN_LONG.recipe.layout, job_timeout_seconds=24 * 3600)),
+        recipe=replace(
+            _TRAIN_LONG.recipe,
+            config=_TRAIN_LONG.recipe.config.merge(IMAGE_SANDBOX_DEPLOYMENT),
+            layout=replace(_TRAIN_LONG.recipe.layout, job_timeout_seconds=24 * 3600),
+        ),
         budget="about 14 h; about 570 H100-h plus Daytona sandboxes",
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),

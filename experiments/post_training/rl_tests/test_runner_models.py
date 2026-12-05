@@ -13,7 +13,7 @@ import click
 import pytest
 import yaml
 from click.testing import CliRunner
-from fray.types import ANY_REGION
+from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
@@ -179,7 +179,7 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
         (
             "long-loop-smartie-swesmith",
             ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",),
-            "SWESmith training requires the Pi harness and a task machine",
+            "Pi harness",
         ),
     ],
 )
@@ -202,7 +202,7 @@ def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
     spec = rl_compose.run_spec(preset, name="converted-wrapper-selection", tasks=selection)
     config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (training,) = config["inputs"]["train_data"]
-    assert training["identity"].startswith(f"{selection.name}-pi@")
+    assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"
 
 
@@ -409,6 +409,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: durable)
     fake_s3(monkeypatch)
     monkeypatch.setattr(rl, "_status", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(rl, "_launch_issue", lambda *_args: None)
     monkeypatch.setattr(sys, "argv", [module, *argv])
     monkeypatch.delitem(sys.modules, module)
     submitted = []
@@ -422,8 +423,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
         assert entry_module == module
+        assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
         preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
