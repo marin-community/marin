@@ -21,6 +21,7 @@ import logging
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from enum import StrEnum
 from functools import partial
 
 import click
@@ -68,11 +69,14 @@ from experiments.post_training.pivotrl.candidates import (
     CANDIDATE_FILES,
     CANDIDATES_ROOT,
     COMPONENTS,
+    DETERMINISTIC_FAMILIES,
+    MESSAGE_FAMILIES,
     Component,
     Family,
     TargetKind,
     candidate_key,
     candidate_task,
+    message_task,
     target_kind,
 )
 from experiments.post_training.pivotrl.pass_rates import CandidatePassRate, archive_pass_rates
@@ -105,6 +109,8 @@ METRICS: dict[Family, tuple[str, ...]] = {
     Family.TERMINAL: ("string_90", "schema_completion", "exact_commands"),
     Family.TOOLCALL: ("accuracy",),
     Family.CONVERSATIONAL: ("accuracy",),
+    Family.TOOLCALL_MESSAGE: ("accuracy",),
+    Family.CONVERSATIONAL_MESSAGE: ("accuracy",),
 }
 SAMPLING_CONCURRENCY = 1024
 """Requests in flight: 16 data-parallel engines at their 64-sequence limit."""
@@ -158,14 +164,26 @@ class _PartWriter:
             self._handle = None
 
 
-def prepare(source: str, output: str) -> PreparationSummary:
-    """Deduplicate the #116 candidates under ``source`` by prompt and action; write those with a deterministic
-    grader as family parts."""
+class Targets(StrEnum):
+    """Which teacher turns ``prepare`` keeps: native actions graded deterministically, or judged messages."""
+
+    DETERMINISTIC = "deterministic"
+    MESSAGES = "messages"
+
+
+VALIDATION_JUDGE = "validation-judge"
+"""A stand-in judge name for checking at preparation that a message candidate converts; publication names the judge."""
+
+
+def prepare(source: str, output: str, targets: Targets) -> PreparationSummary:
+    """Deduplicate the #116 candidates under ``source`` by prompt and action; write those of ``targets`` that convert
+    as family parts."""
     root = StoragePath(output)
     if (root / SUMMARY_FILE).exists():
         raise FileExistsError(f"Candidates already prepared: {output}")
     summary = PreparationSummary(version=PREPARE_VERSION, source=source)
-    writers = {family: _PartWriter(root / family.value) for family in Family}
+    families = DETERMINISTIC_FAMILIES if targets is Targets.DETERMINISTIC else tuple(MESSAGE_FAMILIES.values())
+    writers = {family: _PartWriter(root / family.value) for family in families}
     seen: set[str] = set()
     for component in COMPONENTS:
         rejected: Counter = Counter()
@@ -177,20 +195,25 @@ def prepare(source: str, output: str) -> PreparationSummary:
                 duplicates += 1
                 continue
             seen.add(identity)
-            if target_kind(row) is TargetKind.MESSAGE:
-                messages += 1
+            is_message = target_kind(row) is TargetKind.MESSAGE
+            messages += is_message
+            if is_message != (targets is Targets.MESSAGES):
                 continue
             provenance = Source(
                 dataset=component.dataset, revision=component.revision, row=identity, importer_revision=PREPARE_VERSION
             )
+            family = MESSAGE_FAMILIES.get(component.family) if is_message else component.family
             try:
-                candidate_task(row, component.family, identity, provenance)
+                if family is None:
+                    raise ValueError(f"{component.family} message targets are not judged")
+                if is_message:
+                    message_task(row, family, identity, provenance, VALIDATION_JUDGE)
+                else:
+                    candidate_task(row, family, identity, provenance)
             except ValueError as error:
                 rejected[str(error).splitlines()[0][:120]] += 1
                 continue
-            writers[component.family].write(
-                {**row, FAMILY_FIELD: component.family.value, COMPONENT_FIELD: component.path}
-            )
+            writers[family].write({**row, FAMILY_FIELD: family.value, COMPONENT_FIELD: component.path})
         summary.read[component.path] = read
         summary.duplicates[component.path] = duplicates
         summary.message_targets[component.path] = messages
@@ -211,9 +234,14 @@ def prepare(source: str, output: str) -> PreparationSummary:
     return summary
 
 
-def convert_candidate(row: RawRow, _context: ConversionContext):
+def convert_candidate(row: RawRow, _context: ConversionContext, *, judge_model: str | None):
     data = row.data
-    return candidate_task(data, Family(data[FAMILY_FIELD]), row.id, row.source)
+    family = Family(data[FAMILY_FIELD])
+    if family in DETERMINISTIC_FAMILIES:
+        return candidate_task(data, family, row.id, row.source)
+    if judge_model is None:
+        raise ValueError(f"{family} candidates need a judge model")
+    return message_task(data, family, row.id, row.source, judge_model)
 
 
 def family_protocol(family: Family, trials: int) -> EvaluationProtocol:
@@ -230,14 +258,25 @@ def family_protocol(family: Family, trials: int) -> EvaluationProtocol:
     )
 
 
-def publish(prepared: str, output: str, family: Family, part: int, trials: int, context: ZephyrContext) -> str:
-    """Publish one prepared part as a curated evaluation corpus and return its root."""
+def publish(
+    prepared: str,
+    output: str,
+    family: Family,
+    part: int,
+    trials: int,
+    context: ZephyrContext,
+    judge_model: str | None = None,
+) -> str:
+    """Publish one prepared part as a curated evaluation corpus and return its root.
+
+    Judged message families name their ``judge_model`` in every task's grader.
+    """
     name = f"part-{part:05d}"
     recipe = SourceRecipe(
         name=f"pivotrl-{family.value}",
         version=PREPARE_VERSION,
         source=SourceFiles(f"pivotrl/{family.value}", PREPARE_VERSION, (f"{name}.jsonl.zst",), SourceFormat.JSONL),
-        convert=convert_candidate,
+        convert=partial(convert_candidate, judge_model=judge_model),
         rubric=None,
         controls=None,
         intended_use=IntendedUse.EVAL,
@@ -325,9 +364,10 @@ def cli() -> None:
 
 @cli.command("prepare")
 @click.option("--source", default=CANDIDATES_ROOT, show_default=True)
-@click.option("--output", default=f"{ARTIFACT_ROOT}/candidates/{PREPARE_VERSION}", show_default=True)
-def prepare_command(source: str, output: str) -> None:
-    summary = prepare(source, output)
+@click.option("--output", required=True, help=f"For example {ARTIFACT_ROOT}/candidates/{PREPARE_VERSION}.")
+@click.option("--targets", type=click.Choice([target.value for target in Targets]), required=True)
+def prepare_command(source: str, output: str, targets: str) -> None:
+    summary = prepare(source, output, Targets(targets))
     click.echo(json.dumps(asdict(summary), indent=2))
 
 
@@ -336,7 +376,8 @@ def prepare_command(source: str, output: str) -> None:
 @click.option("--output", default=f"{ARTIFACT_ROOT}/corpus/{PREPARE_VERSION}", show_default=True)
 @click.option("--family", "families", multiple=True, type=click.Choice([family.value for family in Family]))
 @click.option("--trials", type=int, default=TRIALS, show_default=True)
-def publish_command(prepared: str, output: str, families: tuple[str, ...], trials: int) -> None:
+@click.option("--judge-model", default=None, help="The judge model message families name; required for them.")
+def publish_command(prepared: str, output: str, families: tuple[str, ...], trials: int, judge_model: str | None) -> None:
     summary = json.loads((StoragePath(prepared) / SUMMARY_FILE).read_text())
     with ZephyrContext(
         client=current_client(),
@@ -346,13 +387,13 @@ def publish_command(prepared: str, output: str, families: tuple[str, ...], trial
         chunk_storage_prefix=f"{output}/chunks",
         name="pivotrl-corpora",
     ) as context:
-        for family in families or tuple(family.value for family in Family):
+        for family in families or tuple(summary["parts"]):
             for part in range(summary["parts"][family]):
                 root = f"{output}/{family}/part-{part:05d}"
                 if (StoragePath(root) / "evaluation_manifest.json").exists():
                     click.echo(f"exists {root}")
                     continue
-                click.echo(publish(prepared, output, Family(family), part, trials, context))
+                click.echo(publish(prepared, output, Family(family), part, trials, context, judge_model))
 
 
 @cli.command("sample")

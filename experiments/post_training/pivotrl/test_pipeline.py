@@ -9,7 +9,7 @@ import pytest
 import zstandard
 from fray.local_backend import LocalClient
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.grading import grade_answer
+from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AssistantToolCalls,
@@ -22,7 +22,7 @@ from taskcompendium.models import (
 from zephyr.context import ZephyrContext
 
 from experiments.post_training.pivotrl.candidates import COMPONENTS, Family
-from experiments.post_training.pivotrl.pipeline import SUMMARY_FILE, prepare, publish
+from experiments.post_training.pivotrl.pipeline import SUMMARY_FILE, Targets, prepare, publish
 
 GREP = {
     "type": "function",
@@ -74,8 +74,11 @@ def published_tasks(root: str) -> dict[str | None, TaskSpec]:
     return {case.task.context.events[0].content: case.task for case in evaluation_cases(root)}
 
 
+TEACHER_REPLY = "I can help with that. Which file should I search?"
+
+
 @pytest.fixture
-def prepared(tmp_path):
+def source(tmp_path):
     source = tmp_path / "source"
     write_component(source, component(Family.SWE), [function_call_row("swe-1"), function_call_row("shared")])
     # The Ultra copy of an SWE history is the same candidate, whatever teacher sampling it records; only the first
@@ -101,11 +104,28 @@ def prepared(tmp_path):
     write_component(
         source,
         component(Family.CONVERSATIONAL),
-        [function_call_row("talk-1", parallel=False), function_call_row("talk-2", action={"type": "message"})],
+        [
+            function_call_row("talk-1", parallel=False),
+            function_call_row("talk-2", action={"type": "message", "content": TEACHER_REPLY}),
+        ],
     )
     write_component(source, component(Family.TERMINAL), [terminal_row("term-1"), terminal_row("term-2", "not json")])
+    return source
+
+
+@pytest.fixture
+def prepared(source, tmp_path):
     output = tmp_path / "prepared"
-    return prepare(str(source), str(output)), output
+    return prepare(str(source), str(output), Targets.DETERMINISTIC), output
+
+
+def publish_parts(prepared: str, output: str, families, judge_model: str | None = None) -> dict[Family, str]:
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=f"{output}/chunks") as context:
+            return {family: publish(prepared, output, family, 0, 2, context, judge_model) for family in families}
+    finally:
+        client.shutdown()
 
 
 def test_prepare_keeps_one_copy_of_each_gradable_candidate_and_counts_exclusions(prepared):
@@ -119,14 +139,8 @@ def test_prepare_keeps_one_copy_of_each_gradable_candidate_and_counts_exclusions
 
 def test_published_candidates_grade_the_teacher_action(prepared, tmp_path):
     _summary, output = prepared
-    client = LocalClient()
-    roots = {}
-    try:
-        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            for family in Family:
-                roots[family] = publish(str(output), str(tmp_path / "corpus"), family, 0, 2, context)
-    finally:
-        client.shutdown()
+    deterministic = (Family.SWE, Family.TERMINAL, Family.TOOLCALL, Family.CONVERSATIONAL)
+    roots = publish_parts(str(output), str(tmp_path / "corpus"), deterministic)
 
     def grade(task: TaskSpec, reply) -> tuple[Outcome, float | None]:
         result = grade_answer(task, GradingAttempt(ConversationTrace(events=(*task.context.events, reply))))
@@ -148,3 +162,21 @@ def test_published_candidates_grade_the_teacher_action(prepared, tmp_path):
     [terminal] = published_tasks(roots[Family.TERMINAL]).values()
     assert grade(terminal, TextMessage(role="assistant", content=TERMINUS_REPLY)) == (Outcome.GRADED, 1.0)
     assert grade(terminal, TextMessage(role="assistant", content="ls -la")) == (Outcome.GRADED, 0.0)
+
+
+def test_message_targets_are_judged_against_the_teacher_reply(source, tmp_path):
+    output = tmp_path / "messages"
+    summary = prepare(str(source), str(output), Targets.MESSAGES)
+    assert summary.kept == {"toolcall_message": 0, "conversational_message": 1}
+    roots = publish_parts(str(output), str(tmp_path / "corpus"), (Family.CONVERSATIONAL_MESSAGE,), "judge-model")
+    [task] = published_tasks(roots[Family.CONVERSATIONAL_MESSAGE]).values()
+    assert [function.name for function in task.final_tools] == ["grep"]
+
+    def grade(reply) -> tuple[Outcome, float | None]:
+        attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, reply)))
+        result = grade_remote_judge_answer(task, attempt, connection=None)
+        return result.status, result.reward
+
+    # The exact gate scores the teacher's own reply without a judge call; an empty reply never reaches the judge.
+    assert grade(TextMessage(role="assistant", content=TEACHER_REPLY)) == (Outcome.GRADED, 1.0)
+    assert grade(TextMessage(role="assistant", content="")) == (Outcome.GRADED, 0.0)
