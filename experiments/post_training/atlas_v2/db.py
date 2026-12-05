@@ -19,8 +19,11 @@ from sqlalchemy.exc import IntegrityError as SqlAlchemyIntegrityError
 
 from experiments.post_training.atlas_v2.models import (
     AtlasCurrent,
+    DuplicateGroupMember,
     DuplicateValidReceiptError,
     InfraActionItem,
+    LoadMetadata,
+    LoadSourceRecord,
     LockHeldError,
     ReceiptStatus,
     RegistryDigests,
@@ -174,6 +177,16 @@ CREATE TABLE IF NOT EXISTS atlas_current (
     marina_revision TEXT NOT NULL,
     flipped_by_run_id TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS atlas_duplicate_groups (
+    group_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    parent_source_id TEXT,
+    overlap_fraction REAL NOT NULL,
+    relation TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, source_id)
 );
 """
 
@@ -335,6 +348,8 @@ class AtlasTx(Protocol):
 
     def release_release_lock(self, lock: ReleaseLock) -> None: ...
 
+    def upsert_duplicate_group_members(self, members: Sequence[DuplicateGroupMember]) -> None: ...
+
 
 class AtlasDb(Protocol):
     """Single-source-of-truth database protocol for Atlas v2."""
@@ -414,6 +429,14 @@ class AtlasDb(Protocol):
     def get_atlas_current(self) -> AtlasCurrent | None: ...
 
     def get_current_live_counts(self) -> dict[str, int]: ...
+
+    def list_duplicate_groups(self) -> list[DuplicateGroupMember]: ...
+
+    def get_load_metadata(self, load_id: str) -> LoadMetadata | None: ...
+
+    def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]: ...
+
+    def list_all_open_action_items(self) -> list[InfraActionItem]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -1030,6 +1053,23 @@ class _LocalAtlasTx:
             (lock.lock_key, str(lock.run_id)),
         )
 
+    def upsert_duplicate_group_members(self, members: Sequence[DuplicateGroupMember]) -> None:
+        now_iso = _to_iso(self._now())
+        for m in members:
+            self._conn.execute(
+                """
+                INSERT INTO atlas_duplicate_groups (
+                    group_id, source_id, parent_source_id, overlap_fraction, relation, computed_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (group_id, source_id) DO UPDATE SET
+                    parent_source_id = excluded.parent_source_id,
+                    overlap_fraction = excluded.overlap_fraction,
+                    relation = excluded.relation,
+                    computed_at = excluded.computed_at
+                """,
+                (m.group_id, m.source_id, m.parent_source_id, m.overlap_fraction, m.relation, now_iso),
+            )
+
 
 class LocalAtlasDb:
     """SQLite-backed AtlasDb with exact Postgres partial-unique-index and lock semantics."""
@@ -1413,6 +1453,84 @@ class LocalAtlasDb:
                 "excluded_sources": int(row["excluded_sources"]),
                 "total_tasks": int(row["total_tasks"]),
             }
+
+    def list_duplicate_groups(self) -> list[DuplicateGroupMember]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM atlas_duplicate_groups ORDER BY group_id ASC, source_id ASC"
+            ).fetchall()
+            return [
+                DuplicateGroupMember(
+                    group_id=r["group_id"],
+                    source_id=r["source_id"],
+                    parent_source_id=r["parent_source_id"],
+                    overlap_fraction=float(r["overlap_fraction"]),
+                    relation=r["relation"],
+                )
+                for r in rows
+            ]
+
+    def get_load_metadata(self, load_id: str) -> LoadMetadata | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM atlas_loads WHERE load_id = ?", (load_id,)).fetchone()
+            if row is None:
+                return None
+            return LoadMetadata(
+                load_id=row["load_id"],
+                main_commit_sha=row["main_commit_sha"],
+                run_id=UUID(row["run_id"]),
+                available_sources=int(row["available_sources"]),
+                pending_sources=int(row["pending_sources"]),
+                excluded_sources=int(row["excluded_sources"]),
+                deprecated_sources=int(row["deprecated_sources"]),
+                total_tasks=int(row["total_tasks"]),
+                created_at=_from_iso(row["created_at"]),
+            )
+
+    def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM atlas_load_sources WHERE load_id = ? ORDER BY source_id ASC",
+                (load_id,),
+            ).fetchall()
+            return [
+                LoadSourceRecord(
+                    load_id=r["load_id"],
+                    source_id=r["source_id"],
+                    status=SourceStatus(r["status"]),
+                    final_tasks_uri=r["final_tasks_uri"],
+                    final_tasks_sha256=r["final_tasks_sha256"],
+                    final_task_count=r["final_task_count"],
+                    commit_receipt_id=UUID(r["commit_receipt_id"]) if r["commit_receipt_id"] else None,
+                    receipts=_from_json(r["receipts_json"]) if r["receipts_json"] else {},
+                )
+                for r in rows
+            ]
+
+    def list_all_open_action_items(self) -> list[InfraActionItem]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT a.signature, a.diagnosis, a.affected_task_count, a.source_id, a.stage,
+                       a.evidence_uri, a.evidence_sha256
+                FROM atlas_ingest_action_items a
+                JOIN atlas_source_registry r ON r.source_id = a.source_id
+                WHERE r.status = 'Pending'
+                ORDER BY a.created_at ASC
+                """
+            ).fetchall()
+            return [
+                InfraActionItem(
+                    signature=r["signature"],
+                    diagnosis=r["diagnosis"],
+                    affected_task_count=int(r["affected_task_count"]),
+                    source_id=r["source_id"],
+                    stage=r["stage"],
+                    evidence_uri=r["evidence_uri"],
+                    evidence_sha256=r["evidence_sha256"],
+                )
+                for r in rows
+            ]
 
 
 # ---------------------------------------------------------------------------
@@ -2095,6 +2213,32 @@ class _PostgresAtlasTx:
             {"k": lock.lock_key, "rid": str(lock.run_id)},
         )
 
+    def upsert_duplicate_group_members(self, members: Sequence[DuplicateGroupMember]) -> None:
+        now = self._now()
+        for m in members:
+            self._conn.execute(
+                text(
+                    """
+                    INSERT INTO atlas_duplicate_groups (
+                        group_id, source_id, parent_source_id, overlap_fraction, relation, computed_at
+                    ) VALUES (:gid, :sid, :pid, :ov, :rel, :now)
+                    ON CONFLICT (group_id, source_id) DO UPDATE SET
+                        parent_source_id = excluded.parent_source_id,
+                        overlap_fraction = excluded.overlap_fraction,
+                        relation = excluded.relation,
+                        computed_at = excluded.computed_at
+                    """
+                ),
+                {
+                    "gid": m.group_id,
+                    "sid": m.source_id,
+                    "pid": m.parent_source_id,
+                    "ov": m.overlap_fraction,
+                    "rel": m.relation,
+                    "now": now,
+                },
+            )
+
 
 class PostgresAtlasDb:
     """Postgres-backed AtlasDb using SQLAlchemy (compatible with pg8000 or psycopg)."""
@@ -2509,6 +2653,98 @@ class PostgresAtlasDb:
                 "excluded_sources": int(row["excluded_sources"]),
                 "total_tasks": int(row["total_tasks"]),
             }
+
+    def list_duplicate_groups(self) -> list[DuplicateGroupMember]:
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(text("SELECT * FROM atlas_duplicate_groups ORDER BY group_id ASC, source_id ASC"))
+                .mappings()
+                .all()
+            )
+            return [
+                DuplicateGroupMember(
+                    group_id=r["group_id"],
+                    source_id=r["source_id"],
+                    parent_source_id=r["parent_source_id"],
+                    overlap_fraction=float(r["overlap_fraction"]),
+                    relation=r["relation"],
+                )
+                for r in rows
+            ]
+
+    def get_load_metadata(self, load_id: str) -> LoadMetadata | None:
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(text("SELECT * FROM atlas_loads WHERE load_id = :lid"), {"lid": load_id}).mappings().first()
+            )
+            if row is None:
+                return None
+            return LoadMetadata(
+                load_id=row["load_id"],
+                main_commit_sha=row["main_commit_sha"],
+                run_id=UUID(str(row["run_id"])),
+                available_sources=int(row["available_sources"]),
+                pending_sources=int(row["pending_sources"]),
+                excluded_sources=int(row["excluded_sources"]),
+                deprecated_sources=int(row["deprecated_sources"]),
+                total_tasks=int(row["total_tasks"]),
+                created_at=_from_iso(row["created_at"]),
+            )
+
+    def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]:
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    text("SELECT * FROM atlas_load_sources WHERE load_id = :lid ORDER BY source_id ASC"),
+                    {"lid": load_id},
+                )
+                .mappings()
+                .all()
+            )
+            return [
+                LoadSourceRecord(
+                    load_id=r["load_id"],
+                    source_id=r["source_id"],
+                    status=SourceStatus(r["status"]),
+                    final_tasks_uri=r["final_tasks_uri"],
+                    final_tasks_sha256=r["final_tasks_sha256"],
+                    final_task_count=r["final_task_count"],
+                    commit_receipt_id=UUID(str(r["commit_receipt_id"])) if r["commit_receipt_id"] else None,
+                    receipts=_from_json(r["receipts_json"]) if r["receipts_json"] else {},
+                )
+                for r in rows
+            ]
+
+    def list_all_open_action_items(self) -> list[InfraActionItem]:
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    text(
+                        """
+                        SELECT a.signature, a.diagnosis, a.affected_task_count, a.source_id, a.stage,
+                               a.evidence_uri, a.evidence_sha256
+                        FROM atlas_ingest_action_items a
+                        JOIN atlas_source_registry r ON r.source_id = a.source_id
+                        WHERE r.status = 'Pending'
+                        ORDER BY a.created_at ASC
+                        """
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return [
+                InfraActionItem(
+                    signature=r["signature"],
+                    diagnosis=r["diagnosis"],
+                    affected_task_count=int(r["affected_task_count"]),
+                    source_id=r["source_id"],
+                    stage=r["stage"],
+                    evidence_uri=r["evidence_uri"],
+                    evidence_sha256=r["evidence_sha256"],
+                )
+                for r in rows
+            ]
 
 
 def revoke_source(

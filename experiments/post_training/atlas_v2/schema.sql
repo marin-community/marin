@@ -138,3 +138,16 @@ CREATE TABLE IF NOT EXISTS atlas_current (
     flipped_by_run_id UUID NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS atlas_duplicate_groups (
+    group_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    parent_source_id TEXT,
+    overlap_fraction DOUBLE PRECISION NOT NULL,
+    relation TEXT NOT NULL,
+    computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (group_id, source_id)
+);
+
+CREATE INDEX IF NOT EXISTS atlas_duplicate_groups_source_idx
+    ON atlas_duplicate_groups (source_id);

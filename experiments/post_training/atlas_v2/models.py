@@ -546,3 +546,37 @@ class AtlasCurrent:
     marina_revision: str
     flipped_by_run_id: UUID
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class DuplicateGroupMember:
+    group_id: str
+    source_id: str
+    parent_source_id: str | None
+    overlap_fraction: float
+    relation: str  # "env_condense_fork" | "cross_source_overlap" | "canonical_parent"
+
+
+@dataclass(frozen=True)
+class LoadMetadata:
+    load_id: str
+    main_commit_sha: str
+    run_id: UUID
+    available_sources: int
+    pending_sources: int
+    excluded_sources: int
+    deprecated_sources: int
+    total_tasks: int
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class LoadSourceRecord:
+    load_id: str
+    source_id: str
+    status: SourceStatus
+    final_tasks_uri: str | None
+    final_tasks_sha256: str | None
+    final_task_count: int | None
+    commit_receipt_id: UUID | None
+    receipts: dict[str, str]

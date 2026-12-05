@@ -5,6 +5,7 @@
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import click
@@ -26,7 +27,16 @@ from experiments.post_training.atlas_v2.db import (
     PostgresAtlasDb,
     revoke_source,
 )
-from experiments.post_training.atlas_v2.models import StageName
+from experiments.post_training.atlas_v2.models import RunVerb, StageName
+from experiments.post_training.atlas_v2.projection import (
+    project_api_load_meta,
+    project_api_sources,
+    project_api_status,
+)
+from experiments.post_training.atlas_v2.runner import (
+    format_infra_action_list,
+    group_action_items,
+)
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
 
@@ -232,6 +242,71 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
                     }
                     for e in events
                 ],
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="ingest")
+@click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
+@click.option("--source", "source_ids", multiple=True, help="Source ID(s) to reconcile and inspect for ingest.")
+@click.option("--all", "run_all", is_flag=True, default=False, help="Select all origin/main sources.")
+@click.option(
+    "--verb",
+    type=click.Choice([v.value for v in RunVerb]),
+    default=RunVerb.INGEST.value,
+    show_default=True,
+    help="Pipeline verb (ingest, repair, improve).",
+)
+@click.option("--on-main/--branch", default=True, show_default=True, help="Whether specs are on origin/main.")
+def ingest_cmd(dsn: str, source_ids: tuple[str, ...], run_all: bool, verb: str, on_main: bool) -> None:
+    """Reconcile specs via Stage 0, compute next due stage per source, and print open Infra Action List."""
+    if not run_all and not source_ids:
+        raise click.UsageError("Specify --source <id> or --all")
+    git_sha = current_git_sha()
+    specs = load_origin_main_sources(
+        spec_commit_sha=git_sha,
+        source_ids=None if run_all else source_ids,
+    )
+    db = _open_db(dsn)
+    revocations = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
+
+    plan: list[dict[str, object]] = []
+    for spec in specs:
+        valid = db.get_valid_receipts(spec.source_id)
+        next_due = next((s.value for s in StageName if s not in valid), None)
+        plan.append({"source_id": spec.source_id, "next_stage": next_due, "valid_count": len(valid)})
+
+    grouped_actions = group_action_items(db.list_all_open_action_items())
+    click.echo(
+        json.dumps(
+            {
+                "verb": verb,
+                "git_commit_sha": git_sha,
+                "sources_selected": len(specs),
+                "revocations": len(revocations),
+                "plan": plan,
+                "action_list": [asdict(a) for a in grouped_actions],
+                "action_list_text": format_infra_action_list(grouped_actions),
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="project-load")
+@click.option("--dsn", required=True, help="Atlas DB (SQLite path or Postgres DSN).")
+@click.option("--load-id", required=True, help="Immutable load_id to project into rl_data_catalog API shapes.")
+def project_load_cmd(dsn: str, load_id: str) -> None:
+    """Project an immutable load_id into /api/load-meta, /api/sources, and /api/status JSON."""
+    db = _open_db(dsn)
+    click.echo(
+        json.dumps(
+            {
+                "load_meta": project_api_load_meta(db, load_id),
+                "status": project_api_status(db, load_id),
+                "sources": project_api_sources(db, load_id),
             },
             sort_keys=True,
         )
