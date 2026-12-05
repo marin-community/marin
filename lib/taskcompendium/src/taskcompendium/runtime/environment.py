@@ -1,30 +1,51 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate selected machines and prepare their required software without acquiring them."""
+"""Resolve host variables and lock files used by task environments."""
 
+import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 
-from shellbox.image import DockerfileSource
 from shellbox.machine import (
-    Backend,
+    Command,
     HostImage,
-    MachineFactory,
     MachineSpec,
     UnsupportedMachineSpec,
 )
+from shellbox.users import setup_user
 
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
 
 
-def setup_user(backend: Backend) -> str | None:
-    """Use the host user for local writable roots and root for image-owned directories."""
-    return None if backend == Backend.LOCAL else "0"
+def setup_commands(
+    requirements: EnvironmentRequirements,
+    spec: MachineSpec,
+    *,
+    timeout: float | None,
+    env: dict[str, str] | None = None,
+) -> Iterator[Command]:
+    """Build setup commands in the machine workspace with its setup identity."""
+    user = setup_user(spec)
+    for script in requirements.setup_commands:
+        yield Command(("sh", "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+
+
+def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:
+    """Return the image identity and space-separated setup command digests.
+
+    Each is None when the task has no corresponding image or setup commands.
+    """
+    image = requirements.docker_image
+    if requirements.docker_build is not None:
+        image = "build:sha256:" + canonical_sha256(requirements.docker_build.model_dump(mode="json"))
+    setup = " ".join(hashlib.sha256(command.encode()).hexdigest() for command in requirements.setup_commands)
+    return image, setup or None
 
 
 def host_variables(environment: Mapping[str, str]) -> frozenset[str]:
@@ -50,41 +71,16 @@ def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[s
     return resolved
 
 
-def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> MachineSpec:
-    """Bind package requirements and omit advisory local memory before feature checks."""
-    return replace(
-        spec,
-        source=requirements.package_spec if requirements.package_spec is not None else spec.source,
-        memory_mb=None if factory.backend == Backend.LOCAL else spec.memory_mb,
-    )
-
-
-def validate_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> None:
-    """Ask the selected factory to reject unsupported requirements before preparation.
-
-    A Docker build context runs only on a machine built from a Dockerfile, which a factory that
-    supports builds creates when it starts the machine.
-    """
-    if requirements.services or requirements.readiness is not None:
-        raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
-    if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
-        raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
-    factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
-
-
-def prepare_machine_spec(
+def resolve_host_environment(
     requirements: EnvironmentRequirements,
-    factory: MachineFactory,
     spec: MachineSpec,
     host_environment: Mapping[str, str],
 ) -> MachineSpec:
-    """Bind required software, working directory and variables to a selected machine.
+    """Resolve host variables and build the task's locked Python environment when required.
 
     Lock preparation performs I/O. Async callers run it off-thread under their startup deadline.
     Resource installation, setup commands, machine creation and cleanup remain with the caller.
     """
-    spec = bound_machine_spec(requirements, factory, spec)
-    validate_machine_spec(requirements, factory, spec)
     required_variables = resolve_env_vars(requirements.environment_variables, host_environment)
     variables: Mapping[str, str] = {}
     if requirements.packages_lock is not None:

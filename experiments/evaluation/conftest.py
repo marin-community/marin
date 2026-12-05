@@ -7,12 +7,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from huggingface_hub import HfApi
 from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import answer_task
-from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeInputs,
@@ -38,7 +38,7 @@ from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_e
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 AGENT = AgentEpisode(
     harness=TerminusAgent(),
@@ -87,14 +87,24 @@ def convert_answer(row: RawRow, _context: ConversionContext) -> TaskSpec:
 
 
 def episode_item(task: TaskSpec, *, agent: AgentEpisode = AGENT) -> EvaluationItem:
-    return chat_item(task).model_copy(update={"operation": agent, "episode": EpisodeInputs(network=NetworkPolicy.DENY)})
+    return EvaluationItem(
+        task_id=task.id, source_row=task.source.row, operation=agent, episode=EpisodeInputs(network=NetworkPolicy.DENY)
+    )
 
 
 @pytest.fixture
 def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
     """A one-row corpus that runs Terminus-2 and reports a primary reward and a solved rate."""
     return RlDataSource(
-        info=SourceInfo(id="terminal-agent", title="Agent fixture", origin="test", family="test", tags=(), count=1),
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="terminal-agent",
+            upstream_name="terminal-agent",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            family="test",
+            tags=(),
+        ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
                 name="terminal-agent",
@@ -117,7 +127,6 @@ def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
                 ),
                 primary_metric="reward",
                 summary=SummaryKind.MEAN,
-                expected_population=1,
             ),
             episode_item,
             protocol_name="terminus-2",

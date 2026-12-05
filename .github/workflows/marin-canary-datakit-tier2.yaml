@@ -80,6 +80,7 @@ jobs:
           set -euo pipefail
           JOB_ID=$(.venv/bin/iris --config=${{ env.IRIS_CONFIG }} \
             job run --no-wait \
+            --tracking-category ci-testing \
             --timeout 21600 \
             --region=us-west4 \
             --memory=8G --enable-extra-resources \

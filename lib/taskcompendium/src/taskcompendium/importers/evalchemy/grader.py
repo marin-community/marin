@@ -10,6 +10,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 from taskcompendium.grader import GraderPackage
@@ -21,7 +22,6 @@ from taskcompendium.models import (
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
 )
 from taskcompendium.runtime.grading import JUDGE_SPEC_PATH
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
@@ -35,11 +35,12 @@ DEPENDENCIES = {
     "bbh_cot": ("choices.py",),
     "boxed_math": ("math.py", "amc.py", "minerva.py", "relations.py"),
     "amc": ("amc.py",),
-    "olympiad": ("olympiad.py", "minerva.py", "relations.py"),
+    "olympiad": ("olympiad.py", "math.py", "amc.py", "minerva.py", "relations.py"),
     "facts_grounding": ("facts_grounding.py",),
     "gpqa": ("choices.py",),
     "mmlu_pro": ("choices.py",),
     "zeroeval_mcqa": ("zeroeval.py",),
+    "chembench": ("chembench.py",),
     "lexam_mcq": ("lexam.py",),
     "mrcr": ("long_context.py",),
     "graphwalks": ("long_context.py",),

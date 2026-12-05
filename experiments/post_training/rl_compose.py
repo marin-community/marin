@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -19,6 +19,7 @@ import yaml
 from finestore.rl.strata import MembershipState, SelectionTaskRow, read_selection_manifest
 from finestore.schema import arrow_schema
 from iris.rpc import job_pb2
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.execution.artifact import (
     RECORD_FILENAME,
     Artifact,
@@ -47,14 +48,27 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rolloutengine.agents.pi.agent import PI_HARNESS
+from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, shellbox_options
 from skyrlrecipe.documents import MISSING, get_path, merge_mappings, set_path
 from skyrlrecipe.settings import parse_setting as typed_setting_value
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 
 from experiments.post_training import rl_presets as presets
+from experiments.post_training.rl_checkpoint_eval import (
+    CHECKPOINT_DAYTONA_TTL,
+    CHECKPOINT_HARNESS_OPTIONS,
+    CHECKPOINT_PROFILE,
+    CHECKPOINT_REPLY_TOKENS,
+    CHECKPOINT_RETRY_BUDGET,
+    CHECKPOINT_TASKS_FILENAME,
+    checkpoint_tasks,
+)
 from experiments.post_training.rl_presets import Evaluation, HfInitializer, PolicyInitializer, Preset, StoredInitializer
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.selection import (
@@ -63,10 +77,14 @@ from experiments.post_training.task_curation.selection import (
     TASK_MANIFEST_FILENAME,
     TASK_SPEC_COLUMN,
     GraderKind,
+    curriculum_holdout_step,
 )
+from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
 
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
+# Version of the stored run artifact. Preset versions are composed configuration hashes.
+RUN_ARTIFACT_VERSION = "2026.11.25"
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
@@ -120,6 +138,7 @@ _GATED_KEYS = frozenset(
         "generator.sampling_params.min_tokens",
     }
 )
+_DSPARK_PROPOSALS = 4
 
 
 def selection_summary(selection: ArtifactStep) -> dict:
@@ -180,14 +199,12 @@ def _write_sample(selection: str, filename: str, count: int, seed: int, output: 
         (destination / SUMMARY_FILENAME).write_text(json.dumps({"selection_strata": definition.model_dump(mode="json")}))
 
 
-def sampled_tasks_step(
-    selection: ArtifactStep, filename: str, count: int, seed: int, *, revision: str, namespace: str
-) -> ArtifactStep:
+def sampled_tasks_step(selection: ArtifactStep, filename: str, count: int, seed: int, *, namespace: str) -> ArtifactStep:
     identity = fingerprint_hash(json.dumps((selection.name, selection.version, filename, count, seed)))
     return apply(
         f"{namespace}/sample-{identity}",
         _write_sample,
-        version=revision,
+        version=selection.version,
         selection=selection,
         filename=filename,
         count=count,
@@ -216,9 +233,6 @@ def apply_settings(config: RecipePatch, settings: tuple[str, ...], preset: Prese
     if preset.gated:
         owned_keys |= _GATED_KEYS
     owners = {
-        "Harbor evaluation requires generator.enable_http_endpoint": (
-            preset.harbor is not None and generator.get("enable_http_endpoint") is False
-        ),
         "use the preset's declared owned keys": any(has(path) for path in owned_keys),
         "network transport is fixed by the preset recipe": any(
             key.startswith("NCCL_") for key in values.get("extra_env", {})
@@ -266,7 +280,9 @@ def selection_artifact(value: str) -> ArtifactStep:
     name, separator, version = value.rpartition("@")
     if not separator or is_mutable_version(version):
         raise click.BadParameter("use NAME@VERSION with an immutable task selection version")
-    return ArtifactStep.adopt(f"{SELECTION_PREFIX}/{name}", version, str(StoragePath(SELECTION_ROOT) / name / version))
+    return ArtifactStep.adopt(
+        f"{SELECTION_PREFIX}/{name}", version, str(StoragePath(SELECTION_ROOT) / name / version), read_only=True
+    )
 
 
 def published_model(value: str, *, preset: Preset) -> SkyRLModelSource:
@@ -405,12 +421,13 @@ def _recipe_config_for_model(preset: presets.Preset, model: SkyRLModelSource | R
     workload = preset.recipe.layout.workload
     if isinstance(workload, presets.Training) and workload.plan.colocate_all:
         return preset.recipe.config
-    draft = preset.default_speculative_decoding
+    draft = preset.speculative_decoding_model
     if draft is not None and (
         model == preset.model
         or (isinstance(model, ResolvedModelLocator) and model.identity == artifact_identity(preset.model.step))
     ):
-        return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=draft)))
+        decoding = sections.SpeculativeDecoding(method="dspark", model=draft, num_speculative_tokens=_DSPARK_PROPOSALS)
+        return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=decoding)))
     return preset.recipe.config
 
 
@@ -467,14 +484,54 @@ def _training_config(
             presets.validate_agentic_recipe(config)
         except ValueError as error:
             raise click.BadParameter(str(error)) from error
-    if preset.harbor is not None:
-        config = config.merge(RecipePatch(generator=sections.Generator(enable_http_endpoint=True)))
     return config
 
 
 def _refuse_judged(summary: dict, filename: str) -> None:
     if summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
+
+
+def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
+    legacy = set(summary.get("harness_graded_datasets", ()))
+    if not legacy:
+        if selection.name.endswith("-pi") and summary.get("selection_strata", {}).get("parent"):
+            raise click.BadParameter(
+                "This SWESmith Pi selection predates the required execution user. "
+                "Use its parent selection to regenerate it."
+            )
+        return selection
+    if unsupported := legacy - {SWESMITH_DATASET}:
+        raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
+    spec_path = "environment.task_sessions.task_spec"
+    harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
+    if harness != PI_HARNESS:
+        raise click.BadParameter("SWESmith training requires the Pi harness")
+    return native_swesmith_selection(selection)
+
+
+def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
+    budget = config.context_budget
+    assert budget is not None
+    if CHECKPOINT_REPLY_TOKENS >= budget.effective_serving_window_tokens:
+        raise click.BadParameter("Checkpoint reply tokens must leave room for input in the serving window")
+    retry = get_path(config.to_skyrl(), "environment.task_sessions.retry")
+    if retry is MISSING:
+        retry = {"max_retries": CHECKPOINT_RETRY_BUDGET}
+    evaluation_daytona = {
+        "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
+        "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
+        "image_build": "declarative",
+    }
+    return RecipePatch(
+        environment=sections.Environment(
+            task_sessions={
+                "retry": retry,
+                "agent_harnesses": {TERMINUS_HARNESS: dict(CHECKPOINT_HARNESS_OPTIONS)},
+                "evaluation_backend_options": {"daytona": evaluation_daytona},
+            }
+        )
+    )
 
 
 def run_spec(
@@ -519,15 +576,10 @@ def run_spec(
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
     _refuse_judged(summary, "train")
-    harness_by_dataset = get_path(authored, "environment.task_sessions.task_spec.harness_by_dataset")
-    harnesses = harness_by_dataset if isinstance(harness_by_dataset, Mapping) else {}
-    if missing_harnesses := sorted(
-        dataset for dataset in summary.get("harness_graded_datasets", ()) if harnesses.get(dataset) != "harbor_trial"
-    ):
-        raise click.BadParameter(
-            f"training datasets with harness graders require harbor_trial in harness_by_dataset: "
-            f"{', '.join(missing_harnesses)}"
-        )
+    training_selection = _training_selection(selection, summary, authored)
+    holdout = preset.training_holdout
+    if holdout is not None:
+        training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
     if preset.batch_mix is not None:
         assert isinstance(workload, presets.Training)
@@ -550,8 +602,12 @@ def run_spec(
     profiles = {}
     expected_tasks = 0
     for index, evaluation in enumerate(chosen):
-        evaluation_tasks = evaluation_source(evaluation, selection, default, preset.held_out_tasks)
-        _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+        evaluation_tasks = evaluation_source(
+            evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
+        )
+        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
+        if holdout is None:
+            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
@@ -559,14 +615,17 @@ def run_spec(
                 evaluation.file,
                 evaluation.sample,
                 preset.seed,
-                revision=preset.revision,
                 namespace=preset.sample_namespace,
             )
         sources = (ArtifactDataSource(tasks_for_evaluation, relative_path=f"{evaluation.file}.parquet"),)
         sampling = evaluation.profile.sampling_params
         if index == 0:
             validation_data = sources
-            answer_count = evaluation_answer_count(evaluation, evaluation_tasks)
+            answer_count = (
+                holdout.count * evaluation.answers
+                if holdout is not None
+                else evaluation_answer_count(evaluation, evaluation_tasks)
+            )
             expected_tasks = answer_count // evaluation.answers
             config = config.merge(
                 RecipePatch(
@@ -583,6 +642,13 @@ def run_spec(
                 n_samples_per_prompt=evaluation.answers,
                 schedule=workload.additional_schedule,
             )
+    if preset.checkpoint_evaluation:
+        config = config.merge(_checkpoint_session_patch(config))
+        for cohort in preset.checkpoint_evaluation:
+            evaluation_data.append(
+                (cohort.name, (ArtifactDataSource(checkpoint_tasks(cohort), relative_path=CHECKPOINT_TASKS_FILENAME),))
+            )
+            profiles[cohort.name] = CHECKPOINT_PROFILE
     config = config.merge(
         RecipePatch(
             trainer=sections.Trainer(
@@ -599,11 +665,11 @@ def run_spec(
     plan = workload.plan
     return SkyRLSpec(
         name=name,
-        version=preset.revision,
+        version=RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_name=model_name,
-        train_data=workload.training_data(selection),
+        train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),
         topology=SkyRLTopology(
@@ -649,8 +715,11 @@ def run_step(
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
-    if preset.harbor is not None:
-        required_env += (preset.harbor.daytona_api_key_env,)
+    task_sessions = config.get("environment", {}).get("task_sessions", {})
+    for deployment in shellbox_options(task_sessions):
+        required_env += ShellboxConfig.model_validate(deployment).credentials()
+    for name in (*Backend, "evaluation_backend_options"):
+        task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
     return skyrl_step(
         spec,

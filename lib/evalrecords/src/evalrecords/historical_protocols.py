@@ -91,6 +91,7 @@ HISTORICAL_HARBOR_BENCHMARKS = {
     "terminal-bench/terminal-bench-2-1": "terminal-bench-2.1",
     "DCAgent2/swebench-verified-random-100-folders": "swebench-verified-100",
     "DCAgent/swebench-verified": "swebench-verified",
+    "swebench_multilingual": "swebench-multilingual",
     "DCAgent/dev_set_v2": "ot-tblite",
     "openthoughts-tblite": "ot-tblite",
     "aime": "aime-agent",
@@ -135,6 +136,8 @@ def comparison_column(selection: ResolvedEvaluationSelection) -> str:
     settings = [selection.protocol] if selection.protocol is not None else []
     if selection.num_fewshot is not None:
         settings.append(f"{selection.num_fewshot}-shot")
+    if selection.trials is not None:
+        settings.append(f"{selection.trials}-trial")
     if selection.prompt_format is not None:
         settings.append(selection.prompt_format)
     if selection.partitions:
@@ -143,9 +146,11 @@ def comparison_column(selection: ResolvedEvaluationSelection) -> str:
 
 
 def compatible_selection(historical: ResolvedEvaluationSelection, current: ResolvedEvaluationSelection) -> bool:
+    """Whether a historical score belongs under ``current``'s column; an unknown trial count is the default."""
     return (
         historical.benchmark == current.benchmark
         and historical.partitions == current.partitions
+        and historical.trials == current.trials
         and all(
             before is None or after is None or before == after
             for before, after in (

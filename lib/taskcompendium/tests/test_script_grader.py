@@ -15,11 +15,14 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
+from rigging.task_errors import VERIFIER_RUNTIME_ERROR
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     ExitReason,
     Machine,
     MachineSpec,
@@ -27,16 +30,16 @@ from shellbox.machine import (
     RegistryImage,
     Result,
 )
+from shellbox.machine import Machine as ShellboxMachine
 from verifyit.grade import main as verifyit_main
 from verifyit.spec import NumericSpec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
     EnvironmentRequirements,
@@ -73,7 +76,7 @@ REWARD_JSON = "/logs/verifier/reward.json"
 
 
 @dataclass
-class VerifyitImageMachine:
+class VerifyitImageMachine(ShellboxMachine):
     """A ShellSim machine whose image provides the verifyit CLI.
 
     The CLI fake runs on the host against copied inputs; shell fixture graders
@@ -138,7 +141,7 @@ def answered(task: TaskSpec, answer: str) -> GradingAttempt:
 
 @pytest.fixture
 def local_artifact_factory(tmp_path):
-    class Machine:
+    class Machine(ShellboxMachine):
         def __init__(self, root, spec, archive_members, archive_failure):
             self.root = root
             self.spec = spec
@@ -346,12 +349,20 @@ async def test_artifact_transfer_grades_valid_files_and_rejects_invalid_submissi
         if artifact_case in host_errors:
             with pytest.raises(OSError) as caught:
                 await grade_in_sandbox(
-                    task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
+                    task,
+                    answered(task, "12"),
+                    ShellboxContext((FixtureImageFactory(),)),
+                    GRADER_MACHINE,
+                    task_machine=agent,
                 )
             assert caught.value.errno == host_errors[artifact_case]
             return
         result = await grade_in_sandbox(
-            task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
+            task,
+            answered(task, "12"),
+            ShellboxContext((FixtureImageFactory(),)),
+            GRADER_MACHINE,
+            task_machine=agent,
         )
         if artifact_case in {"inspect_timeout", "tar_failed", "tar_timeout"}:
             assert (result.status, result.reward, result.failure) == (
@@ -416,7 +427,11 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
     task = arithmetic_task(grader)
 
     result = await grade_in_sandbox(
-        task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
+        task,
+        answered(task, "12"),
+        ShellboxContext((FixtureImageFactory(),)),
+        GRADER_MACHINE,
+        task_machine=agent,
     )
 
     if wrong_path:
@@ -436,7 +451,7 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
 
 
 @dataclass
-class SlowHookMachine:
+class SlowHookMachine(ShellboxMachine):
     """An agent machine on which ``hook`` takes ``duration`` seconds and every other command is instant."""
 
     hook: tuple[str, ...]
@@ -476,7 +491,7 @@ async def test_collect_command_runs_within_its_own_timeout_not_the_grader_limit(
     result = await grade_in_sandbox(
         task,
         answered(task, "12"),
-        FixtureImageFactory(),
+        ShellboxContext((FixtureImageFactory(),)),
         GRADER_MACHINE,
         task_machine=SlowHookMachine(hook, hook_duration),
     )
@@ -509,7 +524,7 @@ async def test_script_grader_reads_extracted_answer_and_conversation_at_declared
     final = json.dumps({"answer": "12"})
 
     attempt = replace(answered(task, final), files={"/submission/final.txt": b"captured"})
-    result = await grade_in_sandbox(task, attempt, FixtureImageFactory(), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE)
 
     assert result.status == Outcome.GRADED, result.error
     assert result.detail == {
@@ -525,6 +540,18 @@ NUMBER_FILE = (RewardFile(path=REWARD_TXT, format=RewardFileFormat.NUMBER),)
 JSON_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON),)
 METRICS_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON_METRICS),)
 DETAIL = {"cases": [{"passed": True}]}
+
+
+@pytest.mark.parametrize("failure", list(GradingFailure))
+def test_grading_failures_have_an_error_identity(failure):
+    identity = grading_failure_identity(GradeResult(Outcome.INFRA_ERROR, reward=None, failure=failure))
+    assert identity is not None
+
+
+def test_grader_exit_counts_as_a_verifier_runtime_error():
+    grade = GradeResult(Outcome.INFRA_ERROR, reward=None, failure=GradingFailure.GRADER_EXIT)
+    identity = grading_failure_identity(grade)
+    assert identity is not None and identity.exception_type == VERIFIER_RUNTIME_ERROR
 
 
 @pytest.mark.asyncio
@@ -579,7 +606,11 @@ async def test_command_failure_classification_by_phase(
     agent = await FixtureImageFactory().create(GRADER_MACHINE) if collecting else None
     try:
         result = await grade_in_sandbox(
-            task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE, task_machine=agent
+            task,
+            answered(task, "12"),
+            ShellboxContext((FixtureImageFactory(),)),
+            GRADER_MACHINE,
+            task_machine=agent,
         )
     finally:
         if agent is not None:
@@ -611,7 +642,10 @@ async def test_slow_input_staging_preserves_the_candidate_time_limit(monkeypatch
         )
     )
     result = await grade_in_sandbox(
-        task, answered(task, "12"), FixtureImageFactory(), replace(GRADER_MACHINE, startup_timeout=10)
+        task,
+        answered(task, "12"),
+        ShellboxContext((FixtureImageFactory(),)),
+        replace(GRADER_MACHINE, startup_timeout=10),
     )
     assert result.status == Outcome.GRADED, result.error
     assert result.reward == expected_reward
@@ -716,7 +750,9 @@ async def test_script_grader_reward_kinds(reward, script, expected):
     )
     task = arithmetic_task(grader)
 
-    result = await grade_in_sandbox(task, answered(task, "12"), FixtureImageFactory(), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, answered(task, "12"), ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE
+    )
 
     assert (result.status, result.reward, result.passed, result.detail, result.failure) == expected, result.error
 
@@ -732,6 +768,8 @@ async def test_verifyit_grader_with_environment_runs_verifyit_cli_in_grading_mac
     )
     task = arithmetic_task(package.grader)
 
-    result = await grade_in_sandbox(task, answered(task, answer), FixtureImageFactory(), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, answered(task, answer), ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE
+    )
 
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error

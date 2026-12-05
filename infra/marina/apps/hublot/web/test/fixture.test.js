@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { flowGraph, cards } from '../src/contracts.js';
-import { createMeasurements, cumulativeRate, waitShare } from '../src/measurements.js';
+import { flowGraph, cards, DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
+import {
+  createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
+} from '../src/measurements.js';
 import {
   canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
 } from '../src/display.js';
@@ -49,25 +51,55 @@ test('rates use configured GPUs for the fleet view and preserve real zeros and g
   assert.deepEqual(series.generationPerGpu[0].data.map((point) => point.value), [1, 0, null, null, null]);
   assert.deepEqual(series.generation[0].data.map((point) => point.value), [8, 0, null, null, null]);
   assert.equal(createMeasurements(rows, window).series.generationPerGpu, undefined);
+
+  const summary = createSummarySeries(
+    [{ name: 'generation_tokens_total', reason: null, bucket_start: 60_000, value: 80 }],
+    { from: 0, to: 65_000 }, 30_000, 'generation', 8,
+  );
+  assert.deepEqual(summary.generation[0].data.map((point) => point.value), [null, null, 16]);
+  assert.deepEqual(summary.generationPerGpu[0].data.map((point) => point.value), [null, null, 2]);
+
+  const sampled = createSampledSeries(
+    [{ name: 'generation_tokens_total', reason: null, bucket_start: 60_000, value: 80 }],
+    [{ from: 60_000, to: 65_000 }, { from: 0, to: 30_000 }], 'generation', 8,
+  );
+  assert.equal(sampled.generation[0].kind, 'scatter');
+  assert.deepEqual(sampled.generationPerGpu[0].data.map(({ start, t, value }) => [start, t, value]),
+    [[0, 15_000, null], [60_000, 62_500, 2]]);
 });
 
-test('inference timing weights engines by completed requests and leaves gaps on resets', () => {
+test('overview samples fill gaps across a long run after the first graph reads', () => {
+  const hour = 3_600_000;
+  const range = { from: hour, to: 14 * hour };
+  const wait = { start: 12 * hour, end: 13 * hour, kind: 'rollout_wait' };
+  const ends = sampleEnds(range, [wait]);
+  assert.deepEqual(ends.slice(0, 2), [range.to, wait.end]);
+  assert.ok(Math.min(...ends.slice(0, GRAPH_SAMPLE_LIMIT)) < range.from + hour);
+  assert.equal(ends.length, OVERVIEW_SAMPLE_LIMIT);
+  const chronological = [...ends].sort((a, b) => a - b);
+  for (let index = 1; index < chronological.length; index++) {
+    const gap = chronological[index] - chronological[index - 1];
+    assert.ok(gap >= SAMPLE_SLICE_MS && gap <= 2 * hour / 3);
+  }
+});
+
+test('inference timing pairs skewed scrapes and leaves gaps on missing counts and resets', () => {
   const rows = (phase, engine, samples) => samples.flatMap(([timestamp, seconds, requests]) =>
-    [['sum', seconds], ['count', requests]].map(([suffix, value]) => ({
-      ...counter(engine, timestamp, value),
+    [['sum', seconds], ['count', requests]].filter(([, value]) => value !== null).map(([suffix, value]) => ({
+      ...counter(engine, timestamp + (suffix === 'count' ? 1 : 0), value),
       name: 'request_' + phase + '_time_seconds_' + suffix,
       attributes_json: { engine, metric_source: 'vllm', source_kind: 'histogram', source_temporality: 'cumulative_snapshot' },
     })));
   const samples = [
     ...rows('prefill', 'a', [[0, 0, 0], [10_000, 3, 2], [20_000, 3, 2], [30_000, 4, 1], [40_000, 6, 3]]),
     ...rows('prefill', 'b', [[0, 0, 0], [10_000, 15, 6], [20_000, 15, 6], [30_000, 25, 10], [40_000, 29, 12]]),
-    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2]]),
+    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2], [15_000, 19, null], [20_000, 24, 4], [30_000, 30, 6]]),
   ];
   const { series } = createMeasurements(samples, window);
   const round = ({ value }) => value === null ? null : Number(value.toFixed(6));
   assert.deepEqual(series.prefillTime[0].data.map(round), [2.25, null, null, 1.5, null]);
   assert.equal(round(series.prefillTime[1].data[0]), 1.5);
-  assert.equal(round(series.decodeTime[0].data[0]), 7);
+  assert.deepEqual(series.decodeTime[0].data.map(round), [7, null, 3, null, null]);
 
   const incomplete = samples.filter((row) => row.attributes_json.engine !== 'b' || !row.name.endsWith('_sum'));
   const { series: partial } = createMeasurements(incomplete, window);
@@ -117,14 +149,14 @@ test('Dispatch summarizes occupancy at the longest prompt wait with run coverage
     attributes_json: { wait: 'prompt', stat: 'sum' },
   });
   const rows = [attempt(1000, 23_000), attempt(2000, 35_000), wait(5500, 5), wait(40_000, 20),
-    { name: 'rollout_groups', timestamp_ms: 25_000, seq: 25_000, value: 1, attributes_json: { disposition: 'consumed' } }];
-  const context = { startMs: 0, endMs: 45_000, trainingRows: 2 };
-  const { series } = createMeasurements(rows, window, [], null, context);
+    { name: 'rollout_groups', timestamp_ms: 14_000, seq: 14_000, value: 1, attributes_json: { disposition: 'stale' } }];
+  const run = { start_ms: 0, end_ms: 45_000, trainingRows: 2 };
+  const series = createDetailSeries(rows, window, DISPATCH_DETAIL_CARD, run);
   const waits = series.promptWait[0].data;
-  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 2);
+  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 1);
   assert.equal(promptOccupancyAtLongestWait(waits, { from: 0, to: 15_000 }).outstanding, 0);
   const partial = { from: 10_000, to: 50_000 };
-  const partialWaits = createMeasurements(rows, partial, [], null, context).series.promptWait[0].data;
+  const partialWaits = createDetailSeries(rows, partial, DISPATCH_DETAIL_CARD, run).promptWait[0].data;
   assert.equal(promptOccupancyAtLongestWait(partialWaits, partial), null);
 });
 
@@ -169,6 +201,29 @@ test('recorded worker intervals give concurrency, and only successful calls supp
   assert.deepEqual(series.handoffTokens[0].data.map((point) => point.count ?? null), [80, 180, null, null, null]);
 });
 
+test('rollout pages combine overlapping counts and distinguish idle buckets from gaps', () => {
+  const row = (name, point_ms, value, samples = 1) => ({ name, point_ms, value, reason: null, samples });
+  const pages = [
+    row('attemptCoverage', 7000, 20_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('attemptTime', 20_000, 20),
+    // A later page contributes to an earlier bucket as well as its own.
+    row('attemptCoverage', 12_000, 38_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('activeAttempts', 30_000, 1),
+    row('attemptTime', 20_000, 40, 3),
+  ];
+  const summary = createSummarySeries(pages, window, 10_000, 'rolloutMetrics');
+  assert.deepEqual(summary.activeAttempts[0].data.map((point) => point.value), [null, 2, 0, 1, null]);
+  assert.equal(summary.dispatched[0].data[1].count, 2);
+  assert.equal(summary.attemptTime[0].data[2].value, 35);
+
+  const partial = createSummarySeries(pages.slice(0, 4), window, 10_000, 'rolloutMetrics', null, { complete: false });
+  assert.deepEqual(partial.activeAttempts[0].data.map((point) => point.value), [null, 1, null, null, null]);
+});
+
 test('Workers counts canceled attempts by their recorded finish times', () => {
   const attempt = (end, outcome) => ({
     name: 'rollout_call', timestamp_ms: end, seq: end, attributes_json: { outcome },
@@ -181,6 +236,7 @@ test('Workers counts canceled attempts by their recorded finish times', () => {
   assert.equal(canceledAttemptCount(attempts, { from: 18_001, to: 18_200 }), 1);
   assert.equal(canceledAttemptCount(attempts, { from: 10_000, to: 15_000 }), 0);
   assert.equal(canceledAttemptCount(attempts, { from: 30_000, to: 40_000 }), null);
+  assert.equal(canceledAttemptCount([{ t: 20_000, outcome: 'cancelled', count: 7 }], window), 7);
 });
 
 test('timing distributions count observations in the selected window, including zero and bucket boundaries', () => {
@@ -219,16 +275,19 @@ test('training-only startup logs show the training dataset count', () => {
   assert.equal(driverSetup(rows.slice(0, 2), startup).trainingRows, null);
 });
 
-test('driver timers locate evals and the final checkpoint, and require one attempt', () => {
-  const row = (epoch_ms, seq, tail) => ({ epoch_ms, seq, key: '/user/job/0:0',
-    line: 'skyrl_train.trainer:_finalize_training:682 - ' + tail });
+test('trainer timer names locate phases even when the caller changes', () => {
+  const row = (epoch_ms, seq, tail, method = '_finalize_training') => ({ epoch_ms, seq, key: '/user/job/0:0',
+    line: 'skyrl_train.trainer:' + method + ':682 - ' + tail });
   const rows = [
-    row(110_000, 1, "Finished: 'eval', time cost: 9.00s"),
-    row(141_000, 2, "Finished: 'save_checkpoints', time cost: 31.00s"),
-    row(145_000, 3, 'Saved final checkpoint.'),
+    row(79_000, 5, "Finished: 'save_checkpoints', time cost: 19.00s", '_save_intermediate_checkpoint'),
+    row(90_000, 1, "Finished: 'eval', time cost: 10.00s", '_evaluate_and_log'),
+    row(110_000, 2, "Finished: 'eval', time cost: 9.00s"),
+    row(141_000, 3, "Finished: 'save_checkpoints', time cost: 31.00s"),
+    row(145_000, 4, 'Saved final checkpoint.'),
   ];
   assert.deepEqual(driverPhases(rows).map(({ kind, start, end }) => [kind, start, end]), [
-    ['evaluation', 101_000, 110_000], ['checkpoint', 110_000, 145_000],
+    ['checkpoint', 60_000, 79_000], ['evaluation', 80_000, 90_000], ['evaluation', 101_000, 110_000],
+    ['checkpoint', 110_000, 145_000],
   ]);
   assert.deepEqual(driverPhases([...rows, { ...rows[0], key: '/user/job/0:1' }]), []);
 });

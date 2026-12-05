@@ -32,20 +32,19 @@ from evalrecords.records import (
     RLAttemptRef,
     RunStatus,
     TaskEvidence,
-    TaskMachineBackend,
     list_records,
     scoring_settings,
 )
 from fray.current_client import current_client
-from fray.types import ResourceConfig
+from fray.types import JobTags, ResourceConfig
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.client.client import IrisClient
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator
-from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
     ValidatedHarborConfig,
@@ -70,9 +69,10 @@ from marin.evaluation.runner import (
     run_evaluation_steps,
 )
 from marin.evaluation.serving_config import resolved_serve_config
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
+from marin.evaluation.task_worker import JUDGE_API_KEY
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
+from marin.inference.config import uses_native_vllm_group
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
@@ -80,6 +80,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import SecretSpec, resolve_secret_spec
+from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.curated import (
@@ -91,10 +92,11 @@ from experiments.evaluation.curated import (
     record_ref_for,
     resolve_selection,
     runs_agent,
+    selected_sources,
     settings_for,
 )
 from experiments.evaluation.evals import (
-    DAYTONA_SECRET_ENV,
+    DAYTONA_EVAL_SECRET,
     EvaluationDefinition,
     HarborDefinition,
     harbor_model_agent_kwargs,
@@ -107,6 +109,7 @@ from experiments.evaluation.policy_finalization import (
     requires_policy_judge,
 )
 from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.pipeline import download_hosts
 
 EVALUATION_CONTROLLER_CLUSTER = "marin"
 DEFAULT_EVAL_CONCURRENCY = 1
@@ -188,13 +191,15 @@ class LaunchSpec:
     retry_unscored_harbor_trials: bool = False
     version: str | None = None
     description: str | None = None
+    tags: JobTags | None = None
+    """The launch's ``--tracking-*`` tags for the orchestrator job, whose description is ``description``."""
     resume_results_path: str | None = None
     cache_key: str | None = None
     """Reuse evaluation records for this key and the same resolved configuration."""
     run_id: str | None = None
     policy_finalization: PolicyFinalization | None = None
     rl_attempt: RLAttemptRef | None = None
-    task_machine_backend: TaskMachineBackend | None = None
+    task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
 
 
@@ -292,7 +297,7 @@ def _resolve_definitions(
     task_evidence: TaskEvidence | None,
     retry_unscored_harbor_trials: bool,
     judge_model: ModelConfig | None,
-    task_machine_backend: TaskMachineBackend | None,
+    task_machine_backend: Backend | None,
 ) -> tuple[tuple[str, _ResolvedDefinition], ...]:
     harbor_definitions = [definition for _, definition in definitions if isinstance(definition, HarborDefinition)]
     harbor_runtime = harbor_runtime_descriptor() if harbor_definitions else None
@@ -321,9 +326,17 @@ def _resolve_definitions(
             egress_allow = (
                 (urlsplit(definition.run.judge_endpoint).hostname,) if definition.run.judge_endpoint is not None else ()
             )
-            if settings.task_machine is not None and settings.task_machine.backend is TaskMachineBackend.DAYTONA:
-                secret_env[DAYTONA_API_KEY] = DAYTONA_SECRET_ENV[DAYTONA_API_KEY]
-                egress_allow = (*egress_allow, *DAYTONA_EGRESS)
+            egress_allow += tuple(
+                host
+                for source in selected_sources(protocol)
+                if source.config is not None
+                for host in download_hosts(source.config.recipe)
+            )
+            deployment = evaluation_deployment(settings.task_machine)
+            backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
+            for credential in deployment.credentials():
+                secret_env[credential] = backend_secrets.get(credential, (f"env:{credential}",))
+            egress_allow += deployment.egress()
             resolved.append(
                 (
                     name,
@@ -411,8 +424,6 @@ def build_evaluation_batch(
         raise ValueError("max_concurrent must be at least 1")
     if spec.instances < 1:
         raise ValueError("instances must be at least 1")
-    if spec.instances > 1 and spec.model.serve.pipeline_parallel_size > 1:
-        raise ValueError("pipeline parallelism requires one serving instance")
     model = spec.model
     requested_definitions = _evaluation_definitions(spec)
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
@@ -426,6 +437,8 @@ def build_evaluation_batch(
         model = pinned_model(model)
     source_model_config = ModelConfigRef.model_validate(asdict(model))
     accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
+    if spec.instances > 1 and uses_native_vllm_group(accelerator.geometry):
+        raise ValueError("a server spanning several Iris tasks requires one serving instance")
     if spec.federated_cluster is not None:
         if accelerator.platform is not Platform.GPU:
             raise ValueError("--federated_cluster requires a GPU accelerator")
@@ -579,6 +592,7 @@ def build_evaluation_batch(
         user=user,
         version=spec.version,
         description=spec.description,
+        tags=spec.tags,
         rl_attempt=spec.rl_attempt,
         records_prefix=records_prefix,
         model=model,
@@ -742,6 +756,22 @@ def run_evaluation_group(batch: EvaluationBatch) -> None:
         StepRunner().run((step,), max_concurrent=1)
 
 
+def _job_description(note: str | None) -> str | None:
+    """The launch note as an Iris job description: its first ``MAX_JOB_DESCRIPTION_CHARS`` characters.
+
+    The evaluation records keep the whole note; Iris refuses a longer description.
+    """
+    if note is None or len(note) <= MAX_JOB_DESCRIPTION_CHARS:
+        return note
+    logger.warning(
+        "The launch description has %d characters; the orchestrator job's description keeps the first %d. "
+        "The evaluation records keep all of it.",
+        len(note),
+        MAX_JOB_DESCRIPTION_CHARS,
+    )
+    return note[:MAX_JOB_DESCRIPTION_CHARS]
+
+
 def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluationBatch:
     """Bind final evaluation steps and submit one CPU orchestrator."""
     constraints = None
@@ -774,6 +804,11 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
         priority_band=batch.priority_band,
+        tags=job_pb2.JobTags(
+            category=(batch.tags.category if batch.tags else None) or JobCategory.EVALUATION,
+            gh_issue=batch.tags.gh_issue if batch.tags else None,
+        ),
+        description=_job_description(batch.description),
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(

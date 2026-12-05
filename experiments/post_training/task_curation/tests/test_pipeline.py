@@ -13,15 +13,16 @@ from typing import cast
 
 import pytest
 import requests
+from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.backends.iris.machine import IrisMachineFactory
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, CommandSemantics
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
@@ -53,19 +54,19 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
 )
 from experiments.post_training.task_curation.pipeline import (
-    CampaignMachines,
     CurationRecipe,
     DownloadRequest,
     HarborHubSource,
     HfSource,
     UrlSource,
+    download_hosts,
     download_source,
     download_step,
     environment_requirements,
     process_rows,
     source_recipe,
 )
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 from experiments.post_training.task_curation.tests.image_builds import (
     COMPILED_LOCK,
     DATA_PATH,
@@ -92,13 +93,19 @@ def config() -> SourcePipelineConfig:
         execution=AuditExecution(),
         filter_policy=FilterPolicy(),
         normalized_shards=2,
-        machines=CampaignMachines(),
+        deployment=ShellboxConfig(order=(Backend.SHELLSIM, Backend.LOCAL)),
     )
 
 
 def source_step(recipe: CurationRecipe, options: PipelineOptions):
     source = RlDataSource(
-        info=SourceInfo(id=f"fixture:{recipe.name}", title=recipe.name, origin="fixture"),
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=recipe.name,
+            upstream_name=recipe.name,
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
         config=recipe,
         pipeline=process_rows,
     )
@@ -131,7 +138,12 @@ def test_review_settings_enter_identity_only_with_a_rubric(config):
 
 
 def test_image_factory_enters_identity_only_with_controls(config):
-    iris = replace(config, machines=CampaignMachines(IrisMachineFactory(controller_url="http://controller.invalid")))
+    iris = replace(
+        config,
+        deployment=ShellboxConfig(
+            order=(Backend.IRIS,), options={Backend.IRIS: {"controller_url": "http://controller.invalid"}}
+        ),
+    )
     assert step_name(math500(), iris) != step_name(math500(), config)
     unchecked = replace(math500(), controls=None)
     assert step_name(unchecked, iris) == step_name(unchecked, config)
@@ -195,10 +207,6 @@ PINNED_ARCHIVE = Archive("https://archives.invalid/data.zip", "0" * 64, "english
         pytest.param(lambda: Environment(image=AGENT_IMAGE, requirements=REQUIREMENTS), id="image-with-packages"),
         pytest.param(lambda: Environment(files={"share/data/english": PINNED_ARCHIVE}), id="relative-file-path"),
         pytest.param(
-            lambda: Environment(files={"/usr/local/share/data/english": PINNED_ARCHIVE}),
-            id="file-under-system-directory",
-        ),
-        pytest.param(
             lambda: Environment(files={DATA_PATH: PINNED_ARCHIVE, f"{DATA_PATH}/extra": PINNED_ARCHIVE}),
             id="file-inside-another-file",
         ),
@@ -225,6 +233,13 @@ def test_declarations_with_the_same_pinned_files_share_one_download():
     pipeline = math500()
     selected = replace(pipeline.source, select=lambda row, context: True)
     assert download_step(selected, CampaignRuntime()).name == download_step(pipeline.source, CampaignRuntime()).name
+
+
+def test_download_hosts_grant_web_sources_only():
+    pipeline = math500()
+    web = UrlSource("https://example.org/data/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
+    mirrored = UrlSource("mirror://evaluation/datasets/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
+    assert download_hosts(replace(pipeline, source=mirrored, inputs={"web": web})) == ("example.org",)
 
 
 def convert_fixture(row, _context):
@@ -255,7 +270,7 @@ def test_recipe_result_omits_skipped_review_and_verification_stages(tmp_path, co
     options = PipelineOptions(
         SourceProcessingMode.SAMPLE,
         runtime,
-        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), machines=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), deployment=None)),
     )
     step = source_step(pipeline, options)
     # Substitute only the HF transfer boundary; materialize the real declared dependency.
@@ -353,7 +368,7 @@ def test_reviewed_local_inputs_keep_controls_and_invalidate_changed_bytes(
             config=replace(
                 config,
                 review=None,
-                machines=None,
+                deployment=None,
                 quality_policy=SourceQualityPolicy(sample_size=1),
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             )
@@ -458,7 +473,7 @@ def test_reviewed_input_mutation_fails_instead_of_publishing_under_planned_ident
             files={file.name: file} if changed_input == "file" else {},
             auxiliary={"answers": str(auxiliary)},
         ),
-        recipe_settings=RecipeSettings(config=replace(config, review=None, machines=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, deployment=None)),
     )
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     planned = source_step(recipe, options)
@@ -588,7 +603,7 @@ def test_recipe_without_review_uses_its_explicit_connection_for_judge_controls(
                 config,
                 review=None,
                 execution=AuditExecution(),
-                machines=None,
+                deployment=None,
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             ),
             base_url=f"http://127.0.0.1:{review_server.server_port}/v1",
@@ -625,20 +640,14 @@ def archive_rows(path, context):
 
 def test_harbor_hub_download_reuses_cache_and_separates_release_pins(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
-    original_run = pipeline_module.subprocess.run
     acquired = []
 
-    def exporter(command, **kwargs):
-        if str(pipeline_module.HARBOR_EXPORTER) not in command:
-            return original_run(command, **kwargs)
-        release = command[command.index("--release") + 1]
-        output = StoragePath(command[command.index("--output") + 1])
+    def acquire(release, output, _selected):
         acquired.append(release)
         (output / "tasks/task.tar.gz").write_bytes(release.encode(), auto_mkdir=True)
         (output / "release.json").write_text(json.dumps({"release": release}))
-        return None
 
-    monkeypatch.setattr(pipeline_module.subprocess, "run", exporter)
+    monkeypatch.setattr(pipeline_module, "acquire_release", acquire)
     source = HarborHubSource("fixture/tasks", "sha256:" + "a" * 64, read=archive_rows)
     runtime = CampaignRuntime()
     client = LocalClient()

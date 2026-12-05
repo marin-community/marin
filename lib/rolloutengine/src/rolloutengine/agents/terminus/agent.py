@@ -10,7 +10,7 @@ asks it to confirm. Near the context limit, or when the model rejects a request 
 subagents to summarize its work and continues from their handoff.
 
 The harness records every request, including the summarization subagents', so each counts toward
-``RolloutLimits.max_turns``. The rollout limits end the loop; the agent has no turn cap of its own.
+``RolloutLimits.max_turns``. A launch can also cap main-loop turns independently of model requests.
 """
 
 import asyncio
@@ -46,14 +46,15 @@ from rolloutengine.agents.terminus.tmux_session import (
     TmuxSession,
     encode_model_output,
 )
-from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
 
 logger = logging.getLogger(__name__)
 
 TEMPLATES = Path(__file__).parent / "templates"
-SESSION_NAME = "terminus-2"
+TERMINUS_HARNESS = "terminus-2"
+SESSION_NAME = TERMINUS_HARNESS
 VLLM_CONTEXT_SAFETY_BUFFER = 8
 """Tokens that Harbor keeps free below the server's ``max_model_len``, against off-by-one prompt renderings."""
 MAX_COMMAND_DURATION = 60
@@ -105,10 +106,15 @@ class TerminusOptions:
     tmux_pane_width: int = 160
     tmux_pane_height: int = 40
     batch_turn_execs: bool = True
+    max_main_turns: int | None = None
+    setup_timeout: float | None = None
+    """Bound terminal startup separately and start the turn budget once the terminal is ready."""
 
     def __post_init__(self) -> None:
         if self.max_input_tokens < 1 or self.max_output_tokens < 1:
             raise ValueError("Terminus token limits must be positive")
+        if self.max_main_turns is not None and self.max_main_turns < 1:
+            raise ValueError("Terminus main turn limit must be positive")
 
     @property
     def context_limit(self) -> int:
@@ -133,20 +139,24 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     """Run Terminus-2 on the task's instruction until it confirms completion, runs out of context, or the attempt ends.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
     """
     events = context.task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Terminus requires one user instruction as the task context")
+        raise UnsupportedTask("Terminus requires one user instruction as the task context")
     if context.machine is None:
         raise ValueError("Terminus requires a task machine")
     session = TmuxSession(
         session_name=SESSION_NAME,
-        environment=MachineEnvironment(context.machine, context.run_id),
+        environment=MachineEnvironment(context.machine, context.rollout_id),
         pane_width=options.tmux_pane_width,
         pane_height=options.tmux_pane_height,
     )
-    await session.start()
+    async with asyncio.timeout(options.setup_timeout):
+        await session.start()
+    if options.setup_timeout is not None:
+        context.begin_turn_budget()
     # Ending the session kills the jobs the agent started in it, such as a server that the tests check, so it
     # ends after grading, as in Harbor.
     context.cleanup.push_after_grading("terminus_tmux", session.close)
@@ -154,23 +164,23 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
         await Terminus2(options, complete, session).run(events[0].content)
     except ContextLengthExceededError as error:
         # As in Harbor, an agent out of context ends its attempt, and the engine grades the work it left.
-        logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.run_id, error)
+        logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.rollout_id, error)
     except OutputLengthExceededError as error:
         # Terminus recovers a cut reply in its turn loop, so one escapes only from context recovery: the agent
         # could not continue after its context ran out. Harbor leaves such a trial unscored; the engine grades
         # its work, as it does when the context runs out.
         logger.warning(
             "Terminus reached the output limit while recovering its context in attempt %s; grading its work: %s",
-            context.run_id,
+            context.rollout_id,
             error,
         )
     except ModelInitiatedTmuxFailure as error:
         # As in Harbor, a model that ends its own terminal ends its attempt, and the engine grades its work.
-        logger.warning("The model ended its terminal in attempt %s; grading its work: %s", context.run_id, error)
+        logger.warning("The model ended its terminal in attempt %s; grading its work: %s", context.rollout_id, error)
     except MalformedModelResponseError as error:
         # As in Harbor, keystrokes that cannot be sent to the terminal end the attempt, and the engine grades its work.
         logger.warning(
-            "The model sent unencodable keystrokes in attempt %s; grading its work: %s", context.run_id, error
+            "The model sent unencodable keystrokes in attempt %s; grading its work: %s", context.rollout_id, error
         )
 
 
@@ -242,6 +252,7 @@ class Terminus2:
         self._context_window_manager = ContextWindowManager(self._llm)
         self._session = session
         self._pending_completion = False
+        self._max_main_turns = options.max_main_turns
         self._batch_turn_execs = options.batch_turn_execs
         self._session_alive_hint: bool | None = None
         self._llm_call_kwargs: dict[str, Any] = {"max_tokens": options.max_output_tokens}
@@ -938,7 +949,8 @@ so ask everything you need to know."""
     async def _run_agent_loop(self, initial_prompt: str, chat: Chat, original_instruction: str) -> None:
         prompt = initial_prompt
 
-        for _episode in itertools.count():
+        episodes = itertools.count() if self._max_main_turns is None else range(self._max_main_turns)
+        for _episode in episodes:
             session_alive = self._session_alive_hint
             self._session_alive_hint = None
             if session_alive is None:

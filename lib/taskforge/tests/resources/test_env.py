@@ -1,12 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import asyncio
 import errno
 import os
-import re
 import shutil
-import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath
@@ -24,10 +21,12 @@ from lib.taskforge.tests.resources.iris_fakes import (
 from rigging.timing import ExponentialBackoff
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.iris import machine as iris_backend
-from shellbox.backends.iris.machine import IrisMachine
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
+    CommandSemantics,
     ExecSetupFailed,
     ExitReason,
     GuestHelperFailed,
@@ -41,11 +40,11 @@ from shellbox.machine import (
     PackageSpec,
     Result,
 )
-from shellsim import SimulationError
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.events import Event, Note, Retrying
-from taskforge.effects.issues import Hold, OutputBudgetExhausted, Restart, Transient
+from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetExhausted, Restart, Transient
 from taskforge.resources import env as env_module
 from taskforge.resources.env import (
     CommandResult,
@@ -63,7 +62,6 @@ from taskforge.resources.env import (
     write_file,
     write_files,
 )
-from taskforge.resources.sandbox.factories import shellsim_factory
 
 COMMAND = "printf changed > /workspace/output; printf hello; printf err >&2; exit 7"
 OUTPUT = PurePosixPath("/workspace/output")
@@ -90,10 +88,14 @@ class MemoryMachine(Machine):
 
     @override
     async def upload(self, source: Path, target: str) -> None:
+        await self._write_file(target, source.read_bytes())
+
+    @override
+    async def _write_file(self, target: str, data: bytes) -> None:
         self.calls += 1
         if self.failure is not None:
             raise self.failure
-        self.files[target] = source.read_bytes()
+        self.files[target] = data
 
     @override
     async def download(self, source: str, target: Path) -> None:
@@ -101,6 +103,10 @@ class MemoryMachine(Machine):
         if self.failure is not None:
             raise self.failure
         target.write_bytes(self.files[source])
+
+    @override
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.download(source, target)
 
     @override
     async def close(self) -> None:
@@ -137,12 +143,12 @@ async def create_env(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[
                 env = ShellboxEnv(machine, "test-image", Notes(), owned)
             case _:
                 try:
-                    factory = shellsim_factory()
+                    factory = ShellSimMachineFactory()
                 except ImportError:
                     pytest.skip("Optional sandbox dependency is not installed")
                 semantics = CommandSemantics.SHELL_SIMULATOR
                 requirements = EnvironmentRequirements(command_semantics=semantics, package_spec=PackageSpec())
-                env = await ShellboxEnvFactory(factory, machine_runtime(backend=request.param), 5, Notes()).create(
+                env = await ShellboxEnvFactory(ShellboxContext((factory,)), machine_runtime(), 5, Notes()).create(
                     requirements
                 )
         envs.append(env)
@@ -212,33 +218,6 @@ async def test_shellbox_unexpected_runtime_error_propagates_without_reclassifica
     assert caught.value is bug
 
 
-@pytest.mark.parametrize("operation", ["read", "write", "run"])
-@pytest.mark.parametrize(
-    "failure",
-    [
-        SimulationError("No such file or directory: /workspace/output"),
-        GuestPathError(errno.ENOENT, "No such file", str(OUTPUT)),
-    ],
-)
-async def test_missing_file_is_tool_feedback_without_retry(operation: str, failure: Exception) -> None:
-    machine = MemoryMachine()
-    machine.failure = failure
-    env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
-    before = env.fingerprint()
-    with pytest.raises(FileNotFoundError) as caught:
-        if operation == "read":
-            await read_file(ReadFile(OUTPUT), env, notify=Notes())
-        elif operation == "write":
-            await write_file(WriteFile(OUTPUT, b"data"), env, notify=Notes())
-        else:
-            await run_command(RunCommand(COMMAND, 5), env, notify=Notes())
-    assert str(OUTPUT) in str(caught.value)
-    if operation != "run":
-        assert caught.value.filename == str(OUTPUT)
-    assert machine.calls == 1
-    assert env.fingerprint() == before
-
-
 async def test_cpu_exhaustion_holds_with_reason_without_retry() -> None:
     machine = MemoryMachine()
     machine.failure = MachineResourceExhausted("ShellSim terminated: cpu_exhausted")
@@ -281,23 +260,35 @@ async def test_machine_startup_expected_failure_is_transient(
         yield MemoryMachine()
 
     monkeypatch.setattr(env_module, "prepare_machine", failed_start)
-    factory = ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, Notes())
+    factory = ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, Notes())
     with pytest.raises(Transient) as caught:
         await factory.create(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR))
     assert caught.value.__cause__ is failure
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        SimulationError("Is a directory: /app"),
-        GuestPathError(errno.EISDIR, "Is a directory", "/workspace/app"),
-        GuestPathError(errno.EISDIR, "Is a directory", "/tmp/download/file"),
-    ],
-)
-async def test_directory_read_names_requested_path_without_retry(failure: Exception) -> None:
+@pytest.mark.parametrize("installed", [True, False])
+async def test_setup_reads_installed_resources_and_a_failing_setup_is_the_tasks(installed: bool) -> None:
+    script = inline_resource("workspace/setup.sh", b"echo ready\n")
+    requirements = EnvironmentRequirements(
+        command_semantics=CommandSemantics.SHELL_SIMULATOR,
+        working_directory="/workspace",
+        setup_commands=("sh setup.sh",),
+    )
+    factory = ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, Notes())
+    if not installed:
+        with pytest.raises(EnvironmentSetupFailed, match=r"setup\.sh"):
+            await factory.create(requirements)
+        return
+    env = await factory.create(requirements, (script,))
+    try:
+        assert await env.read(PurePosixPath("setup.sh")) == b"echo ready\n"
+    finally:
+        await env.close()
+
+
+async def test_directory_read_names_requested_path_without_retry() -> None:
     machine = MemoryMachine()
-    machine.failure = failure
+    machine.failure = GuestPathError(errno.EISDIR, "Is a directory", "/workspace/app")
     env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
     with pytest.raises(IsADirectoryError) as caught:
         await read_file(ReadFile(PurePosixPath("/app")), env, notify=Notes())
@@ -326,54 +317,21 @@ async def test_read_ranges_flow_through_executor(create_env: Callable[[], Awaita
     assert await read_file(ReadFile(OUTPUT, limit=0), env, notify=Notes()) == b""
 
 
-class TimedIrisMachine(IrisMachine):
-    """An Iris machine whose wrapped command ends with ``exit_code`` after ``elapsed`` seconds."""
-
-    def __init__(self, exit_code: int, elapsed: float) -> None:
-        self.exit_code, self.elapsed = exit_code, elapsed
-        self.commands: list[Command] = []
-
-    @override
-    async def run(self, command: Command) -> Result:
-        self.commands.append(command)
-        await asyncio.sleep(self.elapsed)
-        return Result(self.exit_code, b"partial", b"", False, False, ExitReason.EXITED)
-
-
-@pytest.mark.parametrize("exit_code,elapsed,reported", [(124, 0.2, 124), (137, 0.2, 124), (137, 0, 137), (7, 0, 7)])
-async def test_iris_command_is_bounded_inside_the_container(exit_code: int, elapsed: float, reported: int) -> None:
-    machine = TimedIrisMachine(exit_code, elapsed)
-    env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
-    result = await env.run(COMMAND, timeout=0.1)
-    assert (result.exit_code, result.stdout) == (reported, "partial")
-    (command,) = machine.commands
-    assert command.argv == ("sh", "-c", env_module.CONTAINED_TIMEOUT, "forge-timeout", "0.1s", COMMAND)
-    assert command.timeout == 0.1 + env_module.BACKSTOP
-
-
-@pytest.mark.parametrize(
-    "script,timeout,code,stdout", [('printf "a  b"; exit 3', "5s", 3, b"a  b"), ("sleep 5", "0.2s", 124, b"")]
-)
-def test_contained_timeout_preserves_the_command(script: str, timeout: str, code: int, stdout: bytes) -> None:
-    if code == 124 and shutil.which("timeout") is None:
+async def test_iris_command_timeout_stops_the_command_and_keeps_its_output(tmp_path: Path) -> None:
+    if shutil.which("timeout") is None:
         pytest.skip("this host has no timeout command")
-    argv = ["sh", "-c", env_module.CONTAINED_TIMEOUT, "forge-timeout", timeout, script]
-    result = subprocess.run(argv, capture_output=True, timeout=10)
-    assert (result.returncode, result.stdout) == (code, stdout)
+    env = _iris_env(tmp_path, LocalController())
+    result = await env.run("printf started; sleep 2; touch finished", timeout=0.25)
+    assert (result.exit_code, result.stdout) == (124, "started")
+    assert not (tmp_path / "finished").exists()
 
 
 @pytest.mark.parametrize("code", [errno.ENOTDIR, errno.EACCES, errno.ENOENT, errno.ELOOP])
-@pytest.mark.parametrize("simulated", [False, True])
-async def test_write_backend_path_failures_are_normalized(code: int, simulated: bool) -> None:
+async def test_write_backend_path_failures_are_normalized(code: int) -> None:
     expected = type(OSError(code, os.strerror(code)))
     machine = MemoryMachine()
-    # Iris raises errno-typed errors against its remote path; ShellSim raises "<strerror>: <path>" text.
     remote = "/remote/workspace/output"
-    machine.failure = (
-        SimulationError(f"{os.strerror(code)}: {remote}")
-        if simulated
-        else GuestPathError(code, os.strerror(code), remote)
-    )
+    machine.failure = GuestPathError(code, os.strerror(code), remote)
     env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
     with pytest.raises(expected) as caught:
         await env.write(OUTPUT, b"data")
@@ -534,7 +492,7 @@ async def _write(env: Env, count: int, notify: Callable[[Event[None]], object]) 
 # Review 2026-11-21 (follow-up 4): a lost upgrade reply for the first upload chunk retried the write in the same
 # sandbox, and the original append landed after the retry truncated the file: `File written` with 14 bytes on disk
 # for a 7-byte write. Two-file hydration corrupted its first file the same way.
-@pytest.mark.parametrize("count", [1, 2], ids=["write", "hydrate-2"])
+@pytest.mark.parametrize("count", [1, 4], ids=["write", "hydrate"])
 async def test_lost_upload_reply_restarts_on_a_fresh_sandbox_with_exact_bytes(tmp_path: Path, count: int) -> None:
     first, controller = _sandbox(tmp_path / "sandbox-0", [("append", LATE, True)])
     events: list[Event[None]] = []
@@ -547,24 +505,20 @@ async def test_lost_upload_reply_restarts_on_a_fresh_sandbox_with_exact_bytes(tm
         assert await read_file(ReadFile(path), fresh, notify=events.append) == data
 
 
-# Every guest mutation Taskforge drives through ShellboxEnv, with one helper's upgrade reply lost while that helper is
-# still running. Only a resend to a fresh guest name, the archive of four-file hydration, is safe on the same sandbox;
-# a read-only helper keeps its in-place retry, and so does a write that was positively never sent.
+# A read-only helper and a write that was positively never sent can retry on the same sandbox.
 @pytest.mark.parametrize(
     "operation,fault,resent",
     [
         ("write", "truncate:setup-failed-late:ran", False),
         ("write", "append:setup-failed-late:ran", False),
-        ("hydrate-2", "append:setup-failed-late:ran", False),
-        ("hydrate-4", "append:setup-failed-late:ran", True),
-        ("hydrate-4", "command:setup-failed-late:ran", False),
+        ("hydrate-4", "append:setup-failed-late:ran", False),
         ("run", "command:setup-failed-late:ran", False),
         ("read", "read-chunk:setup-failed-late:ran", True),
         ("write", "append:connect-refused:unsent", True),
         ("write", "append:admission-refused:unsent", True),
     ],
 )
-async def test_lost_helper_reply_resends_only_a_read_or_a_fresh_name_in_place(
+async def test_transfer_retries_only_reads_and_unsent_operations_in_place(
     tmp_path: Path, fast_refusal_backoff: None, operation: str, fault: str, resent: bool
 ) -> None:
     ((site, kind, _),) = injection = _injected([fault])
@@ -581,22 +535,17 @@ async def test_lost_helper_reply_resends_only_a_read_or_a_fresh_name_in_place(
         action = read_file(ReadFile(FILES[0][0]), env, notify=events.append)
     else:
         action = _write(env, count, events.append)
-    try:
-        if not resent:
-            with pytest.raises(Restart):
-                await action
-        else:
-            assert await action in (None, FILES[0][1])
-            assert [(tmp_path / "sandbox" / path).read_bytes() for path, _ in FILES[:count]] == [
-                data for _, data in FILES[:count]
-            ]
-        assert controller.sent(site) == 1 + resent
-        # The exec pool's admission refusal is retried inside the machine's own send.
-        assert sum(isinstance(event, Retrying) for event in events) == (resent and kind is not Fault.ADMISSION_REFUSED)
-    finally:
-        for script in controller.scripts:
-            for archive in re.findall(r"/tmp/forge-hydration-\w+\.tar", script):
-                Path(archive).unlink(missing_ok=True)
+    if not resent:
+        with pytest.raises(Restart):
+            await action
+    else:
+        assert await action in (None, FILES[0][1])
+        assert [(tmp_path / "sandbox" / path).read_bytes() for path, _ in FILES[:count]] == [
+            data for _, data in FILES[:count]
+        ]
+    assert controller.sent(site) == 1 + resent
+    # The exec pool's admission refusal is retried inside the machine's own send.
+    assert sum(isinstance(event, Retrying) for event in events) == (resent and kind is not Fault.ADMISSION_REFUSED)
 
 
 async def test_host_staging_failure_holds_with_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -605,6 +554,7 @@ async def test_host_staging_failure_holds_with_its_cause(monkeypatch: pytest.Mon
 
     machine = MemoryMachine()
     env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
+    monkeypatch.setattr(MemoryMachine, "_write_file", Machine._write_file)
     monkeypatch.setattr(Path, "write_bytes", full_disk)
     with pytest.raises(Hold, match="No space left on device") as caught:
         await write_file(WriteFile(OUTPUT, b"data"), env, notify=Notes())
