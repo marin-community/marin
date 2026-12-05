@@ -41,6 +41,7 @@ from experiments.post_training.task_curation.datasets import (
     s1_deepresearch_admitted,
     structeval_admitted,
     structure_closure,
+    taskforge_artifact_completion,
     tasktrove_structured_native,
     terminus_pivot,
     thoughtcrime,
@@ -344,6 +345,7 @@ def pending_measurement_sources() -> tuple[RlDataSource, ...]:
     pinned registry document, and importing ``sources`` must do no network I/O.
     """
     staged = (
+        *taskforge_artifact_completion.sources(),
         *(
             source
             for source in bind_sealed_receipts(repair_releases.sources())
