@@ -1,0 +1,12 @@
+id: X0297
+slug: nanogpt-style-3-target-mtp-annealing
+name: Nanogpt-style 3-target MTP annealing
+category: Output head and loss
+summary: 'Track: speedrun'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7432648274
+  author: daniel-monroe
+  approved_by: ClassicLarry
