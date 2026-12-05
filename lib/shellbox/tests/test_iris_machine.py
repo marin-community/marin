@@ -4,6 +4,7 @@
 """Exercise the Iris backend with a local subprocess exec provider and a scripted controller."""
 
 import asyncio
+import base64
 import json
 import os
 import pwd
@@ -37,7 +38,7 @@ from iris.rpc.errors import connect_error_with_traceback
 from rigging.timing import ExponentialBackoff
 from shellbox.backends.iris import machine as iris_backend
 from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
-from shellbox.image import RegistryImage
+from shellbox.image import InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
@@ -205,13 +206,49 @@ def test_iris_binary_command_and_file_round_trip(tmp_path: Path) -> None:
 
             source = tmp_path / "input.bin"
             source.write_bytes(b"\x00\xffpayload")
-            await machine.upload(source, str(tmp_path / "remote.bin"))
+            source.chmod(0o751)
+            remote = tmp_path / "remote input.bin"
+            await machine.upload(source, str(remote))
+            assert remote.stat().st_mode & 0o777 == 0o751
             target = tmp_path / "download.bin"
-            await machine.download(str(tmp_path / "remote.bin"), target)
+            await machine.download(str(remote), target)
             assert target.read_bytes() == source.read_bytes()
+
+            mtime = 1_725_555_600
+            resource = TaskResource(
+                path=remote.relative_to("/").as_posix(),
+                source=InlineFile(content_base64=base64.b64encode(b"resource").decode()),
+                mode="640",
+                mtime_ns=mtime * 10**9,
+            )
+            await machine.upload_resource(resource)
+            assert remote.read_bytes() == b"resource"
+            assert remote.stat().st_mode & 0o777 == 0o640
+            assert remote.stat().st_mtime == mtime
         finally:
             await machine.close()
         assert job.cancelled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_iris_byte_writes_keep_existing_modes_and_report_bad_paths(tmp_path: Path, count: int) -> None:
+    async def scenario() -> None:
+        machine, _ = local_machine(tmp_path)
+        script = tmp_path / "script"
+        script.write_bytes(b"old")
+        script.chmod(0o751)
+        other_files = [(str(tmp_path / f"other-{index}"), b"data") for index in range(count - 1)]
+        try:
+            await machine.upload_files([(str(script), b"new"), *other_files])
+            assert script.read_bytes() == b"new"
+            assert script.stat().st_mode & 0o777 == 0o751
+            with pytest.raises(GuestPathError) as raised:
+                await machine.upload_files([(str(tmp_path), b"invalid"), *other_files])
+            assert raised.value.errno == EISDIR
+        finally:
+            await machine.close()
 
     asyncio.run(scenario())
 
@@ -633,7 +670,8 @@ def test_oom_termination_reports_effective_memory_request(tmp_path, memory_mb):
         asyncio.run(machine.run(Command(("true",))))
 
 
-def test_command_exec_carries_the_command_deadline(tmp_path):
+@pytest.mark.parametrize("timeout_in_guest", [False, True])
+def test_command_exec_carries_the_command_deadline(tmp_path, timeout_in_guest):
     machine, _ = local_machine(tmp_path)
     requests = []
 
@@ -643,7 +681,8 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
             return super().exec_in_container(request, timeout_ms)
 
     machine.rpc = Rpc()
-    assert asyncio.run(machine.run(Command(("printf", "ok"), timeout=180.1))).stdout == b"ok"
+    command = Command(("printf", "ok"), timeout=180.1, timeout_in_guest=timeout_in_guest)
+    assert asyncio.run(machine.run(command)).stdout == b"ok"
     command = [request for request in requests if "printf ok" in request[0]]
     assert [request[1:] for request in command] == [(211, 271_000)]
     asyncio.run(machine.close())
@@ -696,7 +735,7 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
 
     async def scenario():
         try:
-            await machine.reset()
+            assert await machine.reset()
             for name in inodes:
                 (tmp_path / name / "residue").write_text("old candidate")
             (tmp_path / "new-file").write_text("old candidate")
