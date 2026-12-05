@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
 import numpy as np
@@ -63,7 +63,8 @@ class ChatLmDatasetFormat(LmDatasetFormatBase):
     pack: bool | int | None = None  # None => default pack behavior (currently pack)
     mask_user_turns: bool = True
     slice_strategy: Literal["left", "right", "raise", "drop"] = "left"
-    train_messages_field: str | None = None
+    # Omitted from step fingerprints while unset, so existing chat caches and recipes keep their identities.
+    train_messages_field: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
     """Column holding one boolean per message. Assistant messages flagged False stay in context but get no loss.
 
     Every row must carry the column when this is set; a missing value is an error, not "train every turn".
