@@ -581,6 +581,13 @@ class GrugModelConfig:
     ``middle_loop_schedule`` (one attention and one MLP gate per layer application, then the final gate), and each
     source is scored only against the queries from its first possible reader on, as the plain AttnRes stack does.
     No effect without ``middle_loop``."""
+    next2_target_alpha: float = 0.0
+    """Initial weight ``alpha`` of the token t+2 target in the training loss,
+    ``(1 - alpha) CE(z, y_{t+1}) + alpha CE(z, y_{t+2})`` on the one vocabulary softmax, computed as the existing
+    cross-entropy plus ``alpha (z_{y_{t+1}} - z_{y_{t+2}})`` (``Transformer.next_token_loss``'s ``next2_alpha``). The
+    train step decays ``alpha`` linearly to 0 by ``NEXT2_TARGET_DECAY_FRAC`` of training; evals score the plain
+    next-token loss. Positions whose t+2 target is past the row or in another document get only the next-token term.
+    0: off. Excludes ``cplm_plus``, ``pointer_mixture`` and ``ngram_cache_mixture``."""
 
     def __post_init__(self) -> None:
         if self.random_active_experts and (
@@ -588,6 +595,12 @@ class GrugModelConfig:
         ):
             raise ValueError(
                 "random_active_experts needs attn_res, routed experts, an even num_experts_per_token and no middle_loop"
+            )
+        if not 0.0 <= self.next2_target_alpha < 1.0 or (
+            self.next2_target_alpha and (self.cplm_plus or self.pointer_mixture or self.ngram_cache_mixture)
+        ):
+            raise ValueError(
+                "next2_target_alpha must be in [0, 1), and excludes cplm_plus, pointer_mixture and ngram_cache_mixture"
             )
         if self.id_balance_gain < 0 or (self.id_balance_gain and self.dense_mlp):
             raise ValueError("id_balance_gain must be >= 0, and needs routed experts (dense_mlp=False)")
@@ -2961,11 +2974,13 @@ class Transformer(eqx.Module):
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
         ngram_counts: NgramCounts | None = None,
         active_k: Float[Array, "B S"] | None = None,
+        next2_alpha: Float[Array, ""] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
-        score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
-        input through ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and
-        ``lm_head_grad_clip`` clips that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
+        """``train_terms`` adds the training-only objectives (the entropy head's loss, and with ``next2_alpha`` the
+        ``next2_target_alpha`` term at that weight); evals leave it off so they score the plain next-token loss.
+        ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's input through
+        ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and ``lm_head_grad_clip`` clips
+        that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
         entering ``final_norm`` (``Transformer.__call__``). ``ngram_counts`` are ``ngram_cache_counts``, computed
         here when not given. ``active_k`` is ``Transformer.__call__``'s."""
         hidden, router_metrics = self(
@@ -3012,6 +3027,14 @@ class Transformer(eqx.Module):
             )
         # Router z-loss is logged for monitoring only; it is not added to the training loss.
         loss = cross_entropy_loss
+        if next2_alpha is not None and train_terms:
+            shift = self._next2_logit_gap(head_in, token_ids, labels, loss_weight, mask, reduction)
+            loss = loss + (next2_alpha.astype(jnp.float32) * shift).astype(loss.dtype)
+            copy_metrics = {
+                **copy_metrics,
+                "train/aux/next2_alpha": next2_alpha.astype(jnp.float32),
+                "train/aux/next2_logit_gap": jax.lax.stop_gradient(shift),
+            }
         full_bandwidth_metrics: dict[str, jax.Array] = {}
         if earlier_hidden is not None and train_terms:
             # Pass 1's CE plus the mean CE of the later passes; evals score the last pass alone.
@@ -3098,6 +3121,44 @@ class Transformer(eqx.Module):
             block_sizes=_CE_BLOCK_SIZES,
             logit_soft_cap=self.config.logit_soft_cap,
         )
+
+    def _next2_logit_gap(
+        self,
+        head_in: Float[Array, "B S E"],
+        token_ids: Int[Array, "B S"],
+        labels: Int[Array, "B S"],
+        loss_weight: Float[Array, "B S"],
+        mask: AttentionMask | jax.Array | None,
+        reduction: str,
+    ) -> jax.Array:
+        """``next2_target_alpha``: ``z_{y_{t+1}} - z_{y_{t+2}}`` (the logits the fused cross-entropy sees), reduced
+        like it over the next-token loss weights, so ``CE + alpha * gap`` is ``(1 - alpha) CE_{t+1} + alpha
+        CE_{t+2}``. A position whose t+2 token is past the row or in another document contributes 0."""
+        seq = token_ids.shape[1]
+        labels2 = jnp.pad(token_ids[:, 2:], ((0, 0), (0, 2))).astype(jnp.int32)
+        valid = jnp.broadcast_to(jnp.arange(seq) < seq - 2, token_ids.shape)
+        segment_ids = _sconv_segment_ids(mask) if mask is not None else None
+        if segment_ids is not None:
+            segments = jnp.broadcast_to(segment_ids, token_ids.shape)
+            # Segments are contiguous, so t and t+2 in one document puts t+1 there too.
+            valid = valid & (segments == jnp.pad(segments[:, 2:], ((0, 0), (0, 2)), constant_values=-1))
+        valid = reshard(valid, P(_BATCH_AXES, None))
+        table = reshard(self.output_proj.T, P(None, None))
+        h = head_in.astype(jnp.float32)
+        if self.config.head_logit_mult:
+            h = h * self.config.head_logit_mult
+        z1, z2 = (jnp.sum(h * _embedding_gather(table, y).astype(jnp.float32), axis=-1) for y in (labels, labels2))
+        cap = self.config.logit_soft_cap
+        if cap is not None:
+            z1, z2 = cap * jnp.tanh(z1 / cap), cap * jnp.tanh(z2 / cap)
+        weight = loss_weight.astype(jnp.float32)
+        total = jnp.sum(jnp.where(valid, weight * (z1 - z2), 0.0))
+        if reduction == "sum":
+            return total
+        if reduction != "mean":
+            raise ValueError(f"next2_target_alpha needs reduction 'mean' or 'sum', got {reduction!r}")
+        denom = jnp.sum(weight)
+        return jnp.where(denom != 0, total / denom, jnp.zeros_like(denom))
 
     def _copy_mixture_loss(
         self,

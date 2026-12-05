@@ -898,9 +898,11 @@ def _loss_and_grads(
     extra_mlp_active: jax.Array | bool = True,
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
+    next2_alpha: jax.Array | None = None,
 ):
-    """With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
-    back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params."""
+    """``next2_alpha`` is ``next_token_loss``'s (``next2_target_alpha``). With ``lm_head_grad_probe_site`` the
+    metrics also hold ``_lm_head_grad_metrics``: the per-token norms come back as the gradients of zeros probes
+    (``model.lm_head_grad_probe``) differentiated next to the params."""
 
     # Integer work on the token ids: computed once here, outside value_and_grad and any remat region.
     ngram_counts = params.ngram_cache_counts(batch.tokens, batch.attn_mask)
@@ -921,6 +923,7 @@ def _loss_and_grads(
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
             ngram_counts=ngram_counts,
+            next2_alpha=next2_alpha,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -949,6 +952,7 @@ def _accumulated_loss_and_grads(
     z_loss,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_active: jax.Array | bool = True,
+    next2_alpha: jax.Array | None = None,
 ):
     """``_loss_and_grads`` over ``num_microbatches`` equal slices of ``batch``, one at a time: the loss, gradients
     and float metrics are averaged, integer metrics (counts) summed. Every microbatch runs in one ``lax.scan``
@@ -957,7 +961,7 @@ def _accumulated_loss_and_grads(
     micro = reshape_batch_into_microbatches(batch, num_microbatches)
 
     def one(microbatch):
-        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active)
+        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active, next2_alpha=next2_alpha)
 
     shapes = jax.eval_shape(one, jax.tree.map(lambda x: x[0], micro))
     zeros = jax.tree.map(lambda s: jnp.zeros(s.shape, s.dtype, out_sharding=getattr(s.sharding, "spec", None)), shapes)
@@ -984,8 +988,12 @@ def _make_train_step(
     token_embed_stats: bool = False,
     id_balance_gain: float = 0.0,
     aux_free_bias_rate: float = 0.0,
+    next2_target_alpha: float = 0.0,
+    next2_target_end_step: int = 0,
 ):
-    """``id_balance_gain`` > 0 replaces the QB betas with ID Balancing's bias (``id_balancing.py``),
+    """``next2_target_alpha`` > 0 adds the token t+2 target (``GrugModelConfig.next2_target_alpha``) at that weight,
+    decayed linearly to 0 at ``next2_target_end_step``.
+    ``id_balance_gain`` > 0 replaces the QB betas with ID Balancing's bias (``id_balancing.py``),
     ``aux_free_bias_rate`` > 0 with the aux-loss-free sign-step bias (``aux_free_balancing.py``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
@@ -1010,14 +1018,26 @@ def _make_train_step(
         with jax.named_scope("qb_apply"):
             qb_params = _apply_qb_betas(state.params, state.pending_qb_betas)
         extra_active = state.step >= extra_mlp_start_step
+        next2_alpha = None
+        if next2_target_alpha:
+            remaining = 1.0 - state.step.astype(jnp.float32) / max(next2_target_end_step, 1)
+            next2_alpha = next2_target_alpha * jnp.maximum(remaining, 0.0)
 
         if grad_accum_microbatches > 1:
             (loss, summarized_metrics), grads = _accumulated_loss_and_grads(
-                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
+                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active, next2_alpha
             )
         else:
             (loss, summarized_metrics), grads = _loss_and_grads(
-                qb_params, batch, mp, z_loss, layer_skip, extra_active, lm_head_grad_probe_site, lm_head_grad_clip
+                qb_params,
+                batch,
+                mp,
+                z_loss,
+                layer_skip,
+                extra_active,
+                lm_head_grad_probe_site,
+                lm_head_grad_clip,
+                next2_alpha,
             )
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
@@ -1681,8 +1701,13 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         token_embed_stats=config.model.token_embed_stats,
         id_balance_gain=config.model.id_balance_gain,
         aux_free_bias_rate=config.model.aux_free_bias_rate,
+        next2_target_alpha=config.model.next2_target_alpha,
+        next2_target_end_step=int(trainer.num_train_steps * NEXT2_TARGET_DECAY_FRAC),
     )
 
+
+# ``next2_target_alpha`` decays to 0 by this fraction of ``num_train_steps``.
+NEXT2_TARGET_DECAY_FRAC = 0.3
 
 # Every rank logs host-side stalls longer than this: a late rank stalls every other rank's collectives.
 HOST_GAP_WARN = 0.1
