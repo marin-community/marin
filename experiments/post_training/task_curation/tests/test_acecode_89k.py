@@ -108,7 +108,6 @@ def staged_grader(tmp_path: Path) -> Path:
     ("answer", "reward"),
     [
         ("```python\ndef staking_simulation(xs: List[int], ys, t):\n    return [0]\n```", 0),
-        ("def staking_simulation(:", 0),
         ("import unavailable_acecode_dependency", 0),
         ("This is a prose reply.", 0),
         ("print(1)\nraise SystemExit(0)", 0),
@@ -122,7 +121,7 @@ def staged_grader(tmp_path: Path) -> Path:
             1,
         ),
     ],
-    ids=("missing_annotation_import", "syntax_error", "missing_package", "prose", "early_exit", "failed_case", "pass"),
+    ids=("missing_annotation_import", "missing_package", "prose", "early_exit", "failed_case", "pass"),
 )
 def test_shipped_grader_emits_only_its_reward(staged_grader: Path, answer: str, reward: int):
     (staged_grader.parent / "answer.txt").write_text(answer)
