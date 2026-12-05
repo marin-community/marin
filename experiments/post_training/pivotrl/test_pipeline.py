@@ -1,0 +1,143 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import io
+import json
+
+import pytest
+import zstandard
+from fray.local_backend import LocalClient
+from taskcompendium.evaluation.corpus import evaluation_cases
+from taskcompendium.grading import grade_answer
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    AssistantToolCalls,
+    ConversationToolCall,
+    ConversationTrace,
+    GradingAttempt,
+    TaskSpec,
+    TextMessage,
+)
+from zephyr.context import ZephyrContext
+
+from experiments.post_training.pivotrl.candidates import COMPONENTS, Family
+from experiments.post_training.pivotrl.pipeline import SUMMARY_FILE, prepare, publish
+
+GREP = {
+    "type": "function",
+    "name": "grep",
+    "description": "Search files.",
+    "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]},
+}
+TERMINUS_REPLY = json.dumps(
+    {"analysis": "a", "plan": "p", "commands": [{"keystrokes": "ls -la\n", "duration": 0.1}], "task_complete": False}
+)
+
+
+def function_call_row(identity: str, *, items=None, action=None, parallel=True) -> dict:
+    return {
+        "responses_create_params": {
+            "input": items or [{"role": "user", "content": "Find the bug."}],
+            "tools": [GREP],
+            "parallel_tool_calls": parallel,
+        },
+        "expected_action": action or {"type": "function_call", "name": "grep", "arguments": '{"pattern": "bug"}'},
+        "pivot_reconstruction": {"candidate_id": identity},
+    }
+
+
+def terminal_row(identity: str, reply: str = TERMINUS_REPLY) -> dict:
+    return {
+        "responses_create_params": {"input": [{"role": "user", "content": "Solve the task in /app."}]},
+        "expected_answer": reply,
+        "pivot_reconstruction": {"candidate_id": identity},
+    }
+
+
+def write_component(root, path: str, rows: list[dict]) -> None:
+    directory = root / path
+    directory.mkdir(parents=True)
+    with open(directory / "candidates-00000.jsonl.zst", "wb") as handle:
+        with io.TextIOWrapper(zstandard.ZstdCompressor().stream_writer(handle), encoding="utf-8") as stream:
+            stream.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def component(family: Family) -> str:
+    return next(item.path for item in COMPONENTS if item.family is family)
+
+
+def published_tasks(root: str) -> list[TaskSpec]:
+    return sorted((case.task for case in evaluation_cases(root)), key=lambda task: task.source.row)
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    source = tmp_path / "source"
+    write_component(source, component(Family.SWE), [function_call_row("swe-1"), function_call_row("shared")])
+    # The Ultra copy of an SWE history is the same candidate; only the first copy is kept.
+    write_component(source, "ultra_blends/swe_pivot_len40k", [function_call_row("shared")])
+    write_component(
+        source,
+        component(Family.TOOLCALL),
+        [
+            function_call_row(
+                "tool-1",
+                items=[
+                    {"role": "system", "content": ""},
+                    {"role": "user", "content": "Find the bug."},
+                    {"type": "reasoning", "summary": []},
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": ""}]},
+                    {"type": "function_call", "call_id": "c1", "name": "grep", "arguments": '{"pattern": "a"}'},
+                    {"type": "function_call_output", "call_id": "c1", "output": "no match"},
+                ],
+            )
+        ],
+    )
+    write_component(
+        source,
+        component(Family.CONVERSATIONAL),
+        [function_call_row("talk-1", parallel=False), function_call_row("talk-2", action={"type": "message"})],
+    )
+    write_component(source, component(Family.TERMINAL), [terminal_row("term-1"), terminal_row("term-2", "not json")])
+    output = tmp_path / "prepared"
+    return prepare(str(source), str(output)), output
+
+
+def test_prepare_keeps_one_copy_of_each_gradable_candidate_and_counts_exclusions(prepared):
+    summary, output = prepared
+    assert summary.kept == {"swe_pivot": 2, "terminal_pivot": 1, "toolcall_pivot": 1, "conversational_pivot": 1}
+    assert summary.duplicates["ultra_blends/swe_pivot_len40k"] == 1
+    assert summary.message_targets[component(Family.CONVERSATIONAL)] == 1
+    assert summary.rejected[component(Family.TERMINAL)] == {"No valid JSON found in response": 1}
+    assert json.loads((output / SUMMARY_FILE).read_text())["kept"] == summary.kept
+
+
+def test_published_candidates_grade_the_teacher_action(prepared, tmp_path):
+    _summary, output = prepared
+    client = LocalClient()
+    roots = {}
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            for family in Family:
+                roots[family] = publish(str(output), str(tmp_path / "corpus"), family, 0, 2, context)
+    finally:
+        client.shutdown()
+
+    def grade(task: TaskSpec, reply) -> tuple[Outcome, float | None]:
+        result = grade_answer(task, GradingAttempt(ConversationTrace(events=(*task.context.events, reply))))
+        return result.status, result.reward
+
+    grep = AssistantToolCalls(calls=(ConversationToolCall(call_id="x", name="grep", arguments={"pattern": "bug"}),))
+    other = AssistantToolCalls(calls=(ConversationToolCall(call_id="x", name="grep", arguments={"pattern": "a b"}),))
+    [_shared, swe] = published_tasks(roots[Family.SWE])
+    assert grade(swe, grep) == (Outcome.GRADED, 1.0)
+    # NeMo's SWE argument match accepts any multi-word string; exact matching does not.
+    assert grade(swe, other) == (Outcome.GRADED, 0.0)
+    [tool] = published_tasks(roots[Family.TOOLCALL])
+    assert [type(event).__name__ for event in tool.context.events] == ["TextMessage", "AssistantToolCalls", "ToolResult"]
+    assert grade(tool, grep) == (Outcome.GRADED, 1.0)
+    [conversation] = published_tasks(roots[Family.CONVERSATIONAL])
+    assert conversation.answer_format.max_calls == 1
+    [terminal] = published_tasks(roots[Family.TERMINAL])
+    assert grade(terminal, TextMessage(role="assistant", content=TERMINUS_REPLY)) == (Outcome.GRADED, 1.0)
+    assert grade(terminal, TextMessage(role="assistant", content="ls -la")) == (Outcome.GRADED, 0.0)

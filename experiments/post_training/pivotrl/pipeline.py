@@ -1,0 +1,374 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Sample Mochi K times on every PivotRL candidate and keep the graded replies as curated-evaluation archives.
+
+The stages write immutable, versioned roots under ``ARTIFACT_ROOT``:
+
+1. ``prepare`` reads every #116 component, keeps the first copy of each candidate id, and writes the candidates
+   that convert into deterministically graded tasks as per-family JSONL parts, with a summary of every exclusion.
+2. ``publish`` turns each part into a curated evaluation corpus whose protocol sets the sampling and trial count.
+3. ``sample`` submits a CPU orchestrator that serves Mochi from its catalog entry and runs the curated driver on
+   the corpora. Each result root is a FineStore archive in Chris's curated-evaluation format; attempts resume.
+
+Pass rates and pivot selection read the archives and never resample.
+"""
+
+import io
+import json
+import logging
+import uuid
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from functools import partial
+
+import click
+import zstandard
+from evalrecords.records import CuratedSettings, TaskEvidence
+from fray.local_backend import LocalClient
+from iris.cli.connect import open_iris_client
+from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
+from iris.rpc import job_pb2
+from iris.rpc.proto_display import priority_band_value
+from marin.evaluation.dataset_evaluator import runtime_config
+from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.hardware import Platform
+from marin.evaluation.serving_config import inference_config_for_model
+from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute_with_retries, execution_config
+from marin.inference.iris import remote_inference
+from rigging.config_discovery import find_project_root
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.evaluation.corpus import chat_item
+from taskcompendium.evaluation.spec import (
+    EvaluationProtocol,
+    Metric,
+    MetricKind,
+    Sampling,
+    SummaryKind,
+    TrialPolicy,
+)
+from taskcompendium.models import Source
+from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
+from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from zephyr.context import ZephyrContext
+from zephyr.readers import load_jsonl
+
+from experiments.evaluation.cli import resolve_model_config
+from experiments.evaluation.curated import pinned_model
+from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
+from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, _capability_origin
+from experiments.post_training.pivotrl.candidates import (
+    CANDIDATE_FILES,
+    CANDIDATES_ROOT,
+    COMPONENTS,
+    Component,
+    Family,
+    TargetKind,
+    candidate_task,
+    target_kind,
+)
+
+logger = logging.getLogger(__name__)
+
+ARTIFACT_ROOT = "s3://marin-us-east-08a/pivotrl"
+"""In the region of the Mochi export and the GB200 serving fleet."""
+
+PREPARE_VERSION = "2026.12.05.1"
+PART_ROWS = 20_000
+SUMMARY_FILE = "summary.json"
+FAMILY_FIELD = "pivot_family"
+COMPONENT_FIELD = "pivot_component"
+CANDIDATE_ID = "candidate_id"
+
+MODEL = "mochi-sft-step400407"
+TRIALS = 16
+TRIAL_SEED = 20261205
+# Mochi's one-turn RL sampling (experiments/post_training/mochi_rl.py), so pass rates describe the policy RL trains.
+SAMPLING = Sampling(
+    temperature=0.7,
+    top_p=1.0,
+    top_k=None,
+    max_tokens=16_384,
+    stop=(),
+    chat_template_kwargs={"enable_thinking": True},
+)
+METRICS: dict[Family, tuple[str, ...]] = {
+    Family.SWE: ("nemo", "tool_name", "exact"),
+    Family.TERMINAL: ("string_90", "schema_completion", "exact_commands"),
+    Family.TOOLCALL: ("accuracy",),
+    Family.CONVERSATIONAL: ("accuracy",),
+}
+SAMPLING_CONCURRENCY = 1024
+"""Requests in flight: 16 data-parallel engines at their 64-sequence limit."""
+ORCHESTRATOR_TIMEOUT = 30 * 24 * 3600
+
+
+@dataclass
+class PreparationSummary:
+    """What ``prepare`` read, kept and excluded, per component and family."""
+
+    version: str
+    source: str
+    read: dict[str, int] = field(default_factory=dict)
+    duplicates: dict[str, int] = field(default_factory=dict)
+    message_targets: dict[str, int] = field(default_factory=dict)
+    rejected: dict[str, dict[str, int]] = field(default_factory=dict)
+    kept: dict[str, int] = field(default_factory=dict)
+    parts: dict[str, int] = field(default_factory=dict)
+
+
+def _component_rows(source: str, component: Component):
+    for path in sorted(str(path) for path in (StoragePath(source) / component.path / CANDIDATE_FILES).glob()):
+        yield from load_jsonl(path)
+
+
+class _PartWriter:
+    """Write one family's kept candidates as zstd JSONL parts of ``PART_ROWS`` rows."""
+
+    def __init__(self, root: StoragePath):
+        self.root = root
+        self.parts = 0
+        self.rows = 0
+        self._stream = None
+        self._handle = None
+
+    def write(self, row: dict) -> None:
+        if self.rows % PART_ROWS == 0:
+            self.close()
+            self._handle = (self.root / f"part-{self.parts:05d}.jsonl.zst").open("wb").open()
+            self._stream = io.TextIOWrapper(
+                zstandard.ZstdCompressor(level=10).stream_writer(self._handle), encoding="utf-8"
+            )
+            self.parts += 1
+        assert self._stream is not None
+        self._stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.rows += 1
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._stream.close()
+            self._stream = None
+            self._handle = None
+
+
+def prepare(source: str, output: str) -> PreparationSummary:
+    """Deduplicate the #116 candidates under ``source`` by id and write those with a deterministic grader as family
+    parts."""
+    root = StoragePath(output)
+    if (root / SUMMARY_FILE).exists():
+        raise FileExistsError(f"Candidates already prepared: {output}")
+    summary = PreparationSummary(version=PREPARE_VERSION, source=source)
+    writers = {family: _PartWriter(root / family.value) for family in Family}
+    seen: set[str] = set()
+    for component in COMPONENTS:
+        rejected: Counter = Counter()
+        read = duplicates = messages = 0
+        for row in _component_rows(source, component):
+            read += 1
+            identity = row["pivot_reconstruction"][CANDIDATE_ID]
+            if identity in seen:
+                duplicates += 1
+                continue
+            seen.add(identity)
+            if target_kind(row) is TargetKind.MESSAGE:
+                messages += 1
+                continue
+            provenance = Source(
+                dataset=component.dataset, revision=component.revision, row=identity, importer_revision=PREPARE_VERSION
+            )
+            try:
+                candidate_task(row, component.family, identity, provenance)
+            except ValueError as error:
+                rejected[str(error).splitlines()[0][:120]] += 1
+                continue
+            writers[component.family].write(
+                {**row, FAMILY_FIELD: component.family.value, COMPONENT_FIELD: component.path}
+            )
+        summary.read[component.path] = read
+        summary.duplicates[component.path] = duplicates
+        summary.message_targets[component.path] = messages
+        summary.rejected[component.path] = dict(rejected.most_common())
+        logger.info(
+            "%s: read %d, duplicates %d, messages %d, rejected %d",
+            component.path,
+            read,
+            duplicates,
+            messages,
+            rejected.total(),
+        )
+    for family, writer in writers.items():
+        writer.close()
+        summary.kept[family.value] = writer.rows
+        summary.parts[family.value] = writer.parts
+    (root / SUMMARY_FILE).write_text(json.dumps(asdict(summary), indent=2))
+    return summary
+
+
+def convert_candidate(row: RawRow, _context: ConversionContext):
+    data = row.data
+    return candidate_task(data, Family(data[FAMILY_FIELD]), row.id, row.source)
+
+
+def family_protocol(family: Family, trials: int) -> EvaluationProtocol:
+    names = METRICS[family]
+    return EvaluationProtocol(
+        benchmark=f"pivotrl-{family.value}",
+        version=PREPARE_VERSION,
+        operation="chat_generation",
+        sampling=SAMPLING,
+        trials=TrialPolicy(count=trials, seed=TRIAL_SEED),
+        metrics=tuple(Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in names),
+        primary_metric=names[0],
+        summary=SummaryKind.MEAN,
+    )
+
+
+def publish(prepared: str, output: str, family: Family, part: int, trials: int, context: ZephyrContext) -> str:
+    """Publish one prepared part as a curated evaluation corpus and return its root."""
+    name = f"part-{part:05d}"
+    recipe = SourceRecipe(
+        name=f"pivotrl-{family.value}",
+        version=PREPARE_VERSION,
+        source=SourceFiles(f"pivotrl/{family.value}", PREPARE_VERSION, (f"{name}.jsonl.zst",), SourceFormat.JSONL),
+        convert=convert_candidate,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    root = f"{output}/{family.value}/{name}"
+    publish_evaluation_corpus(
+        recipe,
+        family_protocol(family, trials),
+        partial(chat_item, response_selection="final_only"),
+        context,
+        f"{prepared}/{family.value}",
+        root,
+    )
+    return root
+
+
+@dataclass(frozen=True)
+class SamplingRun:
+    """Corpora sampled on one Mochi server, and the archive root their attempts go to."""
+
+    datasets: tuple[str, ...]
+    output: str
+    priority_band: int
+    source_limit: int | None = None
+    instances: int = 1
+
+
+def run_sampling(run: SamplingRun) -> None:
+    """Serve Mochi and run the curated driver in this process; the driver resumes from stored attempts."""
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    configure_coreweave_s3()
+    model = pinned_model(resolve_model_config(MODEL, None))
+    accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
+    env = env_vars_from_keys(EVAL_ENV_KEYS)
+    env.pop("MARIN_PREFIX", None)
+    config = inference_config_for_model(
+        model,
+        accelerator,
+        env_vars=env,
+        priority=run.priority_band,
+        capability_origin=_capability_origin(EVALUATION_CONTROLLER_CLUSTER),
+        instances=run.instances,
+    )
+    settings = CuratedSettings(
+        max_tokens=SAMPLING.max_tokens,
+        source_limit=run.source_limit,
+        seed=None,
+        concurrency=SAMPLING_CONCURRENCY,
+        task_evidence=TaskEvidence.REFERENCE,
+    )
+    with remote_inference(config) as session:
+        endpoint = session.model.endpoint
+        evaluation = execution_config(runtime_config(model, settings, session))
+        execute_with_retries(
+            run.datasets,
+            run.output,
+            evaluation,
+            endpoint.base_url,
+            endpoint.api_key or "local-endpoint",
+            None,
+            max_attempts=DEFAULT_MAX_ATTEMPTS,
+        )
+
+
+@click.group()
+def cli() -> None:
+    """Generate graded Mochi samples on PivotRL candidates."""
+    logging.basicConfig(level=logging.INFO)
+    configure_coreweave_s3()
+
+
+@cli.command("prepare")
+@click.option("--source", default=CANDIDATES_ROOT, show_default=True)
+@click.option("--output", default=f"{ARTIFACT_ROOT}/candidates/{PREPARE_VERSION}", show_default=True)
+def prepare_command(source: str, output: str) -> None:
+    summary = prepare(source, output)
+    click.echo(json.dumps(asdict(summary), indent=2))
+
+
+@cli.command("publish")
+@click.option("--prepared", default=f"{ARTIFACT_ROOT}/candidates/{PREPARE_VERSION}", show_default=True)
+@click.option("--output", default=f"{ARTIFACT_ROOT}/corpus/{PREPARE_VERSION}", show_default=True)
+@click.option("--family", "families", multiple=True, type=click.Choice([family.value for family in Family]))
+@click.option("--trials", type=int, default=TRIALS, show_default=True)
+def publish_command(prepared: str, output: str, families: tuple[str, ...], trials: int) -> None:
+    summary = json.loads((StoragePath(prepared) / SUMMARY_FILE).read_text())
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=4, chunk_storage_prefix=f"{output}/chunks") as context:
+            for family in families or tuple(family.value for family in Family):
+                for part in range(summary["parts"][family]):
+                    root = f"{output}/{family}/part-{part:05d}"
+                    if (StoragePath(root) / "evaluation_manifest.json").exists():
+                        click.echo(f"exists {root}")
+                        continue
+                    click.echo(publish(prepared, output, Family(family), part, trials, context))
+    finally:
+        client.shutdown()
+
+
+@cli.command("sample")
+@click.option("--dataset", "datasets", multiple=True, required=True, help="Published corpus root; repeatable.")
+@click.option("--output", required=True, help="FineStore archive root; an existing root resumes.")
+@click.option("--priority", type=click.Choice(["production", "interactive", "batch"]), default="interactive")
+@click.option("--source-limit", type=int, default=None, help="Sample only the first N items of each corpus.")
+@click.option("--job-name", default=None)
+@click.option("--no-wait", is_flag=True)
+def sample_command(
+    datasets: tuple[str, ...], output: str, priority: str, source_limit: int | None, job_name: str | None, no_wait: bool
+) -> None:
+    run = SamplingRun(datasets, output, priority_band_value(priority), source_limit)
+    model = resolve_model_config(MODEL, None)
+    accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
+    env = env_vars_from_keys(EVAL_ENV_KEYS)
+    env.pop("MARIN_PREFIX", None)
+    with open_iris_client(cluster_name=EVALUATION_CONTROLLER_CLUSTER, workspace=find_project_root()) as client:
+        job = client.submit(
+            entrypoint=Entrypoint.from_callable(run_sampling, run),
+            name=job_name or f"pivotrl-sample-{uuid.uuid4().hex[:8]}",
+            resources=ResourceSpec(cpu=8, memory="32g", disk="64g"),
+            environment=EnvironmentSpec(env_vars=env),
+            constraints=[
+                Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=accelerator.target_cluster)
+            ],
+            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            max_retries_failure=0,
+            priority_band=run.priority_band,
+            tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
+            timeout=None,
+        )
+        click.echo(job.job_id)
+        if not no_wait:
+            job.wait(timeout=ORCHESTRATOR_TIMEOUT, stream_logs=True)
+
+
+if __name__ == "__main__":
+    cli()

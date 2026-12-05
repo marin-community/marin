@@ -35,11 +35,11 @@ FUNCTION_CALL_TYPE = "function_call"
 ARGUMENTS = TypeAdapter(dict[str, JsonValue], config=ConfigDict(strict=True, allow_inf_nan=False))
 
 
-def _arguments(value: str) -> dict[str, JsonValue]:
+def decoded_arguments(value: str) -> dict[str, JsonValue]:
     return ARGUMENTS.validate_python(json.loads(value, object_pairs_hook=unique_object))
 
 
-def _expected_calls(value: Any) -> tuple[FunctionCall, ...]:
+def expected_calls_from_action(value: Any) -> tuple[FunctionCall, ...]:
     if not isinstance(value, dict):
         raise ValueError("expected_action must be an object")
     if value.get("type") == "message":
@@ -49,7 +49,7 @@ def _expected_calls(value: Any) -> tuple[FunctionCall, ...]:
         and isinstance(value.get("name"), str)
         and isinstance(value.get("arguments"), str)
     ):
-        return (FunctionCall(name=value["name"], arguments=_arguments(value["arguments"])),)
+        return (FunctionCall(name=value["name"], arguments=decoded_arguments(value["arguments"])),)
     if value.get("type") == "function_call_batch" and isinstance(value.get("calls"), list) and value["calls"]:
         calls = value["calls"]
         if all(
@@ -59,11 +59,13 @@ def _expected_calls(value: Any) -> tuple[FunctionCall, ...]:
             and isinstance(call.get("arguments"), str)
             for call in calls
         ):
-            return tuple(FunctionCall(name=call["name"], arguments=_arguments(call["arguments"])) for call in calls)
+            return tuple(
+                FunctionCall(name=call["name"], arguments=decoded_arguments(call["arguments"])) for call in calls
+            )
     raise ValueError("unsupported expected_action")
 
 
-def _functions(request: dict[str, Any]) -> tuple[FunctionDefinition, ...]:
+def request_functions(request: dict[str, Any]) -> tuple[FunctionDefinition, ...]:
     tools = request.get("tools")
     if not isinstance(tools, list) or not tools:
         raise ValueError("source request requires advertised functions")
@@ -85,7 +87,7 @@ def _functions(request: dict[str, Any]) -> tuple[FunctionDefinition, ...]:
     return tuple(functions)
 
 
-def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls | ToolResult, ...]:
+def request_events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls | ToolResult, ...]:
     items = request.get("input")
     if not isinstance(items, list):
         raise ValueError("source input must be a list")
@@ -104,7 +106,9 @@ def _events(request: dict[str, Any]) -> tuple[TextMessage | AssistantToolCalls |
             if not all(isinstance(item.get(key), str) and item[key] for key in ("call_id", "name", "arguments")):
                 raise ValueError("source function calls require call_id, name, and arguments")
             pending_calls.append(
-                ConversationToolCall(call_id=item["call_id"], name=item["name"], arguments=_arguments(item["arguments"]))
+                ConversationToolCall(
+                    call_id=item["call_id"], name=item["name"], arguments=decoded_arguments(item["arguments"])
+                )
             )
             reasoning_without_visible_result = False
             continue
@@ -159,15 +163,15 @@ def import_row(row: dict[str, Any], expected_sha256: str) -> TaskSpec:
     ]
     if unsupported:
         raise ValueError(f"unsupported source request settings: {', '.join(sorted(unsupported))}")
-    functions = _functions(request)
-    events = _events(request)
+    functions = request_functions(request)
+    events = request_events(request)
     tool_choice = request.get("tool_choice")
     parallel_tool_calls = request.get("parallel_tool_calls")
     if tool_choice is not None and (not isinstance(tool_choice, str) or tool_choice not in {"auto", "none", "required"}):
         raise ValueError("unsupported source tool_choice")
     if parallel_tool_calls is not None and not isinstance(parallel_tool_calls, bool):
         raise ValueError("source parallel_tool_calls must be a boolean")
-    expected_calls = _expected_calls(row.get("expected_action"))
+    expected_calls = expected_calls_from_action(row.get("expected_action"))
     if tool_choice == "none":
         raise ValueError("expected function calls contradict tool_choice=none")
     if parallel_tool_calls is False and len(expected_calls) > 1:
