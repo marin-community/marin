@@ -7,7 +7,7 @@ import numpy as np
 from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
-from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig, MomentumDtype
+from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 
 
 def _optimizer(**overrides):
@@ -27,7 +27,7 @@ def test_bf16_momentum_steps_like_fp32_from_the_stored_momentum():
             jnp.asarray(rng.normal(size=(2, 3, 8, 4)), jnp.float32), NamedSharding(mesh, P(None, "expert", None, None))
         )
         params = {"block": {"expert_mlp": {"w_up": bank}, "attn": jnp.asarray(rng.normal(size=(8, 4)), jnp.float32)}}
-        bf16_optimizer = _optimizer(momentum_dtype=MomentumDtype.BFLOAT16)
+        bf16_optimizer = _optimizer(momentum_dtype="bfloat16")
         fp32_optimizer = _optimizer()
         bf16_step = jax.jit(bf16_optimizer.update)
         fp32_step = jax.jit(fp32_optimizer.update)

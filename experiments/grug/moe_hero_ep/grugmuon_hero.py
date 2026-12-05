@@ -77,13 +77,6 @@ def _grug_scale_with_muon_hero(
 
     def update_fn(updates, state, params=None):
         buf = jax.tree.map(accumulate, state.momentum_buffer, updates, is_leaf=lambda x: x is None)
-        if momentum_dtype is not None:
-            # A storage dtype makes the stored copy a cast of the buffer. Without the barrier XLA folds the
-            # accumulation into each consumer and reads the stored momentum, on pinned host when the optimizer
-            # state is offloaded, once for each of them.
-            buf = jax.tree.map(
-                lambda b: None if b is None else jax.lax.optimization_barrier(b), buf, is_leaf=lambda x: x is None
-            )
         if nesterov:
             updates = jax.tree.map(
                 lambda m, g: None if g is None else momentum * m + g,

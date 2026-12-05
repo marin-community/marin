@@ -25,11 +25,6 @@ class BankOptimizer(StrEnum):
     ADAM = "adam"
 
 
-class MomentumDtype(StrEnum):
-    FLOAT32 = "float32"
-    BFLOAT16 = "bfloat16"
-
-
 _EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
 
 
@@ -234,7 +229,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
     ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
-    ``momentum_dtype`` stores the MuonH momentum in that dtype instead of the parameters'.
+    ``momentum_dtype`` names the dtype the MuonH momentum is stored in, by default the parameters'.
     """
 
     adam_lr: float = 6e-4
@@ -254,7 +249,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     bank_optimizer: BankOptimizer = field(
         default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
     )
-    momentum_dtype: MomentumDtype | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    momentum_dtype: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     def __post_init__(self):
         extension = self.schedule_extension
@@ -361,7 +356,6 @@ __all__ = [
     "BankOptimizer",
     "ExpertNormalization",
     "GrugMoeMuonHConfig",
-    "MomentumDtype",
     "ScheduleExtension",
     "scale_with_grug_muonh",
 ]
