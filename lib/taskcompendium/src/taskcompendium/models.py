@@ -732,7 +732,7 @@ class PlainText(BaseAnswerFormat):
     """The whole final assistant message."""
 
     kind: Literal["plain_text"] = "plain_text"
-    instruction: str | None = Field(default=None, min_length=1)
+    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
@@ -935,7 +935,7 @@ class TaskSpec(BaseModel):
     source: Source
     schema_version: str = SCHEMA_VERSION
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
-    default_limits: ExecutionLimits | None = None
+    default_limits: ExecutionLimits | None = Field(default=None, exclude_if=lambda value: value is None)
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 

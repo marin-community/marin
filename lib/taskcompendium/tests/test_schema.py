@@ -473,3 +473,9 @@ def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rej
     assert trace.events[1].content == ""
     with pytest.raises(ValidationError, match="nonempty content"):
         ConversationInput(events=events)
+
+
+def test_task_spec_omits_unset_default_limits_and_plain_text_instruction(specification):
+    wire = specification.model_dump(mode="json")
+    assert "default_limits" not in wire
+    assert "instruction" not in wire["answer_format"]
