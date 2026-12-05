@@ -967,3 +967,90 @@ def test_probe_candidate_compatibility_blocks_broken_candidate_before_publish(st
     with pytest.raises(MarinaRequestError) as error:
         probe_candidate_compatibility(staged_database, uuid4(), 48, package)
     assert error.value.status_code == 500
+
+
+def test_probe_candidate_compatibility_rejects_malformed_oracle_inventory_asset(staged_database, tmp_path):
+    """The v48 outage: a malformed dist/measurements/oracle-inventory.json must fail before publish."""
+    package_dir = tmp_path / "bad_oracle_asset"
+    (package_dir / "server").mkdir(parents=True)
+    (package_dir / "dist" / "measurements").mkdir(parents=True)
+    (package_dir / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (package_dir / "dist" / "measurements" / "oracle-inventory.json").write_text(
+        '{"detail":"Not authenticated"}',
+        encoding="utf-8",
+    )
+    (package_dir / "applet.toml").write_text(
+        'title = "Bad Oracle Asset"\n'
+        'description = "Fixture reproducing malformed oracle-inventory.json"\n'
+        'python_entrypoint = "server.app:create_api"\n',
+        encoding="utf-8",
+    )
+    (package_dir / "server" / "__init__.py").write_text("", encoding="utf-8")
+    (package_dir / "server" / "app.py").write_text(
+        textwrap.dedent(
+            """
+            from fastapi import FastAPI
+
+            def create_api(services):
+                api = FastAPI()
+
+                @api.get("/sources")
+                def sources():
+                    return {"sources": [{"id": "Marin:fixture"}], "snapshot_id": "snap"}
+
+                @api.get("/source-statuses")
+                def source_statuses():
+                    return {"sources": [{"id": "Marin:fixture"}], "counts": {"Available": 1}}
+
+                @api.get("/taxonomy")
+                def taxonomy():
+                    return {"status": {"Available": {}}}
+
+                return api
+            """
+        ),
+        encoding="utf-8",
+    )
+    package = read_applet_package(package_applet(package_dir))
+    with pytest.raises(ValueError, match=r"oracle-inventory\.json: expected object with list 'sources'"):
+        probe_candidate_compatibility(staged_database, uuid4(), 49, package)
+
+
+def test_browser_bound_oracle_inventory_tolerates_missing_sources_array():
+    """The v48 browser crash: boundOracleInventory/boundProgress must return null when .sources is absent."""
+    from playwright.sync_api import sync_playwright
+
+    common_js = (
+        Path(__file__).resolve().parents[1] / "dist" / "common.js"
+    ).read_text(encoding="utf-8")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_content("<html><body></body></html>")
+            page.add_script_tag(content=common_js)
+            result = page.evaluate(
+                """() => {
+                    const source = {
+                        id: "Marin:fixture",
+                        dataset_id: "fixture/data",
+                        dataset_revision: "abc",
+                        within_source_dedup: {unique_count: 10},
+                        actor_census_input: {measured_tasks: 10},
+                    };
+                    return {
+                        oracleMissing: boundOracleInventory(source, {detail: "Not authenticated"}),
+                        oracleNull: boundOracleInventory(source, null),
+                        progressMissing: boundProgress(source, {detail: "Not authenticated"}),
+                        progressNull: boundProgress(source, null),
+                    };
+                }"""
+            )
+            assert result == {
+                "oracleMissing": None,
+                "oracleNull": None,
+                "progressMissing": None,
+                "progressNull": None,
+            }
+        finally:
+            browser.close()
