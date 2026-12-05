@@ -72,7 +72,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # instead of resuming older episodes; chat runs do not carry them.
 # tests/evaluation/test_harness_revisions.py pins each revision to a digest of its harness's sources.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.2", "terminus-2": "2026.12.04.1", PI_HARNESS: "2026.12.04.1", "mini-swe-agent": "2026.12.04.1"}
+    {"shell": "2026.12.05.1", "terminus-2": "2026.12.05.1", PI_HARNESS: "2026.12.05.1", "mini-swe-agent": "2026.12.05.1"}
 )
 
 logger = logging.getLogger(__name__)
