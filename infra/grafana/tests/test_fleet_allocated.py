@@ -57,15 +57,20 @@ def _attempt(
     state: str = "TASK_STATE_SUCCEEDED",
     started_ms: int = START,
 ) -> None:
-    """An attempt's newest row: started at ``started_ms``; finished ``minutes`` later, or not at all if None."""
+    """An attempt's rows as the controller writes them: one when it starts at ``started_ms``, in ``state`` if it never
+    finishes (``minutes`` None), else running; and, if it finishes ``minutes`` later, one in ``state`` written then."""
     job = task_id.rsplit("/", 1)[0]
-    finished = "NULL" if minutes is None else _at(started_ms + minutes * MINUTE)
-    database.execute(
-        f"""INSERT INTO "iris.controller_db__task_attempts" (cluster, root_job_id, root_submitted_at_ms, job_id,
-               submitted_at_ms, task_id, attempt_id, state, started_at, finished_at, ts, seq)
-           VALUES ('{cluster}', '{job}', 0, '{job}', {submitted_ms}, '{task_id}', 0, '{state}',
-                   {_at(started_ms)}, {finished}, {_at(started_ms)}, 1)"""
-    )
+    rows = [(f"'{state}'" if minutes is None else "'TASK_STATE_RUNNING'", "NULL", started_ms)]
+    if minutes is not None:
+        finished_ms = started_ms + minutes * MINUTE
+        rows.append((f"'{state}'", _at(finished_ms), finished_ms))
+    for seq, (row_state, finished, written_ms) in enumerate(rows, start=1):
+        database.execute(
+            f"""INSERT INTO "iris.controller_db__task_attempts" (cluster, root_job_id, root_submitted_at_ms, job_id,
+                   submitted_at_ms, task_id, attempt_id, state, started_at, finished_at, ts, seq)
+               VALUES ('{cluster}', '{job}', 0, '{job}', {submitted_ms}, '{task_id}', 0, {row_state},
+                       {_at(started_ms)}, {finished}, {_at(written_ms)}, {seq})"""
+        )
 
 
 def _sample(database, cluster: str, task_id: str, at_ms: int) -> None:
@@ -327,7 +332,11 @@ def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_qu
 def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_near_the_range_end(
     end_minute, bucket_minutes
 ):
-    client, _ = recording_hub_client(_database())
+    database = _database()
+    # The H100 attempt finishes at minute 10, so its finish row is not written before either range ends; it reads as
+    # running, and counts because it still samples just before the range end.
+    _sample(database, GPU_CLUSTER, "/user-b/gpu/0", START + (end_minute - 1) * MINUTE)
+    client, _ = recording_hub_client(database)
     with client:
         rows = _get(
             client,
