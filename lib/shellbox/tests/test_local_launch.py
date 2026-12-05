@@ -445,6 +445,54 @@ async def test_keeper_unready_live_init_keeps_the_existing_startup_deadline(keep
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("marker", ["etc", "bin"])
+async def test_overlay_keeper_accepts_image_directory_only_after_root_pivot(
+    keeper_boundary, monkeypatch, oci_image, marker
+):
+    _unused, proc, root, accepted, opened, processes, monitors = keeper_boundary
+    image = oci_image((), {"User": "0:0"})
+    (root / marker).mkdir()
+    (proc / "uid_map").write_text("0 0 4294967295\n")
+    (proc / "root").symlink_to(root, target_is_directory=True)
+    pivoted = False
+    original_stat = local.os.stat
+
+    def stat_root(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == "root" and kwargs.get("dir_fd") is not None:
+            # The proc root exists before pivot too. Only the new overlay
+            # filesystem changes its device; its /etc or /bin stays a directory.
+            values = list(result)
+            values[2] = os.stat("/").st_dev + int(pivoted)
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(local.os, "stat", stat_root)
+    machine = local.LocalMachine(
+        MachineSpec(image),
+        bwrap=proc.parent / "bwrap",
+        root=root,
+        layers=None,
+        mounts=(),
+        environment={"PATH": os.environ.get("PATH", "")},
+        image=replace(image_process_defaults(image), root=root, root_marker=marker),
+        overlay_source=root,
+    )
+    pending = asyncio.create_task(machine._start_keeper())
+    try:
+        await asyncio.wait_for(opened.wait(), 5)
+        assert not pending.done()
+        assert not accepted.exists()
+        pivoted = True
+        await asyncio.wait_for(pending, 5)
+        await asyncio.gather(*(p.wait() for p in processes))
+        assert accepted.read_text() == "ready"
+    finally:
+        await machine.close()
+        await asyncio.gather(*monitors)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("caller_uid", [0, 1000])
 async def test_image_start_and_overlay_probe_use_the_callers_mount_authority(
     keeper_boundary, monkeypatch, oci_image, caller_uid
