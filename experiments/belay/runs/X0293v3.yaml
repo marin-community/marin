@@ -1,0 +1,18 @@
+experiment: X0293v3
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: QB -> aux-free sigmoid bias, aux_free_bias_rate=0.01
+    flags:
+    - --model-set
+    - aux_free_bias_rate=0.01
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+    shared: belay-X0293v1-control
+launched:
+  seed0: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --model-set aux_free_bias_rate=0.01
+    --seed 0 --run-id belay-X0293v3-seed0 --output-path tmp/ttl=30d/belay/runs/belay-X0293v3-seed0 --submit --target-cluster
+    cw-us-east-02a --priority interactive
