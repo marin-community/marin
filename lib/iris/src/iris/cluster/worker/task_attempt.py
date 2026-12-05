@@ -1136,6 +1136,7 @@ class TaskAttempt:
         stat = build_task_stat(
             task_id=self.task_id.to_wire(),
             attempt_id=self.attempt_id,
+            attempt_uid=str(self.attempt_uid),
             worker_id=self._worker_id,
             usage=usage,
         )
