@@ -208,14 +208,20 @@ def _seal_slice_document(path: str, document) -> ArtifactRef:
 
 
 def _slice_declarations_ref(plan: ReleasePlan) -> ArtifactRef:
-    """The slice's declarations document: the plan's re-bound served export.
+    """The slice's declarations document: the release's own sealed export.
 
-    The plan's prior_declarations pin IS the current served state (the
-    coordinator's re-bindings land there); the slices review that document, not
-    a separate ungated read that would carry stale bindings.
+    The plan's prior_declarations pin is the prior release's served state (the
+    coordinator's re-bindings land there); it is the fallback the pre-submit sweep
+    reads before the release's own document exists. Once the declarations step
+    has run, the slice reviews exactly the document the run-mode stage receives:
+    its graph record's receipt — the release's own sealed declarations.
     """
     if plan.policy_recut is not None:
         return ArtifactRef(**_graph_receipt_receipt(plan, "declarations"))
+    handle = release_graph(plan).stages["declarations"]
+    record = read_record(handle.path(marin_prefix()))
+    if record is not None and record.result is not None:
+        return StageReceipt.model_validate(record.result).receipt
     return ArtifactRef(**plan.pins.prior_declarations.model_dump(mode="json"))
 
 

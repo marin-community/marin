@@ -603,6 +603,29 @@ def test_admission_preflight_uses_the_backend_in_the_graph_proof(tmp_path, monke
         preflight_slices.slice_inputs("admission_check", plan, selection)
 
 
+def test_admission_preflight_reads_the_release_declarations_once_the_step_has_run(tmp_path, monkeypatch):
+    """A fresh release's slice reviews the release's own sealed declarations.
+
+    The .1230 root failed here: the slice kept the plan's prior_declarations
+    pin (the prior release's 222-row served state) as its declarations document
+    while the plan expected 258, so the in-job preflight refused the count the
+    run-mode stage would never see. Once the declarations step has run, the
+    slice must review exactly the document that step sealed.
+    """
+    prefix = str(tmp_path / "artifacts")
+    monkeypatch.setenv("MARIN_PREFIX", prefix)
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    built = preflight_slices.release_graph(plan)
+    prior = plan.pins.prior_declarations.model_dump(mode="json")
+    # Before the step runs, the slice keeps the pre-submit fallback: the plan's
+    # re-bound served export.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == prior
+    sealed = {"uri": str(tmp_path / "declarations.json"), "sha256": "e" * 64}
+    _write_dep(built.stages["declarations"], prefix, "declarations", plan.release_id, sealed)
+    # After the step runs, the slice reviews the release's own sealed document.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == sealed
+
+
 def test_package_slice_follows_the_graph_namespace_with_an_existing_legacy_package(tmp_path, monkeypatch):
     plan = fixture_plan(package_output_root=str(tmp_path / "packages"))
     legacy = Path(plan.package_output_root) / "preview-package"
