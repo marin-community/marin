@@ -21,6 +21,8 @@ from shellbox.process_session import own_cleanup
 
 @dataclass(frozen=True)
 class DaytonaBudget:
+    """Owner-supplied disk quota, concurrent arms and headroom for one job."""
+
     org_disk_gib: int
     sandbox_disk_gib: int
     concurrent_arms: int
@@ -112,6 +114,8 @@ class _AttemptReservation:
 
 @dataclass(frozen=True)
 class RayDaytonaAdmission:
+    """Serializable client sharing job leases across worker processes and attempt scopes."""
+
     pool: ActorHandle
     budget: DaytonaBudget
     shares_evaluation_account: bool
@@ -176,6 +180,7 @@ class RayDaytonaAdmission:
 
 
 def job_daytona_admission(config: DictConfig) -> RayDaytonaAdmission | None:
+    """Create the driver-owned capacity actor once, before serializing worker specs."""
     settings = config.environment.task_sessions.get("daytona")
     capacity = None if settings is None else settings.get("capacity")
     if capacity is None:

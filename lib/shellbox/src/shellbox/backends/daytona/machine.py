@@ -202,7 +202,6 @@ async def _delete_named_sandbox(
 
     When the deadline expires, raise the last retried provider error rather than a bare timeout.
     """
-    delete_sandbox = client.delete if delete is None else delete
     backoff = ExponentialBackoff(initial=1, maximum=4, factor=2, jitter=0)
     retried: DaytonaError | None = None
     try:
@@ -210,7 +209,7 @@ async def _delete_named_sandbox(
             while True:
                 try:
                     sandbox = await client.get(name)
-                    await delete_sandbox(sandbox)
+                    await (client.delete(sandbox) if delete is None else delete(sandbox))
                     return
                 except DaytonaNotFoundError:
                     return
