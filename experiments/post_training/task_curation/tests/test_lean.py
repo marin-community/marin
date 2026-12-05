@@ -13,8 +13,8 @@ from taskcompendium.pipeline.models import ImportRejection
 from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets.lean import proofs
-from experiments.post_training.task_curation.datasets.lean.autoinformalization.dataset import human_statement
-from experiments.post_training.task_curation.datasets.lean.autoinformalization.dataset import (
+from experiments.post_training.task_curation.datasets.lean.autoinformalization import human_statement
+from experiments.post_training.task_curation.datasets.lean.autoinformalization import (
     sources as informalization_sources,
 )
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
