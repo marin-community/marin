@@ -1,0 +1,12 @@
+id: X0293
+slug: aux-loss-free-bias-balancing-after
+name: Aux-loss-free bias balancing after sigmoid
+category: MoE and routing
+summary: 'Track speedrun:'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7422432528
+  author: ClassicLarry
+  approved_by: ClassicLarry
