@@ -64,7 +64,10 @@ class ChatLmDatasetFormat(LmDatasetFormatBase):
     mask_user_turns: bool = True
     slice_strategy: Literal["left", "right", "raise", "drop"] = "left"
     train_messages_field: str | None = None
-    """Optional per-message boolean list; assistant messages flagged False stay in context but are not trained."""
+    """Column holding one boolean per message. Assistant messages flagged False stay in context but get no loss.
+
+    Every row must carry the column when this is set; a missing value is an error, not "train every turn".
+    """
 
     def build_preprocessor(
         self, tokenizer: MarinTokenizer, *, enforce_eos: bool = True, enforce_bos: bool = True
@@ -216,7 +219,9 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             example_messages = example[self.messages_field]
             normalized_messages = list(example_messages)
             flags = None
-            if self.train_messages_field is not None and example.get(self.train_messages_field) is not None:
+            if self.train_messages_field is not None:
+                if example.get(self.train_messages_field) is None:
+                    raise ValueError(f"Row has no {self.train_messages_field}; it is required when the field is set")
                 flags = [bool(flag) for flag in example[self.train_messages_field]]
                 if len(flags) != len(normalized_messages):
                     raise ValueError(f"{self.train_messages_field} must have one flag per message")
@@ -289,7 +294,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                 tokenized["message_spans"] = span_batches
 
         masks = [
-            mask if flags is None else _drop_untrained_messages(mask, spans, flags)
+            mask if flags is None else _mask_untrained_messages(mask, spans, flags)
             for mask, flags, spans in zip(
                 tokenized["assistant_masks"],
                 train_flags,
@@ -336,7 +341,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
         }
 
 
-def _drop_untrained_messages(
+def _mask_untrained_messages(
     mask: Sequence[int], spans: Sequence[tuple[int, int]], flags: Sequence[bool]
 ) -> list[int]:
     """Zero the assistant mask inside every message whose training flag is False."""

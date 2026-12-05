@@ -30,6 +30,7 @@ from marin.datakit.download.rollout_transforms import load_parquet_batched, open
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
+TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -480,7 +481,13 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
         fn=lambda output_path: _transform_chat(
             download.output_path, output_path, family=family, partition_name=partition_name
         ),
-        hash_attrs={"family": family, "partition": partition_name, "version": TRANSFORM_VERSION},
+        hash_attrs={
+            "family": family,
+            "partition": partition_name,
+            "version": TRANSFORM_VERSION,
+            # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
+            **({"train_messages": TRAIN_MESSAGES_VERSION} if family == _RESTORED_CHAT_FAMILY else {}),
+        },
     )
 
 

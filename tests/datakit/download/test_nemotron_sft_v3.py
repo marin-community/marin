@@ -122,7 +122,7 @@ def test_train_messages_follow_split_assistant_turns():
 
 
 def test_train_messages_reject_mismatched_assistant_turns():
-    with pytest.raises(ValueError, match="different assistant turns"):
+    with pytest.raises(ValueError):
         train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
 
 

@@ -165,17 +165,21 @@ def test_chat_processor_trains_only_flagged_assistant_messages(tokenizer: MarinT
     assert "beta answer" not in trained_text(tokenizer, row)
 
 
-def test_chat_processor_without_flags_trains_every_assistant_message(tokenizer: MarinTokenizer):
-    processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, train_messages_field="train_messages")
+def test_chat_processor_ignores_flags_unless_field_is_set(tokenizer: MarinTokenizer):
     default = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE)
 
-    [row] = processor([{"messages": TWO_TURN_CHAT, "train_messages": None}])
-    [default_row] = default([{"messages": TWO_TURN_CHAT, "train_messages": [False, False, False, True]}])
+    [row] = default([{"messages": TWO_TURN_CHAT, "train_messages": [False, False, False, True]}])
 
-    for result in (row, default_row):
-        assert "beta answer" in trained_text(tokenizer, result)
-        assert "delta answer" in trained_text(tokenizer, result)
+    assert "beta answer" in trained_text(tokenizer, row)
+    assert "delta answer" in trained_text(tokenizer, row)
     assert "train_messages_field" not in default.metadata
+
+
+def test_chat_processor_requires_flags_when_field_is_set(tokenizer: MarinTokenizer):
+    processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, train_messages_field="train_messages")
+
+    with pytest.raises(ValueError, match="required"):
+        processor([{"messages": TWO_TURN_CHAT, "train_messages": None}])
 
 
 def test_chat_processor_rejects_misaligned_training_flags(tokenizer: MarinTokenizer):
