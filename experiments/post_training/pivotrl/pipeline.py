@@ -103,7 +103,6 @@ METRICS: dict[Family, tuple[str, ...]] = {
 }
 SAMPLING_CONCURRENCY = 1024
 """Requests in flight: 16 data-parallel engines at their 64-sequence limit."""
-ORCHESTRATOR_TIMEOUT = 30 * 24 * 3600
 
 
 @dataclass
@@ -341,9 +340,8 @@ def publish_command(prepared: str, output: str, families: tuple[str, ...], trial
 @click.option("--priority", type=click.Choice(["production", "interactive", "batch"]), default="interactive")
 @click.option("--source-limit", type=int, default=None, help="Sample only the first N items of each corpus.")
 @click.option("--job-name", default=None)
-@click.option("--no-wait", is_flag=True)
 def sample_command(
-    datasets: tuple[str, ...], output: str, priority: str, source_limit: int | None, job_name: str | None, no_wait: bool
+    datasets: tuple[str, ...], output: str, priority: str, source_limit: int | None, job_name: str | None
 ) -> None:
     run = SamplingRun(datasets, output, priority_band_value(priority), source_limit)
     model = resolve_model_config(MODEL, None)
@@ -363,11 +361,8 @@ def sample_command(
             max_retries_failure=0,
             priority_band=run.priority_band,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
-            timeout=None,
         )
         click.echo(job.job_id)
-        if not no_wait:
-            job.wait(timeout=ORCHESTRATOR_TIMEOUT, stream_logs=True)
 
 
 if __name__ == "__main__":
