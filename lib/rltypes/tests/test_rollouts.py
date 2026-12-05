@@ -55,8 +55,10 @@ def test_chat_message_preserves_explicit_null_content_vs_omitted_content() -> No
     assert parsed_omitted.to_wire() == omitted
 
     tool_call_msg = ChatMessage(role="assistant", tool_calls=(ToolCall(id="c1", name="f", arguments="{}"),))
-    assert tool_call_msg.to_wire() == {
+    tool_call_wire = tool_call_msg.to_wire()
+    assert tool_call_wire == {
         "role": "assistant",
         "content": None,
         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
     }
+    assert ChatMessage.from_wire(tool_call_wire) == tool_call_msg

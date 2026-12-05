@@ -101,8 +101,6 @@ class ChatMessage:
             raise ValueError(f"Chat message 'role' must be a non-empty str, got {role!r}")
         has_content = "content" in extra
         content = extra.pop("content", None)
-        if has_content and content is None:
-            extra["content"] = None
         reasoning_content: str | None = None
         if isinstance(extra.get("reasoning_content"), str):
             reasoning_content = extra.pop("reasoning_content")
@@ -118,6 +116,8 @@ class ChatMessage:
             if not isinstance(raw_calls, (list, tuple)) or not all(isinstance(call, Mapping) for call in raw_calls):
                 raise ValueError("Chat message 'tool_calls' must be a sequence of mappings")
             tool_calls = tuple(ToolCall.from_wire(call) for call in raw_calls)
+        if has_content and content is None and not (role == "assistant" and tool_calls is not None):
+            extra["content"] = None
         return cls(
             role=role,
             content=content,
