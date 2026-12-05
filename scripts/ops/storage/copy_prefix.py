@@ -741,8 +741,17 @@ def source_etag_forms_line(files: Sequence[SourceFile]) -> str:
     )
 
 
-def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[CopyShard]]:
-    """Shard the source, report progress, and return all shards and those still to copy."""
+@dataclass(frozen=True)
+class CopyPlan:
+    """Every shard of the source, those still to copy, and the records read to tell them apart."""
+
+    shards: list[CopyShard]
+    pending: list[CopyShard]
+    records: dict[str, list[CopiedObject]]
+
+
+def _plan(source_url: str, destination_url: str) -> CopyPlan:
+    """Shard the source, report progress, and return the plan."""
     files = source_files(source_url)
     if not files:
         raise ValueError(f"{source_url} holds no files")
@@ -753,7 +762,8 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
         CopyShard(shard_id(group), source_url, destination_url, group)
         for group in pack_shards(files, TARGET_SHARD_BYTES, MAX_SHARD_FILES)
     ]
-    pending = _pending_shards(shards, destination_url)
+    records = _shard_records(shards, destination)
+    pending = _unmatched_shards(shards, records, destination)
     _report(f"source: {len(files)} files, {format_size(_shard_bytes(shards))} in {len(shards)} shards")
     _report(f"already copied and matching: {len(shards) - len(pending)} shards")
     _report(f"to copy: {len(pending)} shards, {format_size(_shard_bytes(pending))}")
@@ -762,7 +772,7 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
         _report(line)
     worker_disk = destination.worker_resources(pending).disk
     _report(f"largest file: {format_size(largest.size)}; each worker gets {worker_disk} disk")
-    return shards, pending
+    return CopyPlan(shards, pending, records)
 
 
 @dataclass(frozen=True)
@@ -846,19 +856,24 @@ def _progress_reports(shards: Sequence[CopyShard], pending: Sequence[CopyShard],
 
 def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
     """Iris-side entrypoint: plan, copy the pending shards, verify, and write the completion record."""
-    shards, pending = _plan(source_url, destination_url)
+    # The coordinator has no terminal either: its batched record reads draw the same progress bars
+    # that a worker's upload does.
+    disable_progress_bars()
+    plan = _plan(source_url, destination_url)
+    shards, records, remaining = plan.shards, plan.records, plan.pending
     destination = destination_for(destination_url)
-    if pending:
+    if plan.pending:
         # A completion record left by an earlier run must not vouch for this one.
         destination.remove(completion_record_url(destination_url))
-        _report(f"copying {len(pending)} shards on up to {max_workers} workers")
-        resources = destination.worker_resources(pending)
+        _report(f"copying {len(plan.pending)} shards on up to {max_workers} workers")
+        resources = destination.worker_resources(plan.pending)
         ctx = ZephyrContext(name="copy-prefix", resources=resources, max_workers=max_workers)
-        with _progress_reports(shards, pending, destination_url):
-            ctx.execute(Dataset.from_list(pending).map(_copy_shard))
-
-    records = _shard_records(shards, destination)
-    remaining = _unmatched_shards(shards, records, destination)
+        with _progress_reports(shards, plan.pending, destination_url):
+            ctx.execute(Dataset.from_list(plan.pending).map(_copy_shard))
+        # With nothing to copy, the plan has just read every record and matched every file,
+        # so only a run that copied something reads and lists them again.
+        records = _shard_records(shards, destination)
+        remaining = _unmatched_shards(shards, records, destination)
     if remaining:
         sample = ", ".join(file.path for file in remaining[0].files[:5])
         raise RuntimeError(

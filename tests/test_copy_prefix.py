@@ -268,6 +268,8 @@ def test_a_bucket_copy_records_its_files_and_matches_a_record_already_stored(tmp
     _copy_job(str(source), _BUCKET_URL, max_workers=1)
 
     assert earlier.uploads == ["run/step-1.copy-status/complete.json"]
+    # With nothing to copy, the records are read once, not again for a second check.
+    assert earlier.requests.count("download") == 1
     assert capsys.readouterr().out.splitlines()[-1] == _NOTHING_CHECKED_LINE
 
 
