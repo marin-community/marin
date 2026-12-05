@@ -9,7 +9,8 @@ from pydantic import BaseModel
 from rltypes.execution import ExecutionLimits
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness, ToolProvider
-from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec, TraceMode
+from rolloutengine.models import TaskRolloutSpec, TraceMode
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.shell import ShellToolConfig

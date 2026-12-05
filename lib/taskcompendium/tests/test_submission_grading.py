@@ -7,6 +7,7 @@ import json
 
 import pytest
 from rltypes.grading import Outcome
+from shellbox.machine import CommandSemantics
 from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
@@ -27,7 +28,6 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
-    CommandSemantics,
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,

@@ -33,6 +33,7 @@ from rltypes.rollouts import (
 )
 from rolloutengine.models import Prompt, RolloutContractError
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import PackageSpec
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
@@ -88,7 +89,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         }
     )
     input_row = TaskInputRow(uri=str(tmp_path / "input.parquet"), index=3)
-    task_row = replace(task_input(lowered_task(task, verifier_backend="shellsim")), input_row=input_row)
+    task_row = replace(task_input(lowered_task(task, verifier=True)), input_row=input_row)
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -102,7 +103,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         Model(),
-        {"shellsim": ShellSimMachineFactory()},
+        ShellboxContext((ShellSimMachineFactory(),)),
         RetrySettings(),
         archive=archive,
         shutdown_timeout=5,
@@ -211,7 +212,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         FailingModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         sessions={"cat_count": Episode},
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
@@ -262,7 +263,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         DirectModelClient(UnavailableEngine()),
-        {},
+        ShellboxContext(),
         RetrySettings(max_retries=0),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -292,7 +293,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         MalformedModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -332,7 +333,7 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         TimedOutModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -365,7 +366,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         InvalidReasoningModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -463,7 +464,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         grade_from_group=True,
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
-    task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
+    task_row = task_input(lowered_task(task, verifier=True))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
     peer = replace(
         completed,

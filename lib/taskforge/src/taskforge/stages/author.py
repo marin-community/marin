@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import PurePosixPath
 
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig
@@ -82,9 +83,9 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
 
 
 def sandbox_limits(policy: Policy) -> str:
-    resources = lowering_settings(policy).task_machine.resources
+    limits = lowering_settings(policy).runtime
     return (
-        f"Sandbox memory limit: {resources.memory_mb} MiB; CPU request: {resources.cpus}. "
+        f"Sandbox memory limit: {limits.memory_mb} MiB; CPU request: {limits.cpus}. "
         f"ShellSim cumulative output budget: {policy.setting('sandbox.output_budget_mb', int)} MiB. "
         f"The shell tool defaults to {policy.setting('solver.command_timeout', float):g} seconds per command; "
         f"Its maximum timeout is {policy.setting('solver.tool_timeout', float):g} seconds. "

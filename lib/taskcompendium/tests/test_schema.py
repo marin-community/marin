@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
 
@@ -17,10 +19,8 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
@@ -417,7 +417,7 @@ def test_schema_0_30_payloads_upgrade_to_grader_placements():
     original = json.loads(payloads["script-collect"])["grader"]
     assert isinstance(script, ScriptGrader) and script.placement.model_dump(mode="json") == {
         "kind": "grader_machine",
-        "environment": {**original["environment"], "readiness": None, "services": []},
+        "environment": original["environment"],
         # A 0.30 collect command has no deadline of its own; the grader's limit bounds it.
         "collect": [{**command, "timeout": None} for command in original["collect"]],
         "artifacts": original["artifacts"],

@@ -168,7 +168,7 @@ def test_a_contract_that_does_not_validate_is_a_grader_failure_not_a_score(contr
 
 
 def test_the_negative_control_scores_zero_after_every_step(lean_kernel_machines):
-    report = run_controls(task(ADD_ZERO), controls=LEAN_PROOF_CONTROLS, machines=lean_kernel_machines)
+    report = run_controls(task(ADD_ZERO), controls=LEAN_PROOF_CONTROLS, machines=lean_kernel_machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"negative": CheckStatus.PASS}, report
 
@@ -176,7 +176,7 @@ def test_the_negative_control_scores_zero_after_every_step(lean_kernel_machines)
 @pytest.mark.parametrize("row", NUMINA_ROWS, ids=[row["uuid"][:8] for row in NUMINA_ROWS])
 def test_a_numina_human_proof_is_a_golden_control_that_scores_one(row, lean_kernel_machines, tmp_path):
     task = converted_task(NUMINA, row, inputs=prime_inputs(tmp_path))
-    report = run_controls(task, controls=NUMINA_CONTROLS, machines=lean_kernel_machines)
+    report = run_controls(task, controls=NUMINA_CONTROLS, machines=lean_kernel_machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"golden": CheckStatus.PASS}, report
 

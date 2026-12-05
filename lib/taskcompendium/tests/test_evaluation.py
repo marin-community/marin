@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
 from rltypes.execution import ExecutionLimits
-from shellbox.machine import MachineResources, NetworkPolicy
+from shellbox.machine import NetworkPolicy
 from zephyr.context import ZephyrContext
 from zephyr.stage_io import ZephyrWorkerError
 
@@ -580,7 +580,9 @@ def convert_episode_with_limits(agent_timeout: float):
         return task.model_copy(
             update={
                 "default_limits": ExecutionLimits(total_turn_timeout=agent_timeout),
-                "default_resources": MachineResources(cpus=2, memory_mb=4096, network=NetworkPolicy.DENY),
+                "environment_requirements": task.environment_requirements.model_copy(
+                    update={"cpus": 2, "memory_mb": 4096, "network": NetworkPolicy.DENY}
+                ),
             }
         )
 

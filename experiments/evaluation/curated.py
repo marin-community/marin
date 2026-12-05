@@ -18,8 +18,6 @@ from evalrecords.records import (
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskEvidence,
-    TaskImageBuild,
-    TaskMachineBackend,
     TaskMachineSettings,
     scoring_settings,
 )
@@ -29,6 +27,7 @@ from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.lazy import ArtifactStep
 from rigging.secrets import is_secret_reference
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import OperationKind, PiAgent
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -205,7 +204,7 @@ def settings_for(
     limit: int | None,
     seed: int | None,
     default_seed: int | None,
-    task_machine_backend: TaskMachineBackend | None,
+    task_machine_backend: Backend | None,
     task_evidence: TaskEvidence | None,
 ) -> CuratedSettings:
     """Resolve run settings.
@@ -239,11 +238,8 @@ def settings_for(
     if task_machine is None and runs_agent(protocol):
         task_machine = TaskMachineSettings()
     if task_machine is not None and task_machine_backend is not None:
-        update: dict[str, object] = {"backend": task_machine_backend}
-        # How images are built is a Daytona setting; another backend builds each image its own way.
-        if task_machine_backend is not TaskMachineBackend.DAYTONA:
-            update["image_build"] = TaskImageBuild.SNAPSHOT
-        task_machine = TaskMachineSettings.model_validate({**task_machine.model_dump(), **update})
+        if task_machine_backend != task_machine.backend:
+            task_machine = task_machine.model_copy(update={"backend": task_machine_backend.value, "image_build": None})
     concurrency_bounds = [bound for bound in (model.evaluation_num_concurrent, run.concurrency) if bound is not None]
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),

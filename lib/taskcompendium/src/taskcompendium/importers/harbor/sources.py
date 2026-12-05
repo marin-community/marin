@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
+
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.dockerfile import (
     PINNED_IMAGE,
@@ -17,7 +19,6 @@ from taskcompendium.importers.harbor.dockerfile import (
     dockerfile_workdir,
     pin_dockerfile,
 )
-from taskcompendium.models import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
