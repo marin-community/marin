@@ -46,3 +46,9 @@ trials:
     next2_target_alpha: '0.3'
   commit: 5ed279c4ed
   priority: interactive
+potential:
+  score: 6
+  rationale: -0.0065 at equal data (small win); equal-time run pending; ladder and MFU not run -> 6
+  model: claude-opus-5-5
+  date: '2026-12-05'
+  inputs_digest: 3ca80e13f069
