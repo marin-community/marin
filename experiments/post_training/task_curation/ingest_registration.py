@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from experiments.post_training.task_curation.datasets.derived_contract_measurements import derived_contract_receipts
 from experiments.post_training.task_curation.derived_contract_tags import bind_derived_contract_tags
-from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
+from experiments.post_training.task_curation.ingest_stages.converter_binding import RowConverterBinding, load_converter
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode, UpstreamPin
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -42,22 +42,28 @@ class IngestAdmission(BaseModel):
     sample: SampleQCReceipt | None = None
 
 
-def original_source(record: IngestAdmission) -> RlDataSource[CurationRecipe]:
-    policy = record.policy
-    binding = load_converter(policy.converter_module)
-    recipe = CurationRecipe(
+def original_recipe(policy: IngestConfig, binding: RowConverterBinding, version: str) -> CurationRecipe:
+    """Build the same upstream recipe for publication and admission replay."""
+    return CurationRecipe(
         name=policy.source_id,
         source=HfSource(
             repo=policy.upstream.repository,
             revision=policy.upstream.revision,
             files=(policy.upstream.path,),
             format=binding.source_format,
+            select=binding.select,
         ),
         convert=binding.convert,
-        version=record.retained.original_pipeline.version,
+        version=version,
         intended_use=policy.intended_use[0],
         controls=binding.controls,
         grader=binding.grader,
+    )
+
+
+def original_source(record: IngestAdmission) -> RlDataSource[CurationRecipe]:
+    recipe = original_recipe(
+        record.policy, load_converter(record.policy.converter_module), record.retained.original_pipeline.version
     )
     return RlDataSource(info=record.retained.original_info, config=recipe, pipeline=process_rows)
 
