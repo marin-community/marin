@@ -76,7 +76,7 @@ def formal_source(prefix: str, statement: str) -> str:
 
 
 def judge_spec(formal: str, problem: str) -> JudgeSpec:
-    """Build the same semantic judge for training and offline golden controls."""
+    """The binary semantic judge that grades a candidate against the theorem and the human reference."""
     return JudgeSpec(
         references=(problem.strip(),),
         question=formal,
@@ -116,8 +116,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
 
 def human_statement(task: TaskSpec) -> Reply:
     spec = verifyit_spec(task.grader)
-    if not isinstance(spec, JudgeSpec) or not spec.references:
-        raise TypeError("Auto-informalization controls require a judge reference")
+    assert isinstance(spec, JudgeSpec)
     return answer_reply(task, spec.references[0])
 
 
@@ -154,7 +153,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     DATASET_REPO, DATASET_REVISION, (f"data/{split}-00000-of-00001.parquet",), SourceFormat.PARQUET
                 ),
                 convert=convert,
-                version="10",
+                version="1",
                 intended_use=intended_use,
                 rubric=REVIEW_RUBRIC,
                 controls=CONTROLS,

@@ -5,7 +5,7 @@
 
 A row overlaps an eval problem when their theorem statements are the same text once comments,
 whitespace and binder names are removed, or when their informal problems share at least ``THRESHOLD`` of their
-five-token n-grams (Jaccard similarity). The second test catches the same competition problem stated
+five-token shingles (Jaccard similarity). The second test catches the same competition problem stated
 differently in Lean. Its threshold is low on purpose: between 0.2 and 0.5 about half the matches are the
 same problem reworded and the rest are other problems on the same template, which costs a few training
 rows. It cannot see an eval problem without informal text (miniF2F leaves some theorems without a
@@ -22,16 +22,14 @@ import argparse
 import csv
 import hashlib
 import json
+import re
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from experiments.post_training.task_curation.datasets.lean.lean_problem_similarity import (
-    DECLARATION,
-    ngrams,
-    statement_key,
-)
+from experiments.post_training.task_curation.datasets.lean.lean_grade import TARGET_NAME, without_comments
 from experiments.post_training.task_curation.datasets.lean.numina import (
     EVAL_OVERLAP_FILE,
     NUMINA_FILE,
@@ -70,6 +68,36 @@ REVIEWED_OVERLAPS = {
 with ``x, y`` for ``a, b`` and the two sides swapped (Jaccard 0.1). They are added to the overlap as they are."""
 
 THRESHOLD = 0.2
+SHINGLE = 5
+DECLARATION = re.compile(rf"^[ \t]*(?:theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})", re.MULTILINE)
+PROOF_START = re.compile(r"(?s)^(?P<type>.*?):=")
+"""A statement runs through its first ``:=``; a tactic block or a term proof follows."""
+BINDER_NAMES = re.compile(r"[({\[⦃]\s*(?P<names>[^:()\[\]{}⦃⦄]+?)\s*:")
+"""The names a binder group introduces, as in ``(a b : Nat)``."""
+IDENTIFIER = re.compile(r"[^\W\d]\w*'*")
+TOKEN = re.compile(r"\\[a-z]+|[^\W_]+|[=+*/<>^-]")
+LATEX_LAYOUT = re.compile(r"\\(?:left|right|displaystyle|quad|qquad|textbf|mathrm|textrm|text|operatorname)\b")
+
+
+def statement_key(declaration: str) -> str | None:
+    """The last theorem's binders and type, comment-free, with its binder names numbered in order and no
+    whitespace, so that statements that differ only in names and spacing agree."""
+    body = without_comments(declaration)
+    found = list(DECLARATION.finditer(body))
+    match = PROOF_START.match(body[found[-1].end() :]) if found else None
+    if match is None:
+        return None
+    text = match["type"]
+    names = [name for group in BINDER_NAMES.finditer(text) for name in group["names"].split()]
+    for index, name in enumerate(dict.fromkeys(name for name in names if IDENTIFIER.fullmatch(name))):
+        text = re.sub(rf"(?<![\w.']){re.escape(name)}(?![\w'])", f"#{index}", text)
+    return "".join(text.split())
+
+
+def shingles(text: str) -> frozenset[tuple[str, ...]]:
+    text = LATEX_LAYOUT.sub(" ", unicodedata.normalize("NFKC", text).casefold().replace(r"\dfrac", r"\frac"))
+    tokens = TOKEN.findall(text)
+    return frozenset(zip(*(tokens[i:] for i in range(SHINGLE)), strict=False))
 
 
 def lean_problems(path: Path) -> list[dict]:
@@ -111,20 +139,20 @@ def eval_problems(minif2f: list[Path], proofnet: Path, putnam: Path, imo: Path) 
 
 def overlaps(rows: list[dict], problems: list[dict]) -> list[dict]:
     """Every (row, eval problem) pair with the same statement or similar informal text."""
-    by_statement, by_ngram, grams = defaultdict(set), defaultdict(set), []
+    by_statement, by_shingle, grams = defaultdict(set), defaultdict(set), []
     for index, problem in enumerate(problems):
         if key := statement_key(problem["formal"]):
             by_statement[key].add(index)
-        grams.append(ngrams(problem["informal"]))
+        grams.append(shingles(problem["informal"]))
         for gram in grams[-1]:
-            by_ngram[gram].add(index)
+            by_shingle[gram].add(index)
     found = []
     for row in rows:
         same = by_statement.get(statement_key(row["formal_statement"]) or "", set())
-        own = ngrams(row["problem"] or "")
+        own = shingles(row["problem"] or "")
         shared = defaultdict(int)
         for gram in own:
-            for index in by_ngram.get(gram, ()):
+            for index in by_shingle.get(gram, ()):
                 shared[index] += 1
         similar = {index: count / (len(own) + len(grams[index]) - count) for index, count in shared.items()}
         for index in sorted(same | {index for index, value in similar.items() if value >= THRESHOLD}):

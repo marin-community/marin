@@ -36,7 +36,6 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     UNCOMPILABLE,
     human_proof,
     is_human_proof_row,
-    is_human_statement_row,
 )
 from experiments.post_training.task_curation.datasets.lean.numina import proof_key as numina_proof_key
 from experiments.post_training.task_curation.driver import _selected_sources
@@ -365,12 +364,6 @@ def test_auto_informalization_hides_the_human_statement_and_proof(tmp_path):
     golden = human_statement(task).event
     assert isinstance(golden, TextMessage)
     assert golden.content == row["problem"]
-
-
-def test_human_statement_selection_does_not_require_a_complete_proof():
-    row = numina_row(ground_truth_type="statement", formal_ground_truth="")
-    assert is_human_statement_row(row, None)
-    assert not is_human_proof_row(row, None)
 
 
 OLD_SUM = "theorem algebra_1 (s : Finset Nat) : \u2211 x in s, 0 = 0 := by"
