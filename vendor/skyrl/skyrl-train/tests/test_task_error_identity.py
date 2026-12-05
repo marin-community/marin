@@ -96,11 +96,11 @@ def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exc
 @pytest.mark.parametrize("operation", [RolloutOperation.START, RolloutOperation.PREPARE])
 def test_setup_failure_preserves_exception_in_record_and_warning(operation):
     token = "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
-    message = f"Could not open workspace with token {REDACTED_VALUE}"
+    reason = "Workspace mount disappeared"
     rollout = Rollout("setup-failure", (), "error")
     grade = GradeResult(Outcome.UNAVAILABLE, None)
     interruption = GradedRolloutInterrupted(rollout, operation, grade)
-    interruption.__cause__ = OSError(f"Could not open workspace with token {token}")
+    interruption.__cause__ = OSError(f"{reason} ({token})")
     spec = lowered_task(text_task())
     partial = training_rollout(GradedRollout(rollout, grade), spec)
 
@@ -116,8 +116,8 @@ def test_setup_failure_preserves_exception_in_record_and_warning(operation):
     assert failure.operation == operation.value
     assert failure.exception_type == "OSError"
     assert failure.category is ErrorCategory.INFRASTRUCTURE
-    assert failure.diagnostics["exception_message"] == message
-    assert any("OSError" in warning and message in warning for warning in warnings)
+    assert failure.diagnostics["exception_message"] == f"{reason} ({REDACTED_VALUE})"
+    assert any("OSError" in warning and reason in warning for warning in warnings)
     assert all(token not in warning for warning in warnings)
 
 
