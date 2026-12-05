@@ -32,6 +32,7 @@ from levanter.data.mixture import (
     rescale_mixture_schedule_for_batch_schedule,
 )
 from levanter.data.packing import GreedyPrepackedDataset
+from levanter.data.text.document_split import heldout_document_mask
 from levanter.data.passthrough_tokenizer import PassthroughTokenizer
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.data.sharded_datasource import (
@@ -228,6 +229,24 @@ class CausalLmDataset(MappedAsyncDataset[TokenSeqDict, GrugLmExample]):
 
 def _identity_loss_weight(loss_weight: np.ndarray) -> np.ndarray:
     return loss_weight
+
+
+class _DocumentSubsetDataset(AsyncDataset[T]):
+    """The listed rows of a dataset, in order."""
+
+    def __init__(self, dataset: AsyncDataset[T], documents: np.ndarray):
+        super().__init__()
+        self.dataset = dataset
+        self.documents = np.asarray(documents, dtype=np.int64)
+
+    def is_finite(self) -> bool:
+        return True
+
+    async def async_len(self) -> int:
+        return len(self.documents)
+
+    async def get_batch(self, indices: Sequence[int]) -> Sequence[T]:
+        return await self.dataset.get_batch([int(self.documents[i]) for i in indices])
 
 
 class PrebuiltLmDataset(MappedAsyncDataset[dict, GrugLmExample]):
@@ -489,6 +508,7 @@ class PackedTokenDataset(MappedAsyncDataset[tuple[dict, dict], GrugLmExample]):
         loss_weights_key: str | None = None,
         block_cross_document_attention: bool = True,
         lookahead_window: int | None = None,
+        documents: np.ndarray | None = None,
     ):
         self.packed: GreedyPrepackedDataset[dict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
@@ -496,6 +516,7 @@ class PackedTokenDataset(MappedAsyncDataset[tuple[dict, dict], GrugLmExample]):
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
+            documents=documents,
         )
         self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
@@ -554,6 +575,7 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
         mask_user_turns: bool = True,
         block_cross_document_attention: bool = True,
         lookahead_window: int | None = None,
+        documents: np.ndarray | None = None,
     ):
         self.packed: GreedyPrepackedDataset[ProcessedChatDict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
@@ -561,6 +583,7 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
+            documents=documents,
         )
         self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
@@ -602,7 +625,13 @@ def dataset_for_component(
     eos_id: int | None,
     block_cross_document_attention: bool,
     remainder: Literal["drop", "pad"],
+    documents: np.ndarray | None = None,
 ) -> AsyncDataset[GrugLmExample]:
+    """Build the examples of one component's cache.
+
+    ``documents`` restricts the examples to those cache documents (increasing indices). It needs a format that keeps
+    documents whole: packed or chat formats, or prebuilt rows.
+    """
     pack = _effective_pack(component)
     if component.pack_lookahead_window is not None and not pack:
         raise ValueError(
@@ -618,6 +647,7 @@ def dataset_for_component(
             max_segments_per_example=max_segments,
             slice_strategy=slice_strategy,
             lookahead_window=component.pack_lookahead_window,
+            documents=documents,
         )
 
         def apply_chat_mask(example: GrugLmExample) -> GrugLmExample:
@@ -640,7 +670,10 @@ def dataset_for_component(
                 slice_strategy=slice_strategy,
                 block_cross_document_attention=block_cross_document_attention,
                 lookahead_window=component.pack_lookahead_window,
+                documents=documents,
             )
+        if documents is not None:
+            raise ValueError("A document split needs whole documents; unpacked text streams them across sequences")
         return CausalLmDataset(
             PaddedTokenSeqDataset(cache, Pos.size) if remainder == "pad" else TokenSeqDataset(cache, Pos.size),
             Pos,
@@ -658,12 +691,13 @@ def dataset_for_component(
             mask_user_turns=fmt.mask_user_turns,
             block_cross_document_attention=block_cross_document_attention,
             lookahead_window=component.pack_lookahead_window,
+            documents=documents,
         )  # type: ignore
     elif isinstance(fmt, PrebuiltLmDatasetFormat):
         if component.pack_lookahead_window is not None:
             raise ValueError("pack_lookahead_window is not supported for prebuilt datasets.")
         return PrebuiltLmDataset(
-            cache,
+            cache if documents is None else _DocumentSubsetDataset(cache, documents),
             Pos,
             input_ids_key=fmt.input_ids_key,
             loss_weights_key=fmt.loss_weights_key,
@@ -898,6 +932,10 @@ class LmDataConfig:
     mixture_block_size: int = 2048
     max_train_batches: dict[str, int] | None = None
     num_validation_sequences: dict[str, int] | None = None
+    """Per-component number of training sequences to hold out for validation.
+
+    A cache rebuild that changes the dataset length can change which documents are held out.
+    """
     shuffle_before_trainval_split: bool = True
     """Whether to shuffle the dataset before splitting off validation sequences.
 
@@ -906,6 +944,16 @@ class LmDataConfig:
     slice (e.g. the last N sequences). Set to False to preserve the original
     dataset ordering for the split. Only relevant when num_validation_sequences
     is set.
+    """
+    validation_document_fraction: dict[str, float] | None = field(
+        default=None, metadata={"fingerprint_omit_value": None}
+    )
+    """Per-component fraction of training-cache documents to hold out for validation.
+
+    A keyed hash of a cache row's tokens determines its split. Adding, removing, or reordering other rows, or
+    changing loss weights or chat masks, preserves membership for rows whose tokens stay the same. Train and
+    validation pack their documents separately. Use a packed or chat format, or a prebuilt cache with one document
+    per row. Hashing reads the full token field when a process first computes its mask.
     """
     prior_context_phases: list[ContextPhaseConfig] = field(default_factory=list)
     """Earlier context phases of the run, oldest first, each at a different sequence length than the next. When
@@ -950,6 +998,14 @@ class LmDataConfig:
             for bucket in LengthBucket:
                 if f"{name}/{bucket}" in self.components:
                     raise ValueError(f"Component {name}/{bucket} collides with a virtual length bucket")
+
+        for name, fraction in (self.validation_document_fraction or {}).items():
+            if not isinstance(self.components.get(name), DatasetComponent):
+                raise ValueError(f"validation_document_fraction names {name}, which is not a cached dataset component")
+            if name in (self.num_validation_sequences or {}):
+                raise ValueError(f"{name} sets both validation_document_fraction and num_validation_sequences")
+            if not 0 < fraction < 1:
+                raise ValueError(f"validation_document_fraction for {name} must be in (0, 1), got {fraction}")
 
         if self.max_train_batches is not None or self.num_validation_sequences is not None:
             assert (
@@ -1070,6 +1126,12 @@ class LmDataConfig:
                     raise ValueError(f"No cache available for component {name} in {split} split")
                 continue
 
+            documents = None
+            heldout_fraction = (self.validation_document_fraction or {}).get(name)
+            if split == "train" and heldout_fraction is not None:
+                documents = np.flatnonzero(
+                    ~heldout_document_mask(cache, _get_token_key_for_component(component), heldout_fraction)
+                )
             datasets[name] = dataset_for_component(
                 component,
                 Pos,
@@ -1077,6 +1139,7 @@ class LmDataConfig:
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
                 remainder="pad" if split == "validation" else "drop",
+                documents=documents,
             )
 
         return datasets
@@ -1311,8 +1374,11 @@ class LmDataConfig:
         doc_caches = self.build_caches("validation")
         validation_datasets = self.build_token_datasets(doc_caches, Pos, split="validation")
 
-        if self.num_validation_sequences is not None:
+        if self.validation_document_fraction is not None or self.num_validation_sequences is not None:
             train_doc_caches = self.build_caches("train")
+            validation_datasets.update(self._heldout_document_datasets(train_doc_caches, Pos))
+
+        if self.num_validation_sequences is not None:
             train_datasets = self.build_token_datasets(train_doc_caches, Pos, split="train")
 
             for name, num_sequences in self.num_validation_sequences.items():
@@ -1322,6 +1388,28 @@ class LmDataConfig:
                 validation_datasets[name] = val_ds
 
         return validation_datasets
+
+    def _heldout_document_datasets(
+        self, caches: Mapping[str, TreeCache[dict]], Pos: Axis
+    ) -> dict[str, AsyncDataset[GrugLmExample]]:
+        """Validation datasets of each ``validation_document_fraction`` component's held-out documents."""
+        datasets: dict[str, AsyncDataset[GrugLmExample]] = {}
+        for name, fraction in (self.validation_document_fraction or {}).items():
+            component = self.components[name]
+            assert isinstance(component, DatasetComponent)
+            cache = caches[name]
+            datasets[name] = dataset_for_component(
+                component,
+                Pos,
+                cache,
+                eos_id=self.the_tokenizer.eos_token_id,
+                block_cross_document_attention=self.block_cross_document_attention,
+                remainder="pad",
+                documents=np.flatnonzero(
+                    heldout_document_mask(cache, _get_token_key_for_component(component), fraction)
+                ),
+            )
+        return datasets
 
     def validation_sets(self, Pos: Axis) -> Mapping[str, AsyncDataset[LmExample]]:
         validation_datasets = self._validation_datasets_unwrapped(Pos)
