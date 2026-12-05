@@ -63,7 +63,7 @@ from zephyr.readers import load_jsonl
 from experiments.evaluation.cli import resolve_model_config
 from experiments.evaluation.curated import pinned_model
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
-from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, _capability_origin
+from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
 from experiments.post_training.pivotrl.candidates import (
     CANDIDATE_FILES,
     CANDIDATES_ROOT,
@@ -274,12 +274,13 @@ def run_sampling(run: SamplingRun) -> None:
     accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
     env = env_vars_from_keys(EVAL_ENV_KEYS)
     env.pop("MARIN_PREFIX", None)
+    # No capability origin: the orchestrator runs in the serving cluster and reaches the server directly. The public
+    # capability proxy would carry every request, and it limits all servers together.
     config = inference_config_for_model(
         model,
         accelerator,
         env_vars=env,
         priority=run.priority_band,
-        capability_origin=_capability_origin(EVALUATION_CONTROLLER_CLUSTER),
         instances=run.instances,
     )
     settings = CuratedSettings(
