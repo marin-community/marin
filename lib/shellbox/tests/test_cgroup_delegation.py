@@ -16,7 +16,9 @@ from shellbox.backends.local.cgroup import (
     _current_cgroup,
     cgroup_limits_applied,
     delegated_cgroup_parent,
+    memory_limit_bytes,
 )
+from shellbox.machine import UnsupportedMachineSpec
 
 ALL_CONTROLLERS = "cpuset cpu io memory pids"
 LIMIT_FILES = {
@@ -144,6 +146,45 @@ def _group(root: Path, relative: str, *, controllers: str = ALL_CONTROLLERS, pro
 
 
 POD_SLICE = "kubepods.slice/kubepods-burstable.slice/kubepods-burstable-podA.slice"
+
+
+@pytest.mark.parametrize("leaf_limit", [None, "max", str(32 * 1024**3)])
+def test_memory_limit_uses_the_finite_ancestor(tmp_path, monkeypatch, leaf_limit):
+    root = tmp_path / "cgroup"
+    scope = root / "container.scope"
+    leaf = scope / "worker"
+    leaf.mkdir(parents=True)
+    (scope / "memory.max").write_text(str(16 * 1024**3))
+    if leaf_limit is not None:
+        (leaf / "memory.max").write_text(leaf_limit)
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == Path("/proc/self/cgroup"):
+            return "0::/container.scope/worker\n"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(cgroup_module, "CGROUP_ROOT", root)
+    monkeypatch.setattr(Path, "read_text", read)
+    assert memory_limit_bytes() == 16 * 1024**3
+
+
+def test_memory_limit_rejects_an_unbounded_hierarchy(tmp_path, monkeypatch):
+    root = tmp_path / "cgroup"
+    leaf = root / "worker"
+    leaf.mkdir(parents=True)
+    (leaf / "memory.max").write_text("max")
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == Path("/proc/self/cgroup"):
+            return "0::/worker\n"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(cgroup_module, "CGROUP_ROOT", root)
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(UnsupportedMachineSpec, match="finite cgroup memory limit"):
+        memory_limit_bytes()
 
 
 def _child_groups(path: Path) -> list[str]:

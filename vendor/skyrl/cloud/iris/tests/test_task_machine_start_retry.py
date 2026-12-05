@@ -42,7 +42,12 @@ SETUP_ENVIRONMENT = SHELL_ENVIRONMENT.model_copy(update={"setup_commands": ("tru
 async def test_owned_machine_keeps_admission_wait_outside_startup_budget():
     entered = asyncio.Event()
     release = asyncio.Event()
+    admitted = asyncio.Event()
     closed = asyncio.Event()
+
+    class ReadyMachine:
+        async def close(self):
+            closed.set()
 
     class QueuedFactory(ShellSimMachineFactory):
         queues_starts = True
@@ -53,17 +58,16 @@ async def test_owned_machine_keeps_admission_wait_outside_startup_budget():
             creation = asyncio.current_task()
             assert creation is not None
             creation.queue_released.set_result(None)
-            return await super().create(spec)
+            # Isolate the queue contract from ShellSim's host-dependent startup cost.
+            return ReadyMachine()
 
     factory = OwnedMachineFactory(QueuedFactory(), "shellsim")
     runtime = machine_runtime("shellsim").model_copy(update={"startup_timeout": 0.01})
     task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
 
     async def start():
-        async with task_machine(task, factory, runtime, cleanup_timeout=1) as machine:
-            result = await machine.run(Command(("echo", "admitted")))
-            assert result.stdout.strip() == b"admitted"
-        closed.set()
+        async with task_machine(task, factory, runtime, cleanup_timeout=1):
+            admitted.set()
 
     pending = asyncio.create_task(start())
     try:
@@ -72,7 +76,7 @@ async def test_owned_machine_keeps_admission_wait_outside_startup_budget():
             await asyncio.wait_for(asyncio.shield(pending), timeout=0.05)
         release.set()
         await asyncio.wait_for(pending, timeout=1)
-        assert closed.is_set()
+        assert admitted.is_set() and closed.is_set()
     finally:
         release.set()
         await asyncio.gather(pending, return_exceptions=True)

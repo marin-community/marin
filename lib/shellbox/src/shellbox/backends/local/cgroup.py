@@ -32,6 +32,33 @@ def _current_cgroup() -> Path:
     return (CGROUP_ROOT / membership.removeprefix("0::").lstrip("/")).resolve()
 
 
+def memory_limit_bytes() -> int:
+    """Read the effective finite memory limit of this process's cgroup hierarchy."""
+    try:
+        current = _current_cgroup()
+    except (OSError, StopIteration) as error:
+        raise UnsupportedMachineSpec("Cannot resolve the process's cgroup memory limit") from error
+    if not current.is_relative_to(CGROUP_ROOT):
+        raise UnsupportedMachineSpec("The process's cgroup is outside its mounted hierarchy")
+    limits = []
+    for path in (current, *current.parents):
+        if not path.is_relative_to(CGROUP_ROOT):
+            break
+        try:
+            value = (path / MEMORY_MAX_FILE).read_text().strip()
+        except FileNotFoundError:
+            continue
+        if value == "max":
+            continue
+        limit = int(value)
+        if limit <= 0:
+            raise UnsupportedMachineSpec(f"Invalid cgroup memory limit at {path}")
+        limits.append(limit)
+    if not limits:
+        raise UnsupportedMachineSpec("Local admission requires a finite cgroup memory limit")
+    return min(limits)
+
+
 def check_cgroup_parent(parent: Path) -> None:
     """Require a writable delegated hierarchy with recursive process cleanup."""
     if not (CGROUP_ROOT / "cgroup.controllers").is_file() or not parent.is_dir():

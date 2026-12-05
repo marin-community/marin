@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.cgroup import memory_limit_bytes
 from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR
 from shellbox.backends.local.machine import LocalMachineFactory, admission_limit
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -18,15 +19,9 @@ from shellbox.machine import Backend, MachineFactory
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 
 
-def _node_memory_mb() -> int | None:
-    """This process's cgroup memory limit, or ``None`` when no limit is set or readable."""
-    try:
-        text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-    except OSError:
-        return None
-    if text == "max":
-        return None
-    return int(text) // (1024 * 1024)
+def _node_memory_mb() -> int:
+    """Resolve this process's inherited memory bound, failing closed if unavailable."""
+    return memory_limit_bytes() // (1024 * 1024)
 
 
 def local_image_cache_root() -> Path:
@@ -43,17 +38,22 @@ def local_image_cache_root() -> Path:
     return Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
 
 
-def local_admission_limit(task_sessions: DictConfig) -> int | None:
+def local_admission_limit(task_sessions: DictConfig) -> int:
     """The per-node concurrent local-machine cap derived from node memory and one machine's reservation.
 
     The rollout workers that share the local backend run as separate processes, so the cap is
-    advisory: it bounds the startup-storm pattern (many in-flight unpacks and sandboxes
-    accumulating faster than timeouts and cleanup reclaim them), not a hard reservation. The
-    node's cgroup limit is read at worker start; launches on hosts without one disable the
-    cap rather than guess.
+    advisory: it bounds in-flight rootfs clones as well as live machines, preventing starts
+    accumulating faster than timeouts and cleanup reclaim them. It is not a hard reservation. The
+    node's inherited cgroup limit is read at worker start. An unresolved memory bound or
+    machine reservation rejects the launch rather than disabling admission.
     """
     reservation_mb = OmegaConf.select(task_sessions, "task_spec.task_machine_by_backend.local.memory_mb")
-    return admission_limit(_node_memory_mb(), int(reservation_mb) if reservation_mb else None)
+    if reservation_mb is None or int(reservation_mb) <= 0:
+        raise ValueError("Local admission requires a positive task-machine memory reservation")
+    limit = admission_limit(_node_memory_mb(), int(reservation_mb))
+    if limit is None:
+        raise ValueError("Local admission could not determine a finite machine count")
+    return limit
 
 
 def _daytona_factory(api_key: str, ttl_minutes: int, image_build: DaytonaImageBuild) -> DaytonaMachineFactory:

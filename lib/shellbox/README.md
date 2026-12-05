@@ -26,6 +26,8 @@ The package provides a Harbor-independent machine interface. QEMU and Docker fac
 
 Local machines share one read-only rootfs per OCI image digest under the node's image cache (`rootfs-cache/rootfs-<digest>`). A per-digest file lock lets one process unpack the image while concurrent starts wait and then verify the tree. Each machine gets a private writable root through bwrap `--overlay` or a copy. The copy uses reflinks when both paths share a filesystem that supports them. Rollout image preflight warms the cache before startup timers begin.
 
+MarinSkyRL sizes shared local-machine admission slots from the configured machine memory reservation and the process's effective cgroup memory limit. Discovery walks the process's cgroup ancestors because a delegated worker leaf can be unlimited while its container has a finite bound. Missing limits or reservations reject startup. A slot covers rootfs cloning and the machine's lifetime; queue time stays outside the startup budget.
+
 Shared contracts and OCI image preparation live at the package root. Backend machines live under `shellbox.backends.{qemu,shellsim,docker,gvisor,daytona,iris,local}`. Harbor owns the local, Daytona, QEMU and ShellSim environment adapters. Machines retain their runtime between commands; QEMU and ShellSim also support persistent Bash sessions.
 
 | Backend | Image source | Network policy | Host requirement |

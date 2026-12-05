@@ -11,12 +11,22 @@ import yaml
 from omegaconf import OmegaConf
 from shellbox.backends.local.machine import MachineAdmission, SandboxUnavailable
 from shellbox.machine import Backend
-from marinskyrl.task_machine_factories import task_machine_factories
+from marinskyrl.task_machine_factories import local_admission_limit, task_machine_factories
 from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
 from cloud.iris.launch_config import LaunchTopology
 from cloud.iris.rl_config_translation import compose_skyrl_config, parse_rl_config
+
+
+@pytest.fixture(autouse=True)
+def node_memory(monkeypatch):
+    monkeypatch.setattr("marinskyrl.task_machine_factories._node_memory_mb", lambda: 16384)
+
+
+def test_local_admission_rejects_an_unresolved_reservation():
+    with pytest.raises(ValueError, match="positive task-machine memory reservation"):
+        local_admission_limit(OmegaConf.create({"task_spec": {"task_machine_by_backend": {}}}))
 
 
 def composed_config(settings: dict):
