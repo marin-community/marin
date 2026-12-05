@@ -295,6 +295,7 @@ job_config_table = Table(
     Column("constraints_json", String),
     Column("has_coscheduling", BoolIntType, nullable=False, server_default="0"),
     Column("coscheduling_group_by", String, nullable=False, server_default=""),
+    Column("coscheduling_group_sizes", JSONList(), nullable=False, server_default="[]"),
     Column("scheduling_timeout_ms", Integer),
     Column("max_task_failures", Integer, nullable=False, server_default="0"),
     Column("entrypoint_json", String, nullable=False, server_default="{}"),
@@ -315,6 +316,10 @@ job_config_table = Table(
     Column("egress_policy", Integer, nullable=False, server_default="0"),
     # An ALLOWLIST job's own egress rules, as rule strings (iris.cluster.egress).
     Column("egress_allow_json", JSONList(), nullable=False, server_default="[]"),
+    # The job's JobTags as a JSON object without empty fields; NULL when untagged.
+    Column("tags_json", String),
+    # Free-form text on what this job does; NULL when it has none. Not inherited by child jobs.
+    Column("description", String),
     Index("idx_job_config_name", "name"),
 )
 
@@ -445,6 +450,7 @@ task_attempts_table = Table(
     Column("pod_name", String, nullable=False, server_default=""),
     Column("pod_uid", String, nullable=False, server_default=""),
     Column("node_name", String, nullable=False, server_default=""),
+    Column("topology_json", JSONDict(), nullable=False, server_default="{}"),
     Column("terminal_reason", String, nullable=False, server_default=""),
     PrimaryKeyConstraint("task_id", "attempt_id"),
     Index("idx_task_attempts_worker_task", "worker_id", "task_id", "attempt_id"),

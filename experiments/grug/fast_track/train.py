@@ -288,7 +288,7 @@ class GrugRunConfig:
     # long schedule requires the two to differ. None runs the whole schedule.
     stop_after_steps: int | None = None
     # GPU processes per task: > 1 runs one JAX process per GPU (multi-controller)
-    # via the iris.hooks.multigpu_main supervisor instead of one process per node.
+    # via the iris.jax.multigpu_main supervisor instead of one process per node.
     processes_per_task: int = 1
     # XLA kernel behind the ragged all-to-all; read only when `model.moe_implementation` is ragged.
     ragged_transport: RaggedTransport = RaggedTransport.ONE_SHOT
