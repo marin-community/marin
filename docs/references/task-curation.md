@@ -155,7 +155,8 @@ schema for the complete training and heldout pool: task digest, strata, active
 membership, grader metadata and measured difficulty. `summary.json` stores the
 versioned `SelectionDefinition` with its pool and active files. Upstream pass
 rates remain measured difficulty values; they are not inferred tags. SkyRL chooses
-rollout limits, harnesses and verifier backends when it loads these canonical tasks.
+rollout limits and harnesses when it loads these canonical tasks. Shellbox
+allocates both agent and verifier machines from the worker's deployment context.
 
 ### EvalLite
 
@@ -251,10 +252,11 @@ inventory and cannot supply admitted tasks.
 
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
-grandfathered list in [`source.py`][source]. Use the [Daytona runbook][daytona]
-to measure environment counts through the production mapping. The
-[catalog][catalog] derives the verdict from that count and any execution
-failures. An unsafe label keeps the source visible and flags a runtime limit.
+grandfathered list in [`source.py`][source]. Follow the
+[offline Daytona snapshot procedure][daytona] to count distinct names from
+production machine requests. The [catalog][catalog] derives the verdict
+from that count and any execution failures. `oracle_validation` records
+[execution qualification](#sources-without-oracle-solutions) separately.
 
 Publish converted datasets under a private `open-athena` repository until
 explicit release. Include pinned upstream provenance, exclusions, license and
@@ -331,7 +333,7 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `no_oracle_liveness` samples tasks by
+**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
 base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
 machine's setup commands do not run in this path; the grader's declared setup
 commands do. A `negative_verdict` requires exit code zero, a reward below one,
@@ -358,7 +360,8 @@ The report's `summary` prints the offline rates. Run the empty-submission
 sample over lowered tasks with:
 
 ```bash
-uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
+uv run python -m experiments.post_training.task_curation.verify_empty_submissions \
+    --deployment /path/to/shellbox.json \
     --lowered /path/to/lowered-tasks.parquet \
     --manifest /path/to/manifest.json \
     --output /path/to/liveness.jsonl \
@@ -368,9 +371,11 @@ uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
 Pass the resulting JSONL to the offline command with `--liveness /path/to/liveness.jsonl`
 to combine the receipts. That command rejects duplicate and unknown task IDs.
 
-This phase needs a Daytona credential for image-graded tasks. It records each
-sample's outcome and snapshot name in the JSONL file. Hand snapshot names to an
-operator for cleanup as `.agents/ops/daytona.md` describes.
+The deployment file contains a Shellbox backend order and options. Use
+`{"order":["local"],"options":{"local":{"image_mode":"host_only"}}}` for host-only
+grading. Add an image backend to the order to grade image-based tasks. Daytona
+options include the name of the configured API key secret. The JSONL file records
+each sample's verdict, verifier exit status, and executed-test count.
 
 ## Conversion modes
 
@@ -441,7 +446,7 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
   --review-cache CACHE_PREFIX --mode sample \
   --max-workers 64 --coordinator-memory 16g --concurrent-sources 10 \
   --normalized-shards 32 \
-  --image-backend gvisor \
+  --image-backend iris \
   --worker-image ghcr.io/marin-community/iris-task@sha256:DIGEST \
   --report-path CAMPAIGN_PREFIX/sample.json
 ```
@@ -450,11 +455,13 @@ Build the [registered environments][environment-guide] using the same
 `MARIN_PREFIX` as the driver's artifact root. If planning reports
 `MissingEnvironmentArtifact`, follow its `--identity` command.
 
-For package-lock graders, use `--container-profile CONTAINER_PROFILE_PRIVILEGED`
-so Zephyr workers can start bubblewrap. Use `--image-backend gvisor` or
-`--image-backend daytona` for image-backed graders. gVisor uses the enclosing
-Iris job's controller, or an explicit `--controller-url` outside a job. Daytona
-requires its API credentials. Grading machines have no network access.
+Control machines deny network access. Shellbox tries ShellSim, an optional
+image backend, and Local in that order. Use `--image-backend iris` or
+`--image-backend daytona` for image-backed graders. Iris uses the enclosing
+job's controller or an explicit `--controller-url`. Daytona needs its API credential.
+Package locks run in local bubblewrap. Iris workers default to
+`CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
+Local depend on cgroup delegation.
 
 Add `--run` to execute. For model review, set `GLM_BULK_TOKEN` in the driver
 environment and select the Iris relay with `--relay-job` or override its URL

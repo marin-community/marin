@@ -5,6 +5,21 @@ reads a Postgres copy of the published [curation catalog](task-curation.md#run-c
 Curation owns source declarations, admission decisions, executed controls and
 sampled GLM judgments. Atlas displays those records and their task packets.
 
+```mermaid
+flowchart LR
+  S[Source tasks] --> C[TaskCompendium runs and scores controls]
+  C --> R[Verification report and curation catalog]
+  R --> P[Atlas loader and Postgres]
+  P --> A[Atlas UI]
+  C --> T[Admitted TaskSpec Parquet]
+  T --> W[RL and evaluation workers]
+  C -->|Requirements and curation context| B[Shellbox matches and allocates a machine]
+  W -->|Requirements and worker context| B
+```
+
+TaskSpecs carry agent and verifier requirements. Control results stay in the
+verification report, where Atlas can display them with the curation decision.
+
 The checked-in app also reads immutable curriculum-matching releases. The
 curriculum pane shows task coverage by subject, group, capability and source.
 Its loader and selected release are independent of the sampled grading catalog.

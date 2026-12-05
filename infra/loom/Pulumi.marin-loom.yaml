@@ -523,6 +523,9 @@ config:
       allowed_bots:
         - &reviewBot "marin-ops-agent[bot]"
         - "loom-oa-dev[bot]"
+      forks:
+        allowed_owner_ids:
+          - 174581044 # XiaoyuanWang111
       run:
         idempotency_key: "pr-holistic:{number}:{head}"
         channel: "pr-holistic:{number}"

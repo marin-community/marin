@@ -166,14 +166,18 @@ def run_jobs(runner_name: str) -> None:
 
 
 def _publish_package(
-    app_dir: Path, *, build: bool, extra_files: dict[str, bytes] | None = None
+    app_dir: Path,
+    *,
+    build: bool,
+    extra_files: dict[str, bytes] | None = None,
+    build_environment: dict[str, str] | None = None,
 ) -> tuple[bytes, AppletPackage]:
     manifest_path = app_dir / APPLET_MANIFEST
     if not manifest_path.is_file():
         raise click.UsageError(f"{app_dir} has no {APPLET_MANIFEST}")
     manifest = parse_applet_manifest(manifest_path.read_bytes())
     if build and manifest.build_command is not None:
-        subprocess.run(manifest.build_command, shell=True, cwd=app_dir, check=True)
+        subprocess.run(manifest.build_command, shell=True, cwd=app_dir, check=True, env=build_environment)
     elif build and not (app_dir / "dist" / "index.html").is_file():
         raise click.UsageError("dist/index.html is absent and applet.toml has no build_command")
     try:
@@ -335,9 +339,12 @@ def release(
             if release_branch_name != DEFAULT_RELEASE_BRANCH:
                 source = replace(source, branch=release_branch_name)
         extra_files = {RELEASE_METADATA: json.dumps(asdict(source)).encode()} if source is not None else None
+        build_environment = os.environ | {"MARINA_PRODUCTION_RELEASE": "1"} if publishing else None
         build_context = clean_frontend_build(app_dir) if manifest.build_command is not None else nullcontext()
         with build_context:
-            payload, package = _publish_package(app_dir, build=True, extra_files=extra_files)
+            payload, package = _publish_package(
+                app_dir, build=True, extra_files=extra_files, build_environment=build_environment
+            )
         if guarded:
             require_tracked_package(
                 app_dir, package.files.keys() - {RELEASE_METADATA}, build_command=package.manifest.build_command

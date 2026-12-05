@@ -17,6 +17,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.deployment import ShellboxConfig
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import Mode
 from zephyr import counters
@@ -34,7 +35,7 @@ from taskcompendium.pipeline.audit_schema import (
     RAW_SCHEMA,
     TASK_SCHEMA,
 )
-from taskcompendium.pipeline.controls import GradingMachines, control_suite
+from taskcompendium.pipeline.controls import control_suite
 from taskcompendium.pipeline.conversion import (
     ConvertedRow,
     convert_source_row,
@@ -129,8 +130,7 @@ class SourceProcessingMode(StrEnum):
 class SourcePipelineConfig:
     """Campaign settings shared by every source.
 
-    ``machines`` runs sandbox grader controls. Remote judge controls use ``judge_connection``
-    without a grading machine; other external graders require ``machines``.
+    ``deployment`` runs sandbox grader controls. Remote judge controls use ``judge_connection``.
     ``review=None`` supports recipes without a model-review rubric.
     ``normalized_shards`` caps the export partitions; small populations use fewer shards.
     """
@@ -142,7 +142,7 @@ class SourcePipelineConfig:
     execution: AuditExecution
     filter_policy: FilterPolicy
     normalized_shards: int
-    machines: GradingMachines | None
+    deployment: ShellboxConfig | None
     judge_connection: JudgeConnection | None = None
 
 
@@ -628,7 +628,7 @@ def _verify(run: _SourceRun) -> tuple[dict[str, Any], StoragePath]:
             str(filtered),
             str(verified),
             run.config.verification_policy,
-            control_suite(run.recipe.controls, run.config.machines, run.config.judge_connection),
+            control_suite(run.recipe.controls, run.config.deployment, run.config.judge_connection),
             run.config.execution.max_workers,
             run.config.execution.worker_resources,
             context=run.context,

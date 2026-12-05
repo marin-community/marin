@@ -30,12 +30,12 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
-| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, hours to days. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
-| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, hours to days plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires the [Daytona evaluation account and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
+| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, about 6 hours in a 12-hour job; continue a longer run with `--resume`. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
+| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, about 14 hours in a 24-hour job, plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires [Daytona training and evaluation credentials and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s medium presets run two updates and its long presets run up to 10,000 updates.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -104,6 +104,33 @@ MARIN_PREFIX=s3://marin-us-east-02a/marin \
   --preset train-long --sft openthoughts-32k-4node --version 2026.11.19.1 --plan
 uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium --sft mixture-262k-176node --version 2026.11.19.1 --plan
+```
+
+### Validate on held-out curriculum prompts
+
+`train-long-agentic-curriculum` runs the agentic RL stage of the long loop for a fixed update
+count: 72 updates for Mochi at 32 × 8 and 36 for Snowball at 64 × 8, the same 2,304 prompt groups
+as the [Experiment 4 RL reference](https://github.com/marin-community/marin/issues/11337#issuecomment-7056588184).
+It samples 200 prompts uniformly from the `--tasks` training selection with the preset seed and
+removes every task that shares a task or prompt identity with them. The derived selection records
+its parent, seed, population and held-out task IDs, and both training and validation read it.
+
+The preset evaluates the held-out prompts every 3 updates with one answer per prompt and saves a
+checkpoint at each evaluation. The best checkpoint maximizes the arithmetic mean of the last three
+evaluations; every evaluation in the window must meet the 99% coverage requirement, the earlier
+checkpoint wins ties, and the window survives a restart. If a restart skips an evaluation, the window
+starts over, so it never spans a gap. The run keeps the best checkpoint and the
+rolling resume checkpoints, and exports the best one.
+
+Because the holdout comes from each run's own selection, scores are comparable only between runs
+on the same `--tasks` selection. Training also drops the agentic family-balanced batch mix: the
+remainder's per-family counts cannot guarantee the full mix's rollout pools. The preset owns its
+checkpoint and export policy, so it refuses `--checkpoints`, `--checkpoint-every` and `--export`.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long-agentic-curriculum --sft mixture-262k-176node \
+  --tasks "$TASK_SELECTION" --version 2026.12.01.1 --plan
 ```
 
 ### Convert released agent tasks
@@ -360,7 +387,7 @@ the source revision recorded with that candidate.
 2. From the repository root, run the native launcher checks for Snowball presets.
 
    ```bash
-   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_presets_plan_native_launches
+   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
 3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
@@ -420,9 +447,10 @@ The dashboards are available through the [RL Grafana dashboard](https://grafana.
 
 `train-long-checkpoint-eval` uses the pinned
 [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts).
-Set `DAYTONA_EVAL_API_KEY` before submitting. The cohorts share SkyRL's
-evaluation pool with EvalLite. Daytona builds their task environments in
-declarative mode, and Terminus-2 evaluates the same frozen policy as EvalLite.
+Set `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for checkpoint evaluation.
+Both phases use the same backend order. The cohorts share SkyRL's evaluation pool with EvalLite.
+Daytona builds their task environments in declarative mode, and Terminus-2 evaluates the same
+frozen policy as EvalLite.
 
 A checkpoint is eligible when it attempts every task and scores at least 99% of the EvalLite
 active set and 90% of each agentic cohort. `eval/all` weights verifier scores by the number
@@ -451,15 +479,12 @@ best checkpoint step, or `none eligible`.
 | `run_inputs.json` | The runner's declared task, initializer, settings and requirements. |
 | `exports/run-records/` | FineStore attempt records, numeric metrics and per-task evaluations. |
 | FineStore `evaluations` table | One task per attempt, evaluation and step, with task content digest, ordered answers, native rewards, verifier bounds, normalized verifier scores, outcomes and canonical strata. `finestore.rl.run_records.read_evaluations` reads it. |
-| FineStore `evaluation_traces` table | Full prompts, responses, token IDs and intermediate turns when `trainer.dump_eval_results` is enabled. `finestore.rl.run_records.iter_evaluation_traces` streams them by attempt, profile and step. Use step `-1` for an eval-only run. |
+| FineStore `rollout_attempts` and `rollout_conversations` tables | Completed native training and evaluation attempts and their transcripts. Use `finestore.rl.rollouts.iter_rollout_conversations` to read transcripts or `iter_rollouts` to assemble attempts. |
+| FineStore `evaluation_traces` table | Evaluation turns from older runs and other runners with `trainer.dump_eval_results` enabled. `finestore.rl.run_records.iter_evaluation_traces` streams them by attempt, profile, and step. Use step `-1` for an eval-only run. |
 | Native checkpoint root | The receipt records recovery checkpoint locations and lineage. Snowball uses 14-day scratch storage. When enabled, Mochi writes checkpoints under its run path. |
 | `exports/best_checkpoint.json` | The selected step and its evaluation evidence, written when a checkpoint is eligible. |
 | HF policy | The completed receipt identifies the HF model for `--init`, either the initializer or a converted checkpoint under `exports/`. |
 | Gate artifact `gate_report.json`, `gate_report.md` | Calibrated comparison, invariants and breakdowns for a gated preset. Train-long has evaluation invariants without a calibrated verdict. |
-
-FineStore omits the transcript and token IDs when trajectory retention redacts prompt or response
-content. It omits the raw verifier verdict when retention redacts verifier fields. Compact scores
-remain available for gates.
 
 Evaluation summaries include the native answer-weighted overall mean, task-weighted family,
 AAII-category, source, topic and difficulty means, and an AAII-weighted mean. The category weights
