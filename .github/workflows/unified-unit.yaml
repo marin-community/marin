@@ -101,10 +101,8 @@ jobs:
         run: python3 scripts/rust_mode.py dev
 
       - env:
-          # Registry-pinned task_curation sources read the private atlas registry
-          # dataset at collection time; the default HF token lacks access there and
-          # GitHub answers with a masked 404, failing the whole leg. Use the
-          # dedicated registry token, as atlas-source-duplicates already does.
+          # Task curation reads the private Atlas registry during pytest collection.
+          # Hugging Face returns a masked 404 when the token lacks access.
           HF_TOKEN: ${{ secrets.ATLAS_REGISTRY_HF_TOKEN }}
         # pytest exits 5 when it collects no tests. The diff-based selector can hand a lane
         # only tests that its default marker filter deselects (integration, slow,

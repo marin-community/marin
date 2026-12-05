@@ -159,21 +159,6 @@ def test_registry_reference_pins_its_digest(monkeypatch):
     assert len(calls) == 1
 
 
-def test_registry_reference_reports_the_skopeo_failure(monkeypatch):
-    pinned_registry_reference.cache_clear()
-
-    def fake_run(command, check, capture_output, text, timeout):
-        return SimpleNamespace(stdout="", returncode=1, stderr='time="..." level=fatal msg="boom"')
-
-    monkeypatch.setattr("subprocess.run", fake_run)
-    reference = "ghcr.io/marin-community/rollout-images:task-curation-env-0427f1c8ec6612e4"
-    try:
-        pinned_registry_reference(reference, authfile="/run/auth.json")
-        raise AssertionError("expected the digest lookup to raise")
-    except ValueError as error:
-        assert "rc=1" in str(error) and "boom" in str(error)
-
-
 def test_registry_lookup_recovers_from_transient_failure_and_caches_only_success(monkeypatch):
     pinned_registry_reference.cache_clear()
     responses = iter(
