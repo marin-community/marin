@@ -27,3 +27,16 @@ trials:
     middle_loop: cross_x2
   commit: 6e81f766ef
   priority: interactive
+- id: t002
+  variant: middle loop, per-pass AttnRes queries, middle_loop=window_x2
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0294
+  date: '2026-12-05'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0294
+  wandb: []
+  settings:
+    middle_loop_pass_queries: 'true'
+    middle_loop: window_x2
+  commit: 998459deab
+  priority: interactive
