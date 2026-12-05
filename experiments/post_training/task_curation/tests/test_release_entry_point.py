@@ -6,7 +6,9 @@
 import json
 import os
 import shlex
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from google.auth import default as default_credentials
@@ -14,6 +16,7 @@ from google.oauth2.credentials import Credentials
 from marin.execution import lazy
 from rigging.filesystem.step_status import read_step_status
 from rigging.secrets import forwarded_secrets
+from rigging.timing import Duration
 
 from experiments.post_training.task_curation.release_stages import __main__ as entry_point
 from experiments.post_training.task_curation.release_stages import graph as release_graph_module
@@ -22,6 +25,7 @@ from experiments.post_training.task_curation.release_stages import preflight_sli
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftReport
 from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
 from experiments.post_training.task_curation.release_stages.graph import write_plan
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.plan_derivation import DerivedRelease
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
@@ -208,6 +212,72 @@ def test_resubmission_is_the_same_submit_command(tmp_path, plan_document, monkey
     exit_code = entry_point.main(_argv(plan_document, "submit", "--cluster", "cw-us-east-02a"))
     assert exit_code == 0
     assert captured == {"cluster": "cw-us-east-02a"}
+
+
+def test_root_job_submission_carries_the_three_day_launcher_timeout(tmp_path, plan_document, monkeypatch):
+    """The root launcher's execution deadline is generous: three days by default.
+
+    Regression: the .1815 v11 root died of "Execution timeout exceeded" at
+    exactly 24h with its embed child at 82.2% (the release's long pole is a
+    miss-heavy CPU embed that runs ~a day on its own). Iris enforces no
+    deadline of its own when the submitter leaves the timeout unset, so the
+    launcher's constant is the only cap; it must cover the whole graph plus
+    retries. Standing rule: launchers get generous timeouts, 3 days default.
+    """
+    plan = entry_point.load_plan(plan_document)
+    captured = {}
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="fixture/job")
+
+    class FakeEndpoint:
+        url = "https://fixture.invalid"
+        credentials = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+    receipt = ArtifactRef(uri="https://fixture.invalid/receipt.json", sha256="0" * 64)
+    monkeypatch.setattr(
+        entry_point,
+        "build_gate",
+        lambda *args, **kwargs: DriftReport(checks=(), admitted_source_ids=(), build_receipt=receipt),
+    )
+    monkeypatch.setattr(entry_point, "_bundle_revision", lambda plan, path: plan.source_revision)
+    monkeypatch.setattr(entry_point, "connect_controller", lambda cluster_name: FakeEndpoint())
+    monkeypatch.setattr(entry_point, "IrisClient", SimpleNamespace(remote=lambda *a, **k: FakeClient()))
+    monkeypatch.setattr(entry_point, "_submit_environment", lambda: {"PATH": "/bin"})
+    monkeypatch.setattr(entry_point, "_submit_secrets", lambda: {})
+    monkeypatch.setattr(entry_point, "assert_submission_allowed", lambda *a: None)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=plan.source_revision, stderr=""),
+    )
+    monkeypatch.setattr(entry_point, "_plan_argument", lambda plan_path: "https://fixture.invalid/plan.json")
+    monkeypatch.setattr(entry_point.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "bundle"))
+    (tmp_path / "bundle").mkdir(exist_ok=True)
+
+    submission = SimpleNamespace(
+        version=plan.release_id,
+        plan=str(plan_document),
+        cluster="cw-us-east-02a",
+        stage=[],
+        job_name="fixture-root",
+    )
+    assert entry_point._submit_root(submission) == 0
+    assert captured["timeout"].to_seconds() == Duration.from_hours(72).to_seconds()
 
 
 def test_submit_consistency_check_accepts_a_plan_carrying_the_ruled_deferrals(tmp_path, monkeypatch, capsys):

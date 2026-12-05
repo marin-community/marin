@@ -1146,7 +1146,13 @@ _ROOT_JOB_MAX_RETRIES_PREEMPTION = 8
 # The cumulative failed-attempt cap: interruption retries (preemption, node loss, a
 # killed hung root) burn it before the root fails with the node's error.
 _ROOT_JOB_MAX_TASK_FAILURES = 6
-_ROOT_JOB_TIMEOUT_HOURS = 24
+# The root launcher's own execution deadline. The root job embeds the release's
+# long pole (the CPU embed child runs ~24h miss-heavy; a GPU parity path runs
+# hours), and Iris enforces no deadline of its own when this is unset, so the
+# cap must cover the whole graph including retries. Standing rule: launchers
+# get generous timeouts, 3 days by default. The .1815 v11 root died at exactly
+# 24h with its embed child at 82.2% (832,718 of 1,012,630 texts done).
+_ROOT_JOB_TIMEOUT_HOURS = 72
 
 
 def _plan_argument(plan_path: Path | str) -> str:
