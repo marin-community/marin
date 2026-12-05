@@ -29,7 +29,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskResource, TaskSpec
-from taskcompendium.runtime.environment import prepare_machine_spec
+from taskcompendium.runtime.environment import prepare_machine_spec, setup_command
 from taskcompendium.runtime.resources import resource_bytes, write_build_context
 
 from rolloutengine.cleanup import _Cleanup, _retain_task
@@ -287,7 +287,7 @@ async def _prepare_machine(
     async with asyncio.timeout(runtime.startup_timeout):
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
-            result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
+            result = await machine.run(setup_command(command, timeout=runtime.startup_timeout, user="0"))
             if result.reason == ExitReason.TIMED_OUT:
                 raise MachineSetupTimeout(command, result)
             if result.exit_code != 0:

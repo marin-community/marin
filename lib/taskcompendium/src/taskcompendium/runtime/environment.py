@@ -11,6 +11,7 @@ from dataclasses import replace
 from shellbox.image import DockerfileSource
 from shellbox.machine import (
     Backend,
+    Command,
     HostImage,
     MachineFactory,
     MachineSpec,
@@ -22,6 +23,22 @@ from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+
+
+def setup_command(script: str, *, timeout: float | None, user: str | None) -> Command:
+    """Run an authored setup script in the machine's Bash, with a clear missing-shell error."""
+    return Command(
+        (
+            "sh",
+            "-c",
+            'command -v bash >/dev/null 2>&1 || { echo "Environment setup requires bash in the task image" >&2; '
+            'exit 127; }; exec bash -c "$1"',
+            "task-setup",
+            script,
+        ),
+        timeout=timeout,
+        user=user,
+    )
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:

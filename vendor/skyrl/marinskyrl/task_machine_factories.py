@@ -43,7 +43,7 @@ def local_image_cache_root() -> Path:
     return Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
 
 
-def local_admission_limit(local: DictConfig) -> int | None:
+def local_admission_limit(task_sessions: DictConfig) -> int | None:
     """The per-node concurrent local-machine cap derived from node memory and one machine's reservation.
 
     The rollout workers that share the local backend run as separate processes, so the cap is
@@ -52,7 +52,7 @@ def local_admission_limit(local: DictConfig) -> int | None:
     node's cgroup limit is read at worker start; launches on hosts without one disable the
     cap rather than guess.
     """
-    reservation_mb = OmegaConf.select(local, "task_spec.task_machine_by_backend.local.memory_mb")
+    reservation_mb = OmegaConf.select(task_sessions, "task_spec.task_machine_by_backend.local.memory_mb")
     return admission_limit(_node_memory_mb(), int(reservation_mb) if reservation_mb else None)
 
 
@@ -101,7 +101,7 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         registry_images = [str(image) for image in raw_images] if raw_images is not None else []
         factories[Backend.LOCAL] = LocalMachineFactory(
             authfile=authfile,
-            max_concurrent_machines=local_admission_limit(task_sessions.local),
+            max_concurrent_machines=local_admission_limit(task_sessions),
             image_cache=local_image_cache_root(),
             reflink_required=bool(registry_images),
         )

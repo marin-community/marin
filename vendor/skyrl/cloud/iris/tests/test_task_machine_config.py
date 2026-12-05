@@ -1,5 +1,6 @@
 """Task backend admission must use the composed launch configuration."""
 
+import asyncio
 import base64
 import json
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from omegaconf import OmegaConf
-from shellbox.backends.local.machine import SandboxUnavailable
+from shellbox.backends.local.machine import MachineAdmission, SandboxUnavailable
 from shellbox.machine import Backend
 from marinskyrl.task_machine_factories import task_machine_factories
 from skyrl_gym.rollout_specs import shell_harness
@@ -25,6 +26,37 @@ def composed_config(settings: dict):
     return compose_skyrl_config(
         parse_rl_config(raw), {}, LaunchTopology(num_nodes=1, gpus_per_node=8, gpu_variant="H100")
     ).config
+
+
+@pytest.mark.asyncio
+async def test_local_admission_uses_the_task_sessions_reservation(monkeypatch, tmp_path):
+    sessions = OmegaConf.create({
+        "local": {},
+        "task_spec": {"task_machine_by_backend": {"local": {"memory_mb": 4096}}},
+    })
+    monkeypatch.setattr("marinskyrl.task_machine_factories._node_memory_mb", lambda: 16384)
+    monkeypatch.setattr(
+        "marinskyrl.task_machine_factories.LocalMachineFactory",
+        lambda **settings: MachineAdmission(settings["max_concurrent_machines"], tmp_path),
+    )
+    admission = task_machine_factories(sessions)[Backend.LOCAL]
+    first = await admission.acquire()
+    second = await admission.acquire()
+    queued = asyncio.create_task(admission.acquire())
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(queued), timeout=0.02)
+        admission.release(first)
+        first = None
+        granted = await asyncio.wait_for(queued, timeout=1)
+        assert granted is not None
+        admission.release(granted)
+    finally:
+        if not queued.done():
+            queued.cancel()
+            await asyncio.gather(queued, return_exceptions=True)
+        admission.release(first)
+        admission.release(second)
 
 
 def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):

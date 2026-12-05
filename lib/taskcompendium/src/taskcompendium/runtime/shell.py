@@ -33,7 +33,7 @@ from taskcompendium.models import (
     TaskSpec,
     validate_output_paths,
 )
-from taskcompendium.runtime.environment import prepare_machine_spec, setup_user, validate_machine_spec
+from taskcompendium.runtime.environment import prepare_machine_spec, setup_command, setup_user, validate_machine_spec
 from taskcompendium.runtime.models import RuntimeEvidence
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.staging import resource_files, write_archive
@@ -268,12 +268,10 @@ class ShellFactory:
             )
             for setup in requirements.setup_commands:
                 result = await machine.run(
-                    Command(
-                        ("sh", "-c", setup), timeout=self.command_timeout, user=setup_user(self.machine_factory.backend)
-                    )
+                    setup_command(setup, timeout=self.command_timeout, user=setup_user(self.machine_factory.backend))
                 )
                 if result.exit_code != 0:
-                    raise RuntimeError("Shell environment setup failed")
+                    raise RuntimeError(f"Shell environment setup failed: {result.stderr.decode(errors='replace')}")
         except BaseException:
             await machine.close()
             raise

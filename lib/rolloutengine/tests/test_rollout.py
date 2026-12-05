@@ -2617,7 +2617,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             self.learner_ready = False
 
         async def run(self, command):
-            if command.user == "0" and command.argv == ("sh", "-c", "mkdir -p /logs/agent"):
+            if command.user == "0":
                 self.learner_ready = True
             if command.user != "0" and not self.learner_ready:
                 return Result(126, b"", b"User is not prepared", False, False, ExitReason.EXITED)

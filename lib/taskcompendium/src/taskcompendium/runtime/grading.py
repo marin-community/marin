@@ -63,7 +63,13 @@ from taskcompendium.models import (
     verifyit_answer_file,
     verifyit_spec,
 )
-from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user, validate_machine_spec
+from taskcompendium.runtime.environment import (
+    prepare_machine_spec,
+    resolve_env_vars,
+    setup_command,
+    setup_user,
+    validate_machine_spec,
+)
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -800,7 +806,7 @@ async def _grade_on(
     for setup in environment.setup_commands:
         await _run_checked(
             machine,
-            Command(("sh", "-c", setup), timeout=preparation_timeout, user=user),
+            setup_command(setup, timeout=preparation_timeout, user=user),
             "Grading environment setup failed",
         )
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.

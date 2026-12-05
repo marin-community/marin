@@ -120,6 +120,10 @@ class OwnedMachineFactory:
     def backend(self) -> Backend:
         return self.factory.backend
 
+    @property
+    def queues_starts(self) -> bool:
+        return getattr(self.factory, "queues_starts", False)
+
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         self.factory.check_environment(requirements, spec)
 

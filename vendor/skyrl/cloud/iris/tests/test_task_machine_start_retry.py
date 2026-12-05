@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -11,6 +12,7 @@ from finestore.rl.rollouts import read_rollout, read_rollout_group
 from finestore.rl.run_records import run_records_root
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
+from rolloutengine.machines import task_machine
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from taskcompendium.models import ResourceGroups, ScriptGrader
@@ -27,13 +29,54 @@ from skyrl_train.trajectory_runners.model_clients import ModelServerError
 from daytona import DaytonaError
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryBatch
 from skyrl_train.rollouts.training_record import TrainingRollout
-from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
+from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, machine_runtime, task_input, text_task
 
 from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
 
 RETRY_SETTINGS = RetrySettings(jitter=0, max_retries=2, min_wait_sec=1, wait_multiplier=2)
 
 SETUP_ENVIRONMENT = SHELL_ENVIRONMENT.model_copy(update={"setup_commands": ("true",)})
+
+
+@pytest.mark.asyncio
+async def test_owned_machine_keeps_admission_wait_outside_startup_budget():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+
+    class QueuedFactory(ShellSimMachineFactory):
+        queues_starts = True
+
+        async def create(self, spec):
+            entered.set()
+            await release.wait()
+            creation = asyncio.current_task()
+            assert creation is not None
+            creation.queue_released.set_result(None)
+            return await super().create(spec)
+
+    factory = OwnedMachineFactory(QueuedFactory(), "shellsim")
+    runtime = machine_runtime("shellsim").model_copy(update={"startup_timeout": 0.01})
+    task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+
+    async def start():
+        async with task_machine(task, factory, runtime, cleanup_timeout=1) as machine:
+            result = await machine.run(Command(("echo", "admitted")))
+            assert result.stdout.strip() == b"admitted"
+        closed.set()
+
+    pending = asyncio.create_task(start())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(pending), timeout=0.05)
+        release.set()
+        await asyncio.wait_for(pending, timeout=1)
+        assert closed.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await factory.close(asyncio.get_running_loop().time() + 1)
 
 
 class Reset(StrEnum):
