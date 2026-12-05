@@ -768,7 +768,7 @@ def convert_judged_row(row, _context):
         model=row.data.get("model", ""),
         rubric="labels",
         transport_attempts=1,
-        parse_attempts=1,
+        parse_attempts=row.data.get("parse_attempts", 1),
         exact_gate=False,
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"A": 1, "B": 0},
@@ -968,10 +968,21 @@ async def test_driver_unmapped_judge_model_is_rejected_before_generation(
     assert model_requests == judge_requests == []
 
 
-@pytest.mark.parametrize("judge_budget,deadlines", [(1200.0, (1230.0, 2430.0)), (180.0, (600.0, 1800.0))])
-def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, deadlines):
+# A labels grade makes one call per parse attempt and a strict-format retry: two calls with one parse attempt,
+# three with two.
+@pytest.mark.parametrize(
+    "grader,deadlines",
+    [
+        ({"judge_budget": 1200.0}, (2430.0, 3630.0)),
+        ({"judge_budget": 1200.0, "parse_attempts": 2}, (3630.0, 4830.0)),
+        ({"judge_budget": 180.0}, (600.0, 1800.0)),
+        ({"judge_budget": 180.0, "scripted": True}, (630.0, 1830.0)),
+    ],
+    ids=["long-judge", "three-call-judge", "judge-within-run-deadline", "script-timeout"],
+)
+def test_grading_deadline_covers_the_time_the_grader_declares(run_config, grader, deadlines):
     source = Source(dataset="fixture", revision="a" * 40, row="rows.jsonl:0", importer_revision="1")
-    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", "judge_budget": judge_budget}), None)
+    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", **grader}), None)
     limits = run_config.limits.model_copy(update={"verifier_timeout": 600, "attempt_timeout": 1800})
     extended = grading_limits(limits, task)
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
