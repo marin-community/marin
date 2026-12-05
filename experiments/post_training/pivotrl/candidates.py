@@ -219,6 +219,8 @@ def message_task(row: dict[str, Any], family: Family, task_id: str, source: Sour
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.ZERO,
+        # A reference comparison needs no reasoning trace; thinking made each verdict take thousands of tokens.
+        chat_template_kwargs={"enable_thinking": False},
     )
     return TaskSpec(
         id=task_id,

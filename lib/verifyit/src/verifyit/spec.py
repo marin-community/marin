@@ -456,7 +456,7 @@ class JudgeSpec:
     context_char_limit: int = field(default=60_000, kw_only=True)
     max_turns: int = field(default=1, kw_only=True)
     parse_attempts: int = field(default=2, kw_only=True)
-    chat_template_kwargs: dict[str, str] = field(default_factory=dict, kw_only=True)
+    chat_template_kwargs: dict[str, bool | str] = field(default_factory=dict, kw_only=True)
     system_role: Literal["system", "developer"] = field(default="system", kw_only=True)
     response_format: dict[str, Any] = field(default_factory=dict, kw_only=True)
     sampling: JudgeSamplingParams = field(default_factory=lambda: JudgeSamplingParams(temperature=0.0), kw_only=True)
