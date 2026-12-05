@@ -55,7 +55,7 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
         ),
         ("AgentSetupTimeoutError", RolloutOperation.PREPARE, RetryDisposition.TRANSIENT, ErrorCategory.INFRASTRUCTURE),
         ("AgentTimeoutError", RolloutOperation.MODEL, RetryDisposition.UNKNOWN, ErrorCategory.AGENT),
-        ("VerifierTimeoutError", RolloutOperation.GRADE, RetryDisposition.UNKNOWN, ErrorCategory.UNKNOWN),
+        ("VerifierTimeoutError", RolloutOperation.GRADE, RetryDisposition.UNKNOWN, ErrorCategory.INFRASTRUCTURE),
     ],
 )
 def test_engine_timeout_identity_survives_serialization(exception_type, operation, disposition, category, cause):
