@@ -47,7 +47,12 @@ from experiments.post_training.task_curation.environment_fidelity import archive
 from experiments.post_training.task_curation.full_qc import LONG_REQUEST_TIMEOUT, ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.judges import LocalJudgeEndpoint, PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
-from experiments.post_training.task_curation.oracle_filter import NegativeControlPolicy, calibrate_cohort, filter_cohort
+from experiments.post_training.task_curation.oracle_filter import (
+    NegativeControlPolicy,
+    calibrate_cohort,
+    filter_cohort,
+    require_graded_trials,
+)
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.registry import read_registry_json
 from experiments.post_training.task_curation.repair_candidates import (
@@ -1345,7 +1350,7 @@ def run_oracle_campaign(
         if registry_authfile is not None:
             environment_kwargs.setdefault("registry_authfile", str(registry_authfile))
     export_coreweave_s3_credentials()
-    calibrate_cohort(
+    graded = calibrate_cohort(
         cohort_dir,
         task_map,
         calibration_dir,
@@ -1353,6 +1358,7 @@ def run_oracle_campaign(
         dict(environment_kwargs or {}),
         concurrency,
     )
+    require_graded_trials(graded)
     # Harbor writes trial outputs under calibration/<contract>/attempt-XX/jobs/oracle/...;
     # the trial walk expects the calibration destination root itself. The collect artifacts
     # are written locally (pyarrow/pathlib cannot write s3 URIs) and published below.

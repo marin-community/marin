@@ -164,7 +164,8 @@ def test_warm_colocated_coordinator_skips_cpu_preparation(serving):
     assert serving.downloads == []
 
 
-def test_long_prepare_outlives_default_deadline_with_explicit_worker_budget(serving, monkeypatch):
+@pytest.mark.parametrize("preparation_hours,serving_hours,succeeds", [(None, 72, False), (6, 1, True)])
+def test_model_preparation_has_a_separate_deadline(serving, monkeypatch, preparation_hours, serving_hours, succeeds):
     clock = SimpleNamespace(now=0.0)
     original_status = FakePrepareJob.status
 
@@ -178,11 +179,22 @@ def test_long_prepare_outlives_default_deadline_with_explicit_worker_budget(serv
     monkeypatch.setattr("fray.client.time.monotonic", lambda: clock.now)
     monkeypatch.setattr("fray.client.time.sleep", advance)
     config = _config(REVISION)
-    config = replace(config, iris=replace(config.iris, worker_timeout=Duration.from_hours(72)))
-    with remote_inference(config):
-        pass
-    assert serving.events == ["prepare", "gpu"]
-    assert len(serving.downloads) == 1
+    iris = replace(config.iris, worker_timeout=Duration.from_hours(serving_hours))
+    if preparation_hours is not None:
+        iris = replace(iris, model_preparation_timeout=Duration.from_hours(preparation_hours))
+    config = replace(config, iris=iris)
+    if succeeds:
+        with remote_inference(config):
+            pass
+        assert serving.events == ["prepare", "gpu"]
+        assert len(serving.downloads) == 1
+    else:
+        with pytest.raises(RemoteInferenceStartupError, match="timed out"):
+            with remote_inference(config):
+                pytest.fail("A timed-out preparation must not start serving")
+        assert serving.events == ["prepare", "prepare stopped"]
+        assert serving.downloads == []
+    assert serving.requests[0].timeout == iris.model_preparation_timeout
 
 
 def test_warm_coordinator_does_not_skip_named_target_preparation(serving, monkeypatch):

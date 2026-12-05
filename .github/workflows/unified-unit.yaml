@@ -371,7 +371,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: Install Shellbox test environment
-        run: uv sync --package marin-taskcompendium --package marin-shellbox --extra iris --extra shellsim --group test --frozen
+        run: uv sync --package marin-taskcompendium --package marin-shellbox --extra iris --extra shellsim --extra daytona --group test --frozen
       - name: Require local namespace support
         run: |
           uv run --no-sync --package marin-shellbox --frozen python -c \

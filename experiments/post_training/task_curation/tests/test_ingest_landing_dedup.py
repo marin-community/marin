@@ -6,6 +6,8 @@
 import json
 from dataclasses import replace
 
+import pytest
+
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission
 from experiments.post_training.task_curation.ingest_stages import landing as landing_module
@@ -17,6 +19,11 @@ from experiments.post_training.task_curation.tests.test_remediation_publish impo
     frozen_population,
     retained_receipt,
 )
+
+
+@pytest.fixture(autouse=True)
+def configured_sources(monkeypatch):
+    monkeypatch.setattr("experiments.post_training.task_curation.sources.configured_sources", lambda: ())
 
 
 def execution_with_starting(

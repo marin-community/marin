@@ -41,6 +41,7 @@ def staged_row(doc_id: str, spec: str, *, task_sha256: str | None = None) -> Raw
     )
 
 
+@pytest.mark.data_integration
 def test_the_candidate_release_drops_exactly_the_ruled_rows() -> None:
     """The candidate pin's rows are the served rows minus the ruled document's three locators,
     byte-identical; the ruled document names the served pin's positional locators."""
@@ -73,6 +74,7 @@ def test_converter_selects_every_staged_row() -> None:
     assert INGEST_CONVERTER.select(row, context) is True
 
 
+@pytest.mark.data_integration
 def test_converter_binds_the_staged_identity() -> None:
     """One real candidate row converts verbatim at the pipeline's identity."""
     local = hf_hub_download(REPOSITORY, "tasks.parquet", repo_type="dataset", revision=REVISION)
@@ -86,6 +88,7 @@ def test_converter_binds_the_staged_identity() -> None:
     assert json.loads(record["task_spec"])["id"] in record["id"]
 
 
+@pytest.mark.data_integration
 def test_converter_refuses_a_tampered_row() -> None:
     """A staged row whose bytes differ from its recorded hash refuses."""
     local = hf_hub_download(REPOSITORY, "tasks.parquet", repo_type="dataset", revision=REVISION)

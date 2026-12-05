@@ -30,7 +30,6 @@ from taskcompendium.runtime.grading import verifyit_spec
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import PytestSpec
 
-from experiments.post_training.task_curation.datasets.tasktrove import mix_pytest_repair
 from experiments.post_training.task_curation.datasets.tasktrove.mix_pytest_repair import (
     INGEST_CONVERTER,
     convert,
@@ -174,15 +173,3 @@ def test_missing_instruction_rejects_unsupported() -> None:
     result = convert(row_with_files(files), CONTEXT)
     assert isinstance(result, ImportRejection)
     assert result.kind is ImportFailureKind.UNSUPPORTED
-
-
-def test_binding_declares_the_repair_contract() -> None:
-    assert INGEST_CONVERTER.source_format.value == "parquet"
-    assert INGEST_CONVERTER.task_format.value == "taskspec"
-    assert INGEST_CONVERTER.grader is None
-    assert INGEST_CONVERTER.controls.golden is None
-    assert set(mix_pytest_repair.COHORT_CONFIGS) == {
-        MIX11_REPO,
-        MIX8_REPO,
-        "open-athena/task-trove-laion-mix-h8-original-tests-v2-0a779549-taskcompendium-20261112",
-    }

@@ -48,6 +48,7 @@ def _sorted_sample(rows: list[dict], count: int) -> list[dict]:
     return sorted(rows, key=lambda record: record["id"])[:count]
 
 
+@pytest.mark.data_integration
 def test_conversion_keeps_the_task_contract_and_retargets_identity(retained) -> None:
     """The converted row's contracts are byte-identical — the declared build contexts
     ride unchanged (the acceptance run built and executed them declaratively);
@@ -65,6 +66,7 @@ def test_conversion_keeps_the_task_contract_and_retargets_identity(retained) -> 
         assert produced["source"]["revision"] == RETAINED_REVISION
 
 
+@pytest.mark.data_integration
 def test_the_retained_rows_keep_their_declared_contexts_and_collect_graders(retained) -> None:
     for record in _sorted_sample(retained, 4):
         task = json.loads(record["task_spec"])
@@ -72,6 +74,7 @@ def test_the_retained_rows_keep_their_declared_contexts_and_collect_graders(reta
         assert task["environment_requirements"]["docker_build"] is not None
 
 
+@pytest.mark.data_integration
 def test_a_row_with_a_tampered_hash_refuses(retained) -> None:
     record = dict(_sorted_sample(retained, 1)[0])
     record["task_sha256"] = "0" * 64

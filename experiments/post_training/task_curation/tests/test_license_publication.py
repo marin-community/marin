@@ -1077,7 +1077,8 @@ def test_openswe_ban_stays_without_the_sanctioned_pin_or_use(monkeypatch):
     refused(upstream_receipt, "fixture:other-source", "train")
 
 
-def test_private_publication_reuse_refuses_another_declared_pin(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expected_parent", [None, "c" * 40])
+def test_private_publication_reuse_refuses_another_declared_pin(tmp_path, monkeypatch, expected_parent):
     """A reused destination may only carry this publication's declared licence pin."""
     card = b"---\nlicense: mit\n---\n# Dataset\n"
     receipt = source_receipt(card)
@@ -1135,4 +1136,28 @@ def test_private_publication_reuse_refuses_another_declared_pin(tmp_path, monkey
         },
     )
     with pytest.raises(ValueError, match="declares another licence source"):
-        license_publication.publish_private_dataset(prepared)
+        license_publication.publish_private_dataset(prepared, expected_parent=expected_parent)
+
+
+def test_private_publication_refuses_a_stale_repair_parent(tmp_path, monkeypatch):
+    card = b"---\nlicense: mit\n---\n# Dataset\n"
+    receipt = source_receipt(card)
+    (tmp_path / "README.md").write_bytes(card)
+    (tmp_path / "tasks.parquet").write_bytes(b"frozen replacement rows")
+
+    class Hub:
+        def create_repo(self, **kwargs):
+            pass
+
+        def repo_info(self, dataset, **kwargs):
+            return SimpleNamespace(private=True, sha="b" * 40)
+
+        def upload_folder(self, **kwargs):
+            raise AssertionError("a repair must not overwrite a concurrently advanced release")
+
+    monkeypatch.setattr(license_publication, "HfApi", Hub)
+    prepared = license_publication.prepare_private_dataset(
+        receipt.source_id, "open-athena/fixture", tmp_path, ("README.md", "tasks.parquet"), receipt, use="train"
+    )
+    with pytest.raises(ValueError, match="Publication parent changed"):
+        license_publication.publish_private_dataset(prepared, expected_parent="a" * 40)

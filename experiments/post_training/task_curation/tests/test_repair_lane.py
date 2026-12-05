@@ -1212,6 +1212,7 @@ def test_oracle_campaign_collects_trials_from_the_calibration_root(tmp_path, mon
         calls["calibration_root"] = destination
         calls["calibration_environment"] = environment
         calls["calibration_kwargs"] = environment_kwargs
+        return 1
 
     def fake_filter_cohort(cohort, task_map, jobs, output, **kwargs):
         calls["trial_root"] = jobs
@@ -1306,6 +1307,7 @@ def test_oracle_campaign_with_actor_image_creates_its_work_root_for_the_registry
 
     def fake_calibrate_cohort(cohort, task_map, destination, environment, environment_kwargs, concurrency):
         calls["calibration_kwargs"] = environment_kwargs
+        return 1
 
     def fake_filter_cohort(cohort, task_map, jobs, output, **kwargs):
         (output.parent / "oracle-filter.json").write_text("{}")

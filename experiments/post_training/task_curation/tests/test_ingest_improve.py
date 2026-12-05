@@ -6,6 +6,8 @@
 import json
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 import experiments.post_training.task_curation.ingest_stages.host_inputs as host_inputs
@@ -156,7 +158,12 @@ def test_improve_work_claim_names_the_candidate_pin(tmp_path, monkeypatch) -> No
     names the release's HF tree link and passes select_queue."""
     monkeypatch.setattr(host_inputs, "candidate_platform_gate", lambda policy: {})
     policy = IngestConfig.model_validate(config("improve", improvement=IMPROVEMENT))
-    references = metadata_inputs(policy, Path(__file__).resolve().parents[3], tmp_path / "queue", tmp_path)
+    entries = {policy.source_id: declaration("Available")}
+    monkeypatch.setattr(host_inputs, "catalog_snapshot", lambda _root: {"starting": entries, "catalog": entries})
+    served = tmp_path / "served.parquet"
+    pq.write_table(pa.table({"task_spec": [json.dumps({"id": "served-row"})]}), served)
+    monkeypatch.setattr(host_inputs, "hf_hub_download", lambda *args, **kwargs: str(served))
+    references = metadata_inputs(policy, Path(__file__).resolve().parents[4], tmp_path / "queue", tmp_path)
     # The reference is an ArtifactRef over a local file in preflight; read the selection back.
     payload = json.loads(Path(references["queue-claim"].uri).read_text())
     selection = payload["selection"] if "selection" in payload else payload

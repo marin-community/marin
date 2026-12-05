@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.release_stages.plan_derivation impo
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
 
-EXPECTED_NODE_COUNT = 34
+EXPECTED_NODE_COUNT = 36
 
 
 @pytest.fixture(autouse=True)

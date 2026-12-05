@@ -49,6 +49,7 @@ def rows(repository: str, revision: str) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
+@pytest.mark.data_integration
 def test_the_candidate_release_is_the_v2_bytes_minus_the_audit_and_control_rows() -> None:
     """The candidate pin's rows are the run-consumed v2 release's own rows minus the 17
     audit rows and the 6 control-verified grader defects, byte-identical; the ruled
@@ -65,6 +66,7 @@ def test_the_candidate_release_is_the_v2_bytes_minus_the_audit_and_control_rows(
     assert set(record["id"] for record in candidate) <= set(served)
 
 
+@pytest.mark.data_integration
 def test_the_ruled_document_carries_exactly_the_48_measured_drops() -> None:
     """48 ruled rows: the 17 #105 control-audit rows (comment 7410691106), the 6
     control-verified grader defects (ruling message c37ae47a), and the 25 prior
@@ -84,6 +86,7 @@ def test_the_ruled_document_carries_exactly_the_48_measured_drops() -> None:
     assert IMPROVE_ROW_CLAIMS[ImprovementChange.ENVIRONMENT_REBUILD.value] == sorted(CANDIDATE_ROW_IDS)
 
 
+@pytest.mark.data_integration
 def test_the_measured_change_is_exactly_the_widened_environment_surface() -> None:
     """The measured partition against the real pins (2026-12-04): every candidate row
     changes exactly the environment surface — the multi-arch image digest and the
@@ -121,6 +124,7 @@ def test_converter_selects_every_staged_row() -> None:
     assert INGEST_CONVERTER.select(row, context) is True
 
 
+@pytest.mark.data_integration
 def test_converter_binds_the_staged_identity() -> None:
     """One real candidate row converts verbatim at the pipeline's identity."""
     record = rows(REPOSITORY, REVISION)[0]
@@ -132,6 +136,7 @@ def test_converter_binds_the_staged_identity() -> None:
     assert normalized.task.source.row == "tasks.parquet:0"
 
 
+@pytest.mark.data_integration
 def test_converter_refuses_a_tampered_row() -> None:
     """A staged row whose bytes differ from its recorded hash refuses."""
     record = rows(REPOSITORY, REVISION)[0]

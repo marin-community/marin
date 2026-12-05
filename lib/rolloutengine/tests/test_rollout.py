@@ -7,6 +7,7 @@ import asyncio
 import json
 import pickle
 import tarfile
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -3076,6 +3077,13 @@ async def test_a_judge_task_without_a_connection_uses_the_environment(judge_serv
     ],
 )
 async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monkeypatch, source_model, connection):
+    @asynccontextmanager
+    async def serve_http(machine, handler, *, port, task_group):
+        # Transport execution is covered by test_native_script_judge_transport;
+        # this fixture verifies rollout staging and credential isolation.
+        yield
+
+    monkeypatch.setattr("taskcompendium.runtime.script_judge_service.serve_http", serve_http)
     monkeypatch.setenv(BASE_URL_ENV, "http://judge.invalid/v1")
     monkeypatch.setenv(API_KEY_ENV, "runtime-private-key")
     monkeypatch.setenv(MODEL_ENV, "ambient-must-not-win" if source_model else "fixture-judge")
@@ -3088,9 +3096,9 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         model=source_model,
     )
     script = (
-        b'test "$VERIFYIT_JUDGE_API_KEY" = runtime-private-key || exit 1\n'
+        b'test "$VERIFYIT_JUDGE_API_KEY" = machine-local-judge-relay || exit 1\n'
         b'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_BASE_URL" = http://judge.invalid/v1 || exit 1\n'
+        b'test "$VERIFYIT_JUDGE_BASE_URL" = http://127.0.0.1:8790/v1 || exit 1\n'
         b"test -f /tests/judge.toml || exit 1\n"
         b'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
     )

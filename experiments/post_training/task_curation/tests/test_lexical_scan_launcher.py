@@ -86,7 +86,7 @@ def test_marker_parsing_handles_the_missing_row():
     assert plan_source_slug("source_slug\topenswe-zero-task\n") == "openswe-zero-task"
 
 
-def test_failed_submission_raises_with_stderr(monkeypatch, capsys):
+def test_failed_submission_raises_with_stderr(monkeypatch, capsys, tmp_path):
     """A failed iris submission carries the submission's stderr, not a bare exit code."""
 
     def fake_run(args_list, **kwargs):
@@ -95,12 +95,15 @@ def test_failed_submission_raises_with_stderr(monkeypatch, capsys):
         assert kwargs.get("stderr") == subprocess.PIPE
         return subprocess.CompletedProcess(args_list, 3, stderr="iris: job refused: name already active\n")
 
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(launch_lexical_scan.subprocess, "run", fake_run)
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "launch_lexical_scan.py",
+            "--artifact-root",
+            str(tmp_path),
             "--revision",
             "a" * 40,
             "--populations-manifest",

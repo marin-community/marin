@@ -3,6 +3,7 @@
 
 """Pinned JEEBench source, exact type prompts, and three greedy source repetitions."""
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.evaluation_jee import convert_jee, jee_item
 from taskcompendium.evaluation.spec import (
@@ -31,6 +32,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
         RlDataSource(
             info=SourceInfo(
+                task_format=TaskFormat.TASKSPEC,
                 data_restriction=DataRestriction.OPEN,
                 id="Evalchemy:JEEBench",
                 upstream_dataset="JEEBench",

@@ -19,7 +19,6 @@ from marin.inference.model_preparation import resolve_model_path
 
 logger = logging.getLogger(__name__)
 
-_PREPARE_TIMEOUT = Duration.from_hours(4)
 _PREPARE_CPU = 4
 _PREPARE_RAM = "8g"
 _PREPARE_DISK = "64g"
@@ -91,16 +90,17 @@ def prepare_hf_models(
             "jobs may use different caches. Pin one region to prepare the serving cache."
         )
         return pinned.model, pinned.engine
+    preparation_timeout = iris.model_preparation_timeout
     jobs: list[JobHandle] = []
     try:
         check_local = bool(pinned.entries) and _coordinator_matches_serving_placement(iris.worker_resources)
         for entry in pinned.entries:
             if check_local and resolve_model_path(entry, iris.cache_ttl_days, cache_mode=CacheMode.READ_ONLY) != entry:
                 continue
-            job = client.submit(_prepare_job_request(entry, iris, environment))
+            job = client.submit(_prepare_job_request(entry, iris, environment, preparation_timeout))
             logger.info("preparing %s in job %s", entry, job.job_id)
             jobs.append(job)
-        wait_all(jobs, timeout=_PREPARE_TIMEOUT.to_seconds())
+        wait_all(jobs, timeout=preparation_timeout.to_seconds())
     except BaseException as exc:
         # Includes KeyboardInterrupt, so an interactive caller does not leave mirror jobs running.
         for job in jobs:
@@ -135,7 +135,7 @@ def _pinned_models(
     return _PinnedModels(model, engine, tuple(dict.fromkeys(entries)))
 
 
-def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentConfig) -> JobRequest:
+def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentConfig, timeout: Duration) -> JobRequest:
     worker_resources = iris.worker_resources
     return JobRequest(
         name=f"prepare-model-{uuid.uuid4().hex}",
@@ -150,7 +150,7 @@ def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentC
         ),
         environment=environment,
         priority=iris.priority,
-        timeout=_PREPARE_TIMEOUT,
+        timeout=timeout,
         max_retries_failure=1,
     )
 

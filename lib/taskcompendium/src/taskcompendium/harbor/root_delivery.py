@@ -295,7 +295,7 @@ def home_restore_commands(
             "  esac",
             f'  rm -rf -- "{restore_root}/$artifact"',
             "done",
-            f"tar -C {shlex.quote(restore_root)} -xzf {shlex.quote(str(staging))}",
+            f"tar -C {shlex.quote(restore_root)} -xpzf {shlex.quote(str(staging))}",
             f"rm -f {shlex.quote(str(staging))}",
         )
     )
@@ -451,7 +451,7 @@ def native_file_reward_grader(
             (
                 "set -euo pipefail",
                 *("rm -rf -- " + shlex.quote("/tests/" + name) for name in sorted(roots)),
-                "tar -C /tests -xzf /tests/.capture.tar.gz",
+                "tar -C /tests -xpzf /tests/.capture.tar.gz",
                 "rm -f /tests/.capture.tar.gz",
             )
         )

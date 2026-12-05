@@ -4,12 +4,14 @@
 """The candidate builder's fail-closed shard gate (the measured no-op trap)."""
 
 import json
+import platform
 import subprocess
 import sys
+from pathlib import Path
 
 from experiments.post_training.task_curation.candidate_build import shard_incomplete
 
-REPO_ROOT = "/Users/benfeuer/Documents/marin-worktrees/atlas-improve-design"
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 SPEC = {"shard": "v5-amd64-00", "hashes": [f"{index:064x}" for index in range(30)]}
 
@@ -48,16 +50,16 @@ def test_exit_code_paths_run_against_a_real_subprocess(tmp_path) -> None:
     a passing build (the coordinator's directive after the return_code/returncode defect):
     the wrong-architecture shard exits 3 (the failing path's fast refusal), and the
     complete-shard gate returns None through the same module the job imports."""
-    # The failing path: an arm64 spec on this x86_64 host refuses before any build runs.
-    arm64_spec = {
+    # A spec for the other architecture refuses before any build runs.
+    wrong_arch_spec = {
         "shard": "regression",
-        "platform": "linux/arm64",
+        "platform": "linux/amd64" if platform.machine() in {"arm64", "aarch64"} else "linux/arm64",
         "hashes": ["0" * 64],
         "prefix": "s3://bucket",
         "package": "ghcr.io/pkg",
     }
     spec_path = tmp_path / "spec.json"
-    spec_path.write_text(json.dumps(arm64_spec))
+    spec_path.write_text(json.dumps(wrong_arch_spec))
     failed = subprocess.run(
         [sys.executable, "-m", "experiments.post_training.task_curation.candidate_build", spec_path.read_text()],
         capture_output=True,

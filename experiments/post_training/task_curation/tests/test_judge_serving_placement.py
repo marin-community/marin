@@ -60,6 +60,7 @@ def test_non_gb200_serving_requests_still_lower_cleanly():
     assert accelerator.target_cluster is None
 
 
+@pytest.mark.usefixtures("serving_model_config")
 def test_judge_serving_requests_non_preemptible_capacity():
     """Long reviewer serving must not sit on preemptible capacity."""
     endpoint = _local_endpoint(V3_MODEL_CONFIG, 524288)

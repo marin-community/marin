@@ -398,7 +398,11 @@ class BrokerConfig:
 
 @dataclass(frozen=True)
 class IrisConfig:
-    """Iris placement and environment for one remote inference instance."""
+    """Iris placement and environment for one remote inference instance.
+
+    ``model_preparation_timeout`` caps CPU cache preparation independently of
+    ``worker_timeout``, which limits the serving job's lifetime.
+    """
 
     worker_resources: ResourceConfig
     worker_environment: EnvironmentConfig
@@ -410,6 +414,7 @@ class IrisConfig:
     max_retries_failure: int = 1
     max_retries_preemption: int = 10
     worker_timeout: Duration | None = None
+    model_preparation_timeout: Duration = field(default_factory=lambda: Duration.from_hours(4))
 
     def __post_init__(self) -> None:
         if self.cache_ttl_days < 0:

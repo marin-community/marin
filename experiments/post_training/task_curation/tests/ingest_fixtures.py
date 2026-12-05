@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
@@ -168,3 +169,24 @@ def measured_job(staged_job, tmp_path):
             update={"artifacts": {**job.inputs.artifacts, "fingerprint-overlap/declaration-input": declaration}}
         ),
     )
+
+
+def excluded_catalog(policy):
+    """Catalog read boundary for a minimal Git repository's pinned repair source."""
+    declaration = {
+        "id": policy.source_id,
+        "status": "Excluded",
+        "dataset_id": policy.upstream.repository,
+        "dataset_revision": policy.upstream.revision,
+        "exclusion_claims": [
+            {
+                "reason": ExclusionReason.GRADER_DEFECT.value,
+                "evidence": {
+                    "kind": "missing-artifact",
+                    "message": "Fixture source requires verifier repair.",
+                    "expected": "grader-defect-remeasurement-receipt",
+                },
+            }
+        ],
+    }
+    return {"catalog": {policy.source_id: declaration}, "starting": {policy.source_id: declaration}}

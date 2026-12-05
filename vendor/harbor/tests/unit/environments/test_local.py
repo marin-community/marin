@@ -24,7 +24,7 @@ from harbor.host_capabilities import HostCapabilities
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import TrialPaths
-from shellbox.backends.local.machine import SandboxUnavailable
+from shellbox.backends.local.machine import SandboxUnavailable, check_local_environment
 from shellbox.image import ImageCache
 from shellbox.machine import (
     Command,
@@ -51,6 +51,13 @@ class ProcessTaskFactory:
     async def create_task(self, spec):
         machine = ProcessMachine(self.root, spec.primary_container.machine)
         return Task({spec.primary: machine}, spec, machine.close)
+
+
+class UncontainedProcessTaskFactory(ProcessTaskFactory):
+    """Exercise real admission with a process boundary that needs no host sandbox."""
+
+    def check_environment(self, requirements, spec) -> None:
+        check_local_environment(requirements, spec, cgroup_parent=None)
 
 
 @pytest.mark.parametrize("workdir_source", ["task", "compose", "image"])
@@ -214,9 +221,8 @@ def test_local_rejects_ignore_policy_before_allocating_a_sandbox(
 async def test_local_numeric_limits_do_not_bypass_required_containment(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        "shellbox.backends.local.machine.delegated_cgroup_parent", lambda: None
-    )
+    factory = UncontainedProcessTaskFactory(tmp_path / "guest")
+    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
 
     def acquire(cache, source):
         pytest.fail("A worker without containment reached image acquisition")

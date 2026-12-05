@@ -56,6 +56,7 @@ def task_spec(doc_id: str) -> tuple[TaskSpec, str]:
     return task, task.model_dump_json()
 
 
+@pytest.mark.data_integration
 def test_claims_match_the_pinned_release_inventory() -> None:
     """The measured partition is a whole-population environment rebuild: the claims cover
     every candidate release row (the constants are the release's stable TaskSpec
@@ -110,6 +111,7 @@ def test_converter_refuses_a_mismatched_staged_identity() -> None:
         INGEST_CONVERTER.convert(row, context)
 
 
+@pytest.mark.data_integration
 def test_measured_changed_paths_stay_inside_the_environment_surface() -> None:
     """The measured partition against the real pins (2026-11-30): every candidate row
     changes exactly the environment surface — the actor and grader docker_build stripped
