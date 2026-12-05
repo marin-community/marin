@@ -402,3 +402,95 @@ def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_sample
     # are left out.
     assert chips["user-k"] == pytest.approx(4)
     assert "user-l" not in chips and "user-m" not in chips
+
+
+def _chips_by_user(database) -> dict[str, float]:
+    client, _ = recording_hub_client(database)
+    with client:
+        return {row["user_id"]: row["chips_allocated"] for row in _get(client, "by_cluster_user", generations="H100")}
+
+
+def test_fleet_allocated_counts_every_attempt_that_can_hold_the_range_however_old_its_rows():
+    database = _database()
+    end = PARAMS["to"]
+    early = START - fleet_allocated_observability.FLEET_ALLOCATED_LOOKBACK_MS + DAY
+
+    def gpu_job(user: str, chips: int, submitted: int) -> None:
+        _job(database, GPU_CLUSTER, f"/{user}/gpu", user, "PRIORITY_BAND_BATCH", "gpu", "H100", chips, submitted)
+
+    # Finished an hour into its day-old start: no row in the range, so not counted.
+    gpu_job("user-n", 8, START - DAY)
+    _attempt(database, GPU_CLUSTER, "/user-n/gpu/0", START - DAY, minutes=60, started_ms=START - DAY)
+    # Started early in the lookback and still running: counted while it samples, not without samples.
+    gpu_job("user-o", 8, early)
+    _attempt(database, GPU_CLUSTER, "/user-o/gpu/0", early, minutes=None, state="TASK_STATE_RUNNING", started_ms=early)
+    _sample(database, GPU_CLUSTER, "/user-o/gpu/0", end - MINUTE)
+    gpu_job("user-p", 8, early)
+    _attempt(database, GPU_CLUSTER, "/user-p/gpu/0", early, minutes=None, state="TASK_STATE_RUNNING", started_ms=early)
+    # Its only row was written an hour before the range, unfinished; it samples, so it counts.
+    gpu_job("user-q", 2, START - DAY)
+    _attempt(database, GPU_CLUSTER, "/user-q/gpu/0", START - DAY, None, "TASK_STATE_RUNNING", START - 60 * MINUTE)
+    _sample(database, GPU_CLUSTER, "/user-q/gpu/0", end - MINUTE)
+    # Resubmitted under the same name: both submissions' attempt 0 look running and share the sample; only the
+    # later-started one counts.
+    gpu_job("user-r", 8, START - 2 * DAY)
+    gpu_job("user-r", 2, START - DAY)
+    for submitted in (START - 2 * DAY, START - DAY):
+        _attempt(database, GPU_CLUSTER, "/user-r/gpu/0", submitted, None, "TASK_STATE_RUNNING", submitted + MINUTE)
+    _sample(database, GPU_CLUSTER, "/user-r/gpu/0", end - MINUTE)
+
+    assert _chips_by_user(database) == pytest.approx({"user-b": 8, "user-o": 8, "user-q": 2, "user-r": 2})
+
+
+@pytest.mark.parametrize(("sampled", "chips"), [(True, {"user-s": 8}), (False, {})])
+def test_fleet_allocated_reads_a_past_range_as_of_its_end_even_if_the_attempt_finished_later(sampled, chips):
+    database = _database()
+    end = PARAMS["to"]
+    _job(database, GPU_CLUSTER, "/user-s/gpu", "user-s", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - DAY)
+    # Finished, and its finish row written, 30 minutes after the range ends: as of the range end it was running.
+    _attempt(database, GPU_CLUSTER, "/user-s/gpu/0", START - DAY, minutes=30)
+    if sampled:
+        _sample(database, GPU_CLUSTER, "/user-s/gpu/0", end - MINUTE)
+
+    shown = {user: n for user, n in _chips_by_user(database).items() if user == "user-s"}
+    assert shown == pytest.approx(chips)
+
+
+def test_fleet_allocated_drops_a_row_stamped_before_the_finish_time_it_carries():
+    """The one input on which the range pre-filter changes the result: the controller never writes it.
+
+    A row whose ``ts`` is earlier than its ``finished_at``, with no other row in the range and no live sample, used
+    to count from the range start to its finish; the pre-filter drops it, since such an attempt cannot hold the range
+    when rows are written at or after the finish times they carry.
+    """
+    database = _database()
+    _job(database, GPU_CLUSTER, "/user-t/gpu", "user-t", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - DAY)
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__task_attempts" (cluster, root_job_id, root_submitted_at_ms, job_id,
+               submitted_at_ms, task_id, attempt_id, state, started_at, finished_at, ts, seq)
+           VALUES ('{GPU_CLUSTER}', '/user-t/gpu', 0, '/user-t/gpu', {START - DAY}, '/user-t/gpu/0', 0,
+                   'TASK_STATE_SUCCEEDED', {_at(START - MINUTE)}, {_at(START + 5 * MINUTE)}, {_at(START - MINUTE)}, 1)"""
+    )
+
+    assert "user-t" not in _chips_by_user(database)
+
+
+def test_fleet_allocated_hub_query_reads_each_table_at_most_twice():
+    # The hub inlines CTEs, so every FROM of a table is a scan of it; a CTE referenced twice would scan twice.
+    sql = fleet_allocated_observability._attempt_intervals_sql(("marin",), START, START + 15 * MINUTE)
+    scans = {
+        table: sql.count(f'FROM "{table}"')
+        for table in (
+            "iris.controller_db__task_attempts",
+            "iris.task",
+            "iris.controller_db__job_config",
+            "iris.controller_db__jobs",
+        )
+    }
+    assert scans == {
+        "iris.controller_db__task_attempts": 2,
+        "iris.task": 2,
+        "iris.controller_db__job_config": 1,
+        "iris.controller_db__jobs": 1,
+    }
+    assert sql.count("JOIN cfg ") == 1 and sql.count("JOIN owner ") == 1

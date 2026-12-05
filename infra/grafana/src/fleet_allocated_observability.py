@@ -28,7 +28,14 @@ from dashboard_dataset import (
     bounded_bucket_ms,
     validate_values,
 )
-from iris_attempts import JOB_KEY, ROW_CLUSTER, held_attempts_sql, lookback_sql, newest_rows_sql
+from iris_attempts import (
+    ATTEMPT_LIVE_SAMPLE_MS,
+    JOB_KEY,
+    ROW_CLUSTER,
+    held_attempts_sql,
+    lookback_sql,
+    newest_rows_sql,
+)
 from node_observability import NODE_IDENTITY_MAX_LENGTH
 from vllm_observability import sql_string, sql_values
 
@@ -127,12 +134,45 @@ WHERE NOT EXISTS (
 ORDER BY 1, 2, 3, 4 NULLS FIRST"""
 
 
+def _attempt_may_hold_sql(in_clusters: str, start_ms: int, end_ms: int) -> str:
+    """A filter on ``task_attempts`` rows: keep every row of an attempt that can have held chips in the range.
+
+    The held-attempts SQL picks each attempt's newest row over the whole lookback, then drops all but the few that
+    overlap the range; that pick is most of the query's time. An attempt can overlap the range only if one of its
+    rows was written in the range, or it has a live sample in the window before the range end. Otherwise its newest
+    row is older than the range start, and either it finished then (a row's ``ts`` is never earlier than the
+    ``finished_at`` it carries: the controller stamps both in one transaction, ``ts`` at commit) or it is unfinished
+    with no live sample, which the live-sample rule drops. Both tests end at the range end, as the lookback and the
+    sample window do, so a historic range ignores rows written after it, as before.
+
+    The filter is on ``(cluster, task_id, attempt_id)``, the key the recency window partitions by, so a partition is
+    kept or dropped whole and both windows give the same result for every attempt kept.
+    """
+    attempts = '"iris.controller_db__task_attempts"'
+    return f"""EXISTS (
+        SELECT 1 FROM (
+            SELECT "cluster", task_id, attempt_id FROM {attempts} r
+            WHERE r.ts >= to_timestamp_millis({start_ms}) AND r.ts < to_timestamp_millis({end_ms})
+              AND r."cluster" {in_clusters}
+            UNION
+            SELECT {ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
+            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
+              AND {ROW_CLUSTER} {in_clusters}
+        ) k
+        WHERE k."cluster" = {attempts}."cluster" AND k.task_id = {attempts}.task_id
+          AND k.attempt_id = {attempts}.attempt_id)"""
+
+
 def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
     """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
     lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
     in_clusters = f"IN ({sql_values(clusters)})"
     held = held_attempts_sql(
-        f'"cluster" {in_clusters}', f"{ROW_CLUSTER} {in_clusters}", start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS
+        f'"cluster" {in_clusters} AND {_attempt_may_hold_sql(in_clusters, start_ms, end_ms)}',
+        f"{ROW_CLUSTER} {in_clusters}",
+        start_ms,
+        end_ms,
+        FLEET_ALLOCATED_LOOKBACK_MS,
     )
     return f"""
 WITH cfg AS ({
