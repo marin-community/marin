@@ -21,6 +21,7 @@ from verifyit.spec import (
     ExactSpec,
     JudgeSpec,
     NumericSpec,
+    PivotToolCallSpec,
     PredictedActionSpec,
     ReasoningMarkupSpec,
     Spec,
@@ -140,7 +141,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
     match verifier, submission:
         case StructuredExactSpec(), JsonSubmission(value=value) | StateSubmission(value=value):
             return value
-        case PredictedActionSpec(), ActionSubmission(message=final):
+        case PredictedActionSpec() | PivotToolCallSpec(), ActionSubmission(message=final):
             if not isinstance(final, AssistantToolCalls):
                 return ()
             return tuple(CandidateCall(call.name, call.object_arguments()) for call in final.calls)
@@ -150,7 +151,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
             if not isinstance(value, str):
                 raise SubmissionFailure("Text verifier requires a string JSON value")
             return value
-        case StructuredExactSpec() | PredictedActionSpec(), _:
+        case StructuredExactSpec() | PredictedActionSpec() | PivotToolCallSpec(), _:
             raise TypeError(f"{type(verifier).__name__} cannot grade a {type(submission).__name__}")
         case _, TextSubmission(value=value):
             return value
