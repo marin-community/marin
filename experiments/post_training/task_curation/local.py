@@ -35,6 +35,16 @@ from experiments.post_training.task_curation.curation_catalog import CATALOG_DIR
 
 
 @contextmanager
+def local_client() -> Iterator[LocalClient]:
+    """Bind a local Fray client and shut it down after execution."""
+    with ExitStack() as cleanup:
+        client = LocalClient()
+        cleanup.callback(client.shutdown)
+        cleanup.enter_context(set_current_client(client))
+        yield client
+
+
+@contextmanager
 def artifact_prefix(prefix: str) -> Iterator[None]:
     """Bind planning and execution to one storage root for the entire campaign.
 
