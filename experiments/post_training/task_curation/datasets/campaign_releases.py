@@ -149,14 +149,29 @@ def _rebuilt_cohort(
 DQ_V2_GRADER_VERSION = "2026.12.04.1"
 """The grader version every dq @v2 release pins."""
 
-DQ_V2_CONTROLS_VERIFICATION = (
-    "Positive and negative grader controls on 20 sampled tasks (20 passed, 0 failed, 0 "
-    "defective, 0 unsupported, 0 infrastructure errors)"
+DQ_V2_GOLDEN_CONTROLS_VERIFICATION = (
+    "Golden grader controls on 20 sampled tasks: every reference reply scored its "
+    "expected reward (20 passed, 0 failed, 0 defective, 0 unsupported, 0 infrastructure "
+    "errors)"
 )
-"""The uniform SAMPLE-stage grader-control record behind every wired-control source."""
+"""The SAMPLE-stage golden-control record behind every golden-wired source."""
+
+DQ_V2_NEGATIVE_CONTROLS_VERIFICATION = (
+    "Negative grader controls on 20 sampled tasks: every invalid or empty submission "
+    "scored zero (20 passed, 0 failed, 0 defective, 0 unsupported, 0 infrastructure "
+    "errors)"
+)
+"""The SAMPLE-stage negative-control record behind every negative-wired source."""
 
 DQ_V2_NO_CONTROLS_VERIFICATION = "The source declares no controls, so no grader qualification exists"
 """The openqa sources' control record: they declare no controls by design."""
+
+DQ_V2_VERIFICATION = {
+    OracleValidation.EXECUTED: DQ_V2_GOLDEN_CONTROLS_VERIFICATION,
+    OracleValidation.VERIFIER_EXECUTED: DQ_V2_NEGATIVE_CONTROLS_VERIFICATION,
+    OracleValidation.SKIPPED: DQ_V2_NO_CONTROLS_VERIFICATION,
+}
+"""The control record each oracle-validation tier rests on, so the two never disagree."""
 
 
 @dataclass(frozen=True)
@@ -175,8 +190,7 @@ class _DqV2Record:
     recipe_revision: str
     panel_reviewed: int
     qc_method: str
-    qc_verdict: str
-    verification: str
+    qc_verdict: Verdict
     oracle_validation: OracleValidation
 
 
@@ -190,7 +204,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         notes=(
             "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
             " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
-            " and \\boxed{[IDK]} (marin#12717) The release re-applies the parent retained release's conversion"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
             " source: 1,726)."
         ),
@@ -203,8 +217,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (98 eligible, 2 excluded): 74 good, 21 defect, 3 uncertain,"
             " 0 unavailable, 2 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.VERIFIER_EXECUTED,
     ),
     _DqV2Record(
@@ -215,7 +228,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
@@ -230,8 +243,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (79 eligible, 21 excluded): 72 good, 6 defect, 1 uncertain,"
             " 0 unavailable, 21 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -242,7 +254,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
@@ -257,8 +269,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (93 eligible, 7 excluded): 81 good, 9 defect, 3 uncertain,"
             " 0 unavailable, 7 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -269,7 +280,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands fenced ```python code, so no"
-            " competing instruction is appended and the grader reads the whole reply (marin#12707) The release"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
             " re-applies the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-mopd-nvarc-inductive-20261204-v1",
@@ -281,8 +292,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 85 good, 0 defect, 0 uncertain,"
             " 15 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="GOOD",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.GOOD,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -293,7 +303,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands an output grid, so no competing"
-            " instruction is appended and the grader reads the whole reply (marin#12707) The release re-applies"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
             " the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-mopd-nvarc-transductive-20261204-v1",
@@ -305,8 +315,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 90 good, 0 defect, 0 uncertain,"
             " 10 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="GOOD",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.GOOD,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -317,7 +326,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
             " 2)."
         ),
@@ -330,8 +339,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 77 good, 23 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -342,7 +350,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-mopd-stem-mcqa-rima-20261204-v1",
@@ -354,8 +362,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 81 good, 19 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -367,7 +374,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         notes=(
             "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
             " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
-            " and \\boxed{[IDK]} (marin#12717) The release re-applies the parent retained release's conversion"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
             " source: 1,726)."
         ),
@@ -380,8 +387,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (99 eligible, 1 excluded): 70 good, 26 defect, 3 uncertain,"
             " 0 unavailable, 1 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.VERIFIER_EXECUTED,
     ),
     _DqV2Record(
@@ -392,7 +398,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
@@ -407,8 +413,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (70 eligible, 30 excluded): 61 good, 7 defect, 2 uncertain,"
             " 0 unavailable, 30 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -419,7 +424,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
@@ -434,8 +439,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (92 eligible, 8 excluded): 77 good, 12 defect, 2 uncertain,"
             " 1 unavailable, 8 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -446,7 +450,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands fenced ```python code, so no"
-            " competing instruction is appended and the grader reads the whole reply (marin#12707) The release"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
             " re-applies the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr1-nvarc-inductive-20261204-v1",
@@ -458,8 +462,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 83 good, 0 defect, 0 uncertain,"
             " 17 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="GOOD",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.GOOD,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -470,7 +473,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands an output grid, so no competing"
-            " instruction is appended and the grader reads the whole reply (marin#12707) The release re-applies"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
             " the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr1-nvarc-transductive-20261204-v1",
@@ -482,8 +485,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 91 good, 0 defect, 0 uncertain,"
             " 9 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="GOOD",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.GOOD,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -494,7 +496,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
             " 2)."
         ),
@@ -507,8 +509,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 74 good, 26 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -519,7 +520,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr1-stem-mcqa-rima-20261204-v1",
@@ -531,8 +532,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 78 good, 22 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -544,7 +544,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         notes=(
             "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
             " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
-            " and \\boxed{[IDK]} (marin#12717) The release re-applies the parent retained release's conversion"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
             " source: 1,726)."
         ),
@@ -557,8 +557,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 81 good, 18 defect, 1"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.VERIFIER_EXECUTED,
     ),
     _DqV2Record(
@@ -569,7 +568,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
@@ -584,8 +583,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (80 eligible, 20 excluded): 74 good, 6 defect, 0 uncertain,"
             " 0 unavailable, 20 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -596,7 +594,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
-            " instruction agrees with the task text's own \\boxed{} demand (marin#12717) The release re-applies"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
             " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
             " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
@@ -611,8 +609,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (93 eligible, 7 excluded): 81 good, 9 defect, 1 uncertain,"
             " 2 unavailable, 7 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -623,7 +620,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands fenced ```python code, so no"
-            " competing instruction is appended and the grader reads the whole reply (marin#12707) The release"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
             " re-applies the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr2-nvarc-inductive-20261204-v1",
@@ -635,8 +632,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 80 good, 1 defect, 0 uncertain,"
             " 19 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -647,7 +643,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: the source system prompt already demands an output grid, so no competing"
-            " instruction is appended and the grader reads the whole reply (marin#12707) The release re-applies"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
             " the parent retained release's conversion with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr2-nvarc-transductive-20261204-v1",
@@ -659,8 +655,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 84 good, 1 defect, 1 uncertain,"
             " 14 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -671,7 +666,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
             " 2)."
         ),
@@ -684,8 +679,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 64 good, 36 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -696,7 +690,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
         notes=(
             "Stated answer format: each row's question states its own answer format, so no instruction is"
-            " appended beside it (marin#12707) The release re-applies the parent retained release's conversion"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
             " with the repaired answer format."
         ),
         repo="open-athena/dq-repair-format-v2-rlvr2-stem-mcqa-rima-20261204-v1",
@@ -708,8 +702,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 88 good, 11 defect, 1"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -720,7 +713,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("rlvr", "single-turn", "license:mit", "gym/aime", "campaign-release"),
         notes=(
             "Boxed answer format: the tasks declare the boxed answer format the math comparator grades, so the"
-            " appended instruction agrees with the task text's own demand The release re-applies the parent"
+            " appended instruction agrees with the task text's own demand. The release re-applies the parent"
             " retained release's conversion with the repaired answer format. The parent's TRAIN filters are"
             " re-applied (lexical contamination: 39). 5 parent row(s) fail closed on their own reference (reward"
             " zero against their positive control) and are not carried."
@@ -734,8 +727,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (99 eligible, 1 excluded): 98 good, 2 defect, 0 uncertain,"
             " 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.EXECUTED,
     ),
     _DqV2Record(
@@ -746,7 +738,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("agentic", "multi-turn", "campaign-release"),
         notes=(
             "Stated answer format: the converter strips the boxed demand lines from the task body so plain short"
-            " answers reach the LLM judge (marin#12713) The release re-applies the parent retained release's"
+            " answers reach the LLM judge. (marin#12713) The release re-applies the parent retained release's"
             " conversion with the repaired answer format. 1 parent row(s) fail closed on their own reference"
             " (reward zero against their positive control) and are not carried. 44 row(s) the parent census"
             " undercounted are carried; their conversion is unchanged."
@@ -760,8 +752,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 72 good, 28 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_NO_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.SKIPPED,
     ),
     _DqV2Record(
@@ -772,7 +763,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
         tags=("agentic", "multi-turn", "campaign-release"),
         notes=(
             "Stated answer format: the rows state their own answer contract in one-off phrasings, so no"
-            " instruction is appended beside it (marin#12713) The release re-applies the parent retained"
+            " instruction is appended beside it. (marin#12713) The release re-applies the parent retained"
             " release's conversion with the repaired answer format. 1 parent row(s) fail closed on their own"
             " reference (reward zero against their positive control) and are not carried. 1 row(s) the parent"
             " census undercounted are carried; their conversion is unchanged."
@@ -786,19 +777,18 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 75 good, 25 defect, 0"
             " uncertain, 0 unavailable, 0 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_NO_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.SKIPPED,
     ),
     _DqV2Record(
         upstream_dataset="dq-repair-format-v2-cascade-2-multi-domain-rl",
-        upstream_name="Nemotron Cascade-2 RL data format-repaired release",
+        upstream_name="Nemotron Cascade-2 RL data multi-domain format-repaired release",
         origin=SourceOrigin.NEMOTRON,
         family="mixed",
         tags=("license:odc-by", "campaign-release"),
         notes=(
             "Stated answer format: the rows state their own answer contract, so no competing instruction is"
-            " appended (marin#12714) The release re-applies the parent retained release's conversion with the"
+            " appended. (marin#12714) The release re-applies the parent retained release's conversion with the"
             " repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination: 3)."
         ),
         repo="open-athena/dq-repair-format-v2-cascade-2-multi-domain-rl-20261204-v1",
@@ -810,19 +800,18 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (72 eligible, 28 excluded): 52 good, 20 defect, 0"
             " uncertain, 0 unavailable, 28 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.VERIFIER_EXECUTED,
     ),
     _DqV2Record(
         upstream_dataset="dq-repair-format-v2-cascade-2-mopd",
-        upstream_name="Nemotron Cascade-2 RL data format-repaired release",
+        upstream_name="Nemotron Cascade-2 RL data MOPD format-repaired release",
         origin=SourceOrigin.NEMOTRON,
         family="mixed",
         tags=("license:odc-by", "campaign-release"),
         notes=(
             "Stated answer format: the rows state their own answer contract, so no competing instruction is"
-            " appended (marin#12714) The release re-applies the parent retained release's conversion with the"
+            " appended. (marin#12714) The release re-applies the parent retained release's conversion with the"
             " repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination: 9)."
         ),
         repo="open-athena/dq-repair-format-v2-cascade-2-mopd-20261204-v1",
@@ -834,8 +823,7 @@ DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
             "Campaign SAMPLE panel of 100 drawn rows (68 eligible, 32 excluded): 58 good, 10 defect, 0"
             " uncertain, 0 unavailable, 32 unusable; panel status trust"
         ),
-        qc_verdict="SOME_ISSUES",
-        verification=DQ_V2_CONTROLS_VERIFICATION,
+        qc_verdict=Verdict.SOME_ISSUES,
         oracle_validation=OracleValidation.VERIFIER_EXECUTED,
     ),
 )
@@ -864,7 +852,7 @@ def _dq_v2_sources() -> list[RlDataSource]:
                     notes=(f"{record.notes} {record.rows:,} rows at grader version " f"{DQ_V2_GRADER_VERSION}."),
                     dataset=dataset,
                     independent_qc=IndependentQC(
-                        verdict=Verdict[record.qc_verdict],
+                        verdict=record.qc_verdict,
                         method=record.qc_method,
                         reviewed=record.panel_reviewed,
                         evidence_url=_pinned_blob(dataset, "manifest.json"),
@@ -873,7 +861,7 @@ def _dq_v2_sources() -> list[RlDataSource]:
                     oversight=OversightEvidence(
                         campaign="dq answer-format repair",
                         recipe_revision=record.recipe_revision,
-                        verification=record.verification,
+                        verification=DQ_V2_VERIFICATION[record.oracle_validation],
                         level=(
                             OversightLevel.SAMPLE
                             if record.oracle_validation is not OracleValidation.SKIPPED
