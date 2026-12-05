@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from rltypes.grading import GradingFailure, Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -15,7 +16,6 @@ from verifyit.spec import JsonSchemaSpec, NumericSpec, ScriptSpec
 
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.grading import parse_grade_result
-from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,

@@ -6,12 +6,12 @@
 from pathlib import Path
 
 import pytest
+from rltypes.grading import Outcome
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, DockerImage, MachineSpec
 
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,

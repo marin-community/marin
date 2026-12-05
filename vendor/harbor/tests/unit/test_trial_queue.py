@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor.trial.hooks import TrialEvent, TrialHookEvent

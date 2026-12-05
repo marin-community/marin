@@ -18,7 +18,7 @@ from harbor.agents.terminus_2.tmux_session import (
     TmuxSessionEndedError,
 )
 from harbor.environments.base import ExecResult
-from rigging.task_errors import ErrorCategory, error_category
+from rltypes.task_errors import ErrorCategory, error_category
 from harbor_config.errors import ERROR_CATEGORIES
 from harbor_config.errors import is_resume_retryable
 

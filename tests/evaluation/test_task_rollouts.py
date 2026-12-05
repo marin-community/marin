@@ -52,6 +52,7 @@ from marin.rollouts.evaluation import (
     grading_limits,
     run_identity,
 )
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
@@ -61,7 +62,7 @@ from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
+from rolloutengine.models import Prompt, RolloutLimits
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -166,7 +167,10 @@ async def test_provider_response_preserves_failures_without_executing_tools(fini
             },
         )
 
-    prompt = ({"role": "system", "content": "frozen system"}, {"role": "user", "content": "frozen question"})
+    prompt = (
+        ChatMessage(role="system", content="frozen system"),
+        ChatMessage(role="user", content="frozen question"),
+    )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
         async with openai.AsyncOpenAI(base_url="http://fixture/v1", api_key="fixture", http_client=http) as client:
             turn = await generation_turn(
@@ -174,11 +178,11 @@ async def test_provider_response_preserves_failures_without_executing_tools(fini
                 model=ChatModel(client, "fixture", 16),
                 operation=ChatGeneration(response_selection="provider_response"),
             )
-    assert requests[0]["messages"] == list(prompt)
+    assert requests[0]["messages"] == [item.to_wire() for item in prompt]
     assert requests[0]["tools"] is None
     assert requests[0]["tool_choice"] == "none"
     assert json.loads(turn.text) == {"message": message, "finish_reason": finish_reason}
-    assert "tool_calls" not in turn.message
+    assert turn.message.tool_calls is None
     assert turn.metadata["evaluation_raw_message"] == message
 
 
@@ -293,17 +297,15 @@ async def test_malformed_model_tool_arguments_score_zero_without_cancelling_othe
     malformed_arguments = '{"cmd": "oops'
 
     async def model(request):
-        prompt = request.messages[-1]["content"]
+        prompt = request.messages[-1].content
         if prompt == "colors/0" and request.options["seed"] == CORPUS_TRIAL_SEED:
-            message = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": malformed_arguments}}
-                ],
-            }
+            message = ChatMessage(
+                role="assistant",
+                content=None,
+                tool_calls=(ToolCall(id="call-1", name="bash", arguments=malformed_arguments),),
+            )
         else:
-            message = {"role": "assistant", "content": "red"}
+            message = ChatMessage(role="assistant", content="red")
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
@@ -318,10 +320,8 @@ async def test_malformed_model_tool_arguments_score_zero_without_cancelling_othe
     assert raw["grade"]["reward"] == 0
     samples = list(reader.iter_rows(ARCHIVE_SAMPLES_TABLE))
     assert Counter(row["grading"]["score"] for row in samples) == {0.0: 1, 1.0: 3}
-    assert (
-        raw["conversations"][0]["steps"][0]["turn"]["message"]["tool_calls"][0]["function"]["arguments"]
-        == malformed_arguments
-    )
+    generated = first_generated_message(raw)
+    assert json.loads(generated["message"]["tool_calls"][0]["arguments_json"]) == malformed_arguments
 
 
 @pytest.mark.asyncio
@@ -333,7 +333,7 @@ async def test_attempts_larger_than_the_store_s_batch_limit_are_saved(
     reply = "red " * 64 * 1024
 
     async def model(_request):
-        return ModelTurn({"role": "assistant", "content": reply}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", reply), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
     await run_evaluation(published_corpora, output, run_config, model)
@@ -350,7 +350,7 @@ async def test_driver_resume_rejects_different_scoring_settings(
     tmp_path, published_corpora, run_config, changed_setting
 ):
     async def model(_request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
     await run_evaluation(published_corpora, output, run_config, model)
@@ -379,7 +379,7 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
         calls += 1
         if not recovered and calls > 1:
             raise RuntimeError("interrupted transport")
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
     with pytest.raises(EvaluationInfrastructureError):
@@ -680,7 +680,7 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
 
     async def model(request):
         requests.append(request)
-        return ModelTurn({"role": "assistant", "content": "Paris"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+        return ModelTurn(ChatMessage("assistant", "Paris"), (), (), None, "stop", usage=TokenUsage(10, 1))
 
     config = run_config.model_copy(
         update={
@@ -700,7 +700,7 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
         tokenizer=CharacterTokenizer(),
     )
     # Source MMLU-Pro stops at zero shots, then endpoint preflight reserves 64 tokens.
-    assert {(request.messages[0]["content"], request.options["max_tokens"]) for request in requests} == {
+    assert {(request.messages[0].content, request.options["max_tokens"]) for request in requests} == {
         ("a" * 300, 636),
         ("c" * 100, 800),
         ("D" * 199, 737),
@@ -724,11 +724,11 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     tmp_path, run_config, task_evidence
 ):
     corpus = publish_policy_corpus(tmp_path, [{"prompt": "Return an answer"}])
-    raw_message = {
-        "role": "assistant",
-        "content": "Paris",
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "unexpected", "arguments": "{}"}}],
-    }
+    raw_message = ChatMessage(
+        role="assistant",
+        content="Paris",
+        tool_calls=(ToolCall(id="call-1", name="unexpected", arguments="{}"),),
+    )
     requests = []
 
     async def model(request):
@@ -744,7 +744,7 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     assert len(terminal) == 1
     assert terminal[0]["outcome"] == "submission_failure"
     raw = json.loads(reader.read_blob(terminal[0]["result_blob"]))
-    assert raw["conversations"][0]["steps"][0]["turn"]["metadata"]["evaluation_raw_message"] == raw_message
+    assert raw["evaluation_raw_message"] == raw_message.to_wire()
     # Evidence always names its task in the immutable corpus; only embedded evidence copies it.
     (case,) = evaluation_cases(corpus, source_rows={raw["item"]["source_row"]})
     assert case.task.id == raw["item"]["task_id"]
@@ -875,7 +875,7 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
 
     async def model(request):
         model_requests.append(request)
-        return ModelTurn({"role": "assistant", "content": r"\boxed{4}"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+        return ModelTurn(ChatMessage("assistant", r"\boxed{4}"), (), (), None, "stop", usage=TokenUsage(10, 1))
 
     output = str(tmp_path / "results")
     for unpaired_config, unpaired_connection in ((run_config, connection), (config, None)):
@@ -957,7 +957,7 @@ async def test_driver_unmapped_judge_model_is_rejected_before_generation(
 
     async def model(request):
         model_requests.append(request)
-        return ModelTurn({"role": "assistant", "content": "answer"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+        return ModelTurn(ChatMessage("assistant", "answer"), (), (), None, "stop", usage=TokenUsage(10, 1))
 
     with pytest.raises(ExceptionGroup) as missing:
         await run_evaluation((corpus,), str(tmp_path / "missing"), run_config, model)
@@ -1335,10 +1335,10 @@ async def test_resume_retries_attempts_saved_before_stop_reasons_were_recorded(t
     prompts = []
 
     async def model(request):
-        prompts.append(request.messages[-1]["content"])
+        prompts.append(request.messages[-1].content)
         if len(prompts) == 1:
             raise ConnectionError("the endpoint closed the connection")
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     current = str(tmp_path / "current")
     with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
@@ -1359,7 +1359,7 @@ async def test_resume_retries_attempts_saved_before_stop_reasons_were_recorded(t
 @pytest.mark.asyncio
 async def test_scoring_upgrades_a_schema_3_run_descriptor(tmp_path, published_corpora, run_config):
     async def model(_request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "schema-3")
     await run_evaluation(published_corpora, output, run_config, model)
@@ -1411,7 +1411,7 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
 
     async def model(request):
         requests.append(request)
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     config = run_config.model_copy(
         update={
@@ -1512,17 +1512,13 @@ async def test_reused_model_tool_call_id_scores_zero_without_cancelling_other_at
     corpus = publish_episodes(tmp_path, ("episode/reused", "episode/solve"), ShellAgent())
 
     async def model(request):
-        question = request.messages[0]["content"]
-        observations = sum(message["role"] == "tool" for message in request.messages)
+        question = request.messages[0].content
+        observations = sum(message.role == "tool" for message in request.messages)
         if question == "episode/reused" and observations < 2:
-            call = {
-                "id": "reused",
-                "type": "function",
-                "function": {"name": "shell", "arguments": json.dumps({"command": "echo red"})},
-            }
-            message = {"role": "assistant", "content": "", "tool_calls": [call]}
+            call = ToolCall(id="reused", name="shell", arguments=json.dumps({"command": "echo red"}))
+            message = ChatMessage(role="assistant", content="", tool_calls=(call,))
         else:
-            message = {"role": "assistant", "content": "red"}
+            message = ChatMessage(role="assistant", content="red")
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(5, 2))
 
     config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
@@ -1572,15 +1568,15 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
 
     async def model(request):
         requests.append(request)
-        question = request.messages[0]["content"]
-        observed = any(message["role"] == "tool" for message in request.messages)
+        question = request.messages[0].content
+        observed = any(message.role == "tool" for message in request.messages)
         if observed and question == STALL:
             await asyncio.Event().wait()
-        message = {"role": "assistant", "content": "red"}
+        message = ChatMessage(role="assistant", content="red")
         if not observed:
             arguments = json.dumps({"command": "echo red"})
-            call = {"id": "write", "type": "function", "function": {"name": "shell", "arguments": arguments}}
-            message = {"role": "assistant", "content": "", "tool_calls": [call]}
+            call = ToolCall(id="write", name="shell", arguments=arguments)
+            message = ChatMessage(role="assistant", content="", tool_calls=(call,))
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(5, 2))
 
     factory = FlakyProviderFactory()
@@ -1635,7 +1631,7 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
     factory.failures = 0
 
     async def model(_request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 1))
 
     config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     arguments = {
@@ -1664,7 +1660,7 @@ async def test_agents_that_send_their_own_request_options_reach_the_model_withou
 
     async def model(request):
         requests.append(request)
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     await run_evaluation(
@@ -1699,10 +1695,10 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     async def run_pi(context, complete):
         if failures:
             raise failures.pop()
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
@@ -1722,7 +1718,7 @@ def pi_run(run_pi):
     """A model that answers "red", and the run arguments that run each episode's agent with ``run_pi``."""
 
     async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     return model, {
         "factory": ShellSimMachineFactory(),
@@ -1748,7 +1744,7 @@ async def test_one_episodes_unexpected_error_leaves_the_others_running_and_is_re
         if failures:
             raise failures.pop()
         await asyncio.sleep(0.05)
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     model, arguments = pi_run(run_pi)
     config = run_config.model_copy(update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime()})
@@ -1779,7 +1775,7 @@ async def test_a_task_the_harness_cannot_run_is_invalid_without_stopping_the_run
     async def run_pi(context, complete):
         if failures:
             raise failures.pop()
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     model, arguments = pi_run(run_pi)
     if where == "check":
@@ -1834,7 +1830,7 @@ async def test_only_a_pass_whose_judge_was_down_waits_for_the_outage(
     )
 
     async def model(_request):
-        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", r"\boxed{2}"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     with pytest.raises(EvaluationInfrastructureError) as failed:
         await run_evaluation((corpus,), str(tmp_path / "results"), config, model, judge_connection=connection)
@@ -1848,7 +1844,7 @@ async def test_a_pass_that_mostly_failed_transiently_waits_for_the_outage(tmp_pa
     corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
 
     async def run_pi(context, complete):
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     async def unreachable(request):
         raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
@@ -1901,10 +1897,10 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
             # Like a terminal session, the agent's cleanup runs a command on the machine after the failure.
             context.cleanup.push("agent_session", lambda: context.machine.run(Command(("tmux", "kill-server"))))
             await context.machine.run(Command(("tmux", "send-keys", "ls")))
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
@@ -1926,7 +1922,7 @@ async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(
 
     async def model(request):
         requests.append(request)
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(3, 1))
 
     colors, paints = published_corpora
     config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
@@ -1979,7 +1975,7 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
     corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_separately_graded_episode_row)
 
     async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     factory = RecordingFactory()
     config = run_config.model_copy(
@@ -2040,10 +2036,10 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
     async def run_pi(context, complete):
         if agent_failure is not None:
             raise agent_failure
-        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve."),), {}))
 
     async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
@@ -2066,17 +2062,17 @@ def rejecting_model(rejected_request, status, command="echo", calls=None):
     provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": status}
 
     async def model(request):
-        observations = sum(message["role"] == "tool" for message in request.messages)
+        observations = sum(message.role == "tool" for message in request.messages)
         if calls is not None:
             calls.append(observations)
         if observations == rejected_request:
             response = httpx.Response(status, request=httpx.Request("POST", "http://fixture.test/v1/chat/completions"))
             raise openai.APIStatusError("rejected", response=response, body=provider_error)
         if observations:
-            return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+            return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
         arguments = json.dumps({"command": command})
-        call = {"id": "write", "type": "function", "function": {"name": "shell", "arguments": arguments}}
-        message = {"role": "assistant", "content": "", "tool_calls": [call]}
+        call = ToolCall(id="write", name="shell", arguments=arguments)
+        message = ChatMessage(role="assistant", content="", tool_calls=(call,))
         return ModelTurn(message, (), (), None, "tool_calls", usage=TokenUsage(5, 2))
 
     return model, provider_error
@@ -2182,7 +2178,7 @@ class StuckGraderFactory(ShellSimMachineFactory):
     [
         ("hang", ["submission_failure"], ["verifier_deadline"]),
         ("command-timeout", ["submission_failure"], ["grader_timeout"]),
-        ("machine-lost", ["infra_error", "graded"], [None, None]),
+        ("machine-lost", ["infra_error", "graded"], ["execution", None]),
         ("setup-timeout", ["infra_error", "graded"], ["timeout", None]),
     ],
 )
@@ -2194,7 +2190,7 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
     )
 
     async def answer(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        return ModelTurn(ChatMessage("assistant", "red"), (), (), None, "stop", usage=TokenUsage(5, 2))
 
     model = rejecting_model(1, 400)[0] if rejected else answer
     config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
@@ -2222,7 +2218,7 @@ async def test_episode_requests_keep_a_smaller_output_limit_than_the_protocols(r
         received.append(request.options)
 
     options = {} if requested is None else {"max_tokens": requested}
-    request = ModelRequest(({"role": "user", "content": "Summarize."},), {**options, "extra_body": {"a": 1}})
+    request = ModelRequest((ChatMessage("user", "Summarize."),), {**options, "extra_body": {"a": 1}})
     await episode_turn(request, model=model, options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}})
 
     assert received == [{"max_tokens": sent, "temperature": 0.6, "extra_body": {"a": 1, "b": 2}}]
@@ -2288,12 +2284,12 @@ class ScriptedModel:
         self.asked = Counter()
 
     async def __call__(self, request):
-        question = request.messages[-1]["content"]
+        question = request.messages[-1].content
         message = self.messages[question]
         if isinstance(message, list):
             message = message[self.asked[question]]
         self.asked[question] += 1
-        message = message if isinstance(message, dict) else {"role": "assistant", "content": message}
+        message = ChatMessage.from_wire(message) if isinstance(message, dict) else ChatMessage("assistant", message)
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(3, 1))
 
 
@@ -2313,8 +2309,12 @@ def stored_run_identity(root):
     return run_identity(json.loads(ReadView(root).read_blob(RUN_OBJECT)))
 
 
+def first_generated_message(raw):
+    return next(entry for entry in raw["conversations"][0]["messages"] if entry["generation"] is not None)
+
+
 def stored_text(raw):
-    return raw["conversations"][0]["steps"][0]["turn"]["metadata"]["evaluation_raw_message"]["content"]
+    return raw["evaluation_raw_message"]["content"]
 
 
 @pytest.mark.asyncio
@@ -2376,7 +2376,7 @@ async def test_reuse_reads_source_responses_concurrently_and_asks_the_model_wher
     replies = ScriptedModel(dict.fromkeys(COLORS, "red"))
 
     async def unreachable_for_one_row(request):
-        if request.messages[-1]["content"] == "colors/1":
+        if request.messages[-1].content == "colors/1":
             raise ConnectionError("no endpoint")
         return await replies(request)
 
@@ -2561,7 +2561,7 @@ async def test_judged_reuse_keeps_retried_responses_in_the_source_and_the_regrad
 
     async def model(request):
         model_requests.append(request)
-        return ModelTurn({"role": "assistant", "content": r"\boxed{4}"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+        return ModelTurn(ChatMessage("assistant", r"\boxed{4}"), (), (), None, "stop", usage=TokenUsage(10, 1))
 
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     with pytest.raises(EvaluationInfrastructureError):

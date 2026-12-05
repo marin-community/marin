@@ -5,11 +5,11 @@
 
 import json
 
+from rltypes.grading import GradeResult, Outcome
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
 from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
 
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     ANSWER_FIELD,
@@ -60,12 +60,13 @@ def control_result(grade: GradeResult, name: str, expected_reward: float) -> Che
         detail += f"; error={grade.error}"
     if grade.detail and status != CheckStatus.PASS:
         detail += f"; detail={grade.detail}"
-    if grade.diagnostics and status != CheckStatus.PASS:
-        diagnostics = grade.diagnostics
+    if grade.process is not None and status != CheckStatus.PASS:
+        stdout = "" if grade.process.stdout is None else grade.process.stdout.text
+        stderr = "" if grade.process.stderr is None else grade.process.stderr.text
         detail += (
-            f"; exit_code={diagnostics['exit_code']}"
-            f"; stdout_tail={diagnostics['stdout'][-DIAGNOSTIC_TAIL_CHARS:]}"
-            f"; stderr_tail={diagnostics['stderr'][-DIAGNOSTIC_TAIL_CHARS:]}"
+            f"; exit_code={grade.process.exit_code}"
+            f"; stdout_tail={stdout[-DIAGNOSTIC_TAIL_CHARS:]}"
+            f"; stderr_tail={stderr[-DIAGNOSTIC_TAIL_CHARS:]}"
         )
     return CheckResult(check=name, status=status, detail=detail)
 

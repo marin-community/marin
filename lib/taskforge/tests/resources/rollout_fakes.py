@@ -6,7 +6,8 @@
 from collections.abc import Sequence
 from typing import override
 
-from rolloutengine.models import GradedRollout, Model, ModelRequest, ModelTurn, RolloutInterrupted, TaskRolloutSpec
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 
 from taskforge.resources.rollouts import Engine
 
@@ -22,7 +23,7 @@ class FakeEngine(Engine):
         index = len(self.rollout_ids)
         self.rollout_ids.append(rollout_id)
         reply = await model(ModelRequest((), {}))
-        self.replies.append(str(reply.message.get("content")))
+        self.replies.append(str(reply.message.content))
         result = self.results[index]
         if isinstance(result, RolloutInterrupted):
             raise result
@@ -30,4 +31,4 @@ class FakeEngine(Engine):
 
 
 async def twelve(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+    return ModelTurn(ChatMessage("assistant", "12"), (), (), None, "stop")

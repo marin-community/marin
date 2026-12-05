@@ -12,8 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from taskcompendium.grading import grade_remote_judge_answer
-from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.judge_prompts import SIMPLEQA_VERIFIED_GRADER_TEMPLATE
 from taskcompendium.importers.evalchemy.multichallenge import MULTICHALLENGE_JUDGE_TEMPLATE
 from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage
@@ -152,7 +153,7 @@ def test_simpleqa_verified_publishes_bare_question_and_judges_only_the_final_ans
             )
 
     (case,) = published_cases(simpleqa_verified_source(thinking=False), write_rows, tmp_path, monkeypatch)
-    assert conversation_messages(case.task.context.events) == [{"role": "user", "content": "Who wrote it?"}]
+    assert conversation_messages(case.task.context.events) == (ChatMessage(role="user", content="Who wrote it?"),)
     assert case.item.operation.response_selection == "final_only"
     assert case.item.groups == {"source_index": "0"}
     state, connection = judge_http
@@ -187,10 +188,10 @@ def test_multichallenge_replays_history_and_passes_on_the_expected_verdict(
 
     (source,) = multichallenge_sources()
     (case,) = published_cases(source, write_rows, tmp_path, monkeypatch)
-    assert conversation_messages(case.task.context.events) == [
-        {"role": role, "content": content}
+    assert conversation_messages(case.task.context.events) == tuple(
+        ChatMessage(role=role, content=content)
         for role, content in zip(conversation["role"], conversation["content"], strict=True)
-    ]
+    )
     assert case.item.operation.response_selection == "final_only"
     assert case.item.groups == {"axis": "INFERENCE_MEMORY"}
     state, connection = judge_http
@@ -226,7 +227,7 @@ def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_
     [source] = evaluation_benchmarks()["physics-verified"].resolve()
     (case,) = published_cases(source, write_rows, tmp_path, monkeypatch)
     _, user = conversation_messages(case.task.context.events)
-    assert user == {"role": "user", "content": "(a) Find f. (b) Find n."}
+    assert user == ChatMessage(role="user", content="(a) Find f. (b) Find n.")
     state, connection = judge_http
     verdicts = {"answers": [{"correct": "yes"}, {"correct": "no"}], "confidence": 70}
     state["response"] = judge_response("PHYSICS-Verified", reply=json.dumps(verdicts))

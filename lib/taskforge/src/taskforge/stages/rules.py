@@ -7,7 +7,7 @@
 import math
 from collections import Counter
 
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 
 from taskforge.model.review import (
     Accept,
@@ -112,7 +112,8 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         f"{count} ungraded trial(s): {cause}" for cause, count in causes.items() if CAUSE_DECISIONS.get(cause) is Modify
     )
     findings += tuple(
-        f"{trial.grade.error or trial.cause}\n{trial.grade.diagnostics.get('stderr', '')}"
+        f"{trial.grade.error or trial.cause}\n"
+        f"{'' if trial.grade.process is None or trial.grade.process.stderr is None else trial.grade.process.stderr.text}"
         for trial in trials
         if CAUSE_DECISIONS.get(trial.cause) is Modify and trial.grade is not None
     )

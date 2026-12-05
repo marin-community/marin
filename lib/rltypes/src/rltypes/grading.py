@@ -1,14 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Structured TaskCompendium grading outcomes."""
+"""Shared grading outcomes, failures, and serialized grade models."""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
-from rigging.task_errors import (
+from pydantic import BaseModel
+
+from rltypes.task_errors import (
     REWARD_FILE_EMPTY_ERROR,
     REWARD_FILE_NOT_FOUND_ERROR,
     VERIFIER_OUTPUT_PARSE_ERROR,
@@ -17,9 +19,6 @@ from rigging.task_errors import (
     ErrorIdentity,
 )
 
-GRADING_DURATION_SECONDS = "grading_duration_seconds"
-GRADING_FAILURE = "grading_failure"
-
 
 class Outcome(StrEnum):
     GRADED = "graded"
@@ -27,6 +26,7 @@ class Outcome(StrEnum):
     INVALID_TASK = "invalid_task"
     INFRA_ERROR = "infra_error"
     UNAVAILABLE = "unavailable"
+    SKIPPED = "skipped"
 
 
 class GradingFailure(StrEnum):
@@ -41,6 +41,37 @@ class GradingFailure(StrEnum):
     """Grading, from output capture through the verifier, outlasted the engine's verifier deadline."""
 
 
+class GradeVerdict(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    NOT_REPORTED = "not_reported"
+
+
+class CapturedStream(BaseModel):
+    text: str
+    truncated: bool
+
+
+class GraderProcess(BaseModel):
+    """The grader process outcome and the bounded evidence from each stream."""
+
+    exit_reason: Literal["exited", "timed_out"] | None = None
+    exit_code: int | None = None
+    stdout: CapturedStream | None = None
+    stderr: CapturedStream | None = None
+
+
+class GraderSource(StrEnum):
+    """The stage that produced a grading result or prevented grading."""
+
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
+    HARNESS = "harness"
+    EPISODE = "episode"
+    GROUP_GRADER = "group_grader"
+
+
 @dataclass(frozen=True)
 class GradeResult:
     status: Outcome
@@ -53,6 +84,16 @@ class GradeResult:
     score_min: float = 0.0
     score_max: float = 1.0
     verifier_setup_seconds: float = 0.0
+    duration_seconds: float | None = None
+    process: GraderProcess | None = None
+
+    @property
+    def is_scored(self) -> bool:
+        """Whether grading produced a usable score (either GRADED or SUBMISSION_FAILURE)."""
+        return self.status in SCORED_OUTCOMES
+
+
+SCORED_OUTCOMES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(

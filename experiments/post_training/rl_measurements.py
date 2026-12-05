@@ -31,7 +31,7 @@ from marin.rl.skyrl_records import (
 from pydantic import BaseModel
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_presets as presets

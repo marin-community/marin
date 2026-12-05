@@ -25,12 +25,13 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
+from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
 from shellbox.machine import Machine
 
 from rolloutengine.chat import CONTEXT_LENGTH_CODE, CONTEXT_LENGTH_PHRASES
 from rolloutengine.harness.external import AgentCompletion
-from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt, RolloutEnded
+from rolloutengine.models import ContextWindowExceeded, Prompt, RolloutEnded
 
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 TOKENIZE_PATH = "/tokenize"
@@ -90,15 +91,16 @@ def chat_prompt(payload: dict[str, Any]) -> Prompt:
     extra_body = {key: options.pop(key) for key in list(options) if key not in CHAT_PARAMETERS}
     if extra_body:
         options["extra_body"] = extra_body
-    return Prompt(tuple(payload["messages"]), options)
+    return Prompt(chat_messages_from_wire(payload["messages"]), options)
 
 
 def chat_completion(turn: ModelTurn, model: str) -> dict[str, Any]:
-    """The OpenAI chat completion of ``turn``, with the reasoning and refusal that ``ChatModel`` keeps as metadata."""
-    message = dict(turn.message)
-    for key in ("reasoning", "refusal"):
-        if key in turn.metadata and key not in message:
-            message[key] = turn.metadata[key]
+    """The OpenAI chat completion of ``turn``, restoring provider ``reasoning`` and ``refusal``."""
+    message = turn.message.to_wire()
+    if turn.reasoning is not None and "reasoning" not in message:
+        message["reasoning"] = turn.reasoning
+    if turn.refusal is not None and "refusal" not in message:
+        message["refusal"] = turn.refusal
     if turn.usage is not None:
         prompt_tokens, completion_tokens = turn.usage.prompt_tokens, turn.usage.completion_tokens
     else:

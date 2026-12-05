@@ -14,9 +14,11 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from finestore.rl.run_records import normalize_verification_status
 from marina.applets import AppletServices
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.paged_listing import is_child
+from rltypes.grading import Outcome
 
 MIB = 1024 * 1024
 MAX_OBJECT_BYTES = 16 * MIB
@@ -150,11 +152,13 @@ def rollout_summary(archive: ArchiveIndex) -> RolloutSummary:
             and (message.get("content") or message.get("reasoning") or message.get("tool_calls"))
             for message in map(as_object, messages)
         )
+    raw_status = verification.get("status")
+    verification_status = normalize_verification_status(raw_status) if isinstance(raw_status, str) else None
     if record and ("response" in record or "output_response" in record) and not has_response:
         outcome = "no_response"
-    elif verification.get("status") == "error":
+    elif verification_status == Outcome.INFRA_ERROR:
         outcome = "verifier_error"
-    elif reward is None or verification.get("status") in ("unavailable", "skipped"):
+    elif reward is None or verification_status in (Outcome.UNAVAILABLE, Outcome.SKIPPED):
         outcome = "unscored"
     elif reward >= 1:
         outcome = "pass"

@@ -23,10 +23,11 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import Backend, CommandSemantics, HostImage, MachineSpec
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import EnvironmentRequirements, FunctionDefinition, ShellToolBinding, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Converter, ImportRejection, NormalizedTask, RawRow
@@ -126,7 +127,7 @@ async def test_quick_parquet_rollout_grades_correct_and_wrong_answers(case, tmp_
         engine,
         machine_runtime,
         rollout_spec,
-        shell_call,
+        tool_call,
     )
 
     source = next(source for module in (math, code, python_tests) for source in module.sources() if source.name == case)
@@ -181,13 +182,10 @@ async def test_quick_parquet_rollout_grades_correct_and_wrong_answers(case, tmp_
     assert len(rows) == 1 and rows[0]["normalization_kind"] is None
     task = TaskSpec.model_validate_json(rows[0]["task_json"])
     for candidate, expected in zip(candidates, (1.0, 0.0), strict=True):
-        messages = [{"role": "assistant", "content": candidate}]
+        messages = [ChatMessage(role="assistant", content=candidate)]
         if case != "math500":
-            call = shell_call(candidate)
-            function = call["tool_calls"][0]["function"]
-            function["name"] = tool_name or "terminal"
-            function["arguments"] = json.dumps({"script" if tool_name else "cmd": candidate})
-            messages = [call, {"role": "assistant", "content": "Done."}]
+            call = tool_call(tool_name or "terminal", {"script" if tool_name else "cmd": candidate}, call_id="call-1")
+            messages = [call, ChatMessage(role="assistant", content="Done.")]
         model = ReplayModel(messages)
         shell = ShellHarness(command_timeout=None, shell_tool=ShellToolConfig(name="terminal", command_parameter="cmd"))
         result = await engine(model, {"local": machines}, harnesses={SHELL: shell}).run_task(

@@ -42,7 +42,6 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import NormalizedR
 from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
 from math import fsum
 import numpy as np
-from skyrl_gym.verification import VerificationStatus
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.trajectory_runners.trajectory_processing import (
     graded_row_indices,
@@ -240,7 +239,7 @@ class RowFacts:
             if results is not None
             else (False,) * count,
             verifier_task_pass=tuple(
-                None if result is None else result.passed if result.status is VerificationStatus.VERIFIED else False
+                None if result is None else result.passed if result.is_scored else False
                 for result in results
             )
             if results is not None

@@ -9,15 +9,9 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
-from rolloutengine.models import (
-    GradedRollout,
-    GradedRolloutInterrupted,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutOperation,
-    TraceMode,
-)
+from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.models import GradedRolloutInterrupted, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -30,7 +24,6 @@ from shellbox.machine import (
     Result,
 )
 from shellbox.task import MachineFactory
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 
@@ -170,7 +163,7 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
 
 
 async def twelve(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+    return ModelTurn(ChatMessage("assistant", "12"), (), (), None, "stop")
 
 
 async def test_grades_and_solver_share_clean_machine_and_rehydrate_resources() -> None:

@@ -6,18 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import override
 
-from rolloutengine.models import (
-    GradedRollout,
-    Model,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutInterrupted,
-    RolloutOperation,
-    TaskRolloutSpec,
-)
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 from shellbox.image import TaskResource
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.effects.context import Context
@@ -93,9 +85,9 @@ class CandidateEngine(Engine):
         turn = await model(ModelRequest((), {}))
         return GradedRollout(
             Rollout(rollout_id or "grade", (), "stop"),
-            self.result or GradeResult(Outcome.GRADED, float(turn.message["content"] == "12")),
+            self.result or GradeResult(Outcome.GRADED, float(turn.message.content == "12")),
         )
 
 
 async def solver_model(request: ModelRequest) -> ModelTurn:
-    return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+    return ModelTurn(ChatMessage("assistant", "12"), (), (), None, "stop")

@@ -14,8 +14,7 @@ from typing import Any, Protocol
 
 from openai import AsyncOpenAI
 from openai.types.completion import Completion
-
-from rolloutengine.models import TokenUsage
+from rltypes.rollouts import TokenUsage
 
 
 class Tokenizer(Protocol):

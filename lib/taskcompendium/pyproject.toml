@@ -9,6 +9,7 @@ description = "Semantic task contracts, submission extraction, and shared gradin
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "marin-rigging>=0.2.139.dev37117265303",
+    "marin-rltypes",
     "pydantic>=2.0",
     "marin-verifyit[judge,math,reasoning-gym,schema]",
     "marin-shellbox",

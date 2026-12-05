@@ -5,7 +5,7 @@ import pytest
 
 from skyrl_gym.envs.aime.utils import normalize_final_answer
 from skyrl_gym.envs.aime.verifier import AIMEVerifier
-from skyrl_gym.verification import RolloutEvidence
+from rltypes.rollouts import ModelTurn
 
 
 @pytest.mark.parametrize(
@@ -29,5 +29,5 @@ def test_math500_answers_accept_equivalents_and_reject_wrong_answers(
 ):
     judge = AIMEVerifier(normalize_final_answer(expected))
     for answer, passed in [(correct, True), (wrong, False), ("", False)]:
-        result = judge.verify(RolloutEvidence(response=f"Answer: \\boxed{{{answer}}}"))
+        result = judge.verify(ModelTurn({}, (), (), None, "stop", text=f"Answer: \\boxed{{{answer}}}"))
         assert result.passed is passed

@@ -5,7 +5,7 @@
 
 from types import MappingProxyType
 
-from rigging.task_errors import SHARED_ERROR_CATEGORIES, ErrorCategory, compose_error_categories
+from rltypes.task_errors import SHARED_ERROR_CATEGORIES, ErrorCategory, compose_error_categories
 
 DAYTONA_CONFLICT_ERROR = "DaytonaConflictError"
 DAYTONA_CONNECTION_ERROR = "DaytonaConnectionError"

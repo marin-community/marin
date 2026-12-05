@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from rltypes.rollouts import ChatMessage
 
 from taskcompendium.chat import assistant_message, chat_conversation
 from taskcompendium.grading import grade_answer
@@ -81,7 +82,9 @@ def test_serialized_nemo_verifier_grades_in_fresh_process(tmp_path):
         "result = grade_answer(specification, GradingAttempt(conversation)); "
         "print(json.dumps({'status':result.status, 'reward':result.reward}))"
     )
-    response = assistant_message(_action(row["expected_action"]["name"], row["expected_action"]["arguments"]))
+    response = assistant_message(
+        ChatMessage.from_wire(_action(row["expected_action"]["name"], row["expected_action"]["arguments"]))
+    )
     conversation = ConversationTrace(events=(*specification.context.events, response))
     completed = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), conversation.model_dump_json()],
@@ -280,7 +283,7 @@ def test_imported_final_call_constraints_distinguish_invalid_submission(require_
     row = json.loads((FIXTURES / "predicted-action.json").read_text())
     row["responses_create_params"]["tool_choice"] = "required" if require_call else "auto"
     specification = import_row(row, canonical_sha256(row))
-    final = assistant_message({"role": "assistant", "content": "No action"})
+    final = assistant_message(ChatMessage(role="assistant", content="No action"))
     attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("submission_failure" if require_call else "graded", 0.0)
@@ -293,7 +296,7 @@ def test_imported_final_call_constraints_distinguish_invalid_submission(require_
 def test_nonobject_final_arguments_are_scored_submission_failures(arguments):
     row = json.loads((FIXTURES / "predicted-action.json").read_text())
     specification = import_row(row, canonical_sha256(row))
-    final = assistant_message(_action(row["expected_action"]["name"], arguments))
+    final = assistant_message(ChatMessage.from_wire(_action(row["expected_action"]["name"], arguments)))
     attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("submission_failure", 0.0)
@@ -307,7 +310,9 @@ def test_imported_parallel_actions_accept_multiple_final_calls():
     row["expected_action"] = {"type": "function_call_batch", "calls": [original_call, original_call]}
     specification = import_row(row, canonical_sha256(row))
     single = _action(original_call["name"], original_call["arguments"])["tool_calls"][0]
-    final = assistant_message({"role": "assistant", "tool_calls": [single, {**single, "id": "second"}]})
+    final = assistant_message(
+        ChatMessage.from_wire({"role": "assistant", "tool_calls": [single, {**single, "id": "second"}]})
+    )
     attempt = GradingAttempt(ConversationTrace(events=(*specification.context.events, final)))
     result = grade_answer(specification, attempt)
     assert (result.status, result.reward) == ("graded", 1.0)

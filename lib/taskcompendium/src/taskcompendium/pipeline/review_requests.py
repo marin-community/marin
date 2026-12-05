@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pydantic import JsonValue
+from rltypes.rollouts import ChatMessage
 from zephyr import counters
 
 from taskcompendium.chat import assistant_message
@@ -132,7 +133,7 @@ def batch_tool_arguments(output: str, task_ids: Sequence[str], *, tool_name: str
             # GLM's relay reports completed tool calls with finish_reason=stop.
             if len(choices) != 1 or choices[0]["finish_reason"] not in {"tool_calls", "stop"}:
                 raise ValueError("Incomplete or truncated structured response")
-            message = assistant_message(choices[0]["message"])
+            message = assistant_message(ChatMessage.from_wire(choices[0]["message"]))
             if (
                 not isinstance(message, AssistantToolCalls)
                 or len(message.calls) != 1

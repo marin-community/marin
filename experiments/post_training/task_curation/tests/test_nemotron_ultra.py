@@ -10,8 +10,8 @@ import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import Outcome
 from taskcompendium.grader import grader_config
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,

@@ -8,16 +8,16 @@ import os
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import Any
 
 from pydantic import ValidationError
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage
 from shellbox.context import ShellboxContext
 from shellbox.machine import Machine
 from shellbox.requirements import machine_spec
 from shellbox.users import without_user
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     AssistantToolCalls,
@@ -66,7 +66,7 @@ def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
 
 
 def _grading_attempt(
-    messages: tuple[dict[str, Any], ...],
+    messages: tuple[ChatMessage, ...],
     model_message_indices: tuple[int, ...],
     outputs: dict[str, bytes],
     *,

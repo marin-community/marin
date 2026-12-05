@@ -12,10 +12,11 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol
 
+from rltypes.rollouts import ChatMessage, ModelTurn, Transition
 from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
-from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, EventSink, Prompt, RolloutLimits
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -94,7 +95,7 @@ class ModelSession(Protocol):
 
     async def reply(
         self,
-        observations: tuple[dict[str, Any], ...],
+        observations: tuple[ChatMessage, ...],
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
@@ -110,9 +111,10 @@ class ModelSession(Protocol):
     def record(
         self,
         *,
-        observations: tuple[dict[str, Any], ...] = (),
+        observations: tuple[ChatMessage, ...] = (),
         data: object = None,
         metrics: Mapping[str, Any] | None = None,
+        transition: Transition | None = None,
     ) -> None:
         """Add to the step of the last turn: observations that the model never receives, data, and metrics.
 

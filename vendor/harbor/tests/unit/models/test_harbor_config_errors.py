@@ -9,7 +9,7 @@ from harbor.trial.errors import (
     RuntimeServiceError, TrialTimeoutError, VerifierTimeoutError,
 )
 from harbor_config.errors import ERROR_CATEGORIES, is_resume_retryable
-from rigging.task_errors import (
+from rltypes.task_errors import (
     ErrorCategory,
     ErrorIdentity,
     RetryDisposition,

@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "marin-rigging",
+    "marin-rltypes",
     "marin-shellbox",
     "pydantic>=2.11.7",
     "shortuuid>=1.0.13",
@@ -85,6 +86,7 @@ module-name = ["harbor", "harbor_config"]
 
 [tool.uv.sources]
 marin-finestore = { path = "../../lib/finestore", editable = true }
+marin-rltypes = { path = "../../lib/rltypes", editable = true }
 marin-rigging = { path = "../../lib/rigging", editable = true }
 marin-shellbox = { path = "../../lib/shellbox", editable = true }
 marin-finelog = { path = "../../lib/finelog", editable = true }

@@ -1,8 +1,8 @@
 """IFEval rollout, preflight, and bounded grading use the same checks."""
 
 import pytest
-from rolloutengine.models import ModelTurn
-from taskcompendium.grading_result import Outcome
+from rltypes.rollouts import ModelTurn
+from rltypes.grading import Outcome
 from skyrl_gym.answer_tasks import grade_ifeval
 from skyrl_gym.envs.data_contracts import get_data_contract
 

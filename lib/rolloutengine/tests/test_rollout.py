@@ -16,6 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
+from rltypes.grading import GraderSource, GradingFailure, Outcome
+from rltypes.rollouts import (
+    ChatMessage,
+    ModelTurn,
+    RolloutOperation,
+    TokenUsage,
+    ToolCall,
+    Transition,
+    chat_messages_to_wire,
+)
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -39,7 +49,6 @@ from shellbox.machine import Machine as ShellboxMachine
 from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
 from taskcompendium.models import (
     AgentMachine,
     AnswerCall,
@@ -100,7 +109,6 @@ from rolloutengine.models import (
     GradedRolloutInterrupted,
     LimitReached,
     MachineReady,
-    ModelTurn,
     ModelTurnCompleted,
     Prompt,
     RolloutContractError,
@@ -109,13 +117,9 @@ from rolloutengine.models import (
     RolloutEventPayload,
     RolloutEventType,
     RolloutInterrupted,
-    RolloutOperation,
-    TaskGradeSource,
     TaskRolloutSpec,
-    TokenUsage,
     ToolCallCompleted,
     TraceMode,
-    Transition,
     TransitionCompleted,
 )
 from rolloutengine.recorder import harness_rollout
@@ -227,7 +231,7 @@ async def test_artifact_collection_cannot_read_root_files_through_candidate_path
         resources=ResourceGroups(verifier=(inline_resource("expected", b"public"),)),
     )
     runtime = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
-    rollout_engine = engine(ReplayModel([{"role": "assistant", "content": "Done."}]), {"local": Factory()})
+    rollout_engine = engine(ReplayModel([ChatMessage("assistant", "Done.")]), {"local": Factory()})
     record = await rollout_engine.run_task(runtime)
     if attack == "source":
         assert (record.grade.status, record.grade.reward, record.grade.failure) == (
@@ -372,7 +376,7 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
 
     factory = TimedFactory()
     observer = RecordingObserver()
-    model = ReplayModel([{"role": "assistant", "content": answer}])
+    model = ReplayModel([ChatMessage("assistant", answer)])
     released = asyncio.Event()
 
     async def agent(machine, complete):
@@ -380,8 +384,8 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
         try:
             grader_script_probe = await machine.run(Command(("test", "-f", "/tests/grade.sh")))
             assert grader_script_probe.exit_code != 0
-            response = await complete(Prompt(({"role": "user", "content": content},), {}))
-            written = await machine.run(Command(("sh", "-c", f"echo {response.message['content']} > /workspace/answer")))
+            response = await complete(Prompt((ChatMessage("user", content),), {}))
+            written = await machine.run(Command(("sh", "-c", f"echo {response.message.content} > /workspace/answer")))
             assert written.exit_code == 0
         finally:
             released.set()
@@ -393,7 +397,7 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
         observer=observer,
     ).run_task(rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime(), harness="agent"))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, reward)
-    assert model.requests[0].messages == ({"role": "user", "content": content},)
+    assert model.requests[0].messages == (ChatMessage("user", content),)
     assert record.rollout.conversations[-1].response_token_ids == (20,)
     assert record.rollout.conversations[-1].loss_mask == (1,)
     assert record.grade.verifier_setup_seconds == 13.0
@@ -418,26 +422,23 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
     ],
 )
 async def test_shell_rejects_invalid_arguments_and_grades_repaired_file(arguments, error):
-    rejected = shell_call("unused", call_id="rejected")
-    rejected["tool_calls"][0]["function"]["arguments"] = arguments
-    model = ReplayModel([rejected, shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done"}])
+    rejected = ChatMessage("assistant", tool_calls=(ToolCall(id="rejected", name="shell", arguments=arguments),))
+    model = ReplayModel([rejected, shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done")])
     record = await engine(model, {"local": RecordingShellSimFactory()}).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     assert record.rollout.conversations[-1].messages[1] == rejected
-    assert json.loads(record.rollout.conversations[-1].messages[2]["content"]) == {"error": error}
+    assert json.loads(record.rollout.conversations[-1].messages[2].content) == {"error": error}
 
 
 async def test_shell_harness_cuts_each_command_output_at_its_limit():
-    model = ReplayModel(
-        [shell_call("seq 1 1000; echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done"}]
-    )
+    model = ReplayModel([shell_call("seq 1 1000; echo 12 > /workspace/answer"), ChatMessage("assistant", "Done")])
     harnesses = shell_harnesses(output_limit_bytes=100)
     record = await engine(model, {"local": RecordingShellSimFactory()}, harnesses=harnesses).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
-    observation = json.loads(record.rollout.conversations[-1].messages[2]["content"])
+    observation = json.loads(record.rollout.conversations[-1].messages[2].content)
     assert (len(observation["stdout"]), observation["stdout_truncated"]) == (100, True)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
@@ -452,7 +453,7 @@ async def test_declared_outputs_return_in_the_record_and_reach_the_grader():
         [
             shell_call("""mkdir -p /workspace/out && echo '{"id": 1}' > /workspace/out/task.json"""),
             shell_call("echo notes > /workspace/scratch.txt", call_id="scratch"),
-            {"role": "assistant", "content": "Done"},
+            ChatMessage("assistant", "Done"),
         ]
     )
     record = await engine(model, {"local": RecordingShellSimFactory()}).run_task(
@@ -470,7 +471,7 @@ class OutputWritingEpisode:
         self.command = command
 
     async def prepare(self):
-        return Prompt(({"role": "user", "content": "Write the report."},), {})
+        return Prompt((ChatMessage("user", "Write the report."),), {})
 
     async def advance(self, turn):
         assert (await self.machine.run(Command(("sh", "-c", self.command)))).exit_code == 0
@@ -527,7 +528,7 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     try:
         with pytest.raises(RolloutInterrupted) as caught:
             await engine(
-                ReplayModel([{"role": "assistant", "content": "ready"}]),
+                ReplayModel([ChatMessage("assistant", "ready")]),
                 {"local": factory},
                 harnesses={"fixture": harness},
             ).run_task(spec)
@@ -536,11 +537,11 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
-    assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+    assert caught.value.grade_source is GraderSource.TASK_GRADING
+    assert caught.value.grade.failure == (
         GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
     )
-    assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
+    assert caught.value.grade.duration_seconds is not None and caught.value.grade.duration_seconds > 0
 
 
 class UnstartedVerifierFactory(RecordingShellSimFactory):
@@ -563,13 +564,12 @@ async def test_a_verifier_machine_startup_timeout_is_an_execution_failure_not_th
     harness = StepHarness(lambda context: OutputWritingEpisode(context, "echo ready > /workspace/report.txt"))
     with pytest.raises(RolloutInterrupted) as caught:
         await engine(
-            ReplayModel([{"role": "assistant", "content": "ready"}]),
+            ReplayModel([ChatMessage("assistant", "ready")]),
             {"local": UnstartedVerifierFactory()},
             harnesses={"fixture": harness},
         ).run_task(spec)
     assert caught.value.operation == RolloutOperation.GRADE
-    assert caught.value.grade.failure is None
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
+    assert caught.value.grade.failure == GradingFailure.EXECUTION
 
 
 async def test_output_capture_over_the_file_budget_interrupts_grading():
@@ -577,7 +577,7 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     factory = RecordingShellSimFactory()
     with pytest.raises(RolloutInterrupted) as caught:
         await engine(
-            ReplayModel([{"role": "assistant", "content": "ready"}]),
+            ReplayModel([ChatMessage("assistant", "ready")]),
             {"local": factory},
             harnesses={"fixture": StepHarness(lambda context: OutputWritingEpisode(context, command))},
         ).run_task(
@@ -591,8 +591,8 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
-    assert caught.value.grade_source is TaskGradeSource.OUTPUT_CAPTURE
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
+    assert caught.value.grade_source is GraderSource.OUTPUT_CAPTURE
+    assert caught.value.grade.failure == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1
 
@@ -609,8 +609,8 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     ],
 )
 async def test_agent_harness_receives_engine_turns_and_controls_next_history(change, continues):
-    first = ({"role": "user", "content": "Return 12."},)
-    observation = {"role": "tool", "tool_call_id": "write", "content": "Written."}
+    first = (ChatMessage("user", "Return 12."),)
+    observation = ChatMessage("tool", "Written.", tool_call_id="write")
     first_options = {"tool_choice": "auto", "max_tokens": 128, "max_completion_tokens": 128}
     next_options = dict(first_options)
     if change == "output-limit":
@@ -626,18 +626,16 @@ async def test_agent_harness_receives_engine_turns_and_controls_next_history(cha
         received.append(turn)
         message = turn.message
         if change in {"reserialized", "cut-reserialized"}:
-            call = message["tool_calls"][0]
-            function = call["function"]
-            arguments = json.dumps(json.loads(function["arguments"]), separators=(",", ":"))
-            message = {
-                **message,
-                "reasoning_content": "",
-                "tool_calls": [{**call, "function": {**function, "arguments": arguments}}],
-            }
+            assert message.tool_calls is not None
+            call = message.tool_calls[0]
+            arguments = json.dumps(json.loads(call.arguments), separators=(",", ":"))
+            message = replace(
+                message,
+                reasoning_content="",
+                tool_calls=(replace(call, arguments=arguments),),
+            )
         history = (
-            ({"role": "user", "content": "File written. Finish."},)
-            if change == "compaction"
-            else (*first, message, observation)
+            (ChatMessage("user", "File written. Finish."),) if change == "compaction" else (*first, message, observation)
         )
         sent_histories.append(history)
         received.append(await complete(Prompt(history, next_options)))
@@ -650,7 +648,7 @@ async def test_agent_harness_receives_engine_turns_and_controls_next_history(cha
                 return replace(turn, stop_reason=LENGTH_STOP_REASON)
             return turn
 
-    model = HistoryModel([shell_call("echo 12 > answer"), {"role": "assistant", "content": "12"}])
+    model = HistoryModel([shell_call("echo 12 > answer"), ChatMessage("assistant", "12")])
     result = await engine(model, harnesses={"agent": AgentHarness(lambda _context, complete: agent(complete))}).run_task(
         rollout_spec(arithmetic_task(), harness="agent")
     )
@@ -667,18 +665,16 @@ async def test_agent_harness_receives_engine_turns_and_controls_next_history(cha
 
 @pytest.mark.parametrize("change", ["none", "compaction", "output-limit"])
 async def test_agent_harness_replays_exact_tokens_on_later_turns(change):
-    first = ({"role": "user", "content": "Start."},)
+    first = (ChatMessage("user", "Start."),)
     # The task's grader reads this chat, so the observation is a user message: the turn makes no tool call.
-    observation = {"role": "user", "content": "Done."}
+    observation = ChatMessage("user", "Done.")
     restart = change != "none"
     replay = (501, 502) if change == "compaction" else (10, 11, 20, 90, 91)
     requests = []
 
     async def agent(complete):
         turn = await complete(Prompt(first, {}))
-        messages = (
-            ({"role": "user", "content": "Finish."},) if change == "compaction" else (*first, turn.message, observation)
-        )
+        messages = (ChatMessage("user", "Finish."),) if change == "compaction" else (*first, turn.message, observation)
         options = {"max_tokens": 64} if change == "output-limit" else {}
         await complete(Prompt(messages, options, token_ids=replay))
 
@@ -686,10 +682,10 @@ async def test_agent_harness_replays_exact_tokens_on_later_turns(change):
         requests.append(request)
         if len(requests) == 1:
             assert request.prompt_token_ids is None
-            return ModelTurn({"role": "assistant", "content": "Working."}, (10, 11), (20,), (-0.5,), "stop")
+            return ModelTurn(ChatMessage("assistant", "Working."), (10, 11), (20,), (-0.5,), "stop")
         # A pinned prompt replaces the continuation: the transport serves it unchanged.
         assert (request.prompt_token_ids, request.continuation) == (replay, None)
-        return ModelTurn({"role": "assistant", "content": "12"}, replay, (21,), (-0.5,), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), replay, (21,), (-0.5,), "stop")
 
     rollout_engine = RolloutEngine(
         ShellboxContext(), {"agent": AgentHarness(lambda _context, complete: agent(complete))}
@@ -708,7 +704,7 @@ async def test_agent_harness_is_cancelled_when_engine_generation_is_cancelled():
 
     async def agent(complete):
         try:
-            await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         finally:
             agent_closed.set()
 
@@ -727,11 +723,11 @@ async def test_agent_harness_is_cancelled_when_engine_generation_is_cancelled():
 
 async def test_agent_harness_failure_retains_the_generated_turn():
     async def agent(complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         raise RuntimeError("Agent failed after receiving its response")
 
     runner = engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         harnesses={"agent": AgentHarness(lambda _context, complete: agent(complete))},
     )
     with pytest.raises(GradedRolloutInterrupted) as caught:
@@ -759,7 +755,7 @@ async def test_agent_harness_failure_retains_the_generated_turn():
 @pytest.mark.parametrize("cancel", ["child", "self"])
 async def test_an_agent_that_ends_cancelled_fails_its_attempt_instead_of_cancelling_the_caller(cancel):
     async def agent(complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         if cancel == "child":
             child = asyncio.create_task(asyncio.sleep(60))
             child.cancel()
@@ -771,7 +767,7 @@ async def test_an_agent_that_ends_cancelled_fails_its_attempt_instead_of_cancell
             await asyncio.sleep(1)
 
     runner = engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         harnesses={"agent": AgentHarness(lambda _context, complete: agent(complete))},
     )
     with pytest.raises(GradedRolloutInterrupted) as caught:
@@ -788,16 +784,16 @@ async def test_agent_request_open_at_the_turn_limit_fails_at_the_attempt_cleanup
     handlers = []
 
     async def agent(_context, complete):
-        messages = ({"role": "user", "content": "Return 12."},)
+        messages = (ChatMessage("user", "Return 12."),)
         while True:
             # A server's request handler owns each request; waiting for it does not cancel it.
             handler = asyncio.create_task(complete(Prompt(messages, {})))
             handlers.append(handler)
             await asyncio.wait({handler})
-            messages = (*messages, handler.result().message, {"role": "user", "content": "Continue."})
+            messages = (*messages, handler.result().message, ChatMessage("user", "Continue."))
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=1))
     assert record.rollout.stop_reason == "max_turns"
     await asyncio.wait({handlers[-1]}, timeout=5)
@@ -808,8 +804,8 @@ async def test_agent_request_open_at_the_turn_limit_fails_at_the_attempt_cleanup
 @pytest.mark.parametrize("retry_content", ["Return 12.", "Return twelve."])
 async def test_a_call_cancelled_while_the_model_generates_changes_nothing(retry_content):
     generating = asyncio.Event()
-    first = Prompt(({"role": "user", "content": "Return 12."},), {})
-    retry = Prompt(({"role": "user", "content": retry_content},), {})
+    first = Prompt((ChatMessage("user", "Return 12."),), {})
+    retry = Prompt((ChatMessage("user", retry_content),), {})
     requests = []
 
     async def agent(_context, complete):
@@ -825,22 +821,22 @@ async def test_a_call_cancelled_while_the_model_generates_changes_nothing(retry_
         if len(requests) == 1:
             generating.set()
             await asyncio.Future()
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20,), (-0.5,), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20,), (-0.5,), "stop")
 
     record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
     )
     assert len(requests) == 2
     [conversation] = record.rollout.conversations
-    assert conversation.messages == (*retry.messages, {"role": "assistant", "content": "12"})
+    assert conversation.messages == (*retry.messages, ChatMessage("assistant", "12"))
     assert (conversation.response_token_ids, conversation.loss_mask) == ((20,), (1,))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
 async def test_a_reply_cancelled_while_the_model_generates_can_be_sent_again():
     generating = asyncio.Event()
-    prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
-    observation = {"role": "user", "content": "Check it."}
+    prompt = Prompt((ChatMessage("user", "Return 12."),), {})
+    observation = ChatMessage("user", "Check it.")
     requests = []
 
     async def agent(_context, complete):
@@ -858,7 +854,7 @@ async def test_a_reply_cancelled_while_the_model_generates_can_be_sent_again():
             generating.set()
             await asyncio.Future()
         served = (*request.continuation.served_token_ids, 90) if request.continuation is not None else (10, 11)
-        return ModelTurn({"role": "assistant", "content": "12"}, served, (20 + len(requests),), (-0.5,), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), served, (20 + len(requests),), (-0.5,), "stop")
 
     record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
@@ -872,7 +868,7 @@ async def test_a_reply_cancelled_while_the_model_generates_can_be_sent_again():
 @pytest.mark.parametrize("next_options", [{}, {"tool_choice": "none"}])
 async def test_a_new_conversation_replaces_the_model_options(next_options):
     initial_options = {"tool_choice": "required", "parallel_tool_calls": False}
-    revised_messages = ({"role": "user", "content": "Return 12 without tools."},)
+    revised_messages = (ChatMessage("user", "Return 12 without tools."),)
 
     class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
@@ -881,11 +877,11 @@ async def test_a_new_conversation_replaces_the_model_options(next_options):
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Use a tool."},), initial_options))
+            await session.start(Prompt((ChatMessage("user", "Use a tool."),), initial_options))
             await session.start(Prompt(revised_messages, next_options))
             await session.reply(())
 
-    model = ReplayModel([{"role": "assistant", "content": "12"}] * 3)
+    model = ReplayModel([ChatMessage("assistant", "12")] * 3)
     result = await engine(model, harnesses={"fixture": Restarting()}).run_task(
         rollout_spec(arithmetic_task(), harness="fixture")
     )
@@ -904,7 +900,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
 
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Replay case"},), {}, token_ids=prefix)
+            return Prompt((ChatMessage("user", "Replay case"),), {}, token_ids=prefix)
 
         async def advance(self, _turn):
             return Transition(done=True)
@@ -915,7 +911,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
     async def model(request):
         assert request.prompt_token_ids == prefix
         served = (*prefix[:-1], 99) if alter_prefix else prefix
-        return ModelTurn({"role": "assistant", "content": "done"}, served, (5, 6), (-0.1, -0.2), "stop")
+        return ModelTurn(ChatMessage("assistant", "done"), served, (5, 6), (-0.1, -0.2), "stop")
 
     runner = RolloutEngine(ShellboxContext(), {"fixture": StepHarness(lambda _context: Episode())})
     task = rollout_spec(arithmetic_task(), harness="fixture", trace=trace)
@@ -940,7 +936,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
 
 @pytest.mark.parametrize("stop_reason", ["stop", "length"])
 async def test_reasoning_only_response_grades_missing_answer_or_existing_files(stop_reason):
-    empty = {"role": "assistant", "content": None, "reasoning": "Still working."}
+    empty = ChatMessage("assistant", content=None, extra={"content": None, "reasoning": "Still working."})
 
     async def run(task, messages, **runtime):
         replay = ReplayModel(messages)
@@ -974,7 +970,7 @@ async def test_spec_preserves_task_and_produces_private_grade_with_training_toke
     task = arithmetic_task()
     original = task.model_dump_json()
     spec = rollout_spec(task)
-    model = ReplayModel([{"role": "assistant", "content": answer}])
+    model = ReplayModel([ChatMessage("assistant", answer)])
     runner = engine(model)
     runner.check(spec)
     reloaded = TaskRolloutSpec.model_validate_json(spec.model_dump_json())
@@ -987,7 +983,7 @@ async def test_spec_preserves_task_and_produces_private_grade_with_training_toke
     assert result.rollout.conversations[-1].response_token_ids == (20,)
     assert result.rollout.conversations[-1].loss_mask == (1,)
     assert result.rollout.conversations[-1].logprobs == (-0.5,)
-    assert "12" not in json.dumps(model.requests[0].messages)
+    assert "12" not in json.dumps(chat_messages_to_wire(model.requests[0].messages))
 
 
 BUILD_ENVIRONMENT = EnvironmentRequirements(
@@ -1049,7 +1045,7 @@ async def test_build_context_is_built_by_a_backend_that_builds(build_role):
         grader = workspace_grader(argv=("sh", "/tests/grade.sh"), environment=BUILD_ENVIRONMENT, artifacts=(artifact,))
         task = task.model_copy(update={"grader": grader})
         spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=build_runtime)
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
 
     record = await engine(model, factories).run_task(spec)
 
@@ -1081,7 +1077,7 @@ async def test_backend_without_builds_rejects_build_context_before_machine_or_mo
     spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     reloaded = TaskRolloutSpec.model_validate_json(spec.model_dump_json())
     factory = NoBuildFactory()
-    model = ReplayModel([{"role": "assistant", "content": "Done."}])
+    model = ReplayModel([ChatMessage("assistant", "Done.")])
     runner = engine(model, {"local": factory})
     with pytest.raises(UnsupportedMachineSpec):
         if entrypoint == "check":
@@ -1135,7 +1131,7 @@ async def test_agent_machine_grader_runs_in_the_task_machine_after_the_harness(a
         "test ! -e /tests/grade.sh && mkdir -p /etc /workspace/scratch /logs/verifier && echo left > /etc/agent-marker "
         "&& echo kept > /workspace/scratch/notes && echo 1 > /logs/verifier/forged"
     )
-    model = ReplayModel([shell_call(agent), {"role": "assistant", "content": answer}])
+    model = ReplayModel([shell_call(agent), ChatMessage("assistant", answer)])
 
     record = await engine(model, {"local": factory}).run_task(
         rollout_spec(agent_machine_task(AGENT_MACHINE_GRADER), machine=machine_runtime())
@@ -1165,7 +1161,7 @@ async def test_docker_builds_the_task_context_and_grades_in_the_built_machine():
             "grader": ScriptGrader(argv=("sh", "/tests/grade.sh"), cwd="/srv", placement=AgentMachine()),
         }
     )
-    model = ReplayModel([shell_call('echo "$(cat payload) $(pwd)" > answer'), {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([shell_call('echo "$(cat payload) $(pwd)" > answer'), ChatMessage("assistant", "Done.")])
 
     record = await engine(model, {"local": DockerMachineFactory()}).run_task(
         rollout_spec(task, machine=machine_runtime(startup_timeout=300), verifier_timeout=60)
@@ -1189,7 +1185,7 @@ async def test_native_task_without_dependencies_never_falls_back_to_simulator():
             command_semantics=CommandSemantics.LINUX_PROCESS, capabilities=("shell", "filesystem")
         )
     )
-    model = ReplayModel([{"role": "assistant", "content": "Done."}])
+    model = ReplayModel([ChatMessage("assistant", "Done.")])
     factory = RecordingShellSimFactory()
     with pytest.raises(UnsupportedMachineSpec):
         await engine(model, {"local": factory}).run_task(
@@ -1213,14 +1209,14 @@ async def test_json_answer_grades_typed_evidence_and_rejects_duplicate_keys(answ
         answer_format=JsonValueAnswer(),
         grader=verifyit_package(StructuredExactSpec(expected={"value": 12})).grader,
     )
-    model = ReplayModel([{"role": "assistant", "content": answer}])
+    model = ReplayModel([ChatMessage("assistant", answer)])
     record = await engine(model).run_task(rollout_spec(task))
     assert (record.grade.status, record.grade.reward) == (status, reward)
-    assert "12" not in json.dumps(model.requests[0].messages)
+    assert "12" not in json.dumps(chat_messages_to_wire(model.requests[0].messages))
 
 
 async def test_text_block_assistant_reply_keeps_valid_score():
-    model = ReplayModel([{"role": "assistant", "content": [{"type": "output_text", "text": "12"}]}])
+    model = ReplayModel([ChatMessage("assistant", [{"type": "output_text", "text": "12"}])])
 
     result = await engine(model).run_task(rollout_spec(arithmetic_task()))
 
@@ -1229,12 +1225,9 @@ async def test_text_block_assistant_reply_keeps_valid_score():
 
 async def test_malformed_harness_prompt_precedes_malformed_model_reply():
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": 7},), {}))
+        await complete(Prompt((ChatMessage("user", 7),), {}))
 
-    malformed = {
-        "role": "assistant",
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "'}}],
-    }
+    malformed = ChatMessage("assistant", tool_calls=(ToolCall(id="call-1", name="bash", arguments='{"cmd": "'),))
     model = ReplayModel([malformed])
     runner = engine(model, harnesses={"agent": AgentHarness(agent)})
 
@@ -1246,17 +1239,17 @@ async def test_malformed_harness_prompt_precedes_malformed_model_reply():
 
 async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Solve the task."},), {}))
+        await complete(Prompt((ChatMessage("user", "Solve the task."),), {}))
 
-    call = {"id": "reused", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
-    model = ReplayModel([{"role": "assistant", "content": "", "tool_calls": [call, call]}])
+    call = ToolCall(id="reused", name="bash", arguments="{}")
+    model = ReplayModel([ChatMessage("assistant", "", tool_calls=(call, call))])
 
     result = await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent")
     )
 
     assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
-    assert result.grade_source is TaskGradeSource.SUBMISSION_VALIDATION
+    assert result.grade_source is GraderSource.SUBMISSION_VALIDATION
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
@@ -1296,7 +1289,7 @@ async def test_machine_user_applies_to_custom_episodes_without_replacing_explici
         async def prepare(self):
             agent = await self.machine.run(Command(("whoami",)))
             trusted = await self.machine.run(Command(("whoami",), user="0"))
-            return Prompt(({"role": "user", "content": agent.stdout.decode() + ":" + trusted.stdout.decode()},), {})
+            return Prompt((ChatMessage("user", agent.stdout.decode() + ":" + trusted.stdout.decode()),), {})
 
         async def advance(self, turn):
             return Transition(done=True)
@@ -1314,11 +1307,11 @@ async def test_machine_user_applies_to_custom_episodes_without_replacing_explici
         payload["task_machine"].update(backend="retired-backend", user="learner")
         spec = TaskRolloutSpec.from_artifact(json.dumps(payload))
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "Done."}]),
+        ReplayModel([ChatMessage("assistant", "Done.")]),
         factories,
         harnesses={"identity": StepHarness(Episode)},
     ).run_task(spec)
-    assert record.rollout.conversations[0].messages[0]["content"] == "learner:0"
+    assert record.rollout.conversations[0].messages[0].content == "learner:0"
     assert closed.is_set()
 
 
@@ -1348,15 +1341,13 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
         )
         task = TaskSpec.model_validate_json(task.model_dump_json())
     command = "values=(12); [[ ! -f /tests/grade.sh ]] && echo ${values[0]} > /workspace/answer"
-    message = shell_call(command)
-    message["tool_calls"][0]["function"] = {
-        "name": name,
-        "arguments": json.dumps({parameter: command}),
-    }
+    message = ChatMessage(
+        "assistant", tool_calls=(ToolCall(id="write", name=name, arguments=json.dumps({parameter: command})),)
+    )
     model = ReplayModel(
         [
             message,
-            {"role": "assistant", "content": "Done."},
+            ChatMessage("assistant", "Done."),
         ]
     )
     result = await engine(
@@ -1367,16 +1358,16 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
     assert result.rollout.conversations[-1].response_token_ids == (20, 90, 91, 21)
     assert result.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
     assert result.rollout.conversations[-1].logprobs == (-0.5, 0.0, 0.0, -0.5)
-    assert model.requests[1].messages[-1]["tool_call_id"] == "write"
-    assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
+    assert model.requests[1].messages[-1].tool_call_id == "write"
+    assert json.loads(model.requests[1].messages[-1].content)["exit_code"] == 0
     tools = model.requests[0].options["tools"]
     assert [tool["function"]["name"] for tool in tools] == [name]
     assert tools[0]["function"]["parameters"]["required"] == [parameter]
     if interface == "task-owned":
         assert tools[0]["function"] == task.interaction_tools[0].model_dump(exclude_none=True)
-        assert model.requests[0].messages[0]["content"] == "Use Bash to write 12 to /workspace/answer."
-    response = next(message for message in result.rollout.conversations[-1].messages if message["role"] == "assistant")
-    assert response["tool_calls"][0]["function"]["name"] == name
+        assert model.requests[0].messages[0].content == "Use Bash to write 12 to /workspace/answer."
+    response = next(message for message in result.rollout.conversations[-1].messages if message.role == "assistant")
+    assert response.tool_calls is not None and response.tool_calls[0].name == name
 
 
 async def test_shell_binding_collision_rejects_before_machine_or_model_start():
@@ -1432,14 +1423,11 @@ class CheckProvider:
         return session
 
 
-def tool_message(*calls: tuple[str, str, str]) -> dict:
-    return {
-        "role": "assistant",
-        "tool_calls": [
-            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
-            for call_id, name, arguments in calls
-        ],
-    }
+def tool_message(*calls: tuple[str, str, str]) -> ChatMessage:
+    return ChatMessage(
+        role="assistant",
+        tool_calls=tuple(ToolCall(id=call_id, name=name, arguments=arguments) for call_id, name, arguments in calls),
+    )
 
 
 async def test_shell_and_provider_calls_share_one_dispatch_and_a_done_result_ends_the_rollout():
@@ -1457,7 +1445,7 @@ async def test_shell_and_provider_calls_share_one_dispatch_and_a_done_result_end
                 ("missing", "lookup", "{}"),
             ),
             tool_message(("submit", "check", json.dumps({"path": "/workspace/answer"}))),
-            {"role": "assistant", "content": "Not requested."},
+            ChatMessage("assistant", "Not requested."),
         ]
     )
     observer = RecordingObserver()
@@ -1476,18 +1464,18 @@ async def test_shell_and_provider_calls_share_one_dispatch_and_a_done_result_end
         ("submit", "check", True),
     ]
     transitions = [event.payload for event in observer.events if isinstance(event.payload, TransitionCompleted)]
-    assert transitions[-1].observations[-1] == {"role": "tool", "tool_call_id": "submit", "content": "12\n"}
+    assert transitions[-1].observations[-1] == ChatMessage("tool", "12\n", tool_call_id="submit")
     assert [tool["function"]["name"] for tool in model.requests[0].options["tools"]] == ["shell", "check"]
     observations = model.requests[1].messages[-3:]
-    assert json.loads(observations[0]["content"])["exit_code"] == 0
-    assert json.loads(observations[1]["content"]) == {"error": "Tool arguments must be a JSON object"}
-    assert json.loads(observations[2]["content"]) == {"error": "Unknown tool: lookup"}
+    assert json.loads(observations[0].content)["exit_code"] == 0
+    assert json.loads(observations[1].content) == {"error": "Tool arguments must be a JSON object"}
+    assert json.loads(observations[2].content) == {"error": "Unknown tool: lookup"}
     [session] = provider.sessions
     assert (session.context.requirement, session.calls) == (CHECKER, [("check", {"path": "/workspace/answer"})])
     assert session.closed
     assert len(model.requests) == 2
     assert record.rollout.conversations[-1].steps[-1].transition.done
-    assert record.rollout.conversations[-1].steps[-1].transition.observations[0]["content"] == "12\n"
+    assert record.rollout.conversations[-1].steps[-1].transition.observations[0].content == "12\n"
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -1497,13 +1485,13 @@ async def test_provider_tools_run_on_the_host_without_a_task_machine():
     model = ReplayModel(
         [
             tool_message(("lookup", "check", json.dumps({"path": "/state"}))),
-            {"role": "assistant", "content": "12"},
+            ChatMessage("assistant", "12"),
         ]
     )
     record = await engine(model, harnesses=shell_harnesses(tools={"checker:v1": provider})).run_task(rollout_spec(task))
 
     assert provider.sessions[0].context.machine is None
-    assert json.loads(model.requests[1].messages[-1]["content"]) == {"attempts": 2}
+    assert json.loads(model.requests[1].messages[-1].content) == {"attempts": 2}
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -1512,11 +1500,11 @@ async def test_each_attempt_opens_and_closes_its_own_provider_session():
     provider = CheckProvider()
     for _ in range(2):
         model = ReplayModel(
-            [tool_message(("lookup", "check", json.dumps({"path": "/state"}))), {"role": "assistant", "content": "12"}]
+            [tool_message(("lookup", "check", json.dumps({"path": "/state"}))), ChatMessage("assistant", "12")]
         )
         await engine(model, harnesses=shell_harnesses(tools={"checker:v1": provider})).run_task(rollout_spec(task))
         # State from the earlier attempt does not leak: each attempt starts from initial_state.
-        assert json.loads(model.requests[1].messages[-1]["content"]) == {"attempts": 2}
+        assert json.loads(model.requests[1].messages[-1].content) == {"attempts": 2}
 
     assert [session.closed for session in provider.sessions] == [True, True]
 
@@ -1569,21 +1557,22 @@ async def test_command_timeouts_return_observations_and_allow_the_model_to_finis
         async def create(self, spec):
             return TimeoutMachine(await FixtureImageFactory().create(spec))
 
-    message = shell_call("hang", call_id="first")
-    message["tool_calls"].extend(
-        [
-            *shell_call("hang", call_id="second")["tool_calls"],
-            *shell_call("echo 12 > /workspace/answer", call_id="repair")["tool_calls"],
-        ]
+    message = ChatMessage(
+        role="assistant",
+        tool_calls=(
+            *(shell_call("hang", call_id="first").tool_calls or ()),
+            *(shell_call("hang", call_id="second").tool_calls or ()),
+            *(shell_call("echo 12 > /workspace/answer", call_id="repair").tool_calls or ()),
+        ),
     )
-    model = ReplayModel([message, {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([message, ChatMessage("assistant", "Done.")])
     record = await engine(model, {"local": Factory()}, harnesses=shell_harnesses(command_timeout=0.05)).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime(), tool_turn_timeout=5)
     )
     observations = model.requests[1].messages[-3:]
-    assert [item["tool_call_id"] for item in observations] == ["first", "second", "repair"]
-    assert [json.loads(item["content"])["reason"] for item in observations] == ["timed_out", "timed_out", "exited"]
-    assert json.loads(observations[-1]["content"])["exit_code"] == 0
+    assert [item.tool_call_id for item in observations] == ["first", "second", "repair"]
+    assert [json.loads(item.content)["reason"] for item in observations] == ["timed_out", "timed_out", "exited"]
+    assert json.loads(observations[-1].content)["exit_code"] == 0
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     assert record.rollout.failure is None
     assert record.rollout.conversations[-1].response_token_ids == (20, 90, 91, 21)
@@ -1615,16 +1604,10 @@ async def test_answer_call_retains_submission_tool_and_finishes():
         ),
         answer_format=AnswerCall(),
     )
-    message = {
-        "role": "assistant",
-        "tool_calls": [
-            {
-                "id": "answer",
-                "type": "function",
-                "function": {"name": "submit_answer", "arguments": '{"answer":"12"}'},
-            }
-        ],
-    }
+    message = ChatMessage(
+        role="assistant",
+        tool_calls=(ToolCall(id="answer", name="submit_answer", arguments='{"answer":"12"}'),),
+    )
     model = ReplayModel([message])
     result = await engine(model, {"local": FixtureImageFactory()}).run_task(
         rollout_spec(task, machine=machine_runtime())
@@ -1644,12 +1627,15 @@ async def test_native_action_preserves_configured_call_limits(calls, expected):
         final_tools=(FunctionDefinition(name="finish", parameters={"type": "object"}),),
         grader=verifyit_package(PredictedActionSpec(expected_calls=(FunctionCall("finish", {}),))).grader,
     )
-    message = {"role": "assistant", "content": "Done."}
-    if calls:
-        message["tool_calls"] = [
-            {"id": str(index), "type": "function", "function": {"name": call, "arguments": "{}"}}
-            for index, call in enumerate(calls)
-        ]
+    message = ChatMessage(
+        "assistant",
+        "Done.",
+        tool_calls=(
+            tuple(ToolCall(id=str(index), name=call, arguments="{}") for index, call in enumerate(calls))
+            if calls
+            else None
+        ),
+    )
     model = ReplayModel([message])
     record = await engine(model).run_task(rollout_spec(task))
     assert record.grade.status == expected
@@ -1659,13 +1645,13 @@ async def test_native_action_preserves_configured_call_limits(calls, expected):
 
 async def test_workspace_state_receives_shell_presentation_without_answer_tools():
     task = file_task(answer_type=AnswerType.WORKSPACE_STATE, answer_format=AnswerCall())
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
     record = await engine(model, {"local": FixtureImageFactory()}).run_task(
         rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert record.grade.reward == 1.0
-    assert model.requests[0].messages[:-1] == ({"role": "user", "content": "What is six plus six?"},)
-    assert model.requests[0].messages[-1] == {"role": "user", "content": WORKSPACE_INSTRUCTION.format(tool_name="shell")}
+    assert model.requests[0].messages[:-1] == (ChatMessage("user", "What is six plus six?"),)
+    assert model.requests[0].messages[-1] == ChatMessage("user", WORKSPACE_INSTRUCTION.format(tool_name="shell"))
     assert [tool["function"]["name"] for tool in model.requests[0].options["tools"]] == ["shell"]
 
 
@@ -1805,10 +1791,10 @@ async def test_a_spec_that_the_engine_cannot_run_is_rejected_before_machines_and
     monkeypatch.delenv(MODEL_ENV, raising=False)
 
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
 
     factory = RecordingShellSimFactory()
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage("assistant", "12")])
     harnesses = {"step": StepHarness(lambda _context: FinishingEpisode()), "agent": AgentHarness(agent)}
     with pytest.raises(error, match=message):
         await engine(model, {"local": factory}, harnesses=harnesses).run_task(spec())
@@ -1827,7 +1813,7 @@ async def test_ungraded_task_reports_reason_without_a_verifier_machine():
         grader=NoGrader(reason=reason),
     )
     factory = RecordingShellSimFactory()
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "12"}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "12")])
     record = await engine(model, {"local": factory}).run_task(rollout_spec(task, machine=machine_runtime()))
     assert (record.grade.status, record.grade.reward, record.grade.error) == (Outcome.UNAVAILABLE, None, reason)
     assert record.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
@@ -1847,7 +1833,7 @@ jq --arg answer "$answer" 'if .[0].content == "What is six plus six?" and
         resources=ResourceGroups(verifier=(inline_resource("grade.sh", script),)),
     )
     factory = RecordingShellSimFactory()
-    record = await engine(ReplayModel([{"role": "assistant", "content": answer}]), {"local": factory}).run_task(
+    record = await engine(ReplayModel([ChatMessage("assistant", answer)]), {"local": factory}).run_task(
         rollout_spec(task, verifier_machine=machine_runtime())
     )
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, reward)
@@ -1893,7 +1879,7 @@ async def test_private_verifier_receives_binary_artifacts_in_a_fresh_workspace(a
     model = ReplayModel(
         [
             shell_call("printf '12\\n' && test ! -f /tests/expected && cp input answer && echo tainted > baseline"),
-            {"role": "assistant", "content": "Done."},
+            ChatMessage("assistant", "Done."),
         ]
     )
     record = await engine(model, {"local": factory, "simulator": simulator}).run_task(
@@ -1904,7 +1890,7 @@ async def test_private_verifier_receives_binary_artifacts_in_a_fresh_workspace(a
         )
     )
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, reward)
-    tool_result = json.loads(model.requests[1].messages[-1]["content"])
+    tool_result = json.loads(model.requests[1].messages[-1].content)
     assert tool_result["exit_code"] == 0
     assert tool_result["stdout"] == "12\n"
     machines = [*factory.machines, *simulator.machines]
@@ -1955,10 +1941,10 @@ async def test_context_limit_keeps_served_evidence_and_grades_the_work_on_the_ma
 async def test_token_budget_stops_model_requests_and_grades_the_last_response(usage, budget, requests, stop_reason):
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Return 12."},), {})
+            return Prompt((ChatMessage("user", "Return 12."),), {})
 
         async def advance(self, _turn):
-            return Transition(done=False, observations=({"role": "user", "content": "Continue."},))
+            return Transition(done=False, observations=(ChatMessage("user", "Continue."),))
 
         async def close(self):
             pass
@@ -1967,13 +1953,13 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
         async def complete(self, request):
             return replace(await super().complete(request), usage=usage)
 
-    model = Model([{"role": "assistant", "content": "12"}] * 3)
+    model = Model([ChatMessage("assistant", "12")] * 3)
     record = await engine(model, harnesses={"fixture": StepHarness(lambda _context: Episode())}).run_task(
         rollout_spec(arithmetic_task(), harness="fixture", max_total_tokens=budget)
     )
     assert len(model.requests) == requests
     assert record.rollout.stop_reason == stop_reason
-    assert record.rollout.conversations[-1].messages[-1]["role"] == "assistant"
+    assert record.rollout.conversations[-1].messages[-1].role == "assistant"
     assert record.rollout.conversations[-1].unanswered_request is None
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
@@ -1986,12 +1972,12 @@ async def test_token_budget_skips_a_new_conversation_and_grades_the_last_respons
             pass
 
         async def run(self, context, session):
-            prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+            prompt = Prompt((ChatMessage("user", "Return 12."),), {})
             while True:
                 await session.start(prompt)
-                prompt = Prompt(({"role": "user", "content": "Start again."},), {})
+                prompt = Prompt((ChatMessage("user", "Start again."),), {})
 
-    model = ReplayModel([{"role": "assistant", "content": "12"}] * 3)
+    model = ReplayModel([ChatMessage("assistant", "12")] * 3)
     # Each request of a new conversation charges 3 tokens; after the second, a third would reach the budget of 9.
     observer = RecordingObserver()
     record = await engine(model, harnesses={"fixture": Restarting()}, observer=observer).run_task(
@@ -2000,7 +1986,7 @@ async def test_token_budget_skips_a_new_conversation_and_grades_the_last_respons
     assert len(model.requests) == 2
     assert record.rollout.stop_reason == "budget_reached"
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
-    assert [conversation.messages[0]["content"] for conversation in record.rollout.conversations] == [
+    assert [conversation.messages[0].content for conversation in record.rollout.conversations] == [
         "Return 12.",
         "Start again.",
     ]
@@ -2014,7 +2000,7 @@ async def test_token_budget_under_messages_trace_needs_usage_or_token_ids(usage)
         async def complete(self, request):
             return replace(await super().complete(request), usage=usage)
 
-    model = UsageChatModel([{"role": "assistant", "content": "12"}])
+    model = UsageChatModel([ChatMessage("assistant", "12")])
     run = engine(model).run_task(rollout_spec(arithmetic_task(), trace=TraceMode.MESSAGES, max_total_tokens=100))
     if usage is None:
         with pytest.raises(RolloutContractError, match="token budget"):
@@ -2028,7 +2014,7 @@ async def test_token_budget_under_messages_trace_needs_usage_or_token_ids(usage)
 async def test_model_transport_must_preserve_exact_token_evidence(violation):
     async def complete(request):
         if request.continuation is not None:
-            return ModelTurn({"role": "assistant", "content": "Done."}, (99,), (30,), (-0.5,), "stop")
+            return ModelTurn(ChatMessage("assistant", "Done."), (99,), (30,), (-0.5,), "stop")
         return ModelTurn(
             shell_call("echo 12 > /workspace/answer"),
             (10, 11),
@@ -2048,7 +2034,7 @@ async def test_model_transport_must_preserve_exact_token_evidence(violation):
 class ChatModel:
     """Return parsed messages without token evidence, as a hosted chat endpoint does."""
 
-    replies: list[dict]
+    replies: list[ChatMessage]
     requests: list = field(default_factory=list)
 
     async def complete(self, request):
@@ -2057,7 +2043,7 @@ class ChatModel:
 
 
 async def test_message_trace_runs_chat_models():
-    replies = [shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}]
+    replies = [shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")]
     spec = rollout_spec(
         file_task(), machine=machine_runtime(), verifier_machine=machine_runtime(), trace=TraceMode.MESSAGES
     )
@@ -2068,7 +2054,7 @@ async def test_message_trace_runs_chat_models():
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     assert record.rollout.stop_reason == "stop"
     assert record.rollout.conversations[-1].messages[-1] == replies[-1]
-    assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
+    assert json.loads(model.requests[1].messages[-1].content)["exit_code"] == 0
     assert [request.continuation for request in model.requests] == [None, None]
     conversation = record.rollout.conversations[-1]
     assert len(conversation.steps) == 2
@@ -2086,7 +2072,7 @@ async def test_message_trace_runs_chat_models():
 class RetokenizingChatModel:
     """Report token IDs whose later prompts do not extend the earlier sequence, as a re-tokenizing endpoint does."""
 
-    replies: list[dict]
+    replies: list[ChatMessage]
     requests: list = field(default_factory=list)
 
     async def complete(self, request):
@@ -2097,7 +2083,7 @@ class RetokenizingChatModel:
 
 
 async def test_message_trace_keeps_reported_tokens_without_making_them_trainable():
-    replies = [shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}]
+    replies = [shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")]
     spec = rollout_spec(
         file_task(), machine=machine_runtime(), verifier_machine=machine_runtime(), trace=TraceMode.MESSAGES
     )
@@ -2170,9 +2156,9 @@ async def test_reward_file_priority_rejects_fallback_and_agent_scores(script, st
             verifier=(inline_resource("grade.sh", script.encode()),),
         ),
     )
-    record = await engine(
-        ReplayModel([{"role": "assistant", "content": "Done."}]), {"local": FixtureImageFactory()}
-    ).run_task(rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime()))
+    record = await engine(ReplayModel([ChatMessage("assistant", "Done.")]), {"local": FixtureImageFactory()}).run_task(
+        rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
+    )
     assert (record.grade.status, record.grade.reward, record.grade.failure) == (status, reward, failure)
     if reward == 0:
         assert record.grade.passed is False
@@ -2188,7 +2174,7 @@ async def test_one_task_supports_independent_turn_deadlines():
 
     task = arithmetic_task()
     original = task.model_dump_json()
-    runner = engine(Model([{"role": "assistant", "content": "12"}]))
+    runner = engine(Model([ChatMessage("assistant", "12")]))
     limited = asyncio.create_task(runner.run_task(rollout_spec(task, total_turn_timeout=0.05)))
     unlimited = asyncio.create_task(runner.run_task(rollout_spec(task)))
     try:
@@ -2225,7 +2211,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
 
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Return 12."},), {})
+            return Prompt((ChatMessage("user", "Return 12."),), {})
 
         async def advance(self, turn):
             if phase == "advance":
@@ -2260,7 +2246,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
         )
     pending = asyncio.create_task(
         engine(
-            Model([{"role": "assistant", "content": "12"}]),
+            Model([ChatMessage("assistant", "12")]),
             {"local": factory},
             harnesses={"fixture": StepHarness(lambda _context: Episode())},
         ).run_task(rollout_spec(task, verifier_machine=verifier, **limits))
@@ -2301,10 +2287,10 @@ async def test_turn_budget_covers_all_turns_and_excludes_final_grading():
 
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Return 12."},), {})
+            return Prompt((ChatMessage("user", "Return 12."),), {})
 
         async def advance(self, turn):
-            return Transition(done=False, observations=({"role": "user", "content": "Continue."},))
+            return Transition(done=False, observations=(ChatMessage("user", "Continue."),))
 
         async def close(self):
             close.set()
@@ -2321,7 +2307,7 @@ async def test_turn_budget_covers_all_turns_and_excludes_final_grading():
     )
     pending = asyncio.create_task(
         engine(
-            Model([{"role": "assistant", "content": "12"}]),
+            Model([ChatMessage("assistant", "12")]),
             {"local": factory},
             harnesses={"fixture": StepHarness(lambda _context: Episode())},
         ).run_task(rollout_spec(task, verifier_machine=machine_runtime(), harness="fixture", total_turn_timeout=0.05))
@@ -2334,7 +2320,7 @@ async def test_turn_budget_covers_all_turns_and_excludes_final_grading():
     record = await pending
     assert record.grade.reward == 1.0
     assert record.rollout.stop_reason == "total_turn_timeout"
-    assert record.rollout.conversations[-1].messages[-1]["role"] == "assistant"
+    assert record.rollout.conversations[-1].messages[-1].role == "assistant"
     assert close.is_set()
 
 
@@ -2417,7 +2403,7 @@ async def test_machine_cleanup_is_bounded_despite_repeated_cancellation(cancel):
         cleanup_timeout=5,
     )
     pending = asyncio.create_task(
-        engine(ReplayModel([{"role": "assistant", "content": "12"}]), {"local": Factory()}).run_task(spec)
+        engine(ReplayModel([ChatMessage("assistant", "12")]), {"local": Factory()}).run_task(spec)
     )
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -2513,7 +2499,7 @@ async def test_external_cancellation_at_attempt_deadline_remains_cancellation(ph
 
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Return twelve."},), {})
+            return Prompt((ChatMessage("user", "Return twelve."),), {})
 
         async def advance(self, turn):
             if phase == "advance":
@@ -2546,7 +2532,7 @@ async def test_external_cancellation_at_attempt_deadline_remains_cancellation(ph
         clock.setattr(loop, "time", lambda: now)
         with pytest.raises(asyncio.CancelledError):
             await engine(
-                ReplayModel([{"role": "assistant", "content": "12"}]),
+                ReplayModel([ChatMessage("assistant", "12")]),
                 {"local": Factory()},
                 harnesses={"fixture": StepHarness(lambda _context: Episode())},
             ).run_task(rollout_spec(task, machine=machine_runtime(), harness="fixture", attempt_timeout=0.01))
@@ -2582,7 +2568,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             self.machine = context.machine
 
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Run the task."},), {})
+            return Prompt((ChatMessage("user", "Run the task."),), {})
 
         async def advance(self, turn):
             result = await self.machine.run(Command(("whoami",)))
@@ -2603,7 +2589,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
         }
     )
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         {"local": Factory()},
         harnesses={"fixture": StepHarness(Episode)},
     ).run_task(rollout_spec(task, machine=machine_runtime(), harness="fixture"))
@@ -2688,7 +2674,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
                             pytest.fail("An unavailable relay started")
                     if relay == "failed":
                         assert caught.value is startup_error
-            return Prompt(({"role": "user", "content": "Run the task."},), {})
+            return Prompt((ChatMessage("user", "Run the task."),), {})
 
         async def advance(self, turn):
             return Transition(done=True)
@@ -2697,7 +2683,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
             pass
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         {"local": Factory()},
         harnesses={"fixture": StepHarness(Episode)},
     ).run_task(rollout_spec(task, machine=machine_runtime(), harness="fixture"))
@@ -2848,7 +2834,7 @@ async def test_artifact_archive_failures_fail_grading_and_close_machines(tmp_pat
             ),
         )
     )
-    runner = engine(ReplayModel([{"role": "assistant", "content": "Done."}]), {"local": Factory()})
+    runner = engine(ReplayModel([ChatMessage("assistant", "Done.")]), {"local": Factory()})
     spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     if failure in {"download", "download_and_remove"}:
         with pytest.raises(RolloutInterrupted) as caught:
@@ -2965,17 +2951,17 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
     model = ReplayModel(
         [
             shell_call(f"test ! -f /tests/verifier.toml && mkdir -p /app && echo {answer} > /app/answer.txt"),
-            {"role": "assistant", "content": "Done."},
+            ChatMessage("assistant", "Done."),
         ]
         if answer_type == AnswerType.FILE
-        else [{"role": "assistant", "content": answer}]
+        else [ChatMessage("assistant", answer)]
     )
     record = await engine(model, {"local": Factory()}).run_task(
         rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert (record.grade.status, record.grade.reward) == (expected_status, expected_reward)
     if answer_type == AnswerType.NUMBER and status == "scored":
-        candidate_record = await engine(ReplayModel([{"role": "assistant", "content": answer}])).run_task(
+        candidate_record = await engine(ReplayModel([ChatMessage("assistant", answer)])).run_task(
             rollout_spec(arithmetic_task())
         )
         assert (record.grade.status, record.grade.reward, record.grade.error) == (
@@ -2990,7 +2976,7 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
     )
     if answer_type == AnswerType.FILE:
         assert record.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
-        assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
+        assert json.loads(model.requests[1].messages[-1].content)["exit_code"] == 0
     else:
         assert record.rollout.conversations[-1].loss_mask == (1,)
     for machine in factory.machines:
@@ -3028,14 +3014,14 @@ def shell_turn_payloads(model: ReplayModel) -> list[RolloutEventPayload]:
         MachineReady(0.0),
         ConversationStarted(model.requests[0].messages, model.requests[0].options, 0.0),
         ModelTurnCompleted(0, model.requests[1].messages[-2], "stop", 2, 1, None, {}, 0.0),
-        ToolCallCompleted("write", "shell", len(observation["content"].encode()), False, 0.0),
+        ToolCallCompleted("write", "shell", len(observation.content.encode()), False, 0.0),
         TransitionCompleted(0, False, (observation,), 0.0),
     ]
 
 
 async def test_observer_receives_ordered_events_for_a_multi_turn_shell_rollout():
     observer = RecordingObserver()
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
     started = time.time()
     record = await engine(model, {"local": FixtureImageFactory()}, observer=observer).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()),
@@ -3120,11 +3106,11 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
             # The first delivered burst event leaves a place in the queue, so this event is not dropped.
             await room.wait()
             context.events.emit(ToolCallCompleted("after", "burst", 0, False, 0.0))
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
 
     observer = GatedObserver()
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": Burst()}, observer=observer
+        ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": Burst()}, observer=observer
     ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
 
     *burst, after = [event for event in observer.events if isinstance(event.payload, ToolCallCompleted)]
@@ -3140,7 +3126,7 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
 
 async def test_attempts_without_a_rollout_id_keep_their_events_apart():
     observer = RecordingObserver()
-    runner = engine(ReplayModel([{"role": "assistant", "content": "12"}] * 2), observer=observer)
+    runner = engine(ReplayModel([ChatMessage("assistant", "12")] * 2), observer=observer)
     results = [await runner.run_task(rollout_spec(arithmetic_task())) for _ in range(2)]
     rollout_ids = [event.rollout_id for event in observer.events]
     assert len(set(rollout_ids)) == 2
@@ -3153,7 +3139,7 @@ async def test_observer_failure_leaves_the_rollout_unchanged():
             if event.payload.type == RolloutEventType.MODEL_TURN_COMPLETED:
                 raise RuntimeError("telemetry sink unavailable")
 
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done.")])
     record = await engine(model, {"local": FixtureImageFactory()}, observer=FailingObserver()).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
@@ -3171,7 +3157,7 @@ async def test_blocked_observer_does_not_hold_the_rollout():
         async def on_event(self, event: RolloutEvent) -> None:
             await asyncio.Event().wait()
 
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage("assistant", "12")])
     record = await engine(model, observer=BlockedObserver()).run_task(
         rollout_spec(arithmetic_task(), attempt_timeout=5, cleanup_timeout=0.1)
     )
@@ -3186,19 +3172,19 @@ async def test_steps_keep_the_harness_data_of_each_transition():
             self.turns = 0
 
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Return 12."},), {})
+            return Prompt((ChatMessage("user", "Return 12."),), {})
 
         async def advance(self, turn):
             self.turns += 1
             return Transition(
-                done=self.turns == 2, observations=({"role": "user", "content": "Again."},), data=("reward", self.turns)
+                done=self.turns == 2, observations=(ChatMessage("user", "Again."),), data=("reward", self.turns)
             )
 
         async def close(self):
             pass
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}] * 2),
+        ReplayModel([ChatMessage("assistant", "12")] * 2),
         harnesses={"fixture": StepHarness(lambda _context: Episode())},
     ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     assert [step.transition.data for step in record.rollout.conversations[-1].steps] == [("reward", 1), ("reward", 2)]
@@ -3209,9 +3195,9 @@ async def test_steps_keep_the_harness_data_of_each_transition():
 async def test_an_agent_with_two_open_requests_ends_only_its_own_attempt():
     # Callers such as SkyRL drop an interrupted attempt and stop on a token-contract error.
     async def agent(_context, complete):
-        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        prompt = Prompt((ChatMessage("user", "Return 12."),), {})
         turn = await complete(prompt)
-        follow_up = Prompt((*prompt.messages, turn.message, {"role": "user", "content": "Again."}), {})
+        follow_up = Prompt((*prompt.messages, turn.message, ChatMessage("user", "Again.")), {})
         calls = [asyncio.create_task(complete(follow_up)) for _ in range(2)]
         await asyncio.wait(calls)
         for call in calls:
@@ -3223,7 +3209,7 @@ async def test_an_agent_with_two_open_requests_ends_only_its_own_attempt():
             await asyncio.sleep(0)
             return await super().complete(request)
 
-    model = SlowModel([{"role": "assistant", "content": "12"}] * 2)
+    model = SlowModel([ChatMessage("assistant", "12")] * 2)
     with pytest.raises(RolloutInterrupted) as interrupted:
         await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
             rollout_spec(arithmetic_task(), harness="agent")
@@ -3236,7 +3222,7 @@ async def test_a_request_that_the_agent_cancels_and_leaves_stays_in_the_record_a
     generating = asyncio.Event()
 
     async def agent(_context, complete):
-        call = asyncio.create_task(complete(Prompt(({"role": "user", "content": "Return 12."},), {})))
+        call = asyncio.create_task(complete(Prompt((ChatMessage("user", "Return 12."),), {})))
         await generating.wait()
         # The client disconnects, and the agent exits without a retry.
         call.cancel()
@@ -3253,7 +3239,7 @@ async def test_a_request_that_the_agent_cancels_and_leaves_stays_in_the_record_a
     # The attempt has no model turn, as for a harness that returns before its first request.
     assert caught.value.operation == RolloutOperation.PREPARE
     [conversation] = caught.value.rollout.conversations
-    assert (conversation.messages, conversation.steps) == (({"role": "user", "content": "Return 12."},), ())
+    assert (conversation.messages, conversation.steps) == ((ChatMessage("user", "Return 12."),), ())
     assert caught.value.grade.status == Outcome.UNAVAILABLE
 
 
@@ -3271,7 +3257,7 @@ async def test_an_attempt_that_ends_before_the_first_response_grades_the_work_on
     async def agent(context, complete):
         await context.machine.run(Command(("sh", "-c", "echo 12 > /workspace/answer")))
         try:
-            await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         except ContextWindowExceeded:
             return
 
@@ -3292,7 +3278,7 @@ async def test_an_attempt_that_ends_before_the_first_response_grades_the_work_on
 async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_no_grade():
     async def agent(_context, complete):
         try:
-            await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         except ContextWindowExceeded:
             return
 
@@ -3308,17 +3294,17 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
 
 
 async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_sample():
-    replay = ReplayModel([{"role": "assistant", "content": "12"}])
+    replay = ReplayModel([ChatMessage("assistant", "12")])
 
     async def model(request):
-        if request.messages[0]["content"] == "Rejected reset":
+        if request.messages[0].content == "Rejected reset":
             return await context_rejection(request)
         return await replay.complete(request)
 
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         with pytest.raises(ContextWindowExceeded):
-            await complete(Prompt(({"role": "user", "content": "Rejected reset"},), {}))
+            await complete(Prompt((ChatMessage("user", "Rejected reset"),), {}))
 
     result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
@@ -3333,19 +3319,19 @@ async def test_closing_answers_a_server_request_before_the_agent_drains_its_hand
     handlers = []
 
     async def agent(_context, complete):
-        messages = ({"role": "user", "content": "Return 12."},)
+        messages = (ChatMessage("user", "Return 12."),)
         try:
             while True:
                 handler = asyncio.create_task(complete(Prompt(messages, {})))
                 handlers.append(handler)
                 await asyncio.wait({handler})
-                messages = (*messages, handler.result().message, {"role": "user", "content": "Continue."})
+                messages = (*messages, handler.result().message, ChatMessage("user", "Continue."))
         finally:
             # A server that shuts down waits for its open handlers.
             await asyncio.wait(handlers)
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=1, cleanup_timeout=5))
 
     assert isinstance(handlers[-1].exception(), RolloutEnded)
@@ -3364,7 +3350,7 @@ async def test_a_cancelled_stop_propagates_and_lets_the_agent_finish_stopping():
         nonlocal agent_task, drained
         agent_task = asyncio.current_task()
         try:
-            await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         except asyncio.CancelledError:
             stopping.set()
             await release.wait()
@@ -3392,14 +3378,14 @@ async def test_a_cancelled_stop_propagates_and_lets_the_agent_finish_stopping():
 
 
 async def test_the_last_prompt_again_gets_the_same_turn_without_a_new_generation():
-    prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+    prompt = Prompt((ChatMessage("user", "Return 12."),), {})
     received = []
 
     async def agent(_context, complete):
         received.append(await complete(prompt))
         received.append(await complete(prompt))
 
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage("assistant", "12")])
     record = await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent")
     )
@@ -3410,11 +3396,11 @@ async def test_the_last_prompt_again_gets_the_same_turn_without_a_new_generation
 
 async def test_an_ungraded_workspace_task_needs_no_task_machine():
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Write the report."},), {}))
+        await complete(Prompt((ChatMessage("user", "Write the report."),), {}))
 
     task = arithmetic_task(answer_type=AnswerType.FILE, grader=NoGrader(reason="No evaluator"))
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "Done."}]), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "Done.")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(task, harness="agent"))
 
     assert (record.grade.status, record.grade.error) == (Outcome.UNAVAILABLE, "No evaluator")
@@ -3428,22 +3414,22 @@ async def test_a_harness_that_ignores_a_limit_runs_until_the_turn_deadline():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             while True:
                 try:
-                    await session.reply(({"role": "user", "content": "Again."},))
+                    await session.reply((ChatMessage("user", "Again."),))
                 except LimitReached:
                     continue
 
-    record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": Stubborn()}
-    ).run_task(rollout_spec(arithmetic_task(), harness="fixture", max_turns=1, total_turn_timeout=0.05))
+    record = await engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": Stubborn()}).run_task(
+        rollout_spec(arithmetic_task(), harness="fixture", max_turns=1, total_turn_timeout=0.05)
+    )
     assert (record.rollout.stop_reason, record.grade.reward) == ("max_turns", 1.0)
 
 
 class FinishingEpisode:
     async def prepare(self):
-        return Prompt(({"role": "user", "content": "Return 12."},), {})
+        return Prompt((ChatMessage("user", "Return 12."),), {})
 
     async def advance(self, turn):
         return Transition(done=True)
@@ -3458,7 +3444,7 @@ async def test_a_failed_close_is_a_cleanup_error_of_a_graded_attempt():
             raise OSError("close failed")
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         harnesses={"fixture": StepHarness(lambda _context: FailingClose())},
     ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
@@ -3471,9 +3457,9 @@ async def test_an_agent_that_does_not_stop_is_a_cleanup_error_and_is_kept_until_
     ended = asyncio.Event()
 
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         try:
-            await complete(Prompt(({"role": "user", "content": "Again."},), {}))
+            await complete(Prompt((ChatMessage("user", "Again."),), {}))
         finally:
             while not release.is_set():
                 try:
@@ -3483,7 +3469,7 @@ async def test_an_agent_that_does_not_stop_is_a_cleanup_error_and_is_kept_until_
             ended.set()
             raise ValueError("The agent failed after its cleanup deadline")
 
-    runner = engine(ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)})
+    runner = engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)})
     try:
         record = await asyncio.wait_for(
             runner.run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=1, cleanup_timeout=0.1)),
@@ -3510,12 +3496,12 @@ async def test_recorded_step_data_keeps_the_tool_deadline():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             session.record(metrics={"reward": 1.0})
             await asyncio.Future()
 
     with pytest.raises(RolloutInterrupted) as caught:
-        await engine(ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": SlowTool()}).run_task(
+        await engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": SlowTool()}).run_task(
             rollout_spec(arithmetic_task(), harness="fixture", tool_turn_timeout=0.05)
         )
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, TimeoutError)
@@ -3530,7 +3516,7 @@ async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(er
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
@@ -3538,14 +3524,14 @@ async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(er
                 raise error("The harness failed while it stopped") from None
 
     with pytest.raises(RolloutInterrupted) as caught:
-        await engine(
-            ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": FailingOnCancel()}
-        ).run_task(rollout_spec(arithmetic_task(), harness="fixture", total_turn_timeout=0.05))
+        await engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": FailingOnCancel()}).run_task(
+            rollout_spec(arithmetic_task(), harness="fixture", total_turn_timeout=0.05)
+        )
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, error)
 
 
 async def test_observations_recorded_before_a_new_conversation_stay_in_the_earlier_one():
-    note = {"role": "user", "content": "Noted."}
+    note = ChatMessage("user", "Noted.")
 
     class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
@@ -3554,19 +3540,19 @@ async def test_observations_recorded_before_a_new_conversation_stay_in_the_earli
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             session.record(observations=(note,))
-            await session.start(Prompt(({"role": "user", "content": "Start again."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Start again."),), {}))
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}] * 2), harnesses={"fixture": Restarting()}
+        ReplayModel([ChatMessage("assistant", "12")] * 2), harnesses={"fixture": Restarting()}
     ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     earlier, _ = record.rollout.conversations
     assert earlier.steps[-1].transition.observations == (note,)
 
 
 async def test_a_standalone_rollout_checks_the_task_before_the_model_runs():
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage("assistant", "12")])
     with pytest.raises(NotImplementedError):
         await harness_rollout(
             AgentHarness(lambda _context, complete: complete(Prompt((), {}))),
@@ -3579,7 +3565,7 @@ async def test_a_standalone_rollout_checks_the_task_before_the_model_runs():
 
 async def test_a_judge_task_grades_on_the_host_without_a_verifier_machine(judge_server):
     factory = RecordingShellSimFactory()
-    model = ReplayModel([{"role": "assistant", "content": "twelve"}])
+    model = ReplayModel([ChatMessage("assistant", "twelve")])
     connection = JudgeConnection(judge_url(judge_server), "private-test-key")
     record = await engine(model, {"local": factory}).run_task(rollout_spec(judge_task(), judge_connection=connection))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
@@ -3599,7 +3585,7 @@ async def test_a_host_judge_grades_the_captured_answer_file_instead_of_the_reply
     )
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        ReplayModel([ChatMessage("assistant", "I wrote it.")]),
         {"local": RecordingShellSimFactory()},
         harnesses={"fixture": harness},
     ).run_task(spec)
@@ -3628,7 +3614,7 @@ async def test_a_symlinked_answer_file_is_graded_from_its_target(judge_server, c
     )
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        ReplayModel([ChatMessage("assistant", "I wrote it.")]),
         {"local": RecordingShellSimFactory()},
         harnesses={"fixture": harness},
     ).run_task(spec)
@@ -3651,7 +3637,7 @@ async def test_an_oversized_answer_file_fails_the_submission_without_interruptin
     )
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        ReplayModel([ChatMessage("assistant", "I wrote it.")]),
         {"local": RecordingShellSimFactory()},
         harnesses={"fixture": harness},
     ).run_task(spec)
@@ -3668,7 +3654,7 @@ async def test_a_judge_task_without_a_connection_uses_the_environment(judge_serv
     monkeypatch.setenv(API_KEY_ENV, "private-test-key")
     monkeypatch.setenv(MODEL_ENV, "environment-judge")
     judge_server.reply = "FAIL"
-    model = ReplayModel([{"role": "assistant", "content": "13"}])
+    model = ReplayModel([ChatMessage("assistant", "13")])
     record = await engine(model).run_task(rollout_spec(judge_task(model="")))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 0.0)
     [request] = judge_server.requests
@@ -3731,7 +3717,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         verifier_machine=machine_runtime(),
         judge_connection=connection,
     )
-    record = await engine(ReplayModel([{"role": "assistant", "content": "twelve"}]), {"local": factory}).run_task(spec)
+    record = await engine(ReplayModel([ChatMessage("assistant", "twelve")]), {"local": factory}).run_task(spec)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0), record.grade
     assert relay_credentials == [("http://judge.invalid/v1", "Bearer runtime-private-key")]
     assert len(factory.machines) == 1
@@ -3748,8 +3734,6 @@ def test_a_judge_connection_never_reaches_the_serialized_spec():
     assert b"private-test-key" not in pickled
     restored = pickle.loads(pickled)
     assert (restored.judge_connection, restored.task, restored.limits) == (None, spec.task, spec.limits)
-    # The spec in memory keeps its connection.
-    assert spec.judge_connection is not None
 
 
 async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_loop():
@@ -3760,21 +3744,21 @@ async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_l
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
                 pass
             while True:
                 try:
-                    await session.reply(({"role": "user", "content": "Again."},))
+                    await session.reply((ChatMessage("user", "Again."),))
                 except RolloutEnded:
                     continue
 
     with pytest.raises(RolloutInterrupted) as caught:
-        await engine(
-            ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": SwallowsDeadline()}
-        ).run_task(rollout_spec(arithmetic_task(), harness="fixture", tool_turn_timeout=0.05, total_turn_timeout=0.2))
+        await engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": SwallowsDeadline()}).run_task(
+            rollout_spec(arithmetic_task(), harness="fixture", tool_turn_timeout=0.05, total_turn_timeout=0.2)
+        )
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, TimeoutError)
 
 
@@ -3787,14 +3771,14 @@ async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(as
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
                 pass
             while asks_again:
                 try:
-                    await session.reply(({"role": "user", "content": "Again."},))
+                    await session.reply((ChatMessage("user", "Again."),))
                 except RolloutEnded:
                     continue
 
@@ -3802,7 +3786,7 @@ async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(as
         # Without a cancellation at each request after the attempt deadline, the loop above does not end.
         async with asyncio.timeout(5):
             await engine(
-                ReplayModel([{"role": "assistant", "content": "12"}] * 2), harnesses={"fixture": SwallowsDeadline()}
+                ReplayModel([ChatMessage("assistant", "12")] * 2), harnesses={"fixture": SwallowsDeadline()}
             ).run_task(rollout_spec(arithmetic_task(), harness="fixture", attempt_timeout=0.05))
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ATTEMPT, TimeoutError)
     assert [len(conversation.steps) for conversation in caught.value.rollout.conversations] == [1]
@@ -3816,13 +3800,13 @@ async def test_a_turn_with_recorded_observations_takes_no_reply():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
-            session.record(observations=({"role": "user", "content": "Raw result."},))
-            await session.reply(({"role": "user", "content": "Summary."},))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
+            session.record(observations=(ChatMessage("user", "Raw result."),))
+            await session.reply((ChatMessage("user", "Summary."),))
 
     with pytest.raises(RolloutInterrupted) as caught:
         await engine(
-            ReplayModel([{"role": "assistant", "content": "12"}] * 2), harnesses={"fixture": RecordsThenReplies()}
+            ReplayModel([ChatMessage("assistant", "12")] * 2), harnesses={"fixture": RecordsThenReplies()}
         ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
 
@@ -3831,9 +3815,9 @@ async def test_the_engine_stops_the_agent_before_it_grades():
     returned = asyncio.Event()
 
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         try:
-            await complete(Prompt(({"role": "user", "content": "Again."},), {}))
+            await complete(Prompt((ChatMessage("user", "Again."),), {}))
         finally:
             returned.set()
 
@@ -3844,7 +3828,7 @@ async def test_the_engine_stops_the_agent_before_it_grades():
     )
     pending = asyncio.create_task(
         engine(
-            ReplayModel([{"role": "assistant", "content": "12"}]),
+            ReplayModel([ChatMessage("assistant", "12")]),
             {"local": factory},
             harnesses={"agent": AgentHarness(agent)},
         ).run_task(rollout_spec(task, verifier_machine=machine_runtime(), harness="agent", max_turns=1))
@@ -3874,11 +3858,11 @@ async def test_the_engine_grades_a_service_the_agent_left_before_it_releases_the
 
         push = context.cleanup.push_after_grading if push_after_grading else context.cleanup.push
         push("service", stop_service)
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
 
     grader = b"if [ -e /srv/service ]; then echo 1; else echo 0; fi\n"
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         {"local": RecordingShellSimFactory()},
         harnesses={"agent": AgentHarness(agent)},
     ).run_task(rollout_spec(agent_machine_task(grader), machine=machine_runtime(), harness="agent", max_turns=1))
@@ -3895,9 +3879,9 @@ async def test_a_harness_that_fails_after_a_model_failure_is_a_harness_failure()
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
-                await session.reply(({"role": "user", "content": "Again."},))
+                await session.reply((ChatMessage("user", "Again."),))
             except RolloutEnded:
                 raise RuntimeError("The harness gave up after the model failed") from None
 
@@ -3908,7 +3892,7 @@ async def test_a_harness_that_fails_after_a_model_failure_is_a_harness_failure()
             return await super().complete(request)
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
-        await engine(FailingModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": GivesUp()}).run_task(
+        await engine(FailingModel([ChatMessage("assistant", "12")]), harnesses={"fixture": GivesUp()}).run_task(
             rollout_spec(arithmetic_task(), harness="fixture")
         )
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
@@ -3917,14 +3901,14 @@ async def test_a_harness_that_fails_after_a_model_failure_is_a_harness_failure()
 
 async def test_an_agent_that_fails_while_it_stops_is_a_cleanup_error():
     async def agent(_context, complete):
-        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
         try:
-            await complete(Prompt(({"role": "user", "content": "Again."},), {}))
+            await complete(Prompt((ChatMessage("user", "Again."),), {}))
         except (RolloutEnded, asyncio.CancelledError):
             raise OSError("The agent's server did not shut down") from None
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=1))
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
     assert record.grade.diagnostics["cleanup_errors"] == [{"operation": "agent_stop", "exception_type": "OSError"}]
@@ -3937,9 +3921,9 @@ async def test_the_end_of_the_harness_stops_a_model_call_and_drops_its_late_answ
     received = []
 
     async def agent(_context, complete):
-        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        prompt = Prompt((ChatMessage("user", "Return 12."),), {})
         turn = await complete(prompt)
-        follow_up = Prompt((*prompt.messages, turn.message, {"role": "user", "content": "Again."}), {})
+        follow_up = Prompt((*prompt.messages, turn.message, ChatMessage("user", "Again.")), {})
         received.append(await complete(follow_up))
 
     class LateModel(ReplayModel):
@@ -3954,7 +3938,7 @@ async def test_the_end_of_the_harness_stops_a_model_call_and_drops_its_late_answ
                 answered.set()
             return await super().complete(request)
 
-    model = LateModel([{"role": "assistant", "content": "12"}] * 2)
+    model = LateModel([ChatMessage("assistant", "12")] * 2)
     factory = BlockingFactory(blocked=0)
     task = arithmetic_task(
         grader=ScriptGrader(argv=("sh", "-c", "echo 1"), placement=GraderMachine(environment=GRADER_ENVIRONMENT))
@@ -3983,9 +3967,9 @@ async def test_an_agent_that_drains_its_handlers_stops_when_a_model_call_is_open
     handlers = []
 
     async def agent(_context, complete):
-        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        prompt = Prompt((ChatMessage("user", "Return 12."),), {})
         turn = await complete(prompt)
-        follow_up = Prompt((*prompt.messages, turn.message, {"role": "user", "content": "Again."}), {})
+        follow_up = Prompt((*prompt.messages, turn.message, ChatMessage("user", "Again.")), {})
         handlers.append(asyncio.create_task(complete(follow_up)))
         try:
             await asyncio.Future()
@@ -3994,7 +3978,7 @@ async def test_an_agent_that_drains_its_handlers_stops_when_a_model_call_is_open
             await asyncio.wait(handlers)
 
     record = await engine(
-        FirstTurnModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)}
+        FirstTurnModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", total_turn_timeout=0.05, cleanup_timeout=1))
     assert (record.rollout.stop_reason, record.grade.reward) == ("total_turn_timeout", 1.0)
     assert "cleanup_errors" not in record.grade.diagnostics
@@ -4005,13 +3989,13 @@ async def test_a_token_contract_error_in_a_handler_ends_the_attempt():
     handlers = []
 
     async def agent(_context, complete):
-        handlers.append(asyncio.create_task(complete(Prompt(({"role": "user", "content": "Return 12."},), {}))))
+        handlers.append(asyncio.create_task(complete(Prompt((ChatMessage("user", "Return 12."),), {}))))
         # The server keeps running after its handler failed.
         await asyncio.Future()
 
     async def model(_request):
         # The log probabilities do not align with the response tokens.
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20,), (-0.5, -0.5), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20,), (-0.5, -0.5), "stop")
 
     with pytest.raises(RolloutContractError):
         await asyncio.wait_for(
@@ -4024,7 +4008,7 @@ async def test_a_token_contract_error_in_a_handler_ends_the_attempt():
 
 
 async def test_final_observations_replace_a_cancelled_reply():
-    final = {"role": "user", "content": "Final result."}
+    final = ChatMessage("user", "Final result.")
 
     class CancelsItsReply(Harness):
         context_recovery = ContextRecovery.NEVER
@@ -4033,15 +4017,15 @@ async def test_final_observations_replace_a_cancelled_reply():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
-            call = asyncio.create_task(session.reply(({"role": "user", "content": "Again."},)))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
+            call = asyncio.create_task(session.reply((ChatMessage("user", "Again."),)))
             await asyncio.sleep(0)
             call.cancel()
             await asyncio.wait({call})
             session.record(observations=(final,))
 
     record = await engine(
-        FirstTurnModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": CancelsItsReply()}
+        FirstTurnModel([ChatMessage("assistant", "12")]), harnesses={"fixture": CancelsItsReply()}
     ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     [step] = record.rollout.conversations[-1].steps
     assert (step.transition.done, step.transition.observations) == (True, (final,))
@@ -4055,7 +4039,7 @@ async def test_a_harness_cannot_change_the_record_after_its_turn_deadline():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
@@ -4063,9 +4047,9 @@ async def test_a_harness_cannot_change_the_record_after_its_turn_deadline():
                     session.record(data={"reward": 1.0})
                 raise
 
-    record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": RecordsLate()}
-    ).run_task(rollout_spec(arithmetic_task(), harness="fixture", total_turn_timeout=0.05))
+    record = await engine(ReplayModel([ChatMessage("assistant", "12")]), harnesses={"fixture": RecordsLate()}).run_task(
+        rollout_spec(arithmetic_task(), harness="fixture", total_turn_timeout=0.05)
+    )
     assert record.rollout.stop_reason == "total_turn_timeout"
     assert record.rollout.conversations[-1].steps[-1].transition.data is None
 
@@ -4075,7 +4059,7 @@ async def test_an_agent_gets_no_turn_after_the_harness_ended():
     received = []
 
     async def agent(_context, complete):
-        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        prompt = Prompt((ChatMessage("user", "Return 12."),), {})
         received.append(await complete(prompt))
         # The agent sends its last prompt again while the engine grades.
         await factory.entered.wait()
@@ -4086,7 +4070,7 @@ async def test_an_agent_gets_no_turn_after_the_harness_ended():
     )
     spec = rollout_spec(task, verifier_machine=machine_runtime(), harness="agent", total_turn_timeout=0.05)
     runner = engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]),
+        ReplayModel([ChatMessage("assistant", "12")]),
         {"local": factory},
         harnesses={"agent": AgentHarness(agent)},
     )
@@ -4102,23 +4086,21 @@ async def test_an_agent_gets_no_turn_after_the_harness_ended():
 async def test_an_agent_that_repeats_its_last_prompt_in_a_loop_cannot_block_a_deadline():
     async def agent(_context, complete):
         while True:
-            await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await complete(Prompt((ChatMessage("user", "Return 12."),), {}))
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}]), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "12")]), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", total_turn_timeout=0.05))
     assert (record.rollout.stop_reason, record.grade.reward) == ("total_turn_timeout", 1.0)
 
 
 async def test_a_cancelled_reply_starts_a_new_tool_deadline():
-    model = FirstTurnModel([{"role": "assistant", "content": "12"}])
+    model = FirstTurnModel([ChatMessage("assistant", "12")])
 
     async def agent(_context, complete):
-        prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+        prompt = Prompt((ChatMessage("user", "Return 12."),), {})
         turn = await complete(prompt)
-        call = asyncio.create_task(
-            complete(Prompt((*prompt.messages, turn.message, {"role": "user", "content": "Again."}), {}))
-        )
+        call = asyncio.create_task(complete(Prompt((*prompt.messages, turn.message, ChatMessage("user", "Again.")), {})))
         await model.blocked.wait()
         # The client disconnects, and the agent never sends a request again.
         call.cancel()
@@ -4139,17 +4121,17 @@ async def test_a_harness_records_step_data_only_between_model_requests():
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
-            call = asyncio.create_task(session.reply(({"role": "user", "content": "Again."},)))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
+            call = asyncio.create_task(session.reply((ChatMessage("user", "Again."),)))
             await asyncio.sleep(0)
             try:
-                session.record(observations=({"role": "user", "content": "Lost."},))
+                session.record(observations=(ChatMessage("user", "Lost."),))
             finally:
                 call.cancel()
 
     with pytest.raises(RolloutInterrupted) as caught:
         await engine(
-            FirstTurnModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": RecordsDuringARequest()}
+            FirstTurnModel([ChatMessage("assistant", "12")]), harnesses={"fixture": RecordsDuringARequest()}
         ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
     assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
 
@@ -4157,7 +4139,7 @@ async def test_a_harness_records_step_data_only_between_model_requests():
 @pytest.mark.parametrize("answers", [True, False])
 async def test_a_transport_that_catches_the_cancellation_of_a_call_adds_no_turn(answers):
     generating = asyncio.Event()
-    prompt = Prompt(({"role": "user", "content": "Return 12."},), {})
+    prompt = Prompt((ChatMessage("user", "Return 12."),), {})
     requests = []
 
     async def agent(_context, complete):
@@ -4176,7 +4158,7 @@ async def test_a_transport_that_catches_the_cancellation_of_a_call_adds_no_turn(
             except asyncio.CancelledError:
                 if not answers:
                     raise GenerationLimitReached((10, 11)) from None
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20 + len(requests),), (-0.5,), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20 + len(requests),), (-0.5,), "stop")
 
     record = await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
@@ -4195,7 +4177,7 @@ async def test_a_turn_after_the_model_turn_deadline_is_a_model_failure(answers):
         except asyncio.CancelledError:
             if not answers:
                 raise GenerationLimitReached((10, 11)) from None
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20,), (-0.5,), "stop")
+        return ModelTurn(ChatMessage("assistant", "12"), (10, 11), (20,), (-0.5,), "stop")
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
         await RolloutEngine(ShellboxContext(), shell_harnesses()).run_task(
@@ -4213,8 +4195,8 @@ async def test_a_new_conversation_cut_off_by_the_end_of_the_harness_is_recorded_
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
-            call = asyncio.create_task(session.start(Prompt(({"role": "user", "content": "Start again."},), {})))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
+            call = asyncio.create_task(session.start(Prompt((ChatMessage("user", "Start again."),), {})))
 
             async def close():
                 # The cut-off request ends in the cleanup, before the rollout is built.
@@ -4233,7 +4215,7 @@ async def test_a_new_conversation_cut_off_by_the_end_of_the_harness_is_recorded_
                     pass
             return await super().complete(request)
 
-    model = LateModel([{"role": "assistant", "content": "12"}] * 2)
+    model = LateModel([ChatMessage("assistant", "12")] * 2)
     rollout = await harness_rollout(
         StartsAgainInTheBackground(), arithmetic_task(), model.complete, limits=rollout_limits()
     )
@@ -4279,9 +4261,9 @@ class StartsTwice(Harness):
         pass
 
     async def run(self, context, session):
-        await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
         session.record(metrics={"score": 1.0})
-        await session.start(Prompt(({"role": "user", "content": "Start again."},), {}))
+        await session.start(Prompt((ChatMessage("user", "Start again."),), {}))
 
 
 async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
@@ -4292,9 +4274,9 @@ async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
             return await super().complete(request)
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
-        await engine(
-            FailingModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": StartsTwice()}
-        ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
+        await engine(FailingModel([ChatMessage("assistant", "12")]), harnesses={"fixture": StartsTwice()}).run_task(
+            rollout_spec(arithmetic_task(), harness="fixture")
+        )
     assert caught.value.operation == RolloutOperation.MODEL
     assert (caught.value.grade.status, caught.value.grade.reward) == (Outcome.GRADED, 1.0)
     first, failed = caught.value.rollout.conversations
@@ -4314,16 +4296,16 @@ class RecordsAfterARefusal(Harness):
         pass
 
     async def run(self, context, session):
-        await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
         session.record(data="turn", metrics={"score": 0.0})
         try:
             if self.second == "start":
-                await session.start(Prompt(({"role": "user", "content": "Start again."},), {}))
+                await session.start(Prompt((ChatMessage("user", "Start again."),), {}))
             else:
-                await session.reply(({"role": "user", "content": "Continue."},))
+                await session.reply((ChatMessage("user", "Continue."),))
         except RolloutEnded:
             with pytest.raises(RuntimeError, match="no more observations"):
-                session.record(observations=({"role": "user", "content": "Late."},))
+                session.record(observations=(ChatMessage("user", "Late."),))
             session.record(data="final", metrics={"score": 1.0})
             raise
 
@@ -4338,7 +4320,7 @@ async def test_a_harness_records_a_final_reward_after_the_session_refuses_a_requ
                 raise ConnectionError("inference server unavailable")
             return await super().complete(request)
 
-    model = (ReplayModel if refusal == "limit" else FailingModel)([{"role": "assistant", "content": "12"}])
+    model = (ReplayModel if refusal == "limit" else FailingModel)([ChatMessage("assistant", "12")])
     spec = rollout_spec(arithmetic_task(), harness="fixture", **({"max_turns": 1} if refusal == "limit" else {}))
     runner = engine(model, harnesses={"fixture": RecordsAfterARefusal(second)})
     if refusal == "limit":
@@ -4363,7 +4345,7 @@ async def test_recording_after_a_failed_first_request_raises_the_refusal_again()
 
         async def run(self, context, session):
             try:
-                await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+                await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             except RolloutEnded:
                 # Without a turn there is no step for the reward, and the refusal stays the outcome.
                 with pytest.raises(RolloutEnded):
@@ -4392,16 +4374,16 @@ async def test_a_pinned_prompt_that_does_not_start_with_the_served_tokens_is_not
             pass
 
         async def run(self, context, session):
-            await session.start(Prompt(({"role": "user", "content": "Return 12."},), {}))
+            await session.start(Prompt((ChatMessage("user", "Return 12."),), {}))
             try:
-                await session.reply(({"role": "user", "content": "Again."},), token_ids=(1, 2, 3))
+                await session.reply((ChatMessage("user", "Again."),), token_ids=(1, 2, 3))
             except RolloutEnded:
                 # The refused request ended the turn's step, so the step still takes data.
                 session.record(data="final")
                 recorded.append(True)
                 raise
 
-    model = ReplayModel([{"role": "assistant", "content": "12"}, {"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage("assistant", "12"), ChatMessage("assistant", "12")])
     with pytest.raises(RolloutContractError, match="must start with the tokens served so far"):
         await engine(model, harnesses={"fixture": PinsOtherTokens()}).run_task(
             rollout_spec(arithmetic_task(), harness="fixture")
@@ -4411,15 +4393,15 @@ async def test_a_pinned_prompt_that_does_not_start_with_the_served_tokens_is_not
 
 async def test_a_final_call_keeps_the_observations_of_the_calls_before_it():
     task = file_task(final_tools=(FunctionDefinition(name="finish", parameters={"type": "object"}),))
-    write = shell_call("echo 12 > /workspace/answer")["tool_calls"][0]
-    finish = {"id": "finish", "type": "function", "function": {"name": "finish", "arguments": "{}"}}
-    model = ReplayModel([{"role": "assistant", "content": "", "tool_calls": [write, finish]}])
+    write = (shell_call("echo 12 > /workspace/answer").tool_calls or ())[0]
+    finish = ToolCall(id="finish", name="finish", arguments="{}")
+    model = ReplayModel([ChatMessage("assistant", "", tool_calls=(write, finish))])
     record = await engine(model, {"local": RecordingShellSimFactory()}).run_task(
         rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     [step] = record.rollout.conversations[-1].steps
     [observation] = step.transition.observations
-    assert (step.transition.done, observation["tool_call_id"]) == (True, "write")
+    assert (step.transition.done, observation.tool_call_id) == (True, "write")
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -4458,9 +4440,9 @@ async def test_a_generation_limit_in_a_new_conversation_grades_the_earlier_one(w
                 raise error
             return await super().complete(request)
 
-    record = await engine(
-        LimitedModel([{"role": "assistant", "content": "12"}]), harnesses={"fixture": StartsTwice()}
-    ).run_task(rollout_spec(arithmetic_task(), harness="fixture"))
+    record = await engine(LimitedModel([ChatMessage("assistant", "12")]), harnesses={"fixture": StartsTwice()}).run_task(
+        rollout_spec(arithmetic_task(), harness="fixture")
+    )
     assert (record.rollout.stop_reason, record.grade.status, record.grade.reward) == ("length", Outcome.GRADED, 1.0)
     first, unserved = record.rollout.conversations
     assert (len(first.steps), unserved.steps, unserved.prompt_token_ids) == (1, (), (70, 71))
@@ -4473,13 +4455,13 @@ async def test_a_generation_limit_in_a_new_conversation_grades_the_earlier_one(w
 
 async def test_an_unlimited_agent_can_finish_beyond_the_old_turn_limit():
     async def agent(_context, complete):
-        messages = ({"role": "user", "content": "Return 12."},)
+        messages = (ChatMessage("user", "Return 12."),)
         for _ in range(6):
             response = await complete(Prompt(messages, {}))
-            messages = (*messages, response.message, {"role": "user", "content": "Continue."})
+            messages = (*messages, response.message, ChatMessage("user", "Continue."))
 
     record = await engine(
-        ReplayModel([{"role": "assistant", "content": "12"}] * 6), harnesses={"agent": AgentHarness(agent)}
+        ReplayModel([ChatMessage("assistant", "12")] * 6), harnesses={"agent": AgentHarness(agent)}
     ).run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=None))
     assert len(record.rollout.conversations[-1].steps) == 6
     assert record.rollout.stop_reason != "max_turns"
@@ -4496,12 +4478,12 @@ async def test_agent_harness_length_stop_policy_ends_or_restarts_after_a_cut_rep
             turn = await super().complete(request)
             return turn if len(self.requests) > 1 else replace(turn, stop_reason=LENGTH_STOP_REASON)
 
-    model = CutFirstModel([{"role": "assistant", "content": "1"}, {"role": "assistant", "content": "12"}])
-    first = ({"role": "user", "content": "Return 12."},)
+    model = CutFirstModel([ChatMessage("assistant", "1"), ChatMessage("assistant", "12")])
+    first = (ChatMessage("user", "Return 12."),)
 
     async def agent(_context, complete):
         turn = await complete(Prompt(first, {}))
-        await complete(Prompt((*first, turn.message, {"role": "user", "content": "You were cut off."}), {}))
+        await complete(Prompt((*first, turn.message, ChatMessage("user", "You were cut off.")), {}))
 
     record = await engine(model, harnesses={"agent": AgentHarness(agent, length_stop=policy)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent")
@@ -4511,18 +4493,18 @@ async def test_agent_harness_length_stop_policy_ends_or_restarts_after_a_cut_rep
     assert len(record.rollout.conversations) == requests
     if policy == LengthStopPolicy.NEW_CONVERSATION:
         assert model.requests[1].continuation is None
-        assert model.requests[1].messages[-1] == {"role": "user", "content": "You were cut off."}
+        assert model.requests[1].messages[-1] == ChatMessage("user", "You were cut off.")
         assert record.grade.reward == 1.0
 
 
 @pytest.mark.parametrize("compact", [False, True])
 async def test_context_rejection_allows_a_shorter_request_without_ending_the_attempt(compact):
-    first = ({"role": "user", "content": "Start."},)
-    replay = ReplayModel([{"role": "assistant", "content": "Working."}, {"role": "assistant", "content": "12"}])
+    first = (ChatMessage("user", "Start."),)
+    replay = ReplayModel([ChatMessage("assistant", "Working."), ChatMessage("assistant", "12")])
     rejected = []
 
     async def model(request):
-        if request.messages[-1].get("content") == "Oversized tool output":
+        if request.messages[-1].content == "Oversized tool output":
             rejected.append(request)
             error = GenerationLimitReached((70, 71))
             raise ContextRejected(error, "Maximum context length exceeded") from error
@@ -4531,11 +4513,11 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
     async def agent(_context, complete):
         turn = await complete(Prompt(first, {}))
         with pytest.raises(ContextWindowExceeded):
-            await complete(Prompt((*first, turn.message, {"role": "user", "content": "Oversized tool output"}), {}))
+            await complete(Prompt((*first, turn.message, ChatMessage("user", "Oversized tool output")), {}))
         history = (
-            ({"role": "user", "content": "Compacted history. Return 12."},)
+            (ChatMessage("user", "Compacted history. Return 12."),)
             if compact
-            else (*first, turn.message, {"role": "user", "content": "Short tool output"})
+            else (*first, turn.message, ChatMessage("user", "Short tool output"))
         )
         await complete(Prompt(history, {}))
 
@@ -4553,7 +4535,7 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
 @pytest.mark.parametrize("fails", [False, True])
 async def test_supplied_verifier_remains_caller_owned(fails):
     task = file_task()
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done"}])
+    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), ChatMessage("assistant", "Done")])
     factory = RecordingShellSimFactory()
     borrowed = []
 

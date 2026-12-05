@@ -12,7 +12,8 @@ from functools import partial
 
 import httpx
 from pydantic import TypeAdapter
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from rltypes.rollouts import GradedRollout
+from rolloutengine.models import Model, TaskRolloutSpec
 
 from taskforge.effects.context import Context
 from taskforge.llm.policy import LLMPolicy

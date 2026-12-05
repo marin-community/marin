@@ -9,11 +9,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, chat_messages_to_wire
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
 from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
 from shellbox.task import MachineFactory
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -113,14 +114,14 @@ async def test_rollout_grades_answer_in_lock_environment(
             "identity", Source(dataset=grader_kind, revision="fixture", row="0", importer_revision="1"), problem
         )
         task = convert_python(row, ConversionContext(inputs={}, grader_environment=lock_environment), suite=grader_kind)
-    model = ReplayModel([{"role": "assistant", "content": answer}])
+    model = ReplayModel([ChatMessage(role="assistant", content=answer)])
     result = await engine(model, {"local": local_grading_factory}).run_task(
         rollout_spec(task, verifier_machine=machine_runtime(startup_timeout=120), verifier_timeout=150)
     )
 
     assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, reward), result.grade
     assert result.rollout.conversations[-1].response_token_ids == (20,)
-    assert "grade.py" not in json.dumps(model.requests[0].messages)
+    assert "grade.py" not in json.dumps(chat_messages_to_wire(model.requests[0].messages))
 
 
 @pytest.mark.timeout(180)
@@ -128,7 +129,7 @@ async def test_wrapped_local_factory_grades_lock_environment(local_grading_facto
     grader = ScriptGrader(placement=GraderMachine(environment=lock_environment), argv=("python3", "/tests/grade.py"))
     script = b"import os\nassert os.environ['WRAPPER_MARKER'] == 'wrapped'\n" + SCRIPT
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    model = ReplayModel([ChatMessage(role="assistant", content="12")])
     factory = DelegatingLocalFactory(local_grading_factory)
 
     result = await engine(model, {"local": factory}).run_task(

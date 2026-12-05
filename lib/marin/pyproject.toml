@@ -21,6 +21,7 @@ dependencies = [
     "marin-finestore",
     "marin-iris",
     "marin-rigging[prometheus]",
+    "marin-rltypes",
     "marin-skyrlrecipe",
     "marin-rolloutengine",
     "marin-taskcompendium[pipeline]",

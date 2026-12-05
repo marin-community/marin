@@ -22,6 +22,7 @@ dependencies = [
     # sample review, and the Connect clients plus GCE lookup its live job/log panels use.
     "marin-evalrecords",
     "marin-finestore",
+    "marin-rltypes",
     "marin-taskcompendium",
     "marin-iris",
     "marin-finelog",

@@ -7,16 +7,12 @@ from pathlib import PurePosixPath
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
+from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.rollouts import GradedRollout, Rollout, RolloutOperation
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.models import (
-    GradedRollout,
-    Rollout,
-    RolloutInterrupted,
-    RolloutOperation,
-    TraceMode,
-)
+from rolloutengine.models import RolloutInterrupted, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -30,7 +26,6 @@ from shellbox.machine import (
     Result,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
     AssistantToolCalls,
     ConversationInput,
@@ -73,14 +68,14 @@ def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None
     assert len(turns) == 3
     used_ids = {"file-0", "file-0-", "file-1"}
     for turn in turns[:-1]:
-        calls = turn["tool_calls"]
-        assert isinstance(calls, list)
+        calls = turn.tool_calls
+        assert calls is not None
         call = calls[0]
-        assert call["id"] not in used_ids
-        used_ids.add(call["id"])
-        event = AssistantToolCalls(calls=(ConversationToolCall(call_id=call["id"], name="shell", arguments={}),))
+        assert call.id not in used_ids
+        used_ids.add(call.id)
+        event = AssistantToolCalls(calls=(ConversationToolCall(call_id=call.id, name="shell", arguments={}),))
         ConversationTrace(events=(*history, event))
-        history += (event, ToolResult(call_id=call["id"], content="done"))
+        history += (event, ToolResult(call_id=call.id, content="done"))
     ConversationTrace(events=(*history, TextMessage(role="assistant", content="12")))
 
 

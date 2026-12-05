@@ -18,7 +18,7 @@ from omegaconf import OmegaConf, open_dict
 from skyrlrecipe import SkyRLRecipe
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ChatMessage, ModelTurn
 from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 
@@ -40,7 +40,7 @@ from skyrl_train.distributed.step_policy import NonfiniteStepPolicy, nonfinite_s
 from skyrl_train.dataset.tasks import source_row_task
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.inference_placement import validate_expert_block_transport
 from skyrl_train.config.utils import get_default_config
@@ -346,11 +346,11 @@ async def test_custom_session_settings_reach_private_grading_through_the_launch_
     start = await session.prepare()
     try:
         transition = await session.advance(
-            ModelTurn({"role": "assistant", "content": text}, (), (1,), None, "stop", text)
+            ModelTurn(ChatMessage("assistant", text), (), (1,), None, "stop", text)
         )
         assert transition.done and transition.grade.reward == reward
         assert (await session.grade((), stop_reason="stop", outputs={})).reward == reward
-        assert start.messages == ({"role": "user", "content": "What is six plus six?"},)
+        assert start.messages == (ChatMessage(role="user", content="What is six plus six?"),)
     finally:
         await session.close()
 

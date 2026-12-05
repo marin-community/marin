@@ -10,11 +10,12 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
 
+from rltypes.grading import GradeResult
+from rltypes.rollouts import GradedRollout
 from rolloutengine.engine import RolloutEngine
-from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from rolloutengine.models import Model, TaskRolloutSpec
 from shellbox.machine import Machine, MachineSpec, MachineTerminated
 from shellbox.process_session import await_cleanup, own_cleanup
-from taskcompendium.grading_result import GradeResult
 from taskcompendium.runtime.grading import Verifier
 
 from taskforge.resources.execution import Notify, close_resource

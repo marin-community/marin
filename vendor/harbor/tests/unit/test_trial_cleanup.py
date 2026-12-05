@@ -6,7 +6,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from rigging.task_errors import ErrorCategory, error_category
+from rltypes.task_errors import ErrorCategory, error_category
 from harbor_config.errors import ERROR_CATEGORIES
 
 import harbor.environments.factory as environment_factory

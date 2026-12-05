@@ -7,8 +7,8 @@
 import asyncio
 from pathlib import PurePosixPath
 
+from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import TaskRolloutSpec, TraceMode
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig

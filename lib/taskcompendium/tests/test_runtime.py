@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from rltypes.grading import GradingFailure, Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerBuildContext
@@ -46,7 +47,6 @@ from verifyit.spec import (
 
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row

@@ -9,8 +9,9 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, Continuation, ModelRequest, TokenUsage, ToolCall
 from shellbox.context import ShellboxContext
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
@@ -25,14 +26,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import AssistantPrefixHarness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
-from rolloutengine.models import (
-    ContextRejected,
-    Continuation,
-    GradedRolloutInterrupted,
-    ModelRequest,
-    TokenUsage,
-    TraceMode,
-)
+from rolloutengine.models import ContextRejected, GradedRolloutInterrupted, TraceMode
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 
 LOOKUP = FunctionDefinition(
@@ -107,7 +101,7 @@ async def test_a_chat_turn_is_one_completion_whose_message_the_next_request_can_
     )
     model = server.model(chat_template_kwargs={"reasoning_effort": "low"}, top_k=20)
     request = ModelRequest(
-        ({"role": "user", "content": "What is a?"},),
+        (ChatMessage(role="user", content="What is a?"),),
         {
             "tools": [{"type": "function", "function": LOOKUP.model_dump(exclude_none=True)}],
             "max_tokens": 64,
@@ -120,13 +114,14 @@ async def test_a_chat_turn_is_one_completion_whose_message_the_next_request_can_
     [sent] = server.requests
     assert (sent["max_tokens"], sent["top_k"], sent["prompt_cache_key"]) == (64, 5, "attempt-1")
     assert sent["chat_template_kwargs"] == {"reasoning_effort": "low"}
-    assert turn.message == {
-        "role": "assistant",
-        "content": "",
-        "tool_calls": [tool_call],
-        "reasoning_content": "Look it up.",
-    }
-    assert turn.metadata == {"response_id": "completion-1", "refusal": "no"}
+    assert turn.message == ChatMessage(
+        role="assistant",
+        content="",
+        tool_calls=(ToolCall.from_wire(tool_call),),
+        reasoning_content="Look it up.",
+    )
+    assert turn.metadata == {"response_id": "completion-1"}
+    assert turn.refusal == "no"
     assert (turn.stop_reason, turn.usage) == ("tool_calls", TokenUsage(12, 5))
 
 
@@ -172,7 +167,9 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
     )
 
     assert (result.grade.status, result.grade.error) == (Outcome.UNAVAILABLE, "The agent's work has no grader")
-    assert result.rollout.conversations[-1].messages[-1] == {"role": "assistant", "content": "The value of a is 12."}
+    assert result.rollout.conversations[-1].messages[-1] == ChatMessage(
+        role="assistant", content="The value of a is 12."
+    )
     assert server.requests[1]["messages"][-2:] == [
         {"role": "assistant", "content": "", "tool_calls": [tool_call]},
         {"role": "tool", "tool_call_id": "call-1", "content": "12"},
@@ -215,7 +212,7 @@ async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pi
     assert server.requests[0]["continue_final_message"] is True
     assert server.requests[0]["add_generation_prompt"] is False
     assert "prompt_token_ids" not in server.requests[0]
-    assert result.rollout.conversations[0].messages[-1] == {"role": "assistant", "content": "2"}
+    assert result.rollout.conversations[0].messages[-1] == ChatMessage(role="assistant", content="2")
 
 
 @pytest.mark.parametrize("channel", ["reasoning_content", "reasoning"])
@@ -245,8 +242,8 @@ async def test_an_uncapped_chat_request_omits_both_output_limit_fields():
     server = ChatServer([completion({"content": "12"})])
     model = replace(server.model(), max_tokens=None)
     async with model.client:
-        result = await model(ModelRequest(messages=({"role": "user", "content": "Return 12"},), options={}))
-    assert result.message["content"] == "12"
+        result = await model(ModelRequest(messages=(ChatMessage(role="user", content="Return 12"),), options={}))
+    assert result.message.content == "12"
     assert "max_tokens" not in server.requests[0] and "max_completion_tokens" not in server.requests[0]
 
 
@@ -256,7 +253,7 @@ async def test_a_tool_call_that_fills_the_context_window_is_a_length_stop(contex
     server = ChatServer([completion({"content": None, "tool_calls": [tool_call]}, finish_reason="tool_calls")])
     model = replace(server.model(), context_window=context_window)
     async with model.client:
-        turn = await model(ModelRequest(messages=({"role": "user", "content": "What is a?"},), options={}))
+        turn = await model(ModelRequest(messages=(ChatMessage(role="user", content="What is a?"),), options={}))
     assert turn.stop_reason == stop_reason
 
 
@@ -285,7 +282,7 @@ async def test_a_context_length_rejection_is_a_context_rejection_and_other_bad_r
         max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(400, json=body))),
     )
-    request = ModelRequest(({"role": "user", "content": "What is a?"},), {})
+    request = ModelRequest((ChatMessage(role="user", content="What is a?"),), {})
     async with client:
         with pytest.raises(ContextRejected if rejected else openai.BadRequestError) as caught:
             await ChatModel(client, "chat-model", max_tokens=1024)(request)

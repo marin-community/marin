@@ -24,7 +24,7 @@ import skyrl_train
 import torch
 import zstandard
 from omegaconf import OmegaConf
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.grader import verifyit_package
 from verifyit.spec import ExactSpec
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, source_row_task, write_tasks

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import reasoning_gym
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply
@@ -66,7 +66,8 @@ def test_generated_grade_refuses_a_recorded_entry_the_generator_does_not_produce
     task, answer = generated_task("gsm_symbolic", 23, question="An altered problem")
     result = grade(task, reply(f"Answer: {answer}"), machines, GRADING_MEMORY_MB)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and "Regenerated entry differs" in result.diagnostics["stderr"]
+    assert result.process is not None and result.process.stderr is not None
+    assert "Regenerated entry differs" in result.process.stderr.text
 
 
 def test_generated_grade_scores_a_time_only_entry_recorded_on_another_day(machines):
@@ -81,7 +82,7 @@ def test_generated_grade_fails_rather_than_scoring_when_generate_cannot_import(m
     broken = inline_resource("generate.py", b"import package_missing_from_the_grader_image\n")
     result = grade(with_verifier_file(task, broken), reply(f"Answer: {answer}"), machines, GRADING_MEMORY_MB)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
+    assert result.process is not None and result.process.exit_code != 0
 
 
 def test_generated_prime_factorization_prose_scores_zero(machines):
