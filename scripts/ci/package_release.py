@@ -31,6 +31,7 @@ PYPI_PROJECT_JSON_URL = "https://pypi.org/pypi/{distribution}/json"
 PYPI_VERSION_JSON_URL = "https://pypi.org/pypi/{distribution}/{version}/json"
 LOCK_RETRY_DELAYS = (0, 5, 15, 30, 60, 120)
 PYTHON_LIBS_FAMILY = "python-libs"
+SKYRLRECIPE_PYPROJECT = Path("lib/skyrlrecipe/pyproject.toml")
 IRIS_DISTRIBUTION = "marin-iris"
 # `iris.version` reads this first, so it has to be cleared to prove the date came
 # out of the artifact rather than out of the environment running the check.
@@ -141,6 +142,7 @@ PACKAGES: Mapping[str, PackageFamily] = MappingProxyType(
                 Path("lib/taskcompendium/pyproject.toml"),
                 Path("lib/rolloutengine/pyproject.toml"),
                 Path("lib/evalrecords/pyproject.toml"),
+                SKYRLRECIPE_PYPROJECT,
             ),
             artifacts=MappingProxyType(
                 {
@@ -159,6 +161,7 @@ PACKAGES: Mapping[str, PackageFamily] = MappingProxyType(
                         "marin-taskcompendium",
                         "marin-rolloutengine",
                         "marin-evalrecords",
+                        "marin-skyrlrecipe",
                     )
                 }
             ),
@@ -179,6 +182,8 @@ PACKAGES: Mapping[str, PackageFamily] = MappingProxyType(
                 "lib/rolloutengine/pyproject.toml",
                 "lib/evalrecords/src/**",
                 "lib/evalrecords/pyproject.toml",
+                "lib/skyrlrecipe/src/**",
+                SKYRLRECIPE_PYPROJECT.as_posix(),
             ),
             build_legs=(("ubuntu-latest", BuildOperation.PYTHON),),
             build=PythonBundle(script_path=Path("scripts/python_libs_package.py")),
