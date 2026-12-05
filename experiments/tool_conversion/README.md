@@ -67,13 +67,17 @@ original trace in the residual selection; no partially converted row is accepted
 | `web-search(query)` | Residual | Requires an actual configured search backend and a compatible response contract |
 | Unrecognized tool sets | Error | Outside the pinned campaign contract; see the scope section |
 
-The notebook mapping writes a visible Python client and starts one local IPython
-kernel inside the first Bash call. Later Bash calls connect to that same kernel.
-The original code string is passed through a quoted, collision-checked heredoc.
-This preserves notebook state and final-expression display without replaying
-previous cells. The execution environment must provide Python, `ipykernel` and
-`jupyter_client`, plus the original task's packages and files. Setup is folded
-into the first call; no fictitious setup response is inserted.
+The first Bash call writes the Python client, attempts a user-level install of
+`ipykernel` and `jupyter_client` if either import fails, and starts a local IPython
+kernel if both imports succeed. Each call passes the original cell through a
+quoted, collision-checked heredoc. Calls that connect to the kernel share state
+and display final expressions without replaying previous cells.
+
+If `jupyter_client` cannot be imported or the kernel connection file fails to
+appear before the startup timeout, the client reports the fallback on stderr and
+executes the cell directly in a fresh Python process. Direct execution loses
+state between cells and implicit display of final expressions. The environment
+must provide Python 3 and the original task's packages and files.
 
 The target is the `command` argument shared by Pi Bash and OpenCode Bash.
 The implementation does not translate timeout units between those harnesses.
