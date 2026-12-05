@@ -387,6 +387,8 @@ generator:
   inference_engine_mp_backend: false
   n_samples_per_prompt: 5
   max_input_length: ${trainer.max_prompt_length}
+  # Minimum response room after a prompt; authored ContextBudget limits derive this value.
+  response_reserve_tokens: ${generator.sampling_params.max_generate_length}
   vllm_v1_disable_multiproc: true
   enable_prefix_caching: true
   enable_chunked_prefill: true

@@ -382,6 +382,7 @@ def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prom
         generator = OmegaConf.create(
             {
                 "max_input_length": max_input_length,
+                "response_reserve_tokens": max_generate_length,
                 "engine_init_kwargs": {} if max_model_len is None else {"max_model_len": max_model_len},
                 "sampling_params": {"max_generate_length": max_generate_length},
             }

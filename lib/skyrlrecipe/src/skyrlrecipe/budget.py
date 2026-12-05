@@ -18,13 +18,13 @@ class ContextBudget(Section):
     max_new_tokens_per_turn: PositiveInt
     max_turns: PositiveInt
     response_reserve_tokens: PositiveInt = unset_field()
-    """Room for the prompt, chat-template overhead, and safety inside one single-turn response.
+    """Minimum response space required after the prompt.
 
     Set when single-turn reasoning must use the whole window: the response cap
     becomes the serving window minus this reserve instead of the per-turn
     budget. The runtime clamps every request to the window left after its
-    prompt, so multi-turn conversations still fit; the driver additionally
-    rejects a plan whose longest prompt plus the cap cannot fit.
+    prompt, so multi-turn conversations still fit; the driver rejects a prompt
+    that leaves less than this response reserve.
     """
     generated_budget_fraction: Annotated[int | float, Field(gt=0, le=1)] = 0.5
     overlong_cache_fraction: Annotated[int | float, Field(ge=0, le=1)] = 0.25
@@ -75,6 +75,9 @@ class ContextBudget(Section):
             "trainer.max_prompt_length": self.max_input_tokens,
             "generator.max_input_length": self.max_input_tokens,
             "generator.max_turns": self.max_turns,
+            "generator.response_reserve_tokens": (
+                self.response_reserve_tokens if self.response_reserve_set else self.max_new_tokens_per_turn
+            ),
             "generator.sampling_params.max_generate_length": (
                 self.single_turn_response_tokens or self.max_new_tokens_per_turn
             ),
