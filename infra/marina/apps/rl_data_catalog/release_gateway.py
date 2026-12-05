@@ -340,9 +340,7 @@ def probe_candidate_compatibility(
     against a live database carrying pre-migration ``atlas_source_lifecycle`` rows. A failure
     aborts ``marina_release`` before publishing the broken revision.
     """
-    probe = ReleasedFactoryProbe(
-        query=query, target_load_id=None, applet_id=applet_id, version=version, package=package
-    )
+    probe = ReleasedFactoryProbe(query=query, target_load_id=None, applet_id=applet_id, version=version, package=package)
     try:
         table = probe.get("api/sources?projection=table")
         sources = probe.get("api/sources")

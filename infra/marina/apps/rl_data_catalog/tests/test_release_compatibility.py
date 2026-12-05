@@ -41,6 +41,7 @@ from marina.db import UrlDatabase, grant_read_on_connection
 from marina.journeys import running_kernel
 from marina.server import MarinaConfig
 from marina.testing import isolated_database
+from playwright.sync_api import sync_playwright
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
@@ -1018,11 +1019,7 @@ def test_probe_candidate_compatibility_rejects_malformed_oracle_inventory_asset(
 
 def test_browser_bound_oracle_inventory_tolerates_missing_sources_array():
     """The v48 browser crash: boundOracleInventory/boundProgress must return null when .sources is absent."""
-    from playwright.sync_api import sync_playwright
-
-    common_js = (
-        Path(__file__).resolve().parents[1] / "dist" / "common.js"
-    ).read_text(encoding="utf-8")
+    common_js = (Path(__file__).resolve().parents[1] / "dist" / "common.js").read_text(encoding="utf-8")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:

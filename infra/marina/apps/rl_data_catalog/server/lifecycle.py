@@ -50,9 +50,7 @@ def served_lifecycle_row(row: dict[str, Any]) -> dict[str, Any]:
         stage = PendingStage(raw_stage).value if raw_stage is not None else None
         raw_restriction = row.get("data_restriction")
         restriction = (
-            DataRestriction(raw_restriction).value
-            if raw_restriction is not None
-            else DataRestriction.OPEN.value
+            DataRestriction(raw_restriction).value if raw_restriction is not None else DataRestriction.OPEN.value
         )
         LOGGER.warning("served lifecycle row %s fell back from strict validation: %s", source_id, error)
         normalized: dict[str, Any] = {
@@ -72,6 +70,7 @@ def served_lifecycle_row(row: dict[str, Any]) -> dict[str, Any]:
             "notes": row.get("notes") or "",
         }
         return {key: normalized[key] for key in _LIFECYCLE_SERVE_KEYS}
+
 
 LIFECYCLE_SELECT = """
 SELECT COALESCE(jsonb_agg(l.record || jsonb_build_object('id',l.id,'status',l.status,'stage',l.stage,

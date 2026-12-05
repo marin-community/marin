@@ -180,6 +180,9 @@ one transaction. An identical completed qualification can retry after interrupti
 The requester receives a policy-marked pickup and terminal comment when its queue
 row identifies an open issue. Source lifecycle changes no longer create Git commits.
 
+The [next-release stage audit](../../../../docs/references/atlas-stage-audit.md)
+records which responsibilities remain and which projection stages move into DB queries.
+
 See [INVENTORY.md](INVENTORY.md) for the maintained-helper mapping and historical
 script retirement policy.
 
