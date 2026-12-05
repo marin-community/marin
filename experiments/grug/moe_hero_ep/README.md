@@ -478,6 +478,7 @@ The selected E384 model runs at expert width 3072 and receiver capacity factor 1
 | `--batch-size` | sets global sequences per step and the optimizer token budget; the default holds one hero rack's 4,194,304 tokens at the sequence length |
 | `--seq-len` | sets sequence length; the optimizer uses the resulting token budget |
 | `--context-axis-size`, `--expert-axis-size` | divide each rack between context and expert parallelism |
+| `--expert-mxfp8` | `none` uses the default hero experts. On the SM100 ragged transport, `all` uses MXFP8 for all routed GEMMs. `nvfp4` uses NVFP4 forward and MXFP8 backward in the first five sixths of the layers, rounded down, and MXFP8 throughout the remaining layers. |
 | `--qk-mult`, `--qk-mult-long-scale` | multiply Q before attention; `--qk-mult` sets every layer (default: the hero's 1.66), and `--qk-mult-long-scale` multiplies it on the global full-causal layers only (default 1) |
 | `--log-scaling-n-floor` | scales each global-layer query that sees `n` keys in its document by `(1 + alpha * ln(max(n / this value, 1))) ** power`, on top of the QK options; must be below the sequence length, since no query is scaled otherwise |
 | `--log-scaling-alpha` | the slope `alpha` of that scale; unset keeps the hero's 0.1 |
@@ -494,6 +495,42 @@ The selected E384 model runs at expert width 3072 and receiver capacity factor 1
 | `--watch-interval`, `--watch-mode` | select inline or diagnostic norm collection |
 | `--profile-start-step`, `--profile-steps` | select the rank-0 XProf window |
 | `--seed` | sets the trainer seed |
+
+### Matched routed-expert precision pilot
+
+The byte-level Tiny Shakespeare pilot compares `all` and `nvfp4` on two B200s on a single host.
+Both arms train the six-layer hero with width 512, eight routed experts and top-2 routing. They use
+the same initial weights, AdamW updates, byte windows and held-out examples. Five layers switch
+forward precision in the NVFP4 arm. The sixth layer uses MXFP8 in both arms. Validation runs on
+the training expert mesh using each arm's forward precision.
+
+From the repository root on Linux, prepare the GPU workspace with `uv sync --locked --all-packages --extra=gpu`.
+Run each arm in a fresh process using the same compilation-cache settings and a cold cache for both arms.
+Set a 2,400-second job timeout per arm when allocating the GPUs. The commands below also bound
+each process. Pass the same `--corpus /path/to/input.txt` to both commands to use a local copy of
+the pinned corpus.
+
+```bash
+export CUDA_VISIBLE_DEVICES=0,1
+run_arm() {
+  timeout --kill-after=10s 2390s uv run --no-sync python -m \
+    experiments.grug.moe_hero_ep.nvfp4_training_pilot --arm "$1" > "pilot-$1.jsonl"
+}
+run_arm mxfp8 && run_arm nvfp4
+```
+
+Check that the `protocol` records have matching corpus, batch schedule and initial parameter
+hashes. Each arm runs 256 updates of 32 sequences of 256 bytes. The last input in each sequence
+has no label, yielding 8,160 scored bytes per update. Every eight updates, the pilot evaluates
+the same 256 nonoverlapping windows from the final 10% of the corpus. The target is **2.50 nats
+per predicted byte**. Compare `validation.loss` at equal `predicted_bytes` and the first
+checkpoint at or below the target. A null `first_target` means the arm finished above the target
+at every measured checkpoint.
+
+The `result` record gives synchronized full-step input tokens/s and scored bytes/s, compile
+time and peak allocator bytes for each GPU. A null memory value means the allocator did not
+report it. `train_seconds` counts training steps, `wall_seconds` also includes intervening
+validation, and `seconds_from_start` includes initialization and compilation.
 
 ## Launch
 
