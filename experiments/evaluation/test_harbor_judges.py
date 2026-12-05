@@ -181,6 +181,7 @@ def test_bixbench_sends_harbors_judge_request_and_reads_its_binary_score(judge_s
     expected = harbor_request("bixbench-bix-1-q1")
     expected["max_completion_tokens"] = expected.pop("max_tokens")
     del expected["stream"]
+    expected["model"] = "openai/gpt-oss-120b"
     assert judge_server.requests[0] == expected
     assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
