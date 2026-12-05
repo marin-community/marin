@@ -24,6 +24,7 @@ from verifyit.spec import (
     Constraint,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgePromptFormat,
     JudgeSpec,
     StripOuterWhitespace,
     StripReasoningBlocks,
@@ -59,6 +60,10 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
         raise InvalidTask("chat template options require Chat Completions")
     if not isinstance(spec.completion_policy, JudgeCompletionPolicy):
         raise InvalidTask("Unknown judge completion policy")
+    if not isinstance(spec.prompt_format, JudgePromptFormat):
+        raise InvalidTask("Unknown judge prompt format")
+    if spec.prompt_format is JudgePromptFormat.JSON and spec.rubric != RUBRIC_LABELS:
+        raise InvalidTask("JSON judge prompts require the labels rubric")
     if type(spec.transport_attempts) is not int or spec.transport_attempts < 1:
         raise InvalidTask("Judge transport attempts must be positive")
     if (
@@ -175,8 +180,11 @@ def _candidate_step(step: CandidateStep) -> Callable[[str], str]:
 
 
 def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
-    if len(references) != 1 or len(spec.references) != 1 or not spec.prompt_template.strip() or not spec.label_scores:
-        raise InvalidTask("label rubric requires one reference, a prompt template and labels")
+    sends_json = spec.prompt_format is JudgePromptFormat.JSON
+    if len(references) != 1 or len(spec.references) != 1 or not spec.label_scores:
+        raise InvalidTask("label rubric requires one reference and labels")
+    if sends_json == bool(spec.prompt_template.strip()):
+        raise InvalidTask("label rubric requires a prompt template, or none with JSON prompts")
     if not isinstance(spec.label_scan, str) or spec.label_scan not in {"literal", "lines", "whole", "json", "pattern"}:
         raise InvalidTask("label_scan must be literal, lines, whole, json or pattern")
     if not isinstance(spec.label_field, str) or (spec.label_scan == "json") != bool(spec.label_field.strip()):
@@ -199,7 +207,8 @@ def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
             )
         ):
             raise InvalidTask("label metrics require named finite observations")
-    if not {"reference", "candidate"} <= _template_fields(spec, LABEL_FIELDS):
+    used = _template_fields(spec, LABEL_FIELDS) | (LABEL_FIELDS if sends_json else set())
+    if not {"reference", "candidate"} <= used:
         raise InvalidTask("judge template must include reference and candidate")
 
 

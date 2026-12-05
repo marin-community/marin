@@ -8,10 +8,15 @@ import os
 import time
 
 import pytest
-from taskcompendium.models import TextMessage
+from taskcompendium.models import TextMessage, verifyit_spec
 from taskcompendium.pipeline.models import ImportRejection
+from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets.lean import proofs
+from experiments.post_training.task_curation.datasets.lean.autoinformalization import human_statement
+from experiments.post_training.task_curation.datasets.lean.autoinformalization import (
+    sources as informalization_sources,
+)
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
 from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
@@ -47,6 +52,7 @@ from experiments.post_training.task_curation.tests.lean_rows import (
 )
 
 ADD_ZERO = Contract(prefix="import Mathlib", statement="theorem t (n : Nat) : n + 0 = n :=", target="t")
+INFORMALIZATION = {source.config.intended_use.value: source.config for source in informalization_sources()}
 
 
 def test_a_proofnet_row_freezes_its_statement_and_shows_it_with_a_sorry_proof():
@@ -339,6 +345,25 @@ def test_only_rows_with_a_human_statement_and_proof_are_selected():
     assert is_human_proof_row(numina_row(), None)
     assert not is_human_proof_row(numina_row(author="autoformalizer", ground_truth_type=None), None)
     assert not is_human_proof_row(numina_row(ground_truth_type="statement"), None)
+
+
+def test_auto_informalization_hides_the_human_statement_and_proof(tmp_path):
+    row = numina_row(ground_truth_type="statement")
+    pipeline = INFORMALIZATION["train"]
+    task = converted_task(pipeline, row, inputs=prime_inputs(tmp_path))
+    prompt = task.context.events[0]
+    assert isinstance(prompt, TextMessage)
+    assert row["problem"] not in prompt.content
+    assert "exact Nat.add_zero" not in prompt.content
+    assert "theorem algebra_1 (n : Nat) : n + 0 = n" in prompt.content
+
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    assert spec.references == (row["problem"],)
+    assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}
+    golden = human_statement(task).event
+    assert isinstance(golden, TextMessage)
+    assert golden.content == row["problem"]
 
 
 OLD_SUM = "theorem algebra_1 (s : Finset Nat) : \u2211 x in s, 0 = 0 := by"

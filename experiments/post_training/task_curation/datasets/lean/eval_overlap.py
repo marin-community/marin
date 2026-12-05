@@ -34,7 +34,7 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     EVAL_OVERLAP_FILE,
     NUMINA_FILE,
     NUMINA_REVISION,
-    is_human_proof_row,
+    is_human_statement_row,
 )
 from experiments.post_training.task_curation.datasets.lean.proofs import PROOFNET_VERIFIED_REVISION
 
@@ -170,7 +170,7 @@ def main() -> None:
     parser.add_argument("--imo", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=EVAL_OVERLAP_FILE)
     args = parser.parse_args()
-    rows = [row for row in pq.read_table(args.numina).to_pylist() if is_human_proof_row(row, None)]
+    rows = [row for row in pq.read_table(args.numina).to_pylist() if is_human_statement_row(row, None)]
     found = overlaps(rows, eval_problems(args.minif2f, args.proofnet, args.putnam, args.imo))
     for match in found:
         print(json.dumps(match))
