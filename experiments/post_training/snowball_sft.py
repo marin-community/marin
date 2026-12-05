@@ -20,6 +20,7 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
+from experiments.grug.moe_hero_ep.optimizer import BankOptimizer
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
 from experiments.post_training.snowball_sft_optimizer import SnowballSftMuonHConfig
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, PreparedModel, SFTPreset, SFTSpec, main
@@ -237,11 +238,19 @@ EXP7_SPEC = replace(
 EXP7_262K_32NODE = SFTPreset(
     "exp7-262k-32node", EXP7_SPEC, replace(MIXTURE_RESOURCES, disk="512GB", target_cluster="cw-rno2a", regions=())
 )
+# Experiment 7 with the routed expert banks trained by the Adam group at adam_lr instead of MuonH.
+EXP7_ADAM_BANKS_SPEC = replace(
+    EXP7_SPEC,
+    name="checkpoints/snowball/exp7-adam-banks-262k-32node",
+    optimizer=replace(EXP7_SPEC.optimizer, bank_optimizer=BankOptimizer.ADAM),
+)
+EXP7_ADAM_BANKS_262K_32NODE = SFTPreset("exp7-adam-banks-262k-32node", EXP7_ADAM_BANKS_SPEC, EXP7_262K_32NODE.resources)
 SNOWBALL_SFT = (
     OPENTHOUGHTS_32K_4NODE,
     MIXTURE_262K_32NODE,
     V10_1_262K_32NODE,
     EXP7_262K_32NODE,
+    EXP7_ADAM_BANKS_262K_32NODE,
     VLLM_PARITY_32K_4NODE,
 )
 
