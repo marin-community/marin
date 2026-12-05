@@ -12,7 +12,7 @@ from finestore.rl.rollouts import (
     RolloutLog,
     RolloutOutcome,
     RolloutRecord,
-    UnmigratedRolloutStorageError,
+    RolloutTokenUsage,
 )
 from finestore.rl.run_records import (
     ATTEMPTS_TABLE,
@@ -30,6 +30,8 @@ from finestore.rl.run_records import (
     run_records_root,
     update_attempt,
 )
+from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from rltypes.grading import GraderSource, GradeVerdict, Outcome
 
@@ -220,12 +222,133 @@ def test_evidence_digest_hashes_metrics_and_eval_rollout_attempts(tmp_path):
         log.close()
 
 
-def test_evidence_digest_rejects_unmigrated_legacy_evaluations_table(tmp_path):
-    export = str(tmp_path / "legacy-rl")
-    _write(export, "a1", {1: {"loss": 0.5}})
-    with DataStore.open(run_records_root(export)) as store:
-        legacy = store.table("evaluations", primary_key=("id",), schema=pa.schema([("id", pa.string())]))
-        legacy.extend([{"id": "legacy-eval-1"}])
+def test_evidence_digest_reads_unmigrated_legacy_evaluations_in_memory_with_parity(tmp_path):
+    legacy_export = str(tmp_path / "legacy-rl")
+    canonical_export = str(tmp_path / "canonical-rl")
+    _write(legacy_export, "a1", {1: {"loss": 0.5}})
+    _write(canonical_export, "a1", {1: {"loss": 0.5}})
 
-    with pytest.raises(UnmigratedRolloutStorageError, match="evaluations"):
-        attempt_evidence_digest(export, "a1")
+    strata = TaskStrata(family="math", aai_category="math", source="test", topic="alg", difficulty="easy", agentic=False)
+    eval_schema = pa.schema(
+        [
+            ("attempt_id", pa.string()),
+            ("step", pa.int64()),
+            ("evaluation", pa.string()),
+            ("panel_name", pa.string()),
+            ("panel_version", pa.string()),
+            ("task_id", pa.string()),
+            ("data_source", pa.string()),
+            ("strata", pa.struct(list(arrow_schema(TaskStrata)))),
+            ("task_digest", pa.string()),
+            ("score", pa.float64()),
+            ("outcome", pa.string()),
+            ("error_type", pa.string()),
+            (
+                "answers",
+                pa.list_(
+                    pa.struct(
+                        [
+                            ("ordinal", pa.int64()),
+                            ("native_uid", pa.string()),
+                            ("optimization_reward", pa.float64()),
+                            ("verifier_score", pa.float64()),
+                            ("raw_verifier_score", pa.float64()),
+                            ("score_min", pa.float64()),
+                            ("score_max", pa.float64()),
+                            ("verification_status", pa.string()),
+                            ("passed", pa.bool_()),
+                            ("outcome", pa.string()),
+                            ("error_type", pa.string()),
+                            ("error_treatment", pa.string()),
+                            ("response_token_count", pa.int64()),
+                            ("rollout_id", pa.string()),
+                        ]
+                    )
+                ),
+            ),
+        ]
+    )
+    with DataStore.open(run_records_root(legacy_export)) as store:
+        legacy = store.table(
+            "evaluations", primary_key=("attempt_id", "evaluation", "step", "task_id"), schema=eval_schema
+        )
+        legacy.extend(
+            [
+                {
+                    "attempt_id": "a1",
+                    "step": 1,
+                    "evaluation": "eval/",
+                    "panel_name": "panel",
+                    "panel_version": "v1",
+                    "task_id": "t1",
+                    "data_source": "src",
+                    "strata": strata.model_dump(),
+                    "task_digest": "digest-1",
+                    "score": 1.0,
+                    "outcome": "verified",
+                    "error_type": None,
+                    "answers": [
+                        {
+                            "ordinal": 0,
+                            "native_uid": "uid-0",
+                            "optimization_reward": 1.0,
+                            "verifier_score": 1.0,
+                            "raw_verifier_score": 1.0,
+                            "score_min": 0.0,
+                            "score_max": 1.0,
+                            "verification_status": "verified",
+                            "passed": True,
+                            "outcome": "verified",
+                            "error_type": None,
+                            "error_treatment": None,
+                            "response_token_count": 7,
+                            "rollout_id": "eval-0",
+                        }
+                    ],
+                }
+            ]
+        )
+
+    canonical_attempt = RolloutAttempt(
+        schema_version=2,
+        attempt_id="a1",
+        rollout_id="eval-0",
+        phase="eval",
+        evaluation="eval/",
+        evaluation_step=1,
+        group_id="eval/:t1",
+        repetition_index=0,
+        retry_index=0,
+        task_id="t1",
+        native_uid="uid-0",
+        data_source="src",
+        task_identity=TaskEvaluationIdentity(
+            panel_name="panel", panel_version="v1", strata=strata, task_digest="digest-1"
+        ),
+        harness="rl_eval",
+        usage=RolloutTokenUsage(prompt_tokens=0, completion_tokens=7),
+        grades=[
+            RolloutGrade(
+                source=GraderSource.TASK_GRADING,
+                status=Outcome.GRADED,
+                score=1.0,
+                verdict=GradeVerdict.PASS,
+                score_min=0.0,
+                score_max=1.0,
+            )
+        ],
+        outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        passed=True,
+    )
+    log = RolloutLog(run_records_root(canonical_export))
+    try:
+        log.write([RolloutRecord(canonical_attempt, ())], {})
+    finally:
+        log.close()
+
+    before_files = sorted(str(p.relative_to(legacy_export)) for p in (tmp_path / "legacy-rl").rglob("*"))
+    legacy_digest = attempt_evidence_digest(legacy_export, "a1")
+    after_files = sorted(str(p.relative_to(legacy_export)) for p in (tmp_path / "legacy-rl").rglob("*"))
+
+    assert after_files == before_files
+    assert legacy_digest == attempt_evidence_digest(canonical_export, "a1")

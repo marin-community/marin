@@ -29,6 +29,7 @@ from evalrecords.records import (
 from evalrecords.rollout_results import RUN_OBJECT, benchmark_scores, score_curated_record
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
+from finestore.rl import legacy_read
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATIONS_TABLE,
@@ -37,6 +38,7 @@ from finestore.rl.rollouts import (
     RolloutConversation,
     RolloutGrade,
     RolloutOutcome,
+    open_rollout_view,
     read_rollout_attempts,
     read_rollout_conversations,
     register_rollout_tables,
@@ -51,6 +53,7 @@ from finestore.rl.run_records import (
     METRICS_TABLE,
     AttemptRecord,
     MetricRow,
+    attempt_evidence_digest,
     register_run_tables,
     update_attempt,
 )
@@ -1595,9 +1598,9 @@ def test_curated_migration_delegates_grade_and_failure_to_canonical_codecs() -> 
         "evaluation_request_sha256": "deadbeef",
         "reused_response_from_retry": 0,
     }
-    [migrated_grade] = migration._curated_grades(
+    [migrated_grade] = legacy_read._curated_grades(
         {"error": None},
-        protocol=CHAT_PROTOCOL,
+        protocol=CHAT_PROTOCOL.model_dump(mode="json"),
         sample={},
         raw_blob=raw_blob,
         raw_convs=(),
@@ -1630,9 +1633,395 @@ def test_curated_migration_delegates_grade_and_failure_to_canonical_codecs() -> 
         retry_disposition=RetryDisposition.TRANSIENT,
         diagnostics={"attempt": 1},
     )
-    migrated_failure = migration._build_failure(
+    migrated_failure = legacy_read._build_failure(
         live_error.model_dump(mode="json"),
         diagnostics={"provider_error": "gateway timeout"},
     )
     expected_failure = rollout_failure(live_error, extra_diagnostics={"provider_error": "gateway timeout"})
     assert migrated_failure == expected_failure
+
+
+def _snapshot_tree(root: Path) -> list[tuple[str, int]]:
+    return sorted((str(p.relative_to(root)), p.stat().st_size if p.is_file() else -1) for p in root.rglob("*"))
+
+
+def _clear_evaldash_caches() -> None:
+    for cache in (
+        evaldash_samples._rollout_task_cache,
+        evaldash_samples._artifact_cache,
+        evaldash_samples._discovery_cache,
+    ):
+        with cache._lock:
+            cache._entries.clear()
+
+
+def test_in_memory_legacy_reads_match_post_migration_across_all_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MARIN_TEMP_PREFIX", str(tmp_path / "backups"))
+
+    # 1. Curated evaluation archive (evaluation_attempts + samples + blobs)
+    curated_root = tmp_path / "curated"
+    _build_legacy_curated_eval_root(curated_root)
+    curated_record = EvalRunRecord(
+        run_id="curated-parity-1",
+        group_id="curated-parity-1",
+        created_at="2026-12-01T00:00:00Z",
+        user="tester",
+        model=ModelRef(name="test-model", location="hf://test/model", backend="vllm"),
+        eval=EvalRef(
+            name="curated",
+            mechanism="curated",
+            curated=CuratedRef(datasets=(CHAT_DATASET, MC_DATASET), settings=CuratedSettings()),
+        ),
+        hardware=HardwareRef(platform="local", accelerator="cpu", region_or_cluster="local"),
+        status=RunStatus.SUCCEEDED,
+        error=None,
+        results_path=str(curated_root),
+        metrics={},
+        jobs={},
+        log_tails={},
+        provenance=Provenance(git_sha="deadbeef", launch_host="localhost"),
+    )
+
+    before_tree = _snapshot_tree(curated_root)
+    pre_scores = benchmark_scores(open_rollout_view(str(curated_root)))
+    pre_scored_record = score_curated_record(curated_record)
+    pre_tasks = evaldash_samples.list_sample_tasks(str(curated_root))
+    pre_pages = {
+        t.task: evaldash_samples.fetch_samples(str(curated_root), t.task, offset=0, limit=50, correct="all")
+        for t in pre_tasks.tasks
+    }
+    pre_artifacts = {
+        (task, row.doc_id): evaldash_samples.fetch_artifact(str(curated_root), row.trajectory_uri)
+        for task, page in pre_pages.items()
+        for row in page.rows
+        if row.trajectory_uri is not None
+    }
+    pre_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(curated_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    assert pre_attempts
+    pre_convs = list(
+        read_rollout_conversations(open_rollout_view(str(curated_root)), attempt_id=pre_attempts[0].attempt_id)
+    )
+    assert _snapshot_tree(curated_root) == before_tree
+
+    report = migrate_curated_eval_root(str(curated_root), str(curated_root))
+    assert report.status is MigrationStatus.MIGRATED
+    _clear_evaldash_caches()
+
+    post_scores = benchmark_scores(open_rollout_view(str(curated_root)))
+    post_scored_record = score_curated_record(curated_record)
+    post_tasks = evaldash_samples.list_sample_tasks(str(curated_root))
+    post_pages = {
+        t.task: evaldash_samples.fetch_samples(str(curated_root), t.task, offset=0, limit=50, correct="all")
+        for t in post_tasks.tasks
+    }
+    post_artifacts = {
+        (task, row.doc_id): evaldash_samples.fetch_artifact(str(curated_root), row.trajectory_uri)
+        for task, page in post_pages.items()
+        for row in page.rows
+        if row.trajectory_uri is not None
+    }
+    post_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(curated_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    post_convs = list(
+        read_rollout_conversations(open_rollout_view(str(curated_root)), attempt_id=post_attempts[0].attempt_id)
+    )
+
+    assert pre_scores == post_scores
+    assert pre_scored_record == post_scored_record
+    assert [t.task for t in pre_tasks.tasks] == [t.task for t in post_tasks.tasks]
+    assert pre_pages == post_pages
+    assert pre_artifacts == post_artifacts
+    assert pre_attempts == post_attempts
+    assert pre_convs == post_convs
+
+    # 2. Legacy lm-eval FineStore `samples` archive (multi-filter + MC)
+    lm_eval_root = tmp_path / "legacy-lm-eval"
+    lm_rows = [
+        _legacy_sample_row(
+            task="gsm8k",
+            doc_id="0",
+            kind=SampleKind.GENERATION,
+            extraction_filter="strict-match",
+            prompt_text="1+1?",
+            output="2",
+            extracted="2",
+            target_text="2",
+            grading={
+                "method": "lm-eval:exact",
+                "metric": "exact_match",
+                "filter": "strict-match",
+                "score": 0.0,
+                "passed": False,
+            },
+            metrics={"exact_match": 0.0},
+            correct=False,
+        ),
+        _legacy_sample_row(
+            task="gsm8k",
+            doc_id="0",
+            kind=SampleKind.GENERATION,
+            extraction_filter="flexible-extract",
+            prompt_text="1+1?",
+            output="2",
+            extracted="2",
+            target_text="2",
+            grading={
+                "method": "lm-eval:exact",
+                "metric": "exact_match",
+                "filter": "flexible-extract",
+                "score": 1.0,
+                "passed": True,
+            },
+            metrics={"exact_match": 1.0},
+            correct=True,
+        ),
+        _legacy_sample_row(
+            task="arc",
+            doc_id="1",
+            kind=SampleKind.MULTIPLE_CHOICE,
+            prompt_text="Sky color?",
+            choices=[
+                {"label": "A", "text": "blue", "loglikelihood": -0.1, "is_greedy": True},
+                {"label": "B", "text": "green", "loglikelihood": -2.0, "is_greedy": False},
+            ],
+            model_choice=0,
+            target_choice=0,
+            metrics={"acc": 1.0},
+            correct=True,
+        ),
+    ]
+    with DataStore.open(str(lm_eval_root)) as store:
+        store.table(
+            LEGACY_SAMPLES_TABLE,
+            primary_key=("task", "doc_id", "trial_id", "filter"),
+            schema=_LEGACY_SAMPLES_SCHEMA,
+        ).extend(lm_rows)
+
+    before_lm = _snapshot_tree(lm_eval_root)
+    pre_lm_tasks = evaldash_samples.list_sample_tasks(str(lm_eval_root))
+    pre_lm_pages = {
+        t.task: evaldash_samples.fetch_samples(str(lm_eval_root), t.task, offset=0, limit=50, correct="all")
+        for t in pre_lm_tasks.tasks
+    }
+    pre_lm_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(lm_eval_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    pre_lm_convs = list(
+        read_rollout_conversations(open_rollout_view(str(lm_eval_root)), attempt_id=pre_lm_attempts[0].attempt_id)
+    )
+    assert _snapshot_tree(lm_eval_root) == before_lm
+
+    lm_report = migration.migrate_legacy_eval_root(str(lm_eval_root), str(lm_eval_root))
+    assert lm_report.status is MigrationStatus.MIGRATED
+    _clear_evaldash_caches()
+
+    post_lm_tasks = evaldash_samples.list_sample_tasks(str(lm_eval_root))
+    post_lm_pages = {
+        t.task: evaldash_samples.fetch_samples(str(lm_eval_root), t.task, offset=0, limit=50, correct="all")
+        for t in post_lm_tasks.tasks
+    }
+    post_lm_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(lm_eval_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    post_lm_convs = list(
+        read_rollout_conversations(open_rollout_view(str(lm_eval_root)), attempt_id=post_lm_attempts[0].attempt_id)
+    )
+    assert [t.task for t in pre_lm_tasks.tasks] == [t.task for t in post_lm_tasks.tasks]
+    assert pre_lm_pages == post_lm_pages
+    assert pre_lm_attempts == post_lm_attempts
+    assert pre_lm_convs == post_lm_convs
+
+    # 3. Loose `samples_*.parquet`-only directory (no FineStore archive)
+    loose_root = tmp_path / "loose-samples"
+    loose_root.mkdir()
+    pq.write_table(pa.Table.from_pylist(lm_rows, schema=_LEGACY_SAMPLES_SCHEMA), loose_root / "samples_all.parquet")
+
+    before_loose = _snapshot_tree(loose_root)
+    pre_loose_tasks = evaldash_samples.list_sample_tasks(str(loose_root))
+    pre_loose_pages = {
+        t.task: evaldash_samples.fetch_samples(str(loose_root), t.task, offset=0, limit=50, correct="all")
+        for t in pre_loose_tasks.tasks
+    }
+    pre_loose_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(loose_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    pre_loose_convs = list(
+        read_rollout_conversations(open_rollout_view(str(loose_root)), attempt_id=pre_loose_attempts[0].attempt_id)
+    )
+    assert _snapshot_tree(loose_root) == before_loose
+
+    loose_report = migration.migrate_legacy_eval_root(str(loose_root), str(loose_root))
+    assert loose_report.status is MigrationStatus.MIGRATED
+    _clear_evaldash_caches()
+
+    post_loose_tasks = evaldash_samples.list_sample_tasks(str(loose_root))
+    post_loose_pages = {
+        t.task: evaldash_samples.fetch_samples(str(loose_root), t.task, offset=0, limit=50, correct="all")
+        for t in post_loose_tasks.tasks
+    }
+    post_loose_attempts = sorted(
+        read_rollout_attempts(open_rollout_view(str(loose_root))), key=lambda a: (a.attempt_id, a.rollout_id)
+    )
+    post_loose_convs = list(
+        read_rollout_conversations(open_rollout_view(str(loose_root)), attempt_id=post_loose_attempts[0].attempt_id)
+    )
+    assert [t.task for t in pre_loose_tasks.tasks] == [t.task for t in post_loose_tasks.tasks]
+    assert pre_loose_pages == post_loose_pages
+    assert pre_loose_attempts == post_loose_attempts
+    assert pre_loose_convs == post_loose_convs
+
+    # 4. Legacy RL `run-records` archive (`evaluations` + `evaluation_traces` + v1 `rollout_attempts`)
+    rl_export = tmp_path / "rl-parity-export"
+    rl_records = rl_export / "run-records"
+    aid = "rl-parity-attempt"
+    with DataStore.open(str(rl_records)) as store:
+        tables = register_run_tables(store)
+        register_rollout_tables(store)
+        update_attempt(store, AttemptRecord(run_id="rl-run", attempt_id=aid, evaluation_storage_version=1))
+        tables[METRICS_TABLE].extend([MetricRow(attempt_id=aid, step=10, name="loss", value=0.25).model_dump()])
+        store.table(
+            LEGACY_EVALUATIONS_TABLE,
+            primary_key=("attempt_id", "evaluation", "step", "task_id"),
+            schema=_LEGACY_RL_EVALUATIONS_SCHEMA,
+        ).extend(
+            [
+                {
+                    "attempt_id": aid,
+                    "step": 10,
+                    "evaluation": "eval/",
+                    "panel_name": "heldout",
+                    "panel_version": "v1",
+                    "task_id": "task-1",
+                    "data_source": "math",
+                    "strata": TaskStrata(family="math", aai_category="math", agentic=False).model_dump(),
+                    "task_digest": "dig-1",
+                    "score": 1.0,
+                    "outcome": "verified",
+                    "error_type": None,
+                    "answers": [
+                        {
+                            "ordinal": 0,
+                            "native_uid": "uid-1",
+                            "optimization_reward": 1.0,
+                            "verifier_score": 1.0,
+                            "raw_verifier_score": 1.0,
+                            "score_min": 0.0,
+                            "score_max": 1.0,
+                            "verification_status": "verified",
+                            "passed": True,
+                            "outcome": "verified",
+                            "error_type": None,
+                            "error_treatment": None,
+                            "response_token_count": 4,
+                            "rollout_id": None,
+                        }
+                    ],
+                    "legacy_agentic": None,
+                }
+            ]
+        )
+        store.table(
+            LEGACY_EVALUATION_TRACES_TABLE,
+            primary_key=("attempt_id", "evaluation", "step", "native_uid", "ordinal", "trace_index"),
+            schema=_LEGACY_RL_TRACES_SCHEMA,
+        ).extend(
+            [
+                {
+                    "attempt_id": aid,
+                    "step": 10,
+                    "evaluation": "eval/",
+                    "trace_index": 0,
+                    "ordinal": 0,
+                    "native_uid": "uid-1",
+                    "task_id": "task-1",
+                    "data_source": "math",
+                    "is_last_step": True,
+                    "prompt_token_ids": [1, 2],
+                    "response_token_ids": [3, 4, 5, 6],
+                    "input_prompt": "Solve 2+2",
+                    "output_response": "4",
+                    "score": 1.0,
+                    "token_rewards": None,
+                    "stop_reason": "stop",
+                    "exception_type": None,
+                    "error_treatment": None,
+                    "failure": None,
+                    "env_class": "math_env",
+                    "subset_id": None,
+                    "verification": {
+                        "status": "verified",
+                        "reason": None,
+                        "score": 1.0,
+                        "passed": True,
+                        "score_min": 0.0,
+                        "score_max": 1.0,
+                    },
+                    "messages_json": json.dumps(
+                        [{"role": "user", "content": "Solve 2+2"}, {"role": "assistant", "content": "4"}]
+                    ),
+                }
+            ]
+        )
+        train_v1 = RolloutAttempt(
+            schema_version=1,
+            attempt_id=aid,
+            rollout_id="train-0",
+            phase="train",
+            policy_step=1,
+            group_id="g1",
+            repetition_index=0,
+            retry_index=0,
+            task_id="task-1",
+            native_uid="uid-1",
+            harness="math_env",
+            outcome=RolloutOutcome(status=Outcome.GRADED, reward=1.0),
+        )
+        train_conv = RolloutConversation(
+            attempt_id=aid,
+            rollout_id="train-0",
+            conversation_index=0,
+            messages=[rollout_message(RolloutChatMessage(role="user", content="hi"))],
+        )
+        with store.transaction() as tx:
+            tx.table(ROLLOUT_ATTEMPTS_TABLE).add(train_v1.model_dump())
+            tx.table(ROLLOUT_CONVERSATIONS_TABLE).add(train_conv.model_dump())
+
+    before_rl = _snapshot_tree(rl_records)
+    pre_rl_digest = attempt_evidence_digest(str(rl_export), aid)
+    pre_rl_eval = sorted(
+        read_rollout_attempts(open_rollout_view(str(rl_records)), attempt_id=aid, phase="eval"),
+        key=lambda a: (a.attempt_id, a.rollout_id),
+    )
+    pre_rl_train = sorted(
+        read_rollout_attempts(open_rollout_view(str(rl_records)), attempt_id=aid, phase="train"),
+        key=lambda a: (a.attempt_id, a.rollout_id),
+    )
+    pre_rl_answers = answer_table_from_rollouts("eval/", pre_rl_eval).to_pylist()
+    pre_rl_convs = list(read_rollout_conversations(open_rollout_view(str(rl_records)), attempt_id=aid))
+    assert _snapshot_tree(rl_records) == before_rl
+
+    rl_report = migration.migrate_rl_run_records_root(str(rl_records), str(rl_records))
+    assert rl_report.status is MigrationStatus.MIGRATED
+
+    post_rl_digest = attempt_evidence_digest(str(rl_export), aid)
+    post_rl_eval = sorted(
+        read_rollout_attempts(open_rollout_view(str(rl_records)), attempt_id=aid, phase="eval"),
+        key=lambda a: (a.attempt_id, a.rollout_id),
+    )
+    post_rl_train = sorted(
+        read_rollout_attempts(open_rollout_view(str(rl_records)), attempt_id=aid, phase="train"),
+        key=lambda a: (a.attempt_id, a.rollout_id),
+    )
+    post_rl_answers = answer_table_from_rollouts("eval/", post_rl_eval).to_pylist()
+    post_rl_convs = list(read_rollout_conversations(open_rollout_view(str(rl_records)), attempt_id=aid))
+
+    assert pre_rl_digest == post_rl_digest
+    assert pre_rl_eval == post_rl_eval
+    assert pre_rl_train == post_rl_train
+    assert pre_rl_answers == post_rl_answers
+    assert pre_rl_convs == post_rl_convs

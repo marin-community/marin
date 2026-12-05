@@ -9,12 +9,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.reader import ReadView
 from finestore.rl.rollouts import (
-    ROLLOUT_ATTEMPTS_TABLE,
     RolloutAttempt,
+    RolloutView,
+    has_rollout_storage,
     latest_rollout_attempts,
-    require_rollout_storage,
+    open_rollout_view,
 )
 from rltypes.grading import SCORED_OUTCOMES as _SCORED_OUTCOMES
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -58,10 +58,9 @@ def upgraded_protocol(payload: Any) -> Any:
     return payload
 
 
-def terminal_rollout_attempts(reader: ReadView) -> dict[tuple[str, str, int], RolloutAttempt]:
+def terminal_rollout_attempts(reader: RolloutView) -> dict[tuple[str, str, int], RolloutAttempt]:
     """Choose the latest finished RolloutAttempt for each curated logical trial."""
-    require_rollout_storage(reader)
-    if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
+    if not has_rollout_storage(reader):
         return {}
     return {
         (attempt.input_row.uri, attempt.input_row.identity, attempt.repetition_index): attempt
@@ -94,7 +93,7 @@ def _rollout_metric_weights(attempt: RolloutAttempt) -> dict[str, float]:
     return dict(detail.get("metric_weights", {})) if isinstance(detail, dict) else {}
 
 
-def _terminal_trial_outcomes(reader: ReadView) -> dict[tuple[str, str, int], _TrialOutcome]:
+def _terminal_trial_outcomes(reader: RolloutView) -> dict[tuple[str, str, int], _TrialOutcome]:
     return {
         key: _TrialOutcome(
             dataset=key[0],
@@ -111,7 +110,7 @@ def _terminal_trial_outcomes(reader: ReadView) -> dict[tuple[str, str, int], _Tr
     }
 
 
-def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
+def evaluation_coverage(reader: RolloutView) -> dict[str, TaskCoverage]:
     """Count declared, selected and scored trials without enlarging denominators on retry."""
     payload = reader.read_blob(RUN_OBJECT)
     assert payload is not None
@@ -341,7 +340,7 @@ class BenchmarkScores:
     coverage: TaskCoverage
 
 
-def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
+def benchmark_scores(reader: RolloutView) -> dict[str, BenchmarkScores]:
     """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
 
     Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
@@ -381,7 +380,7 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     """
     if record.evaluation.curated is None:
         return record
-    reader = ReadView(record.results_path)
+    reader = open_rollout_view(record.results_path)
     payload = reader.read_blob(RUN_OBJECT)
     if payload is None:
         return record

@@ -180,8 +180,11 @@ def test_require_rollout_storage_rejects_legacy_tables(tmp_path, legacy_table: s
     with DataStore.open(root) as store:
         table = store.table(legacy_table, primary_key=("id",), schema=pa.schema([("id", pa.string())]))
         table.extend([{"id": "1"}])
-    with pytest.raises(UnmigratedRolloutStorageError, match=legacy_table):
+    with pytest.raises(UnmigratedRolloutStorageError, match=legacy_table) as exc_info:
         require_rollout_storage(ReadView(root))
+    assert f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {root}" in str(
+        exc_info.value
+    )
 
 
 def test_require_rollout_storage_rejects_run_descriptor_without_rollout_attempts_and_accepts_empty_canonical(
@@ -190,8 +193,12 @@ def test_require_rollout_storage_rejects_run_descriptor_without_rollout_attempts
     legacy_root = str(tmp_path / "run-without-rollouts")
     with DataStore.open(legacy_root) as store:
         store.write_object("evaluation/run.json", b'{"datasets": []}')
-    with pytest.raises(UnmigratedRolloutStorageError, match="rollout_attempts"):
+    with pytest.raises(UnmigratedRolloutStorageError, match="rollout_attempts") as exc_info:
         require_rollout_storage(ReadView(legacy_root))
+    assert (
+        f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {legacy_root}"
+        in str(exc_info.value)
+    )
 
     canonical_root = str(tmp_path / "empty-canonical")
     with DataStore.open(canonical_root) as store:

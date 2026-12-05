@@ -18,15 +18,16 @@ from typing import Generic, TypeVar
 
 from evalrecords.metric_selection import PUBLICATION_METRICS, declared_sample_metric, primary_filter
 from evalrecords.records import BenchmarkMetricRef, EvalRunRecord, MetricKind
-from finestore.reader import ReadView
 from finestore.rl.rollouts import (
-    ROLLOUT_ATTEMPTS_TABLE,
-    ROLLOUT_CONVERSATIONS_TABLE,
     RolloutAttempt,
     RolloutGrade,
+    RolloutView,
+    has_rollout_storage,
     latest_rollout_attempts,
+    open_rollout_view,
+    read_rollout_attempt,
     read_rollout_conversations,
-    require_rollout_storage,
+    rollout_evaluations,
     rollout_message_to_chat,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -230,19 +231,8 @@ def _archive_discovery(results_path: str) -> tuple[int, tuple[str, ...]]:
     cached = _discovery_cache.get(results_path)
     if cached is not None:
         return cached
-    reader = ReadView(results_path)
-    require_rollout_storage(reader)
-    if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
-        result: tuple[int, tuple[str, ...]] = (0, ())
-        _discovery_cache.put(results_path, result)
-        return result
-    shard_count = len(reader.list_shards(ROLLOUT_ATTEMPTS_TABLE))
-    tasks: tuple[str, ...] = ()
-    if shard_count:
-        table = reader.scan(ROLLOUT_ATTEMPTS_TABLE, columns=["evaluation"])
-        if table is not None and table.num_rows:
-            tasks = tuple(sorted({value for value in table.column("evaluation").to_pylist() if value is not None}))
-    result = (shard_count, tasks)
+    reader = open_rollout_view(results_path)
+    result = rollout_evaluations(reader)
     _discovery_cache.put(results_path, result)
     return result
 
@@ -253,9 +243,8 @@ def _rollout_task_attempts(results_path: str, task: str) -> tuple[RolloutAttempt
     cached = _rollout_task_cache.get(key)
     if cached is not None:
         return cached
-    reader = ReadView(results_path)
-    require_rollout_storage(reader)
-    if ROLLOUT_ATTEMPTS_TABLE not in reader.table_names():
+    reader = open_rollout_view(results_path)
+    if not has_rollout_storage(reader):
         return ()
     result = tuple(latest_rollout_attempts(reader, evaluation=task))
     _rollout_task_cache.put(key, result)
@@ -287,7 +276,7 @@ def _rollout_grade_detail(grade: RolloutGrade) -> str:
 
 
 def _sample_row_from_rollout(
-    reader: ReadView,
+    reader: RolloutView,
     attempt: RolloutAttempt,
     *,
     selected_filter: str | None,
@@ -295,10 +284,8 @@ def _sample_row_from_rollout(
     primary_metric_name: str | None,
     resolved_correct: bool | None,
 ) -> SampleRow:
-    conversations = (
-        list(read_rollout_conversations(reader, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id))
-        if ROLLOUT_CONVERSATIONS_TABLE in reader.table_names()
-        else []
+    conversations = list(
+        read_rollout_conversations(reader, attempt_id=attempt.attempt_id, rollout_id=attempt.rollout_id)
     )
     prompt_text: str | None = None
     prompt_messages: list[Message] | None = None
@@ -490,7 +477,7 @@ def _fetch_rollout_samples(
     else:
         indices = list(range(len(attempts)))
     page_indices = indices[offset : offset + limit]
-    reader = ReadView(results_path)
+    reader = open_rollout_view(results_path)
     page = [
         _sample_row_from_rollout(
             reader,
@@ -628,8 +615,7 @@ def _unavailable_artifact(
 def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
     """Resolve a ``finestore://`` reference to decoded text from the run's blobs table."""
     try:
-        reader = ReadView(results_path)
-        require_rollout_storage(reader)
+        reader = open_rollout_view(results_path)
         raw = reader.resolve(uri)
     except Exception as exc:
         logger.info("archive artifact resolve failed for %s: %s", uri, exc)
@@ -658,19 +644,14 @@ def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> 
     if not sep or not attempt_id or not rollout_id:
         return _unavailable_artifact(uri, "invalid rollout conversation reference")
     try:
-        reader = ReadView(results_path)
-        require_rollout_storage(reader)
-        if ROLLOUT_CONVERSATIONS_TABLE not in reader.table_names():
+        reader = open_rollout_view(results_path)
+        if not has_rollout_storage(reader):
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
         conversations = list(read_rollout_conversations(reader, attempt_id=attempt_id, rollout_id=rollout_id))
         if not conversations:
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
-        attempt_row = (
-            reader.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
-            if ROLLOUT_ATTEMPTS_TABLE in reader.table_names()
-            else None
-        )
-        harness = attempt_row.get("harness") if attempt_row is not None else None
+        attempt = read_rollout_attempt(reader, attempt_id=attempt_id, rollout_id=rollout_id)
+        harness = attempt.harness if attempt is not None else None
         text = json.dumps(conversations_trajectory(conversations, harness=harness))
     except (OSError, KeyError, ValueError, TypeError) as exc:
         logger.info("rollout conversation resolve failed for %s: %s", uri, exc)

@@ -15,7 +15,6 @@ from finestore.rl.rollouts import (
     RolloutOutcome,
     RolloutTokenUsage,
     TaskInputRow,
-    UnmigratedRolloutStorageError,
     register_rollout_tables,
 )
 from finestore.schema import arrow_schema
@@ -149,17 +148,88 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
 
 
-def test_terminal_rollout_attempts_rejects_unmigrated_roots(tmp_path):
-    legacy_table_root = str(tmp_path / "legacy-attempts")
-    with DataStore.open(legacy_table_root) as store:
-        store.table("evaluation_attempts", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
-            [{"id": "a"}]
-        )
-    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts"):
-        terminal_rollout_attempts(ReadView(legacy_table_root))
+def test_terminal_rollout_attempts_and_scores_read_unmigrated_curated_roots_in_memory(tmp_path):
+    canonical_root = str(tmp_path / "canonical")
+    write_trials(canonical_root, BEST_OF_2, TASK_WEIGHTED_GRADES)
 
-    missing_rollouts_root = str(tmp_path / "missing-rollouts")
-    with DataStore.open(missing_rollouts_root) as store:
+    legacy_root = str(tmp_path / "legacy-curated")
+    attempts_schema = pa.schema(
+        [
+            ("dataset", pa.string()),
+            ("task_id", pa.string()),
+            ("source_row", pa.string()),
+            ("trial", pa.int64()),
+            ("retry", pa.int64()),
+            ("phase", pa.string()),
+            ("seed", pa.int64()),
+            ("outcome", pa.string()),
+            ("error", pa.string()),
+            ("result_blob", pa.string()),
+            ("prompt_tokens", pa.int64()),
+            ("completion_tokens", pa.int64()),
+            ("stop_reason", pa.string()),
+        ]
+    )
+    with DataStore.open(legacy_root) as store:
+        store.table(
+            SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
+        )
+        store.table(
+            "evaluation_attempts",
+            primary_key=("dataset", "source_row", "trial", "retry"),
+            schema=attempts_schema,
+        )
+        with store.transaction() as tx:
+            tx.write_object(RUN_OBJECT, ReadView(canonical_root).read_blob(RUN_OBJECT))
+            for row in ReadView(canonical_root).iter_rows(SELECTIONS_TABLE):
+                tx.table(SELECTIONS_TABLE).add({k: v for k, v in row.items() if not k.startswith("_")})
+            for row_id, (weight, scores) in TASK_WEIGHTED_GRADES.items():
+                for trial, score in enumerate(scores):
+                    blob_name = f"evaluation/attempts/{DATASET}/{row_id}/{trial}/0.json"
+                    tx.write_object(
+                        blob_name,
+                        json.dumps(
+                            {
+                                "outcome": Outcome.GRADED.value,
+                                "stop_reason": None,
+                                "grade": {
+                                    "status": Outcome.GRADED.value,
+                                    "reward": score,
+                                    "passed": score == 1.0,
+                                    "detail": {"metrics": {"accuracy": score}, "metric_weights": {"accuracy": weight}},
+                                },
+                                "task": {"grader": {"kind": "verifyit"}},
+                            }
+                        ).encode(),
+                    )
+                    tx.table("evaluation_attempts").add(
+                        {
+                            "dataset": DATASET,
+                            "task_id": row_id,
+                            "source_row": row_id,
+                            "trial": trial,
+                            "retry": 0,
+                            "phase": "finished",
+                            "seed": None,
+                            "outcome": Outcome.GRADED.value,
+                            "error": None,
+                            "result_blob": blob_name,
+                            "prompt_tokens": 1,
+                            "completion_tokens": 1,
+                            "stop_reason": None,
+                        }
+                    )
+
+    before_files = sorted(str(p.relative_to(legacy_root)) for p in (tmp_path / "legacy-curated").rglob("*"))
+    legacy_scores = benchmark_scores(ReadView(legacy_root))["puzzles"]
+    canonical_scores = benchmark_scores(ReadView(canonical_root))["puzzles"]
+    after_files = sorted(str(p.relative_to(legacy_root)) for p in (tmp_path / "legacy-curated").rglob("*"))
+
+    assert after_files == before_files
+    assert legacy_scores.coverage == canonical_scores.coverage
+    assert legacy_scores.metrics == pytest.approx(canonical_scores.metrics)
+
+    empty_legacy_root = str(tmp_path / "run-without-rollouts")
+    with DataStore.open(empty_legacy_root) as store:
         store.write_object(RUN_OBJECT, b'{"datasets": []}')
-    with pytest.raises(UnmigratedRolloutStorageError, match="rollout_attempts"):
-        terminal_rollout_attempts(ReadView(missing_rollouts_root))
+    assert terminal_rollout_attempts(ReadView(empty_legacy_root)) == {}

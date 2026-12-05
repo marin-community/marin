@@ -21,7 +21,7 @@ from rigging.filesystem.storage_path import prefix_join
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
-from finestore.rl.rollouts import read_rollout_attempts, require_rollout_storage
+from finestore.rl.rollouts import has_rollout_storage, open_rollout_view, read_rollout_attempts
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, DataTable
 
@@ -303,14 +303,17 @@ def read_attempt_metrics(export_root: str, attempt_id: str) -> dict[int, dict[st
 def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     """Hash the metrics and evaluations consumed for this attempt, including bounded ancestors."""
     metrics = read_attempt_metrics(export_root, attempt_id)
-    view = ReadView(run_records_root(export_root))
-    require_rollout_storage(view)
-    eval_records = [
-        row.model_dump(mode="json")
-        for row in sorted(
-            read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
-            key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
-        )
-    ]
+    view = open_rollout_view(run_records_root(export_root))
+    eval_records = (
+        [
+            row.model_dump(mode="json")
+            for row in sorted(
+                read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
+                key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
+            )
+        ]
+        if has_rollout_storage(view)
+        else []
+    )
     evidence = (metrics, eval_records)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

@@ -2747,14 +2747,110 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
 
 
 @pytest.mark.asyncio
-async def test_reuse_from_rejects_unmigrated_legacy_source_root(tmp_path, run_config):
+async def test_resume_rejects_unmigrated_legacy_output_root(tmp_path, run_config):
     corpus = publish_colors_corpus(tmp_path, "strict")
-    legacy_source = str(tmp_path / "legacy-source")
-    with DataStore.open(legacy_source) as store:
+    legacy_output = str(tmp_path / "legacy-output")
+    with DataStore.open(legacy_output) as store:
         store.write_object(RUN_OBJECT, b'{"datasets": []}')
         store.table("evaluation_attempts", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
             [{"id": "0"}]
         )
-    output = str(tmp_path / "regraded")
-    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts"):
-        await run_evaluation((corpus,), output, run_config, ScriptedModel({}), reuse_from=legacy_source)
+    with pytest.raises(UnmigratedRolloutStorageError, match="evaluation_attempts") as exc_info:
+        await run_evaluation((corpus,), legacy_output, run_config, ScriptedModel({}))
+    assert (
+        f"uv run experiments/evaluation/migrations/zephyr_migrate_rollouts.py --run --in-place --root {legacy_output}"
+        in str(exc_info.value)
+    )
+
+
+@pytest.mark.asyncio
+async def test_reuse_from_reads_unmigrated_legacy_curated_source_in_memory(tmp_path, run_config):
+    config = run_config.model_copy(update={"source_limit": None})
+    strict = publish_colors_corpus(tmp_path, "strict")
+    lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
+    canonical_src, legacy_src, output = (str(tmp_path / name) for name in ("canonical", "legacy-source", "regraded"))
+    await run_evaluation((strict,), canonical_src, config, ScriptedModel(dict.fromkeys(COLORS, "Red")))
+
+    # Repackage the completed curated run as an unmigrated legacy `evaluation_attempts` + blob archive.
+    canonical_view = ReadView(canonical_src)
+    attempts_schema = pa.schema(
+        [
+            ("dataset", pa.string()),
+            ("task_id", pa.string()),
+            ("source_row", pa.string()),
+            ("trial", pa.int64()),
+            ("retry", pa.int64()),
+            ("phase", pa.string()),
+            ("seed", pa.int64()),
+            ("outcome", pa.string()),
+            ("error", pa.string()),
+            ("result_blob", pa.string()),
+            ("prompt_tokens", pa.int64()),
+            ("completion_tokens", pa.int64()),
+            ("stop_reason", pa.string()),
+        ]
+    )
+    with DataStore.open(legacy_src) as store:
+        store.table(
+            "evaluation_attempts",
+            primary_key=("dataset", "source_row", "trial", "retry"),
+            schema=attempts_schema,
+        )
+        with store.unbounded_transaction() as tx:
+            run_bytes = canonical_view.read_blob(RUN_OBJECT)
+            assert run_bytes is not None
+            tx.write_object(RUN_OBJECT, run_bytes)
+            for record in iter_rollouts(canonical_src):
+                att = record.attempt
+                assert att.input_row is not None and att.input_row.identity is not None
+                blob_name = (
+                    f"evaluation/attempts/{att.input_row.uri}/{att.input_row.identity}/"
+                    f"{att.repetition_index}/{att.retry_index}.json"
+                )
+                diag = (
+                    json.loads(att.grades[0].diagnostics_json) if att.grades and att.grades[0].diagnostics_json else {}
+                )
+                blob_doc = {
+                    "outcome": att.outcome.status.value,
+                    "stop_reason": att.stop_reason,
+                    "conversations": [conv.model_dump(mode="json") for conv in record.conversations],
+                    "grade": {
+                        "status": att.grades[0].status.value,
+                        "reward": att.grades[0].score,
+                        "passed": att.passed,
+                        "detail": json.loads(att.grades[0].detail_json) if att.grades[0].detail_json else None,
+                    },
+                    "evaluation_raw_message": diag.get("evaluation_raw_message"),
+                    "evaluation_request_sha256": diag.get("evaluation_request_sha256"),
+                }
+                tx.write_object(blob_name, json.dumps(blob_doc).encode())
+                tx.table("evaluation_attempts").add(
+                    {
+                        "dataset": att.input_row.uri,
+                        "task_id": att.task_id,
+                        "source_row": att.input_row.identity,
+                        "trial": att.repetition_index,
+                        "retry": att.retry_index,
+                        "phase": "finished",
+                        "seed": att.seed,
+                        "outcome": att.outcome.status.value,
+                        "error": None,
+                        "result_blob": blob_name,
+                        "prompt_tokens": att.usage.prompt_tokens if att.usage is not None else None,
+                        "completion_tokens": att.usage.completion_tokens if att.usage is not None else None,
+                        "stop_reason": att.stop_reason,
+                    }
+                )
+
+    before_files = sorted(str(p.relative_to(legacy_src)) for p in Path(legacy_src).rglob("*"))
+    refusing = ScriptedModel({})
+    await run_evaluation((lenient,), output, config, refusing, reuse_from=legacy_src)
+    after_files = sorted(str(p.relative_to(legacy_src)) for p in Path(legacy_src).rglob("*"))
+
+    assert after_files == before_files
+    assert not refusing.asked
+    evidence = terminal_evidence(output).values()
+    assert {
+        (record.attempt.outcome.status.value, record.attempt.stop_reason, record.attempt.grades[0].score)
+        for record in evidence
+    } == {("graded", "stop", 1)}

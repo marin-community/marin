@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import hashlib
 import json
 import logging
 import math
@@ -25,12 +24,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urlsplit
 
 import click
 import pyarrow as pa
-import pyarrow.parquet as pq
-from evalrecords.metric_selection import primary_filter
 from evalrecords.records import DEFAULT_SCAN_PREFIXES, TaskCoverage, read_record, scan_records
 from evalrecords.rollout_results import (
     RUN_OBJECT,
@@ -47,48 +43,52 @@ from finestore.layout import (
     FineStoreLayout,
     FormatVersionError,
     OnConflict,
-    SystemColumns,
     TableMetadata,
     TableNameConflict,
     build_uri,
 )
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView, archive_format_version, migrate
 from finestore.reader import ReadView
+from finestore.rl.legacy_read import (
+    LEGACY_ATTEMPTS_TABLE,
+    LEGACY_EVALUATION_TRACES_TABLE,
+    LEGACY_EVALUATIONS_TABLE,
+    LEGACY_FILTER_COLUMN,
+    LEGACY_ROLLOUTS_TABLE,
+    LEGACY_SAMPLES_PREFIX,
+    LEGACY_SAMPLES_SUFFIX,
+    LEGACY_SAMPLES_TABLE,
+    LEGACY_STEPS_TABLE,
+    LEGACY_TRIAL_ID_COLUMN,
+    LegacySampleFile,
+    convert_curated_archive,
+    convert_legacy_eval_archive,
+    convert_rl_archive,
+    extract_metric_weights,
+    finite_metrics,
+    legacy_sample_files,
+    strip_system_columns,
+    upgrade_run_doc,
+)
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPT_KEY,
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATION_KEY,
     ROLLOUT_CONVERSATIONS_TABLE,
-    ModelGeneration,
     RolloutArtifact,
     RolloutAttempt,
     RolloutConversation,
-    RolloutFailure,
-    RolloutGrade,
-    RolloutMessage,
-    RolloutMetric,
-    RolloutOutcome,
-    RolloutTokenUsage,
-    ScoredChoice,
-    TaskInputRow,
     read_rollout_attempts,
     require_rollout_storage,
-    rollout_failure,
-    rollout_grade,
-    rollout_json,
-    rollout_message,
-    rollout_message_from_dict,
     select_latest_attempts,
 )
 from finestore.rl.run_records import ATTEMPTS_TABLE as RL_ATTEMPTS_TABLE
-from finestore.rl.run_records import EVAL_ONLY_STEP, METRICS_TABLE, RUN_RECORDS_SUBDIRECTORY, AttemptRow, MetricRow
-from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.rl.run_records import METRICS_TABLE, RUN_RECORDS_SUBDIRECTORY, AttemptRow, MetricRow
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from fray.client import Client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from marin.rollouts.evaluation import REUSED_FROM_RUN, primary_passed, run_identity
 from rigging.filesystem.cluster_config import (
     StoreType,
     get_bucket_location,
@@ -99,13 +99,8 @@ from rigging.filesystem.cluster_config import (
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rltypes.grading import GradeResult, GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
-from rltypes.rollouts import ChatMessage as RolloutChatMessage
-from rltypes.rollouts import ToolCall
-from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol
-from taskcompendium.identity import canonical_sha256
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -119,39 +114,19 @@ MIGRATION_WRITER_ID = "zephyr-rollout-migration"
 SUPERSEDED_BACKUP_KIND = "rollout-migration-superseded"
 DEFAULT_MAX_WORKERS, DEFAULT_WORKER_CPU, DEFAULT_WORKER_RAM = 32, 2.0, "8g"
 
-# Historical ("before") storage names retained locally so migration stays self-contained.
-LEGACY_ATTEMPTS_TABLE = "evaluation_attempts"
-LEGACY_SAMPLES_TABLE = "samples"
-LEGACY_STEPS_TABLE = "steps"
-LEGACY_ROLLOUTS_TABLE = "rollouts_v1"
-LEGACY_EVALUATIONS_TABLE = "evaluations"
-LEGACY_EVALUATION_TRACES_TABLE = "evaluation_traces"
-LEGACY_FILTER_COLUMN = "filter"
-LEGACY_TRIAL_ID_COLUMN = "trial_id"
-LEGACY_SAMPLES_PREFIX, LEGACY_SAMPLES_SUFFIX = "samples_", ".parquet"
-
-_KIND_MC, _KIND_AGENTIC = "multiple_choice", "agentic"
+# Keep imported legacy constants referenced for callers and tests.
+_LEGACY_EXPORTED_CONSTANTS = (
+    LEGACY_FILTER_COLUMN,
+    LEGACY_SAMPLES_PREFIX,
+    LEGACY_SAMPLES_SUFFIX,
+)
 _ARCHIVE_URI_PREFIX = "finestore://"
 _OBJECT_CHECKSUM_KEYS = ("md5Hash", "md5", "ETag", "etag", "checksum")
-_SYSTEM_COLUMNS = frozenset(column.value for column in SystemColumns)
 _HARBOR_EXTRA_RELPATHS = ("verifier/test-stdout.txt", "verifier/test-stderr.txt", "agent/sotopia-summary.json")
 _HARBOR_ATTEMPT_RELPATH_RE = re.compile(r"^[^/]+/attempts/[0-9]{3,}$")
 _LEGACY_EVAL_SUPERSEDED = (LEGACY_SAMPLES_TABLE, LEGACY_STEPS_TABLE, LEGACY_ROLLOUTS_TABLE)
 _CURATED_SUPERSEDED = (LEGACY_ATTEMPTS_TABLE, *_LEGACY_EVAL_SUPERSEDED)
 _RL_SUPERSEDED = (LEGACY_EVALUATIONS_TABLE, LEGACY_EVALUATION_TRACES_TABLE)
-_LEGACY_STATUS_MAP = {"verified": Outcome.GRADED.value, "error": Outcome.INFRA_ERROR.value}
-_EXTRA_LEGACY_OUTCOMES = {
-    "ok": Outcome.GRADED,
-    "pass": Outcome.GRADED,
-    "passed": Outcome.GRADED,
-    "fail": Outcome.GRADED,
-    "failed": Outcome.GRADED,
-    "scored": Outcome.GRADED,
-    "timeout": Outcome.INFRA_ERROR,
-    "exception": Outcome.INFRA_ERROR,
-    "invalid": Outcome.INVALID_TASK,
-    "ungraded": Outcome.UNAVAILABLE,
-}
 _RL_ANSWER_COLS = (
     "step",
     "task_id",
@@ -182,13 +157,6 @@ class MigrationStatus(StrEnum):
     MIGRATED = "migrated"
     SKIPPED = "skipped"
     DRY_RUN = "dry_run"
-
-
-@dataclass(frozen=True)
-class LegacySampleFile:
-    source: str
-    relative_path: str
-    size: int
 
 
 @dataclass(frozen=True, order=True)
@@ -242,7 +210,7 @@ class MigrationTarget:
         }
 
 
-# Local legacy helpers (table backups, loose parquets, legacy evidence decoding)
+# Table backups and loose parquet archiving
 
 
 def copy_table(reader: ReadView, table: str, destination: str) -> int:
@@ -270,25 +238,6 @@ def copy_table(reader: ReadView, table: str, destination: str) -> int:
         if (written := dst.size()) != expected:
             raise OSError(f"copy of {src} is {written} bytes, expected {expected}")
     return copied
-
-
-def legacy_sample_files(legacy_source: str) -> tuple[LegacySampleFile, ...]:
-    """List legacy ``samples_*.parquet`` files beneath ``legacy_source``."""
-    root = StoragePath(legacy_source)
-    if not root.exists():
-        raise FileNotFoundError(legacy_source)
-    files: list[LegacySampleFile] = []
-    for directory, _, names in root.walk():
-        for name in names:
-            if name.startswith(LEGACY_SAMPLES_PREFIX) and name.endswith(LEGACY_SAMPLES_SUFFIX):
-                src = directory / name
-                rel_root = (
-                    dataclasses.replace(root, scheme=src.scheme, netloc=src.netloc, rooted=src.rooted)
-                    if root.is_local and src.is_local
-                    else root
-                )
-                files.append(LegacySampleFile(str(src), src.relative_to(rel_root), src.size()))
-    return tuple(sorted(files, key=lambda item: item.source))
 
 
 def archive_legacy_sample_files(
@@ -333,38 +282,7 @@ def archive_legacy_sample_files(
     return len(copied)
 
 
-def _conversation_from_legacy_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
-    """Decode either a canonical ``RolloutConversation`` dict or a legacy ``steps`` evidence dict."""
-    if "steps" not in raw:
-        return RolloutConversation.model_validate(raw)
-    turns: dict[int, ModelGeneration] = {}
-    for step in raw.get("steps") or ():
-        idx = step["message_index"] if "message_index" in step else len(step["messages"]) - 1
-        turn = _as_mapping(step.get("turn"))
-        raw_usage, meta, raw_msg = (
-            _as_mapping(turn.get("usage")),
-            _as_mapping(turn.get("metadata")),
-            _as_mapping(turn.get("message")),
-        )
-        raw_text, raw_lp = turn.get("text"), turn.get("logprobs")
-        turns[idx] = ModelGeneration(
-            prompt_token_ids=list(turn.get("prompt_token_ids") or ()),
-            response_token_ids=list(turn.get("response_token_ids") or ()),
-            request_options_json=rollout_json(step.get("request_options") or {}),
-            logprobs=None if raw_lp is None else list(raw_lp),
-            stop_reason=turn.get("stop_reason") or "",
-            response_text=None if raw_text is None or raw_text == raw_msg.get("content") else raw_text,
-            reasoning=turn.get("reasoning") if turn.get("reasoning") is not None else meta.get("reasoning"),
-            refusal=turn.get("refusal") if turn.get("refusal") is not None else meta.get("refusal"),
-            usage=(
-                _token_usage(raw_usage.get("prompt_tokens"), raw_usage.get("completion_tokens")) if raw_usage else None
-            ),
-        )
-    msgs = [rollout_message_from_dict(m, turns.get(i)) for i, m in enumerate(raw.get("messages") or ())]
-    return RolloutConversation(attempt_id="", rollout_id="", conversation_index=0, messages=msgs)
-
-
-# Storage locality and shared rollout helpers
+# Storage locality and shared publish helpers
 
 
 @functools.cache
@@ -435,11 +353,7 @@ def _init_migration(source_root: str, target_root: str) -> tuple[str, str, bool,
 
 
 def _read_table_rows(view: ReadView | LegacyReadView, tables: set[str], name: str) -> list[dict[str, Any]]:
-    return [_strip_sys(r) for r in view.iter_rows(name)] if name in tables else []
-
-
-def _strip_sys(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in _SYSTEM_COLUMNS}
+    return [strip_system_columns(r) for r in view.iter_rows(name)] if name in tables else []
 
 
 def _as_mapping(value: Any) -> Mapping[str, Any]:
@@ -461,169 +375,6 @@ def _scores_close(left: float | None, right: float | None) -> bool:
         if (left is None or right is None)
         else math.isclose(left, right, rel_tol=1e-6, abs_tol=1e-9)
     )
-
-
-def _coerce_outcome(raw: str | Outcome | None) -> Outcome:
-    if isinstance(raw, Outcome):
-        return raw
-    if raw is None:
-        return Outcome.UNAVAILABLE
-    norm = _LEGACY_STATUS_MAP.get(raw.strip().lower(), raw.strip().lower())
-    try:
-        return Outcome(norm)
-    except ValueError:
-        if norm in _EXTRA_LEGACY_OUTCOMES:
-            return _EXTRA_LEGACY_OUTCOMES[norm]
-        raise ValueError(f"Unrecognized legacy outcome: {raw!r}") from None
-
-
-def _finite_metrics(values: Mapping[str, Any] | Iterable[tuple[Any, Any]] | None) -> dict[str, float]:
-    if not values:
-        return {}
-    items = values.items() if isinstance(values, Mapping) else values
-    return {
-        str(k): float(v) for k, v in items if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
-    }
-
-
-def _token_usage(prompt_tokens: int | None, completion_tokens: int | None) -> RolloutTokenUsage | None:
-    return (
-        None
-        if (prompt_tokens is None and completion_tokens is None)
-        else RolloutTokenUsage(prompt_tokens=int(prompt_tokens or 0), completion_tokens=int(completion_tokens or 0))
-    )
-
-
-def _task_grade(status: Outcome, score: float | None, passed: bool | None, **kwargs: Any) -> RolloutGrade:
-    verdict = GradeVerdict.NOT_REPORTED if passed is None else (GradeVerdict.PASS if passed else GradeVerdict.FAIL)
-    return RolloutGrade(source=GraderSource.TASK_GRADING, status=status, score=score, verdict=verdict, **kwargs)
-
-
-def _build_failure(
-    raw_failure: Any, *, diagnostics: Any = None, fallback_exception: str | None = None
-) -> RolloutFailure | None:
-    extra = (
-        diagnostics
-        if isinstance(diagnostics, Mapping)
-        else ({"failure_evidence": diagnostics} if diagnostics is not None else None)
-    )
-    if isinstance(raw_failure, Mapping):
-        return rollout_failure(ErrorIdentity.model_validate(raw_failure), extra_diagnostics=extra)
-    if not fallback_exception:
-        return None
-    return rollout_failure(
-        ErrorIdentity(
-            exception_type=fallback_exception,
-            category=ErrorCategory.INFRASTRUCTURE,
-            retry_disposition=RetryDisposition.TRANSIENT,
-        ),
-        extra_diagnostics=extra,
-    )
-
-
-def _grade_result_from_dict(raw_grade: Mapping[str, Any], *, fallback_status: Outcome) -> GradeResult:
-    """Parse a legacy serialized ``GradeResult`` mapping into a typed ``GradeResult``."""
-    reward = raw_grade.get("reward") if "reward" in raw_grade else raw_grade.get("score")
-    raw_detail: Any = raw_grade.get("detail")
-    raw_failure = raw_grade.get("failure")
-    raw_process = raw_grade.get("process")
-    raw_diag = raw_grade.get("diagnostics")
-    score_min = raw_grade.get("score_min")
-    score_max = raw_grade.get("score_max")
-    setup_seconds = raw_grade.get("verifier_setup_seconds")
-    return GradeResult(
-        status=_coerce_outcome(raw_grade.get("status") or fallback_status),
-        reward=None if reward is None else float(reward),
-        error=raw_grade.get("error") if "error" in raw_grade else raw_grade.get("reason"),
-        detail=dict(raw_detail) if isinstance(raw_detail, Mapping) else raw_detail,
-        passed=raw_grade.get("passed"),
-        diagnostics=dict(raw_diag) if isinstance(raw_diag, Mapping) else {},
-        failure=GradingFailure(raw_failure) if raw_failure else None,
-        score_min=0.0 if score_min is None else float(score_min),
-        score_max=1.0 if score_max is None else float(score_max),
-        verifier_setup_seconds=0.0 if setup_seconds is None else float(setup_seconds),
-        duration_seconds=raw_grade.get("duration_seconds"),
-        process=GraderProcess.model_validate(raw_process) if raw_process else None,
-    )
-
-
-def _single_conversation(attempt_id: str, rollout_id: str, messages: list[RolloutMessage]) -> RolloutConversation | None:
-    return (
-        RolloutConversation(attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=0, messages=messages)
-        if messages
-        else None
-    )
-
-
-def _usage_from_conversations(conversations: Sequence[RolloutConversation]) -> RolloutTokenUsage | None:
-    prompt_total = completion_total = 0
-    found = False
-    for conv in conversations:
-        for entry in conv.generated_messages():
-            if (gen := entry.generation) is None:
-                continue
-            if gen.usage is not None:
-                prompt_total, completion_total, found = (
-                    prompt_total + gen.usage.prompt_tokens,
-                    completion_total + gen.usage.completion_tokens,
-                    True,
-                )
-            elif gen.prompt_token_ids is not None or gen.response_token_ids is not None:
-                prompt_total, completion_total, found = (
-                    prompt_total + len(gen.prompt_token_ids or ()),
-                    completion_total + len(gen.response_token_ids or ()),
-                    True,
-                )
-    return RolloutTokenUsage(prompt_tokens=prompt_total, completion_tokens=completion_total) if found else None
-
-
-def _extract_weights(detail: Any) -> dict[str, float] | None:
-    raw = detail.get("metric_weights") if isinstance(detail, Mapping) else None
-    return {str(k): float(v) for k, v in raw.items()} if isinstance(raw, Mapping) else None
-
-
-def _scored_choices(sample: Mapping[str, Any], gold: set[int]) -> list[ScoredChoice]:
-    raw_choices = sample["choices"]
-    assert isinstance(raw_choices, list)
-    sel = sample.get("model_choice")
-    return [
-        ScoredChoice(
-            label=str(c["label"]),
-            text=str(c["text"]),
-            loglikelihood=c.get("loglikelihood"),
-            is_greedy=c.get("is_greedy"),
-            is_target=i in gold,
-            is_selected=sel == i,
-        )
-        for i, c in enumerate(raw_choices)
-    ]
-
-
-def _messages_from_sample(
-    sample: Mapping[str, Any], *, stop_reason: str | None = None, usage: RolloutTokenUsage | None = None
-) -> list[RolloutMessage]:
-    msgs: list[RolloutMessage] = []
-    if (prompt_msgs := sample.get("prompt_messages")) is not None:
-        msgs.extend(
-            rollout_message(RolloutChatMessage(role=str(m.get("role") or "user"), content=m.get("content")))
-            for m in prompt_msgs
-            if isinstance(m, Mapping)
-        )
-    elif sample.get("prompt_text") is not None:
-        msgs.append(rollout_message(RolloutChatMessage(role="user", content=str(sample["prompt_text"]))))
-    if sample.get("output") is not None:
-        msgs.append(
-            rollout_message(
-                RolloutChatMessage(role="assistant", content=str(sample["output"])),
-                ModelGeneration(stop_reason=stop_reason, usage=usage),
-            )
-        )
-    return msgs
-
-
-def _extract_groups(item: Mapping[str, Any], sample: Mapping[str, Any]) -> dict[str, str] | None:
-    raw = item.get("groups") or (_as_mapping(_loads_json(sample["doc"])).get("groups") if sample.get("doc") else None)
-    return {str(k): str(v) for k, v in raw.items() if v is not None} or None if isinstance(raw, Mapping) else None
 
 
 def _stage_and_replace(
@@ -693,7 +444,8 @@ def _publish_migrated_root(
     target_view = ReadView(target_root)
     if not _has_canonical_rollouts(target_view):
         raise MigrationValidationError(f"target archive {target_root!r} is missing canonical rollout tables")
-    actual_attempts = list(read_rollout_attempts(target_view))
+    # Read physical canonical table rows directly (superseded legacy tables may still be present before drop).
+    actual_attempts = [RolloutAttempt.model_validate(r) for r in target_view.iter_rows(ROLLOUT_ATTEMPTS_TABLE)]
     if len(actual_attempts) != len(attempts):
         raise MigrationValidationError(
             f"attempt count mismatch in {target_root!r}: {len(attempts)} != {len(actual_attempts)}"
@@ -764,259 +516,6 @@ def _publish_migrated_root(
 # 1. Curated evaluation root migration
 
 
-def _curated_grades(
-    attempt: Mapping[str, Any],
-    *,
-    protocol: EvaluationProtocol,
-    sample: Mapping[str, Any],
-    raw_blob: Mapping[str, Any],
-    raw_convs: Sequence[Any],
-    raw_grade: Mapping[str, Any] | None,
-    metrics_dict: Mapping[str, float],
-    outcome_status: Outcome,
-    is_likelihood: bool,
-) -> list[RolloutGrade]:
-    s_grade = _as_mapping(sample.get("grading")) if sample.get("grading") is not None else None
-    if is_likelihood:
-        score = metrics_dict.get(protocol.primary_metric, s_grade.get("score") if s_grade else None)
-        detail = (
-            raw_blob.get("scores")
-            if raw_blob.get("scores") is not None
-            else (_loads_json(s_grade.get("detail")) if s_grade else None)
-        )
-        return [
-            _task_grade(
-                outcome_status,
-                score,
-                primary_passed(protocol, score),
-                reason=attempt.get("error") or raw_blob.get("error"),
-                method="taskcompendium:likelihood",
-                metric=protocol.primary_metric,
-                detail_json=rollout_json(detail) if detail is not None else None,
-            )
-        ]
-    if raw_grade is not None:
-        grade = _grade_result_from_dict(raw_grade, fallback_status=outcome_status)
-        g_detail = grade.detail
-        extracted: Any = g_detail.get("extracted") if isinstance(g_detail, Mapping) else None
-        if extracted is None:
-            extracted = sample.get("extracted")
-        if extracted is not None and not isinstance(extracted, str):
-            extracted = json.dumps(extracted, allow_nan=False)
-        extra_diag: dict[str, Any] = {}
-        steps = _as_mapping(raw_convs[0]).get("steps") or () if len(raw_convs) == 1 else ()
-        meta = _as_mapping(_as_mapping(steps[0]).get("turn")).get("metadata") or {} if len(steps) == 1 else {}
-        if (
-            raw_msg := (
-                raw_blob.get("evaluation_raw_message")
-                if raw_blob.get("evaluation_raw_message") is not None
-                else meta.get("evaluation_raw_message")
-            )
-        ) is not None:
-            extra_diag["evaluation_raw_message"] = raw_msg
-        if (req_sha := raw_blob.get("evaluation_request_sha256") or meta.get("evaluation_request_sha256")) is not None:
-            extra_diag["evaluation_request_sha256"] = req_sha
-        elif (rec_req := raw_blob.get("evaluation_request") or meta.get("evaluation_request")) is not None:
-            extra_diag["evaluation_request_sha256"] = canonical_sha256(rec_req)
-        if raw_blob.get("reused_response_from_retry") is not None:
-            extra_diag["reused_response_from_retry"] = raw_blob["reused_response_from_retry"]
-        method = (
-            str(s_grade["method"])
-            if s_grade and s_grade.get("method")
-            else f"taskcompendium:{_as_mapping(_as_mapping(raw_blob.get('task')).get('grader')).get('kind', 'grader')}"
-        )
-        return [
-            rollout_grade(
-                grade,
-                GraderSource.TASK_GRADING,
-                method=method,
-                metric=protocol.primary_metric,
-                extracted=extracted,
-                metric_weights=_extract_weights(g_detail),
-                extra_diagnostics=extra_diag or None,
-            )
-        ]
-    if s_grade is not None:
-        detail = _loads_json(s_grade.get("detail"))
-        if isinstance(detail, dict) and isinstance(detail.get("detail"), dict):
-            detail = detail["detail"]
-        return [
-            _task_grade(
-                outcome_status,
-                s_grade.get("score"),
-                s_grade["passed"] if s_grade.get("passed") is not None else sample.get("correct"),
-                reason=attempt.get("error"),
-                method=s_grade.get("method"),
-                metric=s_grade.get("metric") or protocol.primary_metric,
-                filter=s_grade.get("filter"),
-                extracted=sample.get("extracted"),
-                metric_weights=_extract_weights(detail),
-                detail_json=None if detail is None else rollout_json(detail),
-            )
-        ]
-    return []
-
-
-def _convert_curated_attempt(
-    attempt: Mapping[str, Any],
-    *,
-    attempt_id: str,
-    protocol: EvaluationProtocol,
-    sample: Mapping[str, Any],
-    raw_blob: Mapping[str, Any],
-    source_ordinal: int | None,
-) -> tuple[RolloutAttempt, list[RolloutConversation]]:
-    dataset, source_row, task_id = str(attempt["dataset"]), str(attempt["source_row"]), str(attempt["task_id"])
-    trial, retry = int(attempt["trial"]), int(attempt["retry"])
-    rid = f"{dataset}/{source_row}/{trial}/{retry}"
-    item = _as_mapping(raw_blob.get("item"))
-    operation = _as_mapping(item.get("operation"))
-    raw_convs: list[Any] = raw_blob["conversations"] if isinstance(raw_blob.get("conversations"), list) else []
-    raw_grade = raw_blob["grade"] if isinstance(raw_blob.get("grade"), Mapping) else None
-
-    is_likelihood = (
-        ("scores" in raw_blob and "conversations" not in raw_blob)
-        or protocol.operation in ("choice_likelihood", "continuation_likelihood")
-        or sample.get("kind") == _KIND_MC
-    )
-    if is_likelihood:
-        harness = "likelihood"
-    elif operation.get("kind") == "agent_episode" or protocol.operation == "agent_episode":
-        harness = str(_as_mapping(operation.get("harness")).get("kind") or "agent_episode")
-    else:
-        harness = "exact_chat"
-
-    outcome_status = _coerce_outcome(attempt.get("outcome") or raw_blob.get("outcome"))
-    raw_stop = attempt.get("stop_reason") if attempt.get("stop_reason") is not None else raw_blob.get("stop_reason")
-    stop_reason = str(raw_stop) if raw_stop is not None else None
-    explicit_usage = _token_usage(attempt.get("prompt_tokens"), attempt.get("completion_tokens"))
-
-    if raw_convs:
-        conversations = [
-            _conversation_from_legacy_evidence(raw).model_copy(
-                update={"attempt_id": attempt_id, "rollout_id": rid, "conversation_index": i}
-            )
-            for i, raw in enumerate(raw_convs)
-        ]
-    else:
-        if is_likelihood:
-            reqs = operation.get("requests")
-            req = _as_mapping(reqs[0]) if isinstance(reqs, list) and reqs else _as_mapping(operation.get("request"))
-            ctx = req.get("context") if req.get("context") is not None else sample.get("prompt_text")
-            msgs = [rollout_message(RolloutChatMessage(role="user", content=str(ctx)))] if ctx is not None else []
-        else:
-            msgs = _messages_from_sample(sample, stop_reason=stop_reason, usage=explicit_usage) if sample else []
-        conversations = [c] if (c := _single_conversation(attempt_id, rid, msgs)) is not None else []
-
-    metrics_dict = _finite_metrics(sample.get("metrics"))
-    if not metrics_dict and raw_grade is not None:
-        g_detail = _as_mapping(raw_grade.get("detail"))
-        if isinstance(g_detail.get("metrics"), Mapping):
-            metrics_dict = _finite_metrics(g_detail["metrics"])
-        elif raw_grade.get("reward") is not None and len(protocol.metrics) == 1:
-            metrics_dict = _finite_metrics({protocol.primary_metric: raw_grade["reward"]})
-
-    choices: list[ScoredChoice] | None = None
-    target_text = sample.get("target_text")
-    if is_likelihood:
-        gold = set(operation.get("gold") or ()) or (
-            {int(sample["target_choice"])} if sample.get("target_choice") is not None else set()
-        )
-        if sample.get("choices") is not None:
-            choices = _scored_choices(sample, gold)
-        elif isinstance(operation.get("choices"), list):
-            s_list: list[Any] = raw_blob["scores"] if isinstance(raw_blob.get("scores"), list) else []
-            sel_idx = (
-                max(range(len(s_list)), key=lambda i: s_list[i]["loglikelihood"])
-                if outcome_status is Outcome.GRADED and s_list
-                else None
-            )
-            choices = [
-                ScoredChoice(
-                    label=str(i),
-                    text=str(txt),
-                    loglikelihood=s_list[i].get("loglikelihood") if i < len(s_list) else None,
-                    is_greedy=s_list[i].get("is_greedy") if i < len(s_list) else None,
-                    is_target=i in gold,
-                    is_selected=sel_idx == i,
-                )
-                for i, txt in enumerate(operation["choices"])
-            ]
-        if target_text is None and (cont := _as_mapping(operation.get("request")).get("continuation")) is not None:
-            target_text = str(cont)
-
-    grades = _curated_grades(
-        attempt,
-        protocol=protocol,
-        sample=sample,
-        raw_blob=raw_blob,
-        raw_convs=raw_convs,
-        raw_grade=raw_grade,
-        metrics_dict=metrics_dict,
-        outcome_status=outcome_status,
-        is_likelihood=is_likelihood,
-    )
-    primary_score = metrics_dict.get(protocol.primary_metric, grades[0].score if grades else None)
-    grade_passed = (
-        None if not grades or grades[0].verdict is GradeVerdict.NOT_REPORTED else grades[0].verdict is GradeVerdict.PASS
-    )
-    raw_reused = raw_blob.get(REUSED_FROM_RUN) or next(
-        (
-            meta[REUSED_FROM_RUN]
-            for conv in raw_convs
-            for step in _as_mapping(conv).get("steps") or ()
-            if REUSED_FROM_RUN in (meta := _as_mapping(_as_mapping(step).get("turn")).get("metadata") or {})
-        ),
-        None,
-    )
-    fallback_exc = (
-        ("LikelihoodTransportError" if is_likelihood else "EvaluationError")
-        if raw_blob.get("failure_evidence") is not None and outcome_status is Outcome.INFRA_ERROR
-        else None
-    )
-    return (
-        RolloutAttempt(
-            schema_version=2,
-            attempt_id=attempt_id,
-            rollout_id=rid,
-            phase="eval",
-            evaluation=protocol.benchmark,
-            evaluation_step=EVAL_ONLY_STEP,
-            group_id=f"{dataset}:{source_row}",
-            repetition_index=trial,
-            retry_index=retry,
-            seed=attempt.get("seed"),
-            task_id=task_id,
-            native_uid=source_row,
-            groups=_extract_groups(item, sample),
-            harness=harness,
-            input_row=TaskInputRow(
-                uri=dataset,
-                index=item.get("source_ordinal") if item.get("source_ordinal") is not None else source_ordinal,
-                identity=source_row,
-            ),
-            sampling_json=rollout_json(raw_blob["options"]) if raw_blob.get("options") is not None else None,
-            stop_reason=stop_reason,
-            usage=explicit_usage or _usage_from_conversations(conversations),
-            grades=grades,
-            outcome=RolloutOutcome(
-                status=outcome_status,
-                reward=primary_score,
-                reason=attempt.get("error") or (grades[0].reason if grades else None),
-            ),
-            passed=primary_passed(protocol, primary_score, grade_passed),
-            target_text=target_text,
-            choices=choices,
-            failure=_build_failure(
-                raw_blob.get("failure"), diagnostics=raw_blob.get("failure_evidence"), fallback_exception=fallback_exc
-            ),
-            reused_from=rollout_json(raw_reused) if raw_reused is not None else None,
-            metrics=[RolloutMetric(name=k, value=v) for k, v in metrics_dict.items()],
-        ),
-        conversations,
-    )
-
-
 def _curated_scores_from_trials(
     view: ReadView | LegacyReadView,
     run_doc: Mapping[str, Any],
@@ -1084,7 +583,7 @@ def _legacy_curated_scores(
     terminal_keys = {(f"{r['dataset']}/{r['trial']}/{r['retry']}", r["task_id"]) for r in latest.values()}
     samples = (
         {
-            sk: {**_strip_sys(r), "metrics": _finite_metrics(r.get("metrics"))}
+            sk: {**strip_system_columns(r), "metrics": finite_metrics(r.get("metrics"))}
             for r in source_view.iter_rows(LEGACY_SAMPLES_TABLE)
             if (sk := (str(r.get(LEGACY_TRIAL_ID_COLUMN) or ""), str(r["doc_id"]))) in terminal_keys
         }
@@ -1106,7 +605,7 @@ def _legacy_curated_scores(
             stop_reason=att.get("stop_reason"),
             metrics=dict(s.get("metrics") or {}),
             primary_score=grading.get("score"),
-            metric_weights=_extract_weights(detail) or {},
+            metric_weights=extract_metric_weights(detail) or {},
             groups=dict(_as_mapping(_loads_json(s.get("doc"))).get("groups") or {}),
         )
 
@@ -1124,13 +623,7 @@ def migrate_curated_eval_root(
         raise ValueError(f"Curated evaluation root {src!r} is missing {RUN_OBJECT}")
 
     source_tables = set(source_view.table_names())
-    run_doc = json.loads(raw_run)
-    upgraded_datasets = [
-        {**e, "protocol": upgraded_protocol(e["protocol"])} if "protocol" in e else dict(e)
-        for e in run_doc.get("datasets", ())
-    ]
-    run_upgraded = upgraded_datasets != list(run_doc.get("datasets", ()))
-    upgraded_run = {**run_doc, "datasets": upgraded_datasets}
+    upgraded_run, run_upgraded = upgrade_run_doc(json.loads(raw_run))
 
     if in_place:
         if _has_canonical_rollouts(source_view) and LEGACY_ATTEMPTS_TABLE not in source_tables and not run_upgraded:
@@ -1145,45 +638,21 @@ def migrate_curated_eval_root(
     selection_rows = _read_table_rows(source_view, source_tables, SELECTIONS_TABLE)
     selection_ordinal = {(r["dataset"], r["source_row"]): r["source_ordinal"] for r in selection_rows}
 
-    attempts: list[RolloutAttempt] = []
-    conversations: list[RolloutConversation] = []
     if (
         ROLLOUT_ATTEMPTS_TABLE in source_tables
         and LEGACY_ATTEMPTS_TABLE not in source_tables
         and isinstance(source_view, ReadView)
     ):
-        attempts = list(read_rollout_attempts(source_view))
-        if ROLLOUT_CONVERSATIONS_TABLE in source_tables:
-            conversations = [
-                RolloutConversation.model_validate(r) for r in source_view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE)
-            ]
+        attempts = [RolloutAttempt.model_validate(r) for r in source_view.iter_rows(ROLLOUT_ATTEMPTS_TABLE)]
+        conversations = (
+            [RolloutConversation.model_validate(r) for r in source_view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE)]
+            if ROLLOUT_CONVERSATIONS_TABLE in source_tables
+            else []
+        )
     else:
-        protocols = {
-            e["dataset"]: EvaluationProtocol.model_validate(e["protocol"]) for e in upgraded_run.get("datasets", ())
-        }
-        samples_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        if LEGACY_SAMPLES_TABLE in source_tables and (tbl := source_view.scan(LEGACY_SAMPLES_TABLE)) is not None:
-            for row in tbl.to_pylist(maps_as_pydicts="strict"):
-                s = {**_strip_sys(row), "metrics": _finite_metrics(row.get("metrics"))}
-                samples_by_key[(str(s.get(LEGACY_TRIAL_ID_COLUMN) or ""), str(s["doc_id"]))] = s
-        attempt_id = run_identity(upgraded_run) if "config" in upgraded_run else canonical_sha256(upgraded_run)
-        if LEGACY_ATTEMPTS_TABLE in source_tables:
-            for row in source_view.iter_rows(LEGACY_ATTEMPTS_TABLE):
-                if row.get("phase") != "finished":
-                    continue
-                blob = source_view.read_blob(row["result_blob"]) if row.get("result_blob") else None
-                att, convs = _convert_curated_attempt(
-                    row,
-                    attempt_id=attempt_id,
-                    protocol=protocols[row["dataset"]],
-                    sample=samples_by_key.get(
-                        (f"{row['dataset']}/{row['trial']}/{row['retry']}", str(row["task_id"])), {}
-                    ),
-                    raw_blob=json.loads(blob) if blob is not None else {},
-                    source_ordinal=selection_ordinal.get((row["dataset"], row["source_row"])),
-                )
-                attempts.append(att)
-                conversations.extend(convs)
+        attempts, conversations = convert_curated_archive(
+            source_view, upgraded_run=upgraded_run, selection_ordinal=selection_ordinal
+        )
 
     def _verify_curated(target_view: ReadView, actual_by_key: dict[tuple[str, str], RolloutAttempt]) -> None:
         if (post_run := target_view.read_blob(RUN_OBJECT)) is None:
@@ -1249,65 +718,6 @@ def migrate_curated_eval_root(
 # 2. Legacy eval root migration (lm-eval / Evalchemy / Harbor)
 
 
-def _conversation_from_atif(
-    trajectory: Mapping[str, Any], *, attempt_id: str, rollout_id: str
-) -> tuple[RolloutConversation, RolloutTokenUsage | None]:
-    msgs: list[RolloutMessage] = []
-    for step in trajectory.get("steps") or ():
-        if not isinstance(step, Mapping):
-            continue
-        source, content = str(step.get("source") or "user"), step.get("message")
-        if source not in ("agent", "assistant"):
-            msgs.append(rollout_message(RolloutChatMessage(role=source, content=content)))
-            continue
-        tool_calls = tuple(
-            ToolCall(
-                id=str(c.get("tool_call_id") or c.get("id") or f"call-{i}"),
-                name=str(c.get("function_name") or c.get("name") or ""),
-                arguments=c.get("arguments") if c.get("arguments") is not None else {},
-            )
-            for i, c in enumerate(step.get("tool_calls") or ())
-            if isinstance(c, Mapping)
-        )
-        m, ann = _as_mapping(step.get("metrics")), _as_mapping(step.get("annotations"))
-        reasoning = str(step["reasoning_content"]) if step.get("reasoning_content") is not None else None
-        gen = ModelGeneration(
-            prompt_token_ids=list(m["prompt_token_ids"]) if m.get("prompt_token_ids") is not None else None,
-            response_token_ids=list(m["completion_token_ids"]) if m.get("completion_token_ids") is not None else None,
-            logprobs=list(m["logprobs"]) if m.get("logprobs") is not None else None,
-            stop_reason=str(ann["stop_reason"]) if ann.get("stop_reason") else None,
-            reasoning=reasoning,
-            model=str(step["model_name"]) if step.get("model_name") is not None else None,
-            cost_usd=float(m["cost_usd"]) if m.get("cost_usd") is not None else None,
-            usage=_token_usage(m.get("prompt_tokens"), m.get("completion_tokens")),
-        )
-        msgs.append(
-            rollout_message(
-                RolloutChatMessage(
-                    role="assistant", content=content, reasoning_content=reasoning, tool_calls=tool_calls or None
-                ),
-                gen,
-            )
-        )
-        for obs in _as_mapping(step.get("observation")).get("results") or ():
-            if isinstance(obs, Mapping):
-                msgs.append(
-                    rollout_message(
-                        RolloutChatMessage(
-                            role="tool",
-                            content=obs.get("content"),
-                            tool_call_id=str(obs["source_call_id"]) if obs.get("source_call_id") is not None else None,
-                        )
-                    )
-                )
-    conv = RolloutConversation(attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=0, messages=msgs)
-    usage = _usage_from_conversations([conv])
-    if usage is None:
-        final = _as_mapping(trajectory.get("final_metrics"))
-        usage = _token_usage(final.get("total_prompt_tokens"), final.get("total_completion_tokens"))
-    return conv, usage
-
-
 def _collect_harbor_artifacts(
     source_root: str,
     trial_id: str,
@@ -1348,68 +758,6 @@ def _collect_harbor_artifacts(
     return artifacts, blobs
 
 
-def _read_legacy_eval_samples(
-    source_root: str, source_view: ReadView | LegacyReadView | None
-) -> tuple[list[tuple[dict[str, Any], str, str]], tuple[LegacySampleFile, ...]]:
-    def _trial_from_uri(s: Mapping[str, Any]) -> str:
-        uri = s.get("trajectory_uri")
-        if s.get("kind") != _KIND_AGENTIC or not uri or str(uri).startswith(_ARCHIVE_URI_PREFIX):
-            return ""
-        segs = urlsplit(str(uri)).path.split("/")
-        if len(segs) >= 3 and segs[-2:] == ["agent", "trajectory.json"]:
-            return segs[-3]
-        return (
-            segs[-1].removesuffix(".json")
-            if len(segs) >= 2 and segs[-2] == "trajectories" and segs[-1].endswith(".json")
-            else ""
-        )
-
-    def _unpack(raw_rows: Iterable[Mapping[str, Any]]) -> list[tuple[dict[str, Any], str, str]]:
-        return [
-            (
-                s := {**_strip_sys(r), "metrics": _finite_metrics(r.get("metrics"))},
-                str(s.get(LEGACY_TRIAL_ID_COLUMN) or "") or _trial_from_uri(s),
-                str(s.get(LEGACY_FILTER_COLUMN) or _as_mapping(s.get("grading")).get("filter") or ""),
-            )
-            for r in raw_rows
-        ]
-
-    if source_view is not None and LEGACY_SAMPLES_TABLE in set(source_view.table_names()):
-        tbl = source_view.scan(LEGACY_SAMPLES_TABLE)
-        return (_unpack(tbl.to_pylist(maps_as_pydicts="strict")) if tbl is not None else []), ()
-    parquets = legacy_sample_files(source_root)
-    rows: list[tuple[dict[str, Any], str, str]] = []
-    for item in parquets:
-        with StoragePath(item.source).open("rb") as h:
-            rows.extend(_unpack(pq.read_table(h).to_pylist()))
-    return rows, parquets
-
-
-def _grade_from_legacy_sample(sample: Mapping[str, Any], filter_name: str) -> RolloutGrade:
-    g = _as_mapping(sample.get("grading")) if sample.get("grading") is not None else None
-    g_metric, g_score = (g.get("metric"), g.get("score")) if g else (None, None)
-    metrics = sample.get("metrics") or {}
-    if g_score is None and metrics:
-        g_score = metrics[g_metric] if g_metric and g_metric in metrics else next(iter(metrics.values()))
-    passed = g["passed"] if (g and g.get("passed") is not None) else sample.get("correct")
-    detail = g.get("detail") if g else None
-    method = (
-        str(g["method"])
-        if g and g.get("method")
-        else ("harbor:verifier" if sample.get("kind") == _KIND_AGENTIC else "lm-eval:default")
-    )
-    return _task_grade(
-        Outcome.GRADED if (g_score is not None or passed is not None) else Outcome.UNAVAILABLE,
-        g_score,
-        passed,
-        method=method,
-        metric=g_metric,
-        filter=(g.get("filter") if g and g.get("filter") else None) or (filter_name or None),
-        extracted=sample.get("extracted"),
-        detail_json=detail if (detail and detail != "{}") else None,
-    )
-
-
 def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefix: str | None = None) -> MigrationReport:
     """Migrate a historical lm-eval / Evalchemy / Harbor root into canonical rollout tables."""
     src, dst, in_place, source_view = _init_migration(source_root, target_root)
@@ -1422,100 +770,20 @@ def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefi
     elif _has_canonical_rollouts(_open_read_view(dst)):
         return MigrationReport(MigrationKind.LEGACY_EVAL, src, dst, MigrationStatus.SKIPPED)
 
-    source_rows, parquet_files = _read_legacy_eval_samples(src, source_view)
-    if not source_rows:
+    def _harvest(
+        trial_id: str, traj_uri: str | None, attempt_id: str, rollout_id: str, raw_traj: bytes | None
+    ) -> tuple[list[RolloutArtifact], dict[str, bytes]]:
+        return _collect_harbor_artifacts(
+            src, trial_id, traj_uri, attempt_id=attempt_id, rollout_id=rollout_id, raw_trajectory=raw_traj
+        )
+
+    attempts, conversations, parquet_files, all_blobs = convert_legacy_eval_archive(
+        src, source_view, harvest_artifacts=_harvest
+    )
+    if not attempts:
         return MigrationReport(MigrationKind.LEGACY_EVAL, src, dst, MigrationStatus.SKIPPED)
 
     source_sealed = source_view.is_sealed() if source_view is not None else True
-    grouped: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
-    trials_by_doc: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for sample, tid, flt in source_rows:
-        task, doc_id = str(sample["task"]), str(sample["doc_id"])
-        grouped[(task, doc_id, tid)][flt] = sample
-        trials_by_doc[(task, doc_id)].add(tid)
-
-    attempt_id = f"legacy-{hashlib.sha256(src.encode()).hexdigest()[:16]}"
-    attempts: list[RolloutAttempt] = []
-    conversations: list[RolloutConversation] = []
-    all_blobs: dict[str, bytes] = {}
-
-    for (task, doc_id, tid), by_filter in sorted(grouped.items()):
-        non_empty = sorted(f for f in by_filter if f)
-        chosen = (
-            (primary_filter(non_empty) or non_empty[0]) if len(non_empty) > 1 else (non_empty[0] if non_empty else "")
-        )
-        ordered = [chosen, *(f for f in sorted(by_filter) if f != chosen)]
-        rep = by_filter[chosen]
-
-        ordinals = {t: i for i, t in enumerate(sorted(trials_by_doc[(task, doc_id)]))}
-        rep_index = int(tid) if tid.isdigit() else ordinals[tid]
-        rid = f"{task}/{doc_id}/{tid}" if tid else f"{task}/{doc_id}/{rep_index}"
-
-        grades = [_grade_from_legacy_sample(by_filter[f], f) for f in ordered]
-        merged_metrics: dict[str, float] = {}
-        for f in reversed(ordered):
-            merged_metrics.update(_finite_metrics(by_filter[f].get("metrics")))
-
-        choices = (
-            _scored_choices(rep, {int(rep["target_choice"])} if rep.get("target_choice") is not None else set())
-            if rep.get("kind") == _KIND_MC and rep.get("choices") is not None
-            else None
-        )
-        raw_traj: bytes | None = None
-        usage: RolloutTokenUsage | None = None
-        conv: RolloutConversation | None = None
-        artifacts: list[RolloutArtifact] = []
-        if rep.get("kind") == _KIND_AGENTIC:
-            if traj_uri := rep.get("trajectory_uri"):
-                if traj_uri.startswith(_ARCHIVE_URI_PREFIX) and source_view is not None:
-                    raw_traj = source_view.resolve(traj_uri)
-                elif not traj_uri.startswith(_ARCHIVE_URI_PREFIX):
-                    try:
-                        raw_traj = StoragePath(traj_uri).read_bytes()
-                    except FileNotFoundError:
-                        logger.warning("legacy trajectory missing during migration: %s", traj_uri)
-                if raw_traj is not None and isinstance(doc := _loads_json(raw_traj.decode(errors="replace")), Mapping):
-                    conv, usage = _conversation_from_atif(doc, attempt_id=attempt_id, rollout_id=rid)
-            artifacts, item_blobs = _collect_harbor_artifacts(
-                src, tid, rep.get("trajectory_uri"), attempt_id=attempt_id, rollout_id=rid, raw_trajectory=raw_traj
-            )
-            all_blobs.update(item_blobs)
-        else:
-            conv = _single_conversation(attempt_id, rid, _messages_from_sample(rep))
-
-        primary = grades[0]
-        passed = rep.get("correct")
-        if passed is None and primary.verdict is not GradeVerdict.NOT_REPORTED:
-            passed = primary.verdict is GradeVerdict.PASS
-
-        attempts.append(
-            RolloutAttempt(
-                schema_version=2,
-                attempt_id=attempt_id,
-                rollout_id=rid,
-                phase="eval",
-                evaluation=task,
-                evaluation_step=EVAL_ONLY_STEP,
-                group_id=f"{task}:{doc_id}",
-                repetition_index=rep_index,
-                retry_index=0,
-                task_id=doc_id,
-                native_uid=doc_id,
-                groups=_extract_groups({}, rep),
-                harness="harbor" if rep.get("kind") == _KIND_AGENTIC else "lm-eval",
-                input_row=TaskInputRow(uri=src, identity=doc_id),
-                usage=usage,
-                grades=grades,
-                outcome=RolloutOutcome(status=primary.status, reward=primary.score),
-                passed=passed,
-                target_text=rep.get("target_text"),
-                choices=choices,
-                artifacts=artifacts,
-                metrics=[RolloutMetric(name=k, value=v) for k, v in merged_metrics.items()],
-            )
-        )
-        if conv is not None:
-            conversations.append(conv)
 
     def _verify_legacy(target_view: ReadView, actual_by_key: dict[tuple[str, str], RolloutAttempt]) -> None:
         for exp in attempts:
@@ -1550,202 +818,6 @@ def migrate_legacy_eval_root(source_root: str, target_root: str, *, backup_prefi
 
 
 # 3. RL run-records root migration
-
-
-def _normalize_eval_task_row(raw: Mapping[str, Any]) -> dict[str, Any]:
-    data = _strip_sys(raw)
-    legacy_agentic = data.pop("legacy_agentic", None)
-    if legacy_agentic is None and isinstance(data.get("agentic"), bool):
-        legacy_agentic = data.pop("agentic")
-    strata_raw = dict(data.get("strata") or {})
-    if isinstance(legacy_agentic, bool) and not strata_raw.get("agentic"):
-        strata_raw["agentic"] = legacy_agentic
-    data["strata"] = TaskStrata.model_validate(strata_raw)
-    if isinstance(data.get("outcome"), str):
-        data["outcome"] = _LEGACY_STATUS_MAP.get(data["outcome"], data["outcome"])
-    data["answers"] = [
-        {
-            **ans,
-            **{
-                k: _LEGACY_STATUS_MAP.get(ans[k], ans[k])
-                for k in ("verification_status", "outcome")
-                if isinstance(ans.get(k), str)
-            },
-        }
-        for ans in data.get("answers") or ()
-        if isinstance(ans, Mapping)
-    ]
-    return data
-
-
-def _conversation_from_rl_traces(
-    traces: Sequence[Mapping[str, Any]], *, attempt_id: str, rollout_id: str, usage: RolloutTokenUsage | None
-) -> RolloutConversation | None:
-    if not traces:
-        return None
-    if (tw := next((t for t in reversed(traces) if t.get("messages_json")), None)) is not None:
-        raw_msgs = _loads_json(tw["messages_json"])
-        if isinstance(raw_msgs, list) and raw_msgs:
-            last_asst = max(
-                (i for i, m in enumerate(raw_msgs) if isinstance(m, Mapping) and m.get("role") == "assistant"),
-                default=-1,
-            )
-            gen = ModelGeneration(
-                prompt_token_ids=tw.get("prompt_token_ids"),
-                response_token_ids=tw.get("response_token_ids"),
-                stop_reason=tw.get("stop_reason"),
-                usage=usage,
-            )
-            msgs = [
-                rollout_message_from_dict(m, gen if i == last_asst else None)
-                for i, m in enumerate(raw_msgs)
-                if isinstance(m, Mapping)
-            ]
-            if (conv := _single_conversation(attempt_id, rollout_id, msgs)) is not None:
-                return conv
-    msgs = []
-    for t in traces:
-        if t.get("input_prompt") is not None:
-            msgs.append(rollout_message(RolloutChatMessage(role="user", content=t["input_prompt"])))
-        if t.get("output_response") is not None:
-            p_ids, r_ids = t.get("prompt_token_ids"), t.get("response_token_ids")
-            t_usage = (
-                _token_usage(len(p_ids or ()), len(r_ids or ())) if (p_ids is not None or r_ids is not None) else usage
-            )
-            msgs.append(
-                rollout_message(
-                    RolloutChatMessage(role="assistant", content=t["output_response"]),
-                    ModelGeneration(
-                        prompt_token_ids=p_ids, response_token_ids=r_ids, stop_reason=t.get("stop_reason"), usage=t_usage
-                    ),
-                )
-            )
-    return _single_conversation(attempt_id, rollout_id, msgs)
-
-
-def _convert_rl_eval_answer(
-    task_row: Mapping[str, Any], answer: Mapping[str, Any], traces: Sequence[Mapping[str, Any]]
-) -> tuple[RolloutAttempt, RolloutConversation | None]:
-    last: Mapping[str, Any] = traces[-1] if traces else {}
-    aid, ev, step, tid = (
-        str(task_row["attempt_id"]),
-        str(task_row["evaluation"]),
-        int(task_row["step"]),
-        str(task_row["task_id"]),
-    )
-    ordinal = int(answer["ordinal"])
-    rid = answer.get("rollout_id") or f"eval/{ev}/{step}/{tid}/{ordinal}"
-
-    verif = _as_mapping(last.get("verification"))
-    status = (
-        _coerce_outcome(answer["verification_status"])
-        if answer.get("verification_status") is not None
-        else (_coerce_outcome(verif.get("status")) if last.get("verification") is not None else Outcome.UNAVAILABLE)
-    )
-    p_tok = len(last["prompt_token_ids"]) if last.get("prompt_token_ids") is not None else 0
-    c_tok = answer.get("response_token_count")
-    if c_tok is None and last.get("response_token_ids") is not None:
-        c_tok = len(last["response_token_ids"])
-    usage = RolloutTokenUsage(prompt_tokens=p_tok, completion_tokens=int(c_tok)) if c_tok is not None else None
-
-    raw_s, s_min, s_max, v_score = (
-        answer.get("raw_verifier_score"),
-        answer.get("score_min"),
-        answer.get("score_max"),
-        answer.get("verifier_score"),
-    )
-    use_raw = (
-        raw_s is not None
-        and s_min is not None
-        and s_max is not None
-        and s_max > s_min
-        and (v_score is None or _scores_close((raw_s - s_min) / (s_max - s_min), v_score))
-    )
-    grade = _task_grade(
-        status,
-        raw_s if use_raw else v_score,
-        answer.get("passed"),
-        score_min=s_min if use_raw else None,
-        score_max=s_max if use_raw else None,
-        reason=verif.get("reason"),
-    )
-    attempt = RolloutAttempt(
-        schema_version=2,
-        attempt_id=aid,
-        rollout_id=rid,
-        phase="eval",
-        evaluation=ev,
-        evaluation_step=step,
-        group_id=f"{ev}:{tid}",
-        repetition_index=ordinal,
-        retry_index=0,
-        task_id=tid,
-        native_uid=str(answer["native_uid"]),
-        data_source=task_row.get("data_source"),
-        task_identity=TaskEvaluationIdentity(
-            panel_name=task_row.get("panel_name"),
-            panel_version=task_row.get("panel_version"),
-            strata=task_row["strata"],
-            task_digest=task_row.get("task_digest"),
-        ),
-        harness=(
-            str(last["env_class"]) if last.get("env_class") else ("agentic" if task_row["strata"].agentic else "rl_eval")
-        ),
-        stop_reason=last.get("stop_reason"),
-        usage=usage,
-        grades=[grade],
-        outcome=RolloutOutcome(
-            status=status,
-            reward=v_score if v_score is not None else answer.get("optimization_reward"),
-            reason=grade.reason or answer.get("error_type"),
-        ),
-        passed=answer.get("passed"),
-        failure=_build_failure(
-            last.get("failure"), fallback_exception=answer.get("error_type") or last.get("exception_type")
-        ),
-        error_treatment=answer.get("error_treatment") or last.get("error_treatment"),
-    )
-    return attempt, _conversation_from_rl_traces(traces, attempt_id=aid, rollout_id=rid, usage=usage)
-
-
-def _upgrade_existing_rl_attempt(
-    attempt: RolloutAttempt,
-    conversations: Sequence[RolloutConversation],
-    *,
-    matched_eval: tuple[Mapping[str, Any], Mapping[str, Any]] | None,
-    fallback_task: Mapping[str, Any] | None,
-) -> RolloutAttempt:
-    task_row = matched_eval[0] if matched_eval is not None else fallback_task
-    ans = matched_eval[1] if matched_eval is not None else None
-    updates: dict[str, Any] = {"schema_version": 2}
-    if attempt.task_identity is None and task_row is not None:
-        updates["task_identity"] = TaskEvaluationIdentity(
-            panel_name=task_row.get("panel_name"),
-            panel_version=task_row.get("panel_version"),
-            strata=task_row["strata"],
-            task_digest=task_row.get("task_digest"),
-        )
-    if attempt.data_source is None and task_row is not None and task_row.get("data_source") is not None:
-        updates["data_source"] = task_row["data_source"]
-    if attempt.usage is None:
-        conv_usage = _usage_from_conversations(conversations)
-        if ans is not None and ans.get("response_token_count") is not None:
-            updates["usage"] = RolloutTokenUsage(
-                prompt_tokens=conv_usage.prompt_tokens if conv_usage else 0,
-                completion_tokens=int(ans["response_token_count"]),
-            )
-        elif conv_usage is not None:
-            updates["usage"] = conv_usage
-    if attempt.passed is None:
-        if ans is not None:
-            updates["passed"] = ans.get("passed")
-        elif attempt.grades and attempt.grades[-1].verdict is not GradeVerdict.NOT_REPORTED:
-            updates["passed"] = attempt.grades[-1].verdict is GradeVerdict.PASS
-    if attempt.error_treatment is None and ans is not None and ans.get("error_treatment") is not None:
-        updates["error_treatment"] = ans["error_treatment"]
-    if attempt.failure is None and ans is not None and ans.get("error_type"):
-        updates["failure"] = _build_failure(None, fallback_exception=str(ans["error_type"]))
-    return attempt.model_copy(update=updates)
 
 
 def _legacy_rl_answer_rows(evaluation_name: str, tasks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1801,93 +873,7 @@ def migrate_rl_run_records_root(
     source_sealed = source_view.is_sealed()
     meta_rows = _read_table_rows(source_view, source_tables, RL_ATTEMPTS_TABLE)
     metric_rows = _read_table_rows(source_view, source_tables, METRICS_TABLE)
-    eval_rows = [
-        _normalize_eval_task_row(r) for r in _read_table_rows(source_view, source_tables, LEGACY_EVALUATIONS_TABLE)
-    ]
-
-    traces_by_task: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
-    traces_by_uid: dict[tuple[str, str, int, str, int], list[dict[str, Any]]] = defaultdict(list)
-    if LEGACY_EVALUATION_TRACES_TABLE in source_tables:
-        for raw_t in source_view.iter_rows(LEGACY_EVALUATION_TRACES_TABLE):
-            t = _strip_sys(raw_t)
-            if isinstance(v := t.get("verification"), Mapping):
-                st = v.get("status")
-                t["verification"] = {
-                    **v,
-                    "status": _LEGACY_STATUS_MAP.get(st, st) if isinstance(st, str) else st,
-                    "reason": v.get("reason") if "reason" in v else v.get("error"),
-                    "score": v.get("score") if "score" in v else v.get("reward"),
-                }
-            base = (t["attempt_id"], t["evaluation"], int(t["step"]))
-            if t.get("task_id") is not None:
-                traces_by_task[(*base, t["task_id"], int(t["ordinal"]))].append(t)
-            traces_by_uid[(*base, t["native_uid"], int(t["ordinal"]))].append(t)
-        for tl in (*traces_by_task.values(), *traces_by_uid.values()):
-            tl.sort(key=lambda item: int(item["trace_index"]))
-
-    eval_by_rid: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
-    eval_by_coords: dict[tuple[str, str, int, str, int], tuple[dict[str, Any], dict[str, Any]]] = {}
-    task_by_id: dict[tuple[str, str], dict[str, Any]] = {}
-    for tr in eval_rows:
-        task_by_id[(tr["attempt_id"], tr["task_id"])] = tr
-        for ans in tr["answers"]:
-            if ans.get("rollout_id") is not None:
-                eval_by_rid[(tr["attempt_id"], ans["rollout_id"])] = (tr, ans)
-            eval_by_coords[(tr["attempt_id"], tr["evaluation"], int(tr["step"]), tr["task_id"], int(ans["ordinal"]))] = (
-                tr,
-                ans,
-            )
-
-    existing_convs: dict[tuple[str, str], list[RolloutConversation]] = defaultdict(list)
-    if ROLLOUT_CONVERSATIONS_TABLE in source_tables:
-        for raw_c in source_view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE):
-            c = RolloutConversation.model_validate(_strip_sys(raw_c))
-            existing_convs[(c.attempt_id, c.rollout_id)].append(c)
-        for cs in existing_convs.values():
-            cs.sort(key=lambda item: item.conversation_index)
-
-    migrated_attempts: list[RolloutAttempt] = []
-    migrated_convs: list[RolloutConversation] = []
-    covered_rids: set[tuple[str, str]] = set()
-    covered_coords: set[tuple[str, str, int, str, int]] = set()
-
-    if ROLLOUT_ATTEMPTS_TABLE in source_tables:
-        for raw_a in source_view.iter_rows(ROLLOUT_ATTEMPTS_TABLE):
-            att = RolloutAttempt.model_validate(_strip_sys(raw_a))
-            convs = existing_convs.get((att.attempt_id, att.rollout_id), [])
-            coords = (
-                (att.attempt_id, att.evaluation, att.evaluation_step, att.task_id, att.repetition_index)
-                if att.evaluation is not None and att.evaluation_step is not None
-                else None
-            )
-            matched = eval_by_rid.get((att.attempt_id, att.rollout_id)) or (
-                eval_by_coords.get(coords) if coords else None
-            )
-            upgraded = _upgrade_existing_rl_attempt(
-                att, convs, matched_eval=matched, fallback_task=task_by_id.get((att.attempt_id, att.task_id))
-            )
-            migrated_attempts.append(upgraded)
-            migrated_convs.extend(convs)
-            covered_rids.add((upgraded.attempt_id, upgraded.rollout_id))
-            if upgraded.phase == "eval" and coords is not None:
-                covered_coords.add(coords)
-
-    for tr in eval_rows:
-        aid, ev, st, tid = tr["attempt_id"], tr["evaluation"], int(tr["step"]), tr["task_id"]
-        for ans in tr["answers"]:
-            ord_i = int(ans["ordinal"])
-            coords = (aid, ev, st, tid, ord_i)
-            if (
-                ans.get("rollout_id") is not None and (aid, ans["rollout_id"]) in covered_rids
-            ) or coords in covered_coords:
-                continue
-            traces = traces_by_task.get(coords) or traces_by_uid.get((aid, ev, st, ans["native_uid"], ord_i)) or ()
-            att, conv = _convert_rl_eval_answer(tr, ans, traces)
-            migrated_attempts.append(att)
-            if conv is not None:
-                migrated_convs.append(conv)
-            covered_rids.add((att.attempt_id, att.rollout_id))
-            covered_coords.add(coords)
+    migrated_attempts, migrated_convs, eval_rows = convert_rl_archive(source_view)
 
     def _verify_rl(target_view: ReadView, actual_by_key: dict[tuple[str, str], RolloutAttempt]) -> None:
         tables = set(target_view.table_names())

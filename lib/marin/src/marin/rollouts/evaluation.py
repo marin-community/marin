@@ -37,10 +37,13 @@ from finestore.rl.rollouts import (
     RolloutMetric,
     RolloutOutcome,
     RolloutTokenUsage,
+    RolloutView,
     ScoredChoice,
     TaskInputRow,
     create_rollout_tables,
+    has_rollout_storage,
     model_turn_from_message,
+    open_rollout_view,
     read_rollout_attempts,
     read_rollout_conversations,
     register_rollout_tables,
@@ -461,7 +464,7 @@ def _rollout_failure(failure: ErrorIdentity | None, evidence: Mapping[str, Any] 
     return rollout_failure(failure, extra_diagnostics=evidence)
 
 
-def _completed_turn_from_rollout(reader: ReadView, attempt: RolloutAttempt) -> ModelTurn | None:
+def _completed_turn_from_rollout(reader: RolloutView, attempt: RolloutAttempt) -> ModelTurn | None:
     """The model turn of a stored single-turn RolloutAttempt that failed, if at all, only while grading."""
     if attempt.failure is not None and attempt.failure.operation != RolloutOperation.GRADE:
         return None
@@ -510,8 +513,7 @@ class _StoredResponses:
     """Completed model responses that another run of the same model stored, by benchmark, source row and trial."""
 
     def __init__(self, root: str, benchmarks: Collection[str], model: ModelIdentity):
-        self._reader = ReadView(root)
-        require_rollout_storage(self._reader)
+        self._reader = open_rollout_view(root)
         saved = self._reader.read_blob(RUN_OBJECT)
         if saved is None:
             raise ValueError(f"No evaluation run is stored in {root}")
@@ -534,7 +536,7 @@ class _StoredResponses:
         for benchmark in sorted(set(benchmarks) - set(datasets.values())):
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
         self._rollout_attempts: dict[tuple[str, str, int], list[RolloutAttempt]] = {}
-        if ROLLOUT_ATTEMPTS_TABLE in set(self._reader.table_names()):
+        if has_rollout_storage(self._reader):
             for attempt in read_rollout_attempts(self._reader):
                 if attempt.input_row is None or attempt.input_row.identity is None:
                     continue

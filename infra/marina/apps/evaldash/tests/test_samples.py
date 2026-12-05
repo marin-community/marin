@@ -4,6 +4,7 @@
 import json
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from evaldash.attempt_transcript import conversations_trajectory
 from evaldash.fixtures import build_native_fixtures
@@ -886,21 +887,71 @@ def test_conversations_trajectory_reads_terminus_replies_as_commands_and_their_t
     }
 
 
-def test_evaldash_reports_unmigrated_archive_as_unavailable_with_error(tmp_path) -> None:
-    root = str(tmp_path / "legacy-results")
-    with DataStore.open(root) as store:
-        store.table("samples", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend([{"id": "0"}])
+def test_evaldash_reads_unmigrated_legacy_samples_and_loose_parquets_in_memory(tmp_path) -> None:
+    sample_schema = pa.schema(
+        [
+            ("task", pa.string()),
+            ("doc_id", pa.string()),
+            ("kind", pa.string()),
+            ("prompt_text", pa.string()),
+            ("output", pa.string()),
+            ("extracted", pa.string()),
+            ("target_text", pa.string()),
+            ("metrics", pa.map_(pa.string(), pa.float64())),
+            ("correct", pa.bool_()),
+            ("doc", pa.string()),
+            ("trial_id", pa.string()),
+            ("filter", pa.string()),
+        ]
+    )
+    sample_row = {
+        "task": "mmlu",
+        "doc_id": "0",
+        "kind": "generation",
+        "prompt_text": "What is 2 + 2?",
+        "output": "4",
+        "extracted": "4",
+        "target_text": "4",
+        "metrics": [("accuracy", 1.0)],
+        "correct": True,
+        "doc": "{}",
+        "trial_id": "0",
+        "filter": "",
+    }
 
-    tasks = list_sample_tasks(root)
-    assert tasks.available is False
-    assert tasks.error is not None and "UnmigratedRolloutStorageError" in tasks.error
-    assert tasks.tasks == ()
+    archive_root = tmp_path / "legacy-samples-archive"
+    with DataStore.open(str(archive_root)) as store:
+        store.table("samples", primary_key=("task", "doc_id", "trial_id", "filter"), schema=sample_schema).extend(
+            [sample_row]
+        )
 
-    page = fetch_samples(root, "mmlu", offset=0, limit=10, correct="all")
-    assert page.available is False
-    assert page.error is not None and "UnmigratedRolloutStorageError" in page.error
-    assert page.rows == ()
+    before_archive = sorted(str(p.relative_to(archive_root)) for p in archive_root.rglob("*"))
+    tasks = list_sample_tasks(str(archive_root))
+    assert tasks.available is True
+    assert [t.task for t in tasks.tasks] == ["mmlu"]
+    page = fetch_samples(str(archive_root), "mmlu", offset=0, limit=10, correct="all")
+    assert page.available is True
+    assert len(page.rows) == 1
+    assert page.rows[0].output == "4"
+    assert page.rows[0].correct is True
+    assert page.rows[0].trajectory_uri is not None
+    artifact = fetch_artifact(str(archive_root), page.rows[0].trajectory_uri)
+    assert artifact.available is True
+    assert "What is 2 + 2?" in (artifact.text or "")
+    assert sorted(str(p.relative_to(archive_root)) for p in archive_root.rglob("*")) == before_archive
 
-    artifact = fetch_artifact(root, "rollout-conversation://a/r")
-    assert artifact.available is False
-    assert artifact.reason is not None and "UnmigratedRolloutStorageError" in artifact.reason
+    loose_root = tmp_path / "loose-parquets"
+    loose_root.mkdir()
+    pq.write_table(pa.Table.from_pylist([sample_row], schema=sample_schema), loose_root / "samples_mmlu.parquet")
+    before_loose = sorted(str(p.relative_to(loose_root)) for p in loose_root.rglob("*"))
+    loose_tasks = list_sample_tasks(str(loose_root))
+    assert loose_tasks.available is True
+    assert [(t.task, t.files) for t in loose_tasks.tasks] == [("mmlu", 1)]
+    loose_page = fetch_samples(str(loose_root), "mmlu", offset=0, limit=10, correct="all")
+    assert loose_page.available is True
+    assert len(loose_page.rows) == 1
+    assert loose_page.rows[0].output == "4"
+    assert loose_page.rows[0].trajectory_uri is not None
+    loose_artifact = fetch_artifact(str(loose_root), loose_page.rows[0].trajectory_uri)
+    assert loose_artifact.available is True
+    assert sorted(str(p.relative_to(loose_root)) for p in loose_root.rglob("*")) == before_loose

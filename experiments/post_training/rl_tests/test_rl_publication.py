@@ -16,13 +16,16 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
+from finestore.reader import ReadView
 from finestore.rl.rl_progress import AttemptSummary, Verdict
 from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
     RolloutAttempt,
     RolloutGrade,
     RolloutOutcome,
     RolloutTokenUsage,
-    UnmigratedRolloutStorageError,
+    read_rollout_attempts,
 )
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -35,6 +38,7 @@ from finestore.rl.run_records import (
     write_attempt,
 )
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
+from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from marin.execution.artifact import RECORD_FILENAME, Artifact
@@ -952,13 +956,117 @@ def test_rl_scoring_reads_canonical_rollout_attempts():
     ]
 
 
-def test_read_answers_rejects_unmigrated_rl_root_with_legacy_evaluations_table(preset_table, recorded_runs):
+def test_read_answers_reads_unmigrated_rl_root_with_parity(preset_table, recorded_runs):
     preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=2, measured=range(1, 3))
     table = preset_table(preset)
-    source = recorded_runs(preset.name, "tests/legacy-rl-reject", attempt_id="legacy-attempt", table=table)
-    with DataStore.open(run_records_root(str(source / "exports"))) as store:
-        store.table("evaluations", primary_key=("id",), schema=pa.schema([("id", pa.string())])).extend(
-            [{"id": "legacy-eval"}]
+    source = recorded_runs(preset.name, "tests/legacy-rl-parity", attempt_id="legacy-attempt", table=table)
+    canonical_answers = read_answers(preset.evaluations[0], str(source))
+
+    records_root = run_records_root(str(source / "exports"))
+    canonical_rollouts = list(read_rollout_attempts(ReadView(records_root), attempt_id="legacy-attempt", phase="eval"))
+    assert canonical_rollouts
+
+    # Group canonical eval rollouts back into legacy `evaluations` rows and drop canonical rollout tables.
+    grouped: dict[tuple[str, int, str, str], list[RolloutAttempt]] = {}
+    for rollout in canonical_rollouts:
+        assert rollout.evaluation is not None and rollout.evaluation_step is not None
+        grouped.setdefault(
+            (rollout.attempt_id, rollout.evaluation_step, rollout.evaluation, rollout.task_id), []
+        ).append(rollout)
+
+    eval_schema = pa.schema(
+        [
+            ("attempt_id", pa.string()),
+            ("step", pa.int64()),
+            ("evaluation", pa.string()),
+            ("panel_name", pa.string()),
+            ("panel_version", pa.string()),
+            ("task_id", pa.string()),
+            ("data_source", pa.string()),
+            ("strata", pa.struct(list(arrow_schema(TaskStrata)))),
+            ("task_digest", pa.string()),
+            ("score", pa.float64()),
+            ("outcome", pa.string()),
+            ("error_type", pa.string()),
+            (
+                "answers",
+                pa.list_(
+                    pa.struct(
+                        [
+                            ("ordinal", pa.int64()),
+                            ("native_uid", pa.string()),
+                            ("optimization_reward", pa.float64()),
+                            ("verifier_score", pa.float64()),
+                            ("raw_verifier_score", pa.float64()),
+                            ("score_min", pa.float64()),
+                            ("score_max", pa.float64()),
+                            ("verification_status", pa.string()),
+                            ("passed", pa.bool_()),
+                            ("outcome", pa.string()),
+                            ("error_type", pa.string()),
+                            ("error_treatment", pa.string()),
+                            ("response_token_count", pa.int64()),
+                            ("rollout_id", pa.string()),
+                        ]
+                    )
+                ),
+            ),
+        ]
+    )
+    legacy_rows = []
+    for (aid, step, ev, tid), group in grouped.items():
+        first = group[0]
+        identity = first.task_identity
+        strata = identity.strata if identity is not None else TaskStrata()
+        legacy_rows.append(
+            {
+                "attempt_id": aid,
+                "step": step,
+                "evaluation": ev,
+                "panel_name": identity.panel_name if identity is not None else None,
+                "panel_version": identity.panel_version if identity is not None else None,
+                "task_id": tid,
+                "data_source": first.data_source,
+                "strata": strata.model_dump(),
+                "task_digest": identity.task_digest if identity is not None else None,
+                "score": first.outcome.reward,
+                "outcome": first.outcome.status.value,
+                "error_type": None,
+                "answers": [
+                    {
+                        "ordinal": r.repetition_index,
+                        "native_uid": r.native_uid,
+                        "optimization_reward": r.outcome.reward,
+                        "verifier_score": r.outcome.reward,
+                        "raw_verifier_score": r.grades[0].score if r.grades else r.outcome.reward,
+                        "score_min": r.grades[0].score_min if r.grades else None,
+                        "score_max": r.grades[0].score_max if r.grades else None,
+                        "verification_status": r.outcome.status.value,
+                        "passed": r.passed,
+                        "outcome": r.outcome.status.value,
+                        "error_type": r.failure.exception_type if r.failure is not None else None,
+                        "error_treatment": r.error_treatment,
+                        "response_token_count": r.usage.completion_tokens if r.usage is not None else None,
+                        "rollout_id": r.rollout_id,
+                    }
+                    for r in sorted(group, key=lambda item: item.repetition_index)
+                ],
+            }
         )
-    with pytest.raises(UnmigratedRolloutStorageError, match="evaluations"):
-        read_answers(preset.evaluations[0], str(source))
+    with DataStore.open(records_root) as store:
+        with store.unbounded_transaction() as tx:
+            tx.drop_table(ROLLOUT_ATTEMPTS_TABLE)
+            if ROLLOUT_CONVERSATIONS_TABLE in set(ReadView(records_root).table_names()):
+                tx.drop_table(ROLLOUT_CONVERSATIONS_TABLE)
+        legacy = store.table(
+            "evaluations", primary_key=("attempt_id", "evaluation", "step", "task_id"), schema=eval_schema
+        )
+        legacy.extend(legacy_rows)
+
+    before_files = sorted(str(p.relative_to(records_root)) for p in Path(records_root).rglob("*"))
+    legacy_answers = read_answers(preset.evaluations[0], str(source))
+    after_files = sorted(str(p.relative_to(records_root)) for p in Path(records_root).rglob("*"))
+
+    assert after_files == before_files
+    sort_key = lambda r: (r["step"], r["task_id"], r["answer"])  # noqa: E731
+    assert sorted(legacy_answers.to_pylist(), key=sort_key) == sorted(canonical_answers.to_pylist(), key=sort_key)
