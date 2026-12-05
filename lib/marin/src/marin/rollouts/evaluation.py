@@ -370,7 +370,6 @@ def _sample(
         output = completion_text(message, turn.stop_reason, "combine")
         tool_calls = message.get("tool_calls")
     detail = grade.detail or {}
-    # A final action's answer is its function calls, which the reply text does not hold.
     extracted = detail.get("extracted", tool_calls or None)
     metrics = detail.get("metrics", {})
     if not metrics and grade.reward is not None and grade.status in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE):

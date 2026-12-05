@@ -19,10 +19,10 @@ EXACT_CHAT_HARNESS = "exact_chat"
 
 @dataclass(frozen=True)
 class ExactChatHarness:
-    """Keep the task conversation unchanged and use the caller's sampling options.
+    """Generate one reply from the original task conversation.
 
-    A final-action task advertises its final tools, tool choice and call limit exactly as the shell harness
-    sends a task without a machine, and its single reply is the submitted action. No tool is executed.
+    For final-action tasks, shell prompt options override caller options. The
+    harness records the reply without executing its tool calls.
     """
 
     context_recovery = ContextRecovery.NEVER
