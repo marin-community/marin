@@ -350,7 +350,11 @@ def run_sampling(run: SamplingRun) -> None:
         with ExitStack() as stack:
             session = stack.enter_context(remote_inference(config))
             judge = _start_judge(stack, env, run.priority_band) if judged else None
-            evaluation = execution_config(runtime_config(model, settings, session))
+            try:
+                evaluation = execution_config(runtime_config(model, settings, session))
+            except APIError as error:
+                logger.warning("Mochi stopped answering before sampling began: %s", error)
+                continue
             pending = _sample_while_served(pending, run.output, evaluation, session.model.endpoint, judge)
         if not pending:
             return
