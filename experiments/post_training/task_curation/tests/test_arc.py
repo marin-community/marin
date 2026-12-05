@@ -9,11 +9,12 @@ from typing import cast
 import pytest
 from taskcompendium.models import (
     Source,
+    StatedFormat,
     VerifyitGrader,
     verifyit_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow, WorkspaceFiles
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow, WorkspaceFiles
 from verifyit.grade import grade
 
 from experiments.post_training.task_curation.datasets.arc import arc
@@ -128,3 +129,17 @@ def test_ultra_inductive_row_without_a_test_input_is_rejected():
     result = arc.convert_ultra_arc(ultra_row(arc.INDUCTIVE_AGENT, expected_output=GRID), ULTRA_CONTEXT)
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "invalid_verifier_data")
+
+
+@pytest.mark.parametrize(
+    ("agent", "fields"),
+    [
+        (arc.INDUCTIVE_AGENT, {"test_input": GRID, "expected_output": GRID}),
+        (arc.TRANSDUCTIVE_AGENT, {"expected_output": GRID}),
+    ],
+)
+def test_ultra_arc_declares_the_stated_format_the_source_prompt_owns(agent, fields):
+    """The source system prompt demands fenced ```python code; no instruction is appended (marin#12711)."""
+    result = arc.convert_ultra_arc(ultra_row(agent, **fields), ULTRA_CONTEXT)
+    assert isinstance(result, NormalizedTask)
+    assert result.task.answer_format == StatedFormat()

@@ -34,6 +34,7 @@ from taskcompendium.models import (
     JsonValueAnswer,
     PlainText,
     Source,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     ToolResult,
@@ -179,6 +180,21 @@ def test_boxed_format_grades_the_last_balanced_box_or_the_whole_message(specific
     )
     result = grade_answer(task, _attempt(task, _reply(response)))
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
+def test_stated_format_appends_no_instruction_and_reads_the_whole_message(specification):
+    task = _revised(
+        specification,
+        context=ConversationInput(events=(TextMessage(role="user", content="Answer in the stated format: Final: 12"),)),
+        answer_type=AnswerType.TEXT,
+        answer_format=StatedFormat(),
+        grader=verifyit_package(ExactSpec(expected=("Final: 12",))).grader,
+    )
+    request = chat_request(task)
+    assert [message["role"] for message in request["messages"]] == ["user"]
+    assert request["messages"][0]["content"] == "Answer in the stated format: Final: 12"
+    result = grade_answer(task, _attempt(task, _reply("Final: 12")))
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
 
 
 def test_plain_text_rejects_tool_call_evidence(specification):

@@ -27,6 +27,9 @@ class OpenAIChatClient:
                 "Authorization": f"Bearer {self.token}",
                 "x-priority": self.priority,
                 "Content-Type": "application/json",
+                # urllib's default "Python-urllib" agent is rejected by some
+                # OpenAI-compatible edges (Together returns HTTP 403 for it).
+                "User-Agent": "marin-openai-chat/1.0",
             },
             method="POST",
         )

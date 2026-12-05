@@ -16,7 +16,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import Boxed, ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
@@ -239,7 +239,13 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
     solution = row.data.get("solution")
     if isinstance(solution, str) and r"\boxed" not in solution:
         return unsupported("missing_final_answer", "A boxed final answer is required in solution")
-    return math_answer_task(row, prompt=row.data.get("problem"), answer=solution, evidence=_fields(row, SOLUTION_FIELDS))
+    return math_answer_task(
+        row,
+        prompt=row.data.get("problem"),
+        answer=solution,
+        evidence=_fields(row, SOLUTION_FIELDS),
+        answer_format=Boxed(),
+    )
 
 
 def convert_math500(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -299,6 +305,7 @@ class MathSource:
     rubric: str
     controls: Controls | None = MATH_CONTROLS
     info: SourceInfo = field(kw_only=True)
+    version: str = "1"
 
 
 SOURCES = (
@@ -469,6 +476,9 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
+        # The tasks declare the boxed answer format the math comparator grades. The check's
+        # letter-marker pattern previously matched prose ("a positive integer") as a demand.
+        version="3",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="hendrycks_math",
@@ -574,7 +584,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version=source.version,
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,
