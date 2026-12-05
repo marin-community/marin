@@ -238,7 +238,7 @@ EXP7_SPEC = replace(
 EXP7_262K_32NODE = SFTPreset(
     "exp7-262k-32node", EXP7_SPEC, replace(MIXTURE_RESOURCES, disk="512GB", target_cluster="cw-rno2a", regions=())
 )
-# Experiment 7 with the routed expert banks trained by the Adam group at adam_lr instead of MuonH.
+# Adam trains the routed expert banks at adam_lr without weight decay or MuonH's fixed-norm constraint.
 EXP7_ADAM_BANKS_SPEC = replace(
     EXP7_SPEC,
     name="checkpoints/snowball/exp7-adam-banks-262k-32node",
