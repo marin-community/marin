@@ -27,7 +27,6 @@ Build the three rendered sources::
 
 import collections
 import dataclasses
-import io
 import json
 import logging
 from collections.abc import Iterator
@@ -36,14 +35,14 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import zstandard
 from marin.datakit.chat_normalize import CHAT_SCHEMA, normalize_chat_step
 from marin.datakit.chat_render import render_chat_step
 from marin.datakit.download.rollout_transforms import checked_openai_chat_document
 from marin.datakit.download.terminus import TerminusParseMode, ThinkTokens, terminus_protocol_messages
+from marin.datakit.download.zstd_jsonl import iter_jsonl_from_zstd_stream
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -90,8 +89,7 @@ class Defect(StrEnum):
 def read_rows(directory: StoragePath) -> Iterator[dict[str, Any]]:
     for shard in sorted((directory / "candidates-*.jsonl.zst").glob(), key=str):
         with shard.open("rb") as raw:
-            for line in io.TextIOWrapper(zstandard.ZstdDecompressor().stream_reader(raw), encoding="utf-8"):
-                yield json.loads(line)
+            yield from iter_jsonl_from_zstd_stream(raw)
 
 
 def longest_histories(rows: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -106,25 +104,25 @@ def longest_histories(rows: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def terminus_defect(content: str) -> Defect | None:
-    """Classify a Terminus-2 assistant turn; ``None`` means usable."""
-    if not content.strip():
-        return Defect.EMPTY
-    start = content.find("{")
-    if start < 0:
-        return Defect.NO_JSON
-    try:
-        action, _ = json.JSONDecoder().raw_decode(content, start)
-    except json.JSONDecodeError:
-        return Defect.UNPARSEABLE_JSON
-    if not isinstance(action, dict):
-        return Defect.UNPARSEABLE_JSON
+    """Classify a Terminus-2 assistant turn; ``None`` means usable.
+
+    The action is the payload Datakit's Terminus parser keeps, so the turn checked here is the turn
+    trained on.
+    """
+    parsed = terminus_protocol_messages(
+        [{"role": "assistant", "content": content}], TERMINUS_THINK_TOKENS, mode=TerminusParseMode.STRICT
+    )
+    if parsed is None:
+        if not content.strip():
+            return Defect.EMPTY
+        return Defect.NO_JSON if "{" not in content else Defect.UNPARSEABLE_JSON
+    action = json.loads(parsed[-1]["content"])
     if action.get("task_complete") is True:
         return None
-    commands = action.get("commands") or []
-    if not isinstance(commands, list):
-        return Defect.UNPARSEABLE_JSON
     # Whitespace-only keystrokes (a bare Enter) also only wait for the terminal.
-    if not any(isinstance(command, dict) and str(command.get("keystrokes") or "").strip() for command in commands):
+    if not any(
+        isinstance(command, dict) and str(command.get("keystrokes") or "").strip() for command in action["commands"]
+    ):
         return Defect.WAIT_ONLY
     return None
 
@@ -297,9 +295,9 @@ def transform_chat(source: Source, input_path: str, output_path: str) -> None:
         pq.write_table(pa.Table.from_pylist(documents, schema=CHAT_SCHEMA), handle)
 
 
-def pivot_sft_steps(source: Source) -> tuple[StepSpec, StepSpec, StepSpec]:
-    """Return the processed, normalized and rendered chat steps for one pivot source."""
-    input_path = f"{RECONSTRUCTION}/{SOURCES[source].shards}"
+def pivot_sft_step(source: Source) -> StepSpec:
+    """Return the rendered chat step for one pivot source; its dependencies process and normalize it."""
+    input_path = prefix_join(RECONSTRUCTION, SOURCES[source].shards)
     processed = StepSpec(
         name=f"processed-chat/pivot-sft/{source}",
         fn=lambda output_path: transform_chat(source, input_path, output_path),
@@ -308,9 +306,9 @@ def pivot_sft_steps(source: Source) -> tuple[StepSpec, StepSpec, StepSpec]:
     normalized = normalize_chat_step(
         name=f"normalized-chat/pivot-sft/{source}", download=processed, file_extensions=(".parquet",)
     )
-    return processed, normalized, render_chat_step(name=f"rendered/sft/pivot-sft/{source}", chat=normalized)
+    return render_chat_step(name=f"rendered/sft/pivot-sft/{source}", chat=normalized)
 
 
 if __name__ == "__main__":
     configure_logging(logging.INFO)
-    StepRunner().run([steps[-1] for steps in map(pivot_sft_steps, Source)])
+    StepRunner().run([pivot_sft_step(source) for source in Source])

@@ -31,6 +31,8 @@ def terminus(commands: list[dict], task_complete: bool = False) -> str:
         ('{"analysis": "a", "commands": [', Defect.UNPARSEABLE_JSON),
         ("I will run ls.", Defect.NO_JSON),
         ("  ", Defect.EMPTY),
+        # Braces inside reasoning are not the action.
+        ("<think>try {x}</think>" + terminus([{"keystrokes": "ls\n"}]), None),
     ],
 )
 def test_terminus_defect(content, defect):
