@@ -125,7 +125,7 @@ def control_suite(
     deployment: ShellboxConfig | None,
     judge_connection: JudgeConnection | None = None,
 ) -> CheckSuite:
-    """Check each sampled task with its declared and derived controls."""
+    """Run the recipe control and any Verifyit math answer controls on each sampled task."""
     return CheckSuite(
         id="controls",
         revision=CONTROLS_REVISION,
@@ -212,31 +212,52 @@ async def _control_checks(
     else:
         machines = open_machines()
     async with machines if machines is not None else nullcontext():
-        golden = controls.golden(task) if controls.golden is not None else None
-        if golden is not None:
-            check = await _control(task, "golden", golden, 1.0, machines, controls.memory_mb, judge_connection)
-        elif controls.negative is not None and (negative := controls.negative(task)) is not None:
-            expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
-            check = await _control(task, "negative", negative, expected, machines, controls.memory_mb, judge_connection)
-        elif machines is not None:
-            grade = await _sandbox_grade(task, None, machines, controls.memory_mb, judge_connection)
-            check = control_result(grade, "empty", 0.0)
-        else:
-            check = await _control(
-                task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
+        return VerificationReport(await _submission_checks(task, controls, machines, judge_connection))
+
+
+async def _submission_checks(
+    task: TaskSpec,
+    controls: Controls,
+    machines: ShellboxContext | None,
+    judge_connection: JudgeConnection | None,
+) -> list[CheckResult]:
+    submission = controls.golden(task) if controls.golden is not None else None
+    if submission is not None:
+        name, expected_reward = "golden", 1.0
+    elif controls.negative is not None and (submission := controls.negative(task)) is not None:
+        name = "negative"
+        expected_reward = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
+    else:
+        name, expected_reward = "empty", 0.0
+
+    primary = submission if submission is not None else _empty_submission(task)
+    if machines is not None and submission is None:
+        grade = await _sandbox_grade(task, None, machines, controls.memory_mb, judge_connection)
+        check = control_result(grade, name, expected_reward)
+    else:
+        check = await _control(task, name, primary, expected_reward, machines, controls.memory_mb, judge_connection)
+
+    checks = [check]
+    grader = task.grader
+    if (
+        not isinstance(grader, VerifyitGrader)
+        or grader.mode != Mode.MATH
+        or task.answer_type not in CONVERSATION_ANSWERS
+    ):
+        return checks
+
+    verifier = verifyit_spec(grader)
+    assert isinstance(verifier, MathSpec)
+    for control in math_answer_controls(task, verifier):
+        reply = answer_reply(task, control.answer)
+        if reply == primary and control.expected_reward == expected_reward:
+            continue
+        checks.append(
+            await _control(
+                task, control.name, reply, control.expected_reward, machines, controls.memory_mb, judge_connection
             )
-        checks = [check]
-        if isinstance(grader, VerifyitGrader) and grader.mode == Mode.MATH and task.answer_type in CONVERSATION_ANSWERS:
-            verifier = verifyit_spec(grader)
-            assert isinstance(verifier, MathSpec)
-            for name, answer, expected in math_answer_controls(task, verifier):
-                submission = answer_reply(task, answer)
-                if (name == "empty" and check.check == "empty") or (name == "reference" and submission == golden):
-                    continue
-                checks.append(
-                    await _control(task, name, submission, expected, machines, controls.memory_mb, judge_connection)
-                )
-        return VerificationReport(checks)
+        )
+    return checks
 
 
 def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:

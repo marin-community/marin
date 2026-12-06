@@ -6,6 +6,7 @@
 import json
 import re
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import collapse_whitespace, extract_boxed, strip_math_delimiters
@@ -51,6 +52,14 @@ DIAGNOSTIC_TAIL_CHARS = 1500
 PLAIN_DECIMAL = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
 COEFFICIENT_RADICAL = re.compile(rf"({PLAIN_DECIMAL})\s*\\sqrt\{{(?:[2-9]|[1-9][0-9]+)\}}")
 LATEX_FRACTION = re.compile(r"\\frac(?![A-Za-z])")
+
+
+class AnswerControl(NamedTuple):
+    """An answer submission and the reward it should earn."""
+
+    name: str
+    answer: str
+    expected_reward: float
 
 
 def control_result(grade: GradeResult, name: str, expected_reward: float) -> CheckResult:
@@ -174,31 +183,33 @@ def answer_checks(task: TaskSpec, controls: Iterable[tuple[str, str, float]]) ->
     return results
 
 
-def math_answer_controls(task: TaskSpec, verifier: MathSpec) -> Iterator[tuple[str, str, float]]:
-    """Build math replies with known scores from the reference and last user message."""
+def math_answer_controls(task: TaskSpec, verifier: MathSpec) -> Iterator[AnswerControl]:
+    """Build math replies and their expected rewards from the reference and last user message."""
     reference = positive_candidate(verifier)
     assert reference is not None
-    yield "empty", "", 0.0
-    yield "reference", reference, 1.0
+    yield AnswerControl(name="empty", answer="", expected_reward=0.0)
+    yield AnswerControl(name="reference", answer=reference, expected_reward=1.0)
 
     expected = strip_math_delimiters(verifier.expected)
     respelled = LATEX_FRACTION.sub(lambda _: r"\dfrac", expected)
     if verifier.profile is MathProfile.ANCHORED:
         choice = math_reference_choice(respelled)
         value = choice[1] if choice is not None else respelled
-        yield "reference_variant", f"The answer is {collapse_whitespace(value)}.", 1.0
+        yield AnswerControl(
+            name="reference_variant", answer=f"The answer is {collapse_whitespace(value)}.", expected_reward=1.0
+        )
     elif respelled != expected:
-        yield "reference_variant", rf"\boxed{{{respelled}}}", 1.0
+        yield AnswerControl(name="reference_variant", answer=rf"\boxed{{{respelled}}}", expected_reward=1.0)
 
     perturbed = _math_perturbation(verifier, expected)
     if perturbed is not None:
-        yield "perturbed", rf"\boxed{{{perturbed}}}", 0.0
+        yield AnswerControl(name="perturbed", answer=rf"\boxed{{{perturbed}}}", expected_reward=0.0)
         if verifier.profile is MathProfile.ANCHORED:
-            yield "unboxed_perturbed", f"The answer is {perturbed}.", 0.0
+            yield AnswerControl(name="unboxed_perturbed", answer=f"The answer is {perturbed}.", expected_reward=0.0)
 
     for event in reversed(task.context.events):
         if isinstance(event, TextMessage) and event.role == "user":
-            yield "prompt_echo", event.content, 0.0
+            yield AnswerControl(name="prompt_echo", answer=event.content, expected_reward=0.0)
             break
 
 
