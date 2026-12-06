@@ -1,17 +1,25 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+
+# Extracted from NVIDIA-NeMo/Gym at 39d2bde61e426f93e4bc00c0255fc1d839f859e6
+# (resources_servers/structured_outputs/app.py, upstream sha256
+# 37939b338d664606bd5bfb3cf620350e96fe77795cdebd264c405baf2938de3f).
 
 from __future__ import annotations
 
 import csv
 import io
 import json
-import tomllib
-from enum import StrEnum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
+
 import xmltodict
 import yaml
 from openapi_schema_validator import validate as validate_against_schema_openapi
+
+from verifyit.compat import StrEnum, tomllib
 
 
 class SchemaType(StrEnum):
@@ -20,6 +28,7 @@ class SchemaType(StrEnum):
     XML = "xml"
     TOML = "toml"
     CSV = "csv"
+
 
 class StructuredOutputsResourcesServer:
     def __init__(self, config):
@@ -40,15 +49,17 @@ class StructuredOutputsResourcesServer:
             case _:
                 parsed = None
         return parsed
-    def strictify_schema(self, schema: Dict[str, Any]):
+
+    def strictify_schema(self, schema: dict[str, Any]):
         """Make a schema strict as per OpenAPI guidelines"""
-        if isinstance(schema, Dict):
+        if isinstance(schema, dict):
             if "properties" in schema:
                 schema["required"] = list(schema["properties"])
                 schema["additionalProperties"] = False
-            for k, v in schema.items():
+            for _, v in schema.items():
                 self.strictify_schema(v)
-    def coerce_xml_types(self, data: Any, schema: Dict[str, Any]) -> Any:
+
+    def coerce_xml_types(self, data: Any, schema: dict[str, Any]) -> Any:
         """Recursively coerce xmltodict string values to match the JSON schema types.
 
         xmltodict.parse() returns all leaf values as strings. This method walks the
@@ -108,7 +119,8 @@ class StructuredOutputsResourcesServer:
                 pass
 
         return data
-    def coerce_csv_types(self, rows: List[Dict[str, str]], schema: Dict[str, Any]) -> List[Dict[str, Any]]:
+
+    def coerce_csv_types(self, rows: list[dict[str, str]], schema: dict[str, Any]) -> list[dict[str, Any]]:
         """Coerce CSV string values to match JSON Schema types.
 
         csv.DictReader returns all values as strings.  Walk rows alongside the
@@ -120,13 +132,14 @@ class StructuredOutputsResourcesServer:
 
         coerced_rows = []
         for row in rows:
-            coerced: Dict[str, Any] = {}
+            coerced: dict[str, Any] = {}
             for key, value in row.items():
                 prop_schema = properties.get(key, {})
                 prop_type = prop_schema.get("type", "string")
                 coerced[key] = self._coerce_csv_scalar(value, prop_type)
             coerced_rows.append(coerced)
         return coerced_rows
+
     def _coerce_csv_scalar(self, value: str, target_type) -> Any:
         """Coerce a single CSV string to the target JSON Schema type."""
         if isinstance(target_type, list):
@@ -157,9 +170,10 @@ class StructuredOutputsResourcesServer:
         except (ValueError, AttributeError):
             pass
         return value
+
     def evaluate_structured_object_response(
         self, schema_str: str, response_obj: Any
-    ) -> Tuple[float, Optional[str], Optional[str]]:
+    ) -> tuple[float, str | None, str | None]:
         """Returns (reward, error_type, error_message) for already-parsed tool-call arguments."""
         try:
             schema = json.loads(schema_str)
@@ -173,9 +187,10 @@ class StructuredOutputsResourcesServer:
             return 1.0, None, None
         except Exception as e:
             return 0.0, "validation_error", f"{type(e).__name__}: {str(e)[:200]}"
+
     def evaluate_structured_output_response(
         self, schema_type: SchemaType, schema_str: str, response_text: str
-    ) -> Tuple[float, Optional[str], Optional[str]]:
+    ) -> tuple[float, str | None, str | None]:
         """Returns (reward, error_type, error_message)."""
         if not response_text or not response_text.strip():
             return 0.0, "empty_response", "No assistant response text"

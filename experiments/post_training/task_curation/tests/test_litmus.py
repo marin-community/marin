@@ -77,8 +77,15 @@ def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_pat
         ({"output_regex": r"<?Answer:\s*\*{0,2}([-\d.]+)"}, "(Answer: 5.0)"),
     ],
 )
-def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: dict, expected_text: str, tmp_path):
+def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: dict, expected_text: str, tmp_path: Path):
     task, tests, workspace = staged_litmus(extraction, tmp_path)
     reply = golden(task)
     assert reply.event.content == expected_text
     assert graded_reward(task, tests, workspace, reply.event.content) == 1.0
+
+
+def test_litmus_stages_only_the_row_contract_as_verifier_resources(tmp_path: Path):
+    task, tests, _ = staged_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"}, tmp_path)
+    assert [resource.path for resource in task.resources.verifier] == ["contract.json"]
+    assert (tests / "contract.json").is_file()
+    assert not (tests / "scorers").exists()

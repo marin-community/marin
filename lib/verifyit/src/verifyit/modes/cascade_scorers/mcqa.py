@@ -1,20 +1,29 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+# Extracted from NVIDIA-NeMo/Gym at 39d2bde61e426f93e4bc00c0255fc1d839f859e6
+# (resources_servers/mcqa/app.py, upstream sha256
+# 818357efa48316629d08f61f9e465113118f26d8aa56db21d4db66d92965f0b1).
+
 from __future__ import annotations
 
-from types import SimpleNamespace as MCQAVerifyResponse
-from types import SimpleNamespace as MCQADualVerifyResponse
 import re
 import unicodedata
-from typing import Any, Optional
+from itertools import pairwise
+from types import SimpleNamespace as MCQADualVerifyResponse
+from types import SimpleNamespace as MCQAVerifyResponse
+from typing import Any
 
 
 def _extract_options_and_expected(
-    body: MCQARunRequest,
-) -> tuple[Optional[list[dict[str, str]]], Optional[str]]:
+    body: Any,
+) -> tuple[list[dict[str, str]] | None, str | None]:
     # Only use explicit top-level fields for grading; ignore metadata entirely.
     return body.options, body.expected_answer  # type: ignore[return-value]
+
 
 CHOICE_LETTER_PATTERN = re.compile(r"(?<![A-Za-z])([A-Za-z])(?![A-Za-z])")
 
@@ -35,12 +44,11 @@ LOCALIZED_ANSWER_LABELS = frozenset(
 )
 
 TERMINAL_LABELED_CHOICE_PATTERN = re.compile(
-    r"^[\s*_`#~-]*(?P<label>[^:：\n]{2,80})[:：]"
-    r"[\s*_`#~\[({-]*(?P<choice>[A-Za-z])"
-    r"[\s*_`#~\])}.।。!?,;:：-]*$"
+    r"^[\s*_`#~-]*(?P<label>[^:：\n]{2,80})[:：]" r"[\s*_`#~\[({-]*(?P<choice>[A-Za-z])" r"[\s*_`#~\])}.।。!?,;:：-]*$"
 )
 
-def _parse_answer_letter_strict_boxed(text: str, allowed_letters: set[str]) -> tuple[Optional[str], str, bool]:
+
+def _parse_answer_letter_strict_boxed(text: str, allowed_letters: set[str]) -> tuple[str | None, str, bool]:
     """Pull the answer letter out of the last \\boxed{...}.
 
     Handles a bare letter, a \\text{...} wrapper (\\boxed{\\text{E}}), and a
@@ -53,7 +61,7 @@ def _parse_answer_letter_strict_boxed(text: str, allowed_letters: set[str]) -> t
         return None, parsed_text, True
     inner = _strip_latex_wrappers(inner.strip())
 
-    letter: Optional[str] = None
+    letter: str | None = None
     m = BOXED_LETTER_ONLY_PATTERN.match(inner)
     if m:
         letter = m.group(1).upper()
@@ -66,6 +74,7 @@ def _parse_answer_letter_strict_boxed(text: str, allowed_letters: set[str]) -> t
         return None, parsed_text, True
     return letter, parsed_text, False
 
+
 LATEX_TEXT_WRAP_PATTERN = re.compile(r"\\text\{\s*(.*?)\s*\}", re.S)
 
 LEADING_CHOICE_LETTER_PATTERN = re.compile(r"^([a-zA-Z])(?![a-zA-Z0-9])")
@@ -74,7 +83,8 @@ LAST_STANDALONE_CHOICE_LETTER_PATTERN = re.compile(r"\b[A-Z]\b(?!.*\b[A-Z]\b)", 
 
 CHOICE_LIST_SEPARATOR_PATTERN = re.compile(r"(?:\s*[/|&,;]\s*|\s+(?:or|and)\s+|\s+)", re.I)
 
-def _extract_boxed_inner(text: str) -> Optional[str]:
+
+def _extract_boxed_inner(text: str) -> str | None:
     """Return everything inside the last \\boxed{...}, or None.
 
     Uses the LAST \\boxed{ so CoT intermediate boxes are skipped and the
@@ -99,6 +109,7 @@ def _extract_boxed_inner(text: str) -> Optional[str]:
         buf.append(ch)
     return None  # no matching closing brace
 
+
 def _strip_latex_wrappers(s: str) -> str:
     """Remove successive \\text{...} wrappers from a LaTeX string."""
     while True:
@@ -108,9 +119,11 @@ def _strip_latex_wrappers(s: str) -> str:
         s = m.group(1)
     return s
 
+
 def _normalize_for_match(s: str) -> str:
     """Lowercase and collapse whitespace for robust substring/equality checks."""
     return " ".join(s.lower().split())
+
 
 def _contains_ambiguous_choice_list(text: str, allowed_letters: set[str]) -> bool:
     """Return whether distinct allowed choices are presented as a list."""
@@ -122,10 +135,11 @@ def _contains_ambiguous_choice_list(text: str, allowed_letters: set[str]) -> boo
     return any(
         left_letter != right_letter
         and CHOICE_LIST_SEPARATOR_PATTERN.fullmatch(text[left_span[1] : right_span[0]]) is not None
-        for (left_letter, left_span), (right_letter, right_span) in zip(matches, matches[1:])
+        for (left_letter, left_span), (right_letter, right_span) in pairwise(matches)
     )
 
-def _extract_choice_letter(text: str, allowed_letters: set[str]) -> Optional[str]:
+
+def _extract_choice_letter(text: str, allowed_letters: set[str]) -> str | None:
     """Extract a single valid choice letter from an answer payload."""
     candidate = _normalize_extracted_answer(text).strip().strip("*_` \t\n\r.,;:")
     if _contains_ambiguous_choice_list(candidate, allowed_letters):
@@ -147,7 +161,8 @@ def _extract_choice_letter(text: str, allowed_letters: set[str]) -> Optional[str
             return up
     return None
 
-def _match_option_text(text: str, options: list[dict[str, str]], allowed_letters: set[str]) -> Optional[str]:
+
+def _match_option_text(text: str, options: list[dict[str, str]], allowed_letters: set[str]) -> str | None:
     """Match boxed content against option texts and return the option letter.
 
     - Looks ONLY inside the last \boxed{...} region; returns None if absent.
@@ -180,7 +195,8 @@ def _match_option_text(text: str, options: list[dict[str, str]], allowed_letters
         return next(iter(matched_letters))
     return None
 
-def _answer_payloads(text: str, answer_prefix: Optional[str]) -> list[str]:
+
+def _answer_payloads(text: str, answer_prefix: str | None) -> list[str]:
     """Collect final-answer payloads after Answer: or a row-provided prefix."""
     text = unicodedata.normalize("NFKC", text)
     found: list[tuple[int, str]] = []
@@ -197,16 +213,16 @@ def _answer_payloads(text: str, answer_prefix: Optional[str]) -> list[str]:
     found.sort(key=lambda item: item[0])
     return [payload for _start, payload in found]
 
-def _extract_from_answer_payloads(
-    text: str, allowed_letters: set[str], answer_prefix: Optional[str] = None
-) -> Optional[str]:
+
+def _extract_from_answer_payloads(text: str, allowed_letters: set[str], answer_prefix: str | None = None) -> str | None:
     pred = None
     for candidate in reversed(_answer_payloads(text, answer_prefix)):
         if pred is None:
             pred = _extract_choice_letter(candidate, allowed_letters)
     return pred
 
-def _extract_terminal_labeled_choice(text: str, allowed_letters: set[str]) -> Optional[str]:
+
+def _extract_terminal_labeled_choice(text: str, allowed_letters: set[str]) -> str | None:
     """Accept a recognized Indic label and one choice on the final nonempty line."""
     line = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
     match = TERMINAL_LABELED_CHOICE_PATTERN.fullmatch(unicodedata.normalize("NFKC", line))
@@ -217,6 +233,7 @@ def _extract_terminal_labeled_choice(text: str, allowed_letters: set[str]) -> Op
         return None
     choice = match.group("choice").upper()
     return choice if choice in allowed_letters else None
+
 
 def _normalize_extracted_answer(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
@@ -236,9 +253,10 @@ def _normalize_extracted_answer(text: str) -> str:
         .strip()
     )
 
+
 def _parse_answer_with_custom_regex(
-    text: str, regex_pattern: str, allowed_letters: set[str], options: Optional[list[dict[str, str]]]
-) -> Optional[str]:
+    text: str, regex_pattern: str, allowed_letters: set[str], options: list[dict[str, str]] | None
+) -> str | None:
     """Parse answer using custom regex from template_metadata.
 
     Uses rightmost (last) match to handle reasoning before final answer.
@@ -283,9 +301,10 @@ def _parse_answer_with_custom_regex(
         # Invalid regex pattern, return None
         return None
 
+
 def _parse_answer_with_custom_regexes(
-    text: str, regex_patterns: str | list[str], allowed_letters: set[str], options: Optional[list[dict[str, str]]]
-) -> Optional[str]:
+    text: str, regex_patterns: str | list[str], allowed_letters: set[str], options: list[dict[str, str]] | None
+) -> str | None:
     if isinstance(regex_patterns, str):
         return _parse_answer_with_custom_regex(text, regex_patterns, allowed_letters, options)
 
@@ -295,11 +314,12 @@ def _parse_answer_with_custom_regexes(
             return pred
     return None
 
+
 class MCQAResourcesServer:
     def __init__(self, config):
         self.config = config
 
-    def _programmatic_score(self, body: MCQAVerifyRequest) -> MCQADualVerifyResponse | MCQAVerifyResponse:
+    def _programmatic_score(self, body: Any) -> MCQADualVerifyResponse | MCQAVerifyResponse:
         # Pull options/expected_answer from dataset-style metadata if available
         options, expected_answer = _extract_options_and_expected(body)
         gold = (expected_answer or "").strip().upper()
@@ -308,7 +328,7 @@ class MCQAResourcesServer:
 
         grading_mode = self.config.grading_mode or body.grading_mode
 
-        pred: Optional[str] = None
+        pred: str | None = None
 
         text = body.response.output_text.strip()
         if grading_mode == "boxed_and_normalized":
@@ -406,8 +426,9 @@ class MCQAResourcesServer:
             extracted_answer=pred,
         )
 
+
 def _get_allowed_letters_from_options(
-    options: Optional[list[dict[str, str]]],
+    options: list[dict[str, str]] | None,
 ) -> set[str]:
     """Collect uppercase option letters from list of single-key dicts."""
     letters: set[str] = set()
@@ -419,9 +440,10 @@ def _get_allowed_letters_from_options(
                     letters.add(k.upper())
     return letters
 
+
 def extract_boxed_and_normalized_answers(
-    text: str, *, options: Optional[list[dict[str, str]]]
-) -> tuple[Optional[str], Optional[str]]:
+    text: str, *, options: list[dict[str, str]] | None
+) -> tuple[str | None, str | None]:
     """Return strict boxed and normalized letters without consulting the gold label.
 
     Strict uses Gym's existing last-box parser, including its supported LaTeX

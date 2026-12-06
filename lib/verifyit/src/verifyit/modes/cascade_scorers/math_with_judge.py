@@ -1,5 +1,12 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+
+# Extracted from NVIDIA-NeMo/Gym at 39d2bde61e426f93e4bc00c0255fc1d839f859e6
+# (resources_servers/math_with_judge/app.py, upstream sha256
+# db63185e4767fdfb4c67a4f1a1f3f775a54c0ed19cd8a6125baf2e2a831462b1).
 
 from __future__ import annotations
 
@@ -7,14 +14,15 @@ import contextlib
 import re
 import unicodedata
 from io import StringIO
-from typing import Any, Optional
+from typing import Any
+
 from math_verify import grader
 from math_verify.errors import TimeoutException
 from math_verify.metric import math_metric
 from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig
 
 
-def _extract_last_boxed_answer(response: str) -> Optional[str]:
+def _extract_last_boxed_answer(response: str) -> str | None:
     r"""Extract the exact contents of the last complete ``\boxed{...}``."""
     boxed_start = response.rfind("\\boxed{")
     if boxed_start < 0:
@@ -32,7 +40,57 @@ def _extract_last_boxed_answer(response: str) -> Optional[str]:
 
     return None
 
-def _clean_answer_candidate(candidate: str) -> Optional[str]:
+
+_ANSWER_LABELS = (
+    r"final[ \t]+answer",
+    r"answer",
+    r"final[ \t]+result",
+    r"result",
+    r"अंतिम[ \t]+उत्तर",
+    r"उत्तर",
+    r"চূড়ান্ত[ \t]+উত্তর",
+    r"উত্তর",
+    r"উত্তৰ",
+    r"અંતિમ[ \t]+જવાબ",
+    r"જવાબ",
+    r"ಅಂತಿಮ[ \t]+ಉತ್ತರ",
+    r"ಉತ್ತರ",
+    r"അന്തിമ[ \t]+ഉത്തരം",
+    r"ഉത്തരം",
+    r"अन्तिम[ \t]+उत्तर",
+    r"ଅନ୍ତିମ[ \t]+ଉତ୍ତର",
+    r"ଉତ୍ତର",
+    r"ਅੰਤਿਮ[ \t]+ਉੱਤਰ",
+    r"ਉੱਤਰ",
+    r"ਜਵਾਬ",
+    r"இறுதி[ \t]+விடை",
+    r"விடை",
+    r"பதில்",
+    r"తుది[ \t]+సమాధానం",
+    r"సమాధానం",
+    r"జవాబు",
+    r"حتمی[ \t]+جواب",
+    r"جواب",
+)
+_ANSWER_LABEL_RE = re.compile(
+    r"(?im)^[ \t]*+(?:\#{1,6}[ \t]+|[-*][ \t]+)?"
+    r"(?:(?:therefore|thus|hence|so|इसलिए)[,،]?[ \t]+|correction[ \t]*+[:：][ \t]*+|"
+    r"after[ \t]+recalculating[ \t]*+,[ \t]*+)?"
+    rf"(?:\*\*|__)?(?:the[ \t]+)?(?:{'|'.join(_ANSWER_LABELS)})(?!\w)"
+    r"[ \t]*+(?:\*\*|__)?[ \t]*+"
+    r"(?:(?:is|है|আছে|છે|ಆಗಿದೆ|ആണ്|आहे|ਹੈ|ہے)(?!\w)[ \t]*+[:：=]?|[:：=]|(?=-[ \t]+)|(?=\r?$))"
+    r"[ \t]*+(?:\*\*|__)?[ \t]*+"
+)
+# A negated or conditional assertion does not replace an affirmative answer.
+# "No solution" remains a valid final answer; it is not a negation of a value.
+_NONANSWER_PREFIX_RE = re.compile(
+    r"(?i)^(?:not|never|neither|if|unless|possibly|probably|perhaps|maybe|" r"hypothetically|suppose|assuming)(?!\w)"
+)
+_OUTER_MATH_DELIMITERS = ((r"\(", r"\)"), (r"\[", r"\]"), ("$$", "$$"), ("$", "$"))
+_MATH_TOKEN_RE = re.compile(r"\\[A-Za-z]++|[A-Za-z](?![A-Za-z])|[\d\s{}\[\]().,+*/^=<>_|!%:;−±-]")
+
+
+def _clean_answer_candidate(candidate: str) -> str | None:
     """Remove Markdown wrappers while retaining math delimiters for the verifier."""
     candidate = candidate.strip()
     # Bound cleanup before running regexes, including for explicitly labelled answers.
@@ -48,7 +106,8 @@ def _clean_answer_candidate(candidate: str) -> Optional[str]:
     candidate = candidate.rstrip(".|।۔").strip()
     return candidate or None
 
-def _extract_leading_answer_block(response: str, start: int = 0) -> Optional[str]:
+
+def _extract_leading_answer_block(response: str, start: int = 0) -> str | None:
     """Select one line or one complete math block immediately following a label."""
     while start < len(response) and response[start].isspace():
         start += 1
@@ -66,7 +125,8 @@ def _extract_leading_answer_block(response: str, start: int = 0) -> Optional[str
             return _clean_answer_candidate(response[start : end + len(closing)])
     return _clean_answer_candidate(first_line)
 
-def _extract_unboxed_answer_candidate(response: str) -> Optional[str]:
+
+def _extract_unboxed_answer_candidate(response: str) -> str | None:
     """Extract an explicitly marked or concise final answer without using the reference answer."""
     matches = list(_ANSWER_LABEL_RE.finditer(response))
     if matches:
@@ -103,6 +163,7 @@ def _extract_unboxed_answer_candidate(response: str) -> Optional[str]:
     if (has_math_signal and len(candidate.split()) <= 50) or short_text_answer:
         return candidate
     return None
+
 
 def _leading_math_end(candidate: str) -> int:
     """Find a math/text boundary without splitting a command from its braced arguments."""
@@ -144,6 +205,7 @@ def _leading_math_end(candidate: str) -> int:
             end = index
     return end
 
+
 def _prepare_unboxed_verification_response(candidate: str) -> str:
     """Preserve mathematical syntax without treating explanatory prose as LaTeX."""
     expression = candidate[: _leading_math_end(candidate)].rstrip()
@@ -152,6 +214,7 @@ def _prepare_unboxed_verification_response(candidate: str) -> str:
     # The anchor gives a leading answer precedence over numbers in an explanation.
     # Only the selected span is passed here; earlier answers are never reintroduced.
     return f"Final answer is {candidate}"
+
 
 def _normalize_unicode_digits(response: str) -> str:
     """Convert Unicode decimal digits to ASCII while preserving all other text."""
@@ -162,6 +225,7 @@ def _normalize_unicode_digits(response: str) -> str:
         except (TypeError, ValueError):
             normalized.append(character)
     return "".join(normalized)
+
 
 def _repair_final_unclosed_box(response: str) -> str:
     """Close one missing outer brace in the final boxed answer."""
@@ -190,13 +254,13 @@ def _repair_final_unclosed_box(response: str) -> str:
         return response
     return f"{stripped}}}{suffix}"
 
+
 def _prepare_format_tolerant_response(response: str) -> str:
     """Apply reference-independent repairs used by Indic MATH-500."""
     return _repair_final_unclosed_box(_normalize_unicode_digits(response))
 
-def _run_math_verify(
-    library_verifier: Any, expected_answer: str, generated_answer: str
-) -> tuple[float, Optional[str]]:
+
+def _run_math_verify(library_verifier: Any, expected_answer: str, generated_answer: str) -> tuple[float, str | None]:
     # This functionality is migrated from Nemo RL.
     # https://github.com/NVIDIA-NeMo/RL/blob/e1f56c42ae175d3863ccaf4e21b7de7e9c46c2e1/nemo_rl/environments/math_environment.py
     try:
@@ -232,6 +296,7 @@ def _run_math_verify(
     except (Exception, TimeoutException):
         return 0.0, None
 
+
 def _run_math_verify_in_subprocess(expected_answer: str, generated_answer: str, result_connection: Any) -> None:
     # Keep math_verify construction inside the child process. A wedged SymPy call
     # can then be killed by terminating this process without poisoning the server.
@@ -247,6 +312,7 @@ def _run_math_verify_in_subprocess(expected_answer: str, generated_answer: str, 
     finally:
         result_connection.close()
 
+
 class LibraryJudgeMathResourcesServer:
     @classmethod
     @contextlib.contextmanager
@@ -257,6 +323,7 @@ class LibraryJudgeMathResourcesServer:
             contextlib.redirect_stderr(devnull_err),
         ):
             yield
+
     @staticmethod
     def _strip_math_delimiters(s: str) -> str:
         """Strip outer math delimiters from expected answers.

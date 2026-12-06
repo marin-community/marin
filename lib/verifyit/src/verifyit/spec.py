@@ -453,28 +453,26 @@ class ScriptSpec:
 
 @dataclass(frozen=True)
 class CascadeSpec:
-    """A NeMo Cascade-2 terminal-answer contract graded by its vendored source scorer.
+    """A NeMo Cascade-2 terminal-answer contract graded by its source scorer.
 
-    ``contract`` is the row's grading fields as JSON below ``tests/``; ``scorers`` names the
-    staged directory holding the vendored scorer modules the mode loads at grade time.
+    ``contract`` is the row's grading fields as JSON below ``tests/``; the scorer modules
+    live in ``verifyit.modes.cascade_scorers`` and run without their HTTP server.
     """
 
     contract: str = "contract.json"
-    scorers: str = "scorers"
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
 
 @dataclass(frozen=True)
 class LitmusSpec:
-    """A Nemotron litmus-bench answer contract graded by its vendored source scorer.
+    """A Nemotron litmus-bench answer contract graded by its source scorer.
 
-    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; ``scorers``
-    names the staged directory holding the vendored scorer module the mode loads at grade time.
+    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; the scorer
+    module is ``verifyit.modes.litmus_score``.
     """
 
     contract: str = "contract.json"
-    scorers: str = "scorers"
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 

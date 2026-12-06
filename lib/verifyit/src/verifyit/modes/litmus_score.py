@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -243,7 +246,6 @@ _DEFAULT_RULE: dict[str, str] = {
 
 def _normalize_str(value: object) -> str:
     return re.sub(r"\s+", " ", str(value).strip().lower())
-
 
 
 def resolve_reward_rule(answer_type: str, match: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:

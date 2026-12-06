@@ -1,24 +1,25 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mode cascade: grade a NeMo Cascade-2 terminal answer with its vendored source scorer.
+r"""Mode cascade: grade a NeMo Cascade-2 terminal answer with its source scorer.
 
-The task stages the family's scorers under ``tests/`` plus the row's grading fields as
-``contract.json``; the spec names the staged locations. The mode loads the staged scorer the
-contract's agent names and runs it without its HTTP server, preserving the agent's parsing and
-reward exactly: MCQA its boxed/regex letter extraction, structured outputs their strict schema
-transformation and format parsers, math the primary server configuration's boxed-answer gate and
-disabled judge fallback.
+The task stages the row's grading fields as ``contract.json`` below ``tests/``; the spec names
+that file. The scorers live in ``verifyit.modes.cascade_scorers`` and run without their HTTP
+server, preserving each agent's parsing and reward exactly: MCQA its boxed/regex letter
+extraction, structured outputs their strict schema transformation and format parsers, math the
+primary server configuration's boxed-answer gate and disabled judge fallback.
 """
 
+import json
 import multiprocessing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.modes.cascade_scorers import math_with_judge, mcqa, structured_outputs
 from verifyit.spec import CascadeSpec
-from verifyit.vendored import staged_contract, staged_scorer
 
 MATH_TIMEOUT = 10.0
 """The source scorer's child-process limit for a math-verify comparison."""
@@ -26,6 +27,18 @@ MATH_TIMEOUT = 10.0
 MCQA_AGENT = "mcqa_simple_agent"
 STRUCTURED_OUTPUTS_AGENT = "structured_outputs_simple_agent"
 MATH_AGENT = "math_with_judge_simple_agent"
+
+
+def _load_contract(spec: CascadeSpec, tests_dir: Path) -> dict[str, Any]:
+    """The row's grading fields, staged as one finite-JSON object; anything else is a task defect."""
+    try:
+        contract = json.loads(read_text(tests_dir / spec.contract))
+        json.dumps(contract, allow_nan=False)
+    except (OSError, ValueError) as error:
+        raise InvalidTask(f"grading contract is not finite JSON: {tests_dir / spec.contract}") from error
+    if not isinstance(contract, dict):
+        raise InvalidTask(f"grading contract is not an object: {tests_dir / spec.contract}")
+    return contract
 
 
 def _mcqa_request(answer: str, contract: dict[str, Any]) -> Any:
@@ -64,23 +77,20 @@ def _required(contract: dict[str, Any], *names: str) -> None:
         raise InvalidTask(f"cascade contract is missing its {', '.join(missing)} field(s)")
 
 
-def _score_mcqa(directory: Path, answer: str, contract: dict[str, Any]) -> float:
-    mcqa = staged_scorer(directory, "mcqa")
+def _score_mcqa(answer: str, contract: dict[str, Any]) -> float:
     server = mcqa.MCQAResourcesServer(SimpleNamespace(grading_mode=None))
     return server._programmatic_score(_mcqa_request(answer, contract)).reward
 
 
-def _score_structured_outputs(directory: Path, answer: str, contract: dict[str, Any]) -> float:
-    structured = staged_scorer(directory, "structured_outputs")
-    server = structured.StructuredOutputsResourcesServer(SimpleNamespace(xml_coerce_types=True))
+def _score_structured_outputs(answer: str, contract: dict[str, Any]) -> float:
+    server = structured_outputs.StructuredOutputsResourcesServer(SimpleNamespace(xml_coerce_types=True))
     reward, _, _ = server.evaluate_structured_output_response(contract["schema_type"], contract["schema_str"], answer)
     return reward
 
 
-def _score_math(directory: Path, answer: str, contract: dict[str, Any]) -> float:
+def _score_math(answer: str, contract: dict[str, Any]) -> float:
     # The primary math_with_judge.yaml selects should_use_judge=false and the default
     # format_tolerant_answer_extraction=false. Preserve its required boxed-answer gate.
-    math_with_judge = staged_scorer(directory, "math_with_judge")
     candidate = math_with_judge._extract_last_boxed_answer(answer)
     if candidate is None or not candidate.strip():
         return 0.0
@@ -106,11 +116,10 @@ def _score_math(directory: Path, answer: str, contract: dict[str, Any]) -> float
 
 def grade(spec: CascadeSpec, tests_dir: Path, workspace: Path) -> Reward:
     empty_output_policy(spec)
-    contract = staged_contract(tests_dir / spec.contract)
+    contract = _load_contract(spec, tests_dir)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    directory = tests_dir / spec.scorers
     agent = _agent(contract)
     if agent == MCQA_AGENT:
         scorer, fields = _score_mcqa, ("options", "expected_answer")
@@ -122,4 +131,4 @@ def grade(spec: CascadeSpec, tests_dir: Path, workspace: Path) -> Reward:
         raise InvalidTask(f"unsupported Cascade terminal grader: {agent}")
     _required(contract, *fields)
     # A scorer crash after validation is an infrastructure fault, not a task defect.
-    return scored(scorer(directory, text, contract))
+    return scored(scorer(text, contract))

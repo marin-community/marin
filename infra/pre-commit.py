@@ -58,8 +58,6 @@ EXCLUDE_PATTERNS = [
     "lib/rolloutengine/src/rolloutengine/agents/terminus/templates/*.txt",
     # Upstream scorers are vendored byte for byte; see each family's scorers/VENDORED.md.
     "experiments/post_training/task_curation/datasets/*/scorers/**",
-    # Vendored NeMo grader scripts and scorers under verifyit; see each family's VENDORED.md.
-    "lib/verifyit/vendored/**",
     # Harbor package fixtures retain their source bytes, which a dataset's package edits must match.
     "experiments/evaluation/fixtures/harbor/**",
     ".git/**",
