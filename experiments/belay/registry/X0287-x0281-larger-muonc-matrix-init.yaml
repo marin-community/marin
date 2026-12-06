@@ -71,3 +71,5 @@ potential:
   model: claude-opus-5-5
   date: '2026-11-30'
   inputs_digest: d7b1f05f55b2
+code_commits:
+- a0aaedd0abf29bda18e56863d3296d6269b48835
