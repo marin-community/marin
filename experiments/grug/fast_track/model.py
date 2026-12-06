@@ -2041,7 +2041,10 @@ class Transformer(eqx.Module):
     def layer_stacks(self) -> list[ArrayStacked[Block]]:
         """The block stacks; stack ``k`` holds layers ``stack_layer_indices()[k]``."""
         primary = [s for s in (self.stacked_blocks, self.kda_blocks) if s is not None]
-        return [*primary, *self.width_blocks, *self.kda_width_blocks]
+        # Inside eqx.tree_at an empty tuple of width stacks (no layer_widths) arrives as one wrapped leaf, not a
+        # tuple: it holds no stack, so it adds none.
+        widths = [s for group in (self.width_blocks, self.kda_width_blocks) if isinstance(group, tuple) for s in group]
+        return [*primary, *widths]
 
     def stack_layer_indices(self) -> list[tuple[int, ...]]:
         """The layer indices held by each of ``layer_stacks()``, in stack order."""

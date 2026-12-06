@@ -15,6 +15,7 @@ import numpy as np
 from experiments.belay.model_probe import HIDDEN, SEQ, tiny_config, tiny_mesh
 from experiments.grug.fast_track.heuristic import MoeHeuristic
 from experiments.grug.fast_track.model import KimiDeltaAttention, Transformer, forward_flops_per_token
+from experiments.grug.fast_track.train import _apply_qb_betas
 
 # The probe's tiny model has 4 layers: KDA at 0 and 2, MLA at 1 and 3.
 BOWTIE = (HIDDEN, HIDDEN // 2, HIDDEN // 2, HIDDEN)
@@ -83,3 +84,14 @@ def test_bowtie_layers_take_their_own_widths_and_train():
     for leaf, label in (("w_a_down", "kda_decay"), ("dt_bias", "kda_decay"), ("w_beta", "kda_beta"), ("w_q", "muonh")):
         routed = {name: got for name, got in labels.items() if "kda_width_blocks" in name and name.endswith(leaf)}
         assert routed and set(routed.values()) == {label}, (leaf, routed)
+
+
+def test_the_plain_model_takes_qb_betas_in_the_train_step():
+    """The train step sets every stack's router bias through ``layer_stacks``; without ``layer_widths`` the width
+    stacks are empty, which must not break it (it crashed belay-X0298v1-control at step 1)."""
+    config = tiny_config()
+    with jax.set_mesh(tiny_mesh()):
+        model = Transformer.init(config, key=jax.random.key(0))
+        betas = jnp.ones((config.num_layers, config.num_experts), jnp.float32)
+        updated = _apply_qb_betas(model, betas)
+    assert jnp.allclose(updated.stacked_blocks.stacked.mlp.router_bias, 0.0)
