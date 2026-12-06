@@ -37,10 +37,12 @@ from taskcompendium.pipeline.models import Admission
 from taskcompendium.pipeline.review import private_evidence_summary, review_payload
 from taskcompendium.pipeline.sampling import merge_sample_rows, seeded_order, seeded_sample
 from taskcompendium.submission import submission_compatibility, submission_instruction
+from taskcompendium.task_key import format_task_key
 
 PACKET_SCHEMA = pa.schema(
     [
         ("task_id", pa.string()),
+        ("task_key", pa.string()),
         ("cohort", pa.string()),
         ("packet_json", pa.string()),
         ("omissions", pa.list_(pa.string())),
@@ -364,7 +366,11 @@ def _selected_evidence(file: SelectedFile, *, sampling: AssessmentSampling) -> I
 
 
 def _packet(
-    selected: dict[str, Any], *, records: dict[str, list[dict[str, Any]]], sampling: AssessmentSampling
+    selected: dict[str, Any],
+    *,
+    source_id: str,
+    records: dict[str, list[dict[str, Any]]],
+    sampling: AssessmentSampling,
 ) -> dict[str, Any]:
     task_id = selected["task_id"]
     evidence = {}
@@ -397,6 +403,7 @@ def _packet(
         raise ValueError(f"Assessment packet exceeds its budget: {task_id}")
     return {
         "task_id": task_id,
+        "task_key": format_task_key(source_id, task_id),
         "cohort": selected["cohort"],
         "packet_json": packet_json,
         "omissions": omissions,
@@ -485,7 +492,9 @@ def prepare_assessment(
         with telemetry.phase("packets"):
             packet_path = str(StoragePath(output_root) / "packets/part-00000.parquet")
             write_parquet_file(
-                (_packet(row, records=records, sampling=sampling) for row in selected), packet_path, schema=PACKET_SCHEMA
+                (_packet(row, source_id=manifest["source"], records=records, sampling=sampling) for row in selected),
+                packet_path,
+                schema=PACKET_SCHEMA,
             )
             paths = [packet_path]
         populations = {Cohort.ADMITTED: admitted_count, Cohort.EXCLUDED: sum(count for count, _ in groups.values())}

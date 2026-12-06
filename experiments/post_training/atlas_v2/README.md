@@ -37,6 +37,7 @@ Every source advances through one unified loop from its earliest missing valid s
 4. **Targeted revocation cascade** (`DOWNSTREAM_CASCADE`): fixing a container/runtime issue in Stage 5/6 never revokes `qc_review`.
 5. **Merge-gated `Available` status**: `commit_db` refuses unmerged `spec_commit_sha`.
 6. **Isolated `atlas_v2_*` schema**: never mutates live Atlas tables; clean-room CLI commands reject PostgreSQL DSNs.
+7. **Globally unique task identity `(source_id, task.id)`**: `task.id` is unique only within its source; cross-source joins, difficulty/curriculum tables, and RL training consume the canonical `<source_id>::<task_id>` composite key from `taskcompendium.task_key` (`TaskKey`, `format_task_key`, `parse_task_key`), splitting on the first `::` (`source_id` never contains `::`).
 
 ## CLI Commands
 

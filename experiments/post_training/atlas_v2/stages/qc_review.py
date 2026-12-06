@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -99,8 +100,15 @@ def run_qc_review(
         qc_result = normalize_qc_result(judgment.verdict)
         defective_unique = sorted(set(judgment.defective_task_ids))
         issue_rate = round(len(defective_unique) / len(panel), 6)
-        evidence_rows = judgment.rows or [
+        raw_evidence_rows = judgment.rows or [
             {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
+        ]
+        evidence_rows = [
+            {
+                **row,
+                "task_key": format_task_key(source_id, str(row["task_id"])),
+            }
+            for row in raw_evidence_rows
         ]
         panel_path = str(
             StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"

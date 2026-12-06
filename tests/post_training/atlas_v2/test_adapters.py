@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from taskcompendium.task_key import TaskKey, parse_task_key
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     ConcurrentRuntimeControlExecutor,
@@ -329,11 +330,23 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
         }
     )
     judge = QcPanelJudge(transport, model_id="qc-test-v1", max_concurrent=2)
-    tasks = [TaskSpec(task_id=f"t{i}", prompt=f"Task {i}?", grader_type=GraderType.RULE_BASED) for i in range(1, 5)]
+    tasks = [
+        TaskSpec(
+            task_id=f"t{i}",
+            prompt=f"Task {i}?",
+            grader_type=GraderType.RULE_BASED,
+            metadata={"source_id": "AI-MO:numina_math"},
+        )
+        for i in range(1, 5)
+    ]
     judgment = judge.review_panel(tasks)
     assert judgment.verdict == "SOME_ISSUES"
     assert judgment.defective_task_ids == ["t1"]
     assert judgment.defect_counts == {"some_issues": 1}
+    assert all(
+        parse_task_key(str(row["task_key"])) == TaskKey("AI-MO:numina_math", str(row["task_id"]))
+        for row in judgment.rows
+    )
     assert len(transport.seen_bodies) == 4
     assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
 

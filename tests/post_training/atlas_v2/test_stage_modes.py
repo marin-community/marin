@@ -6,6 +6,7 @@
 from pathlib import Path
 
 import pytest
+from taskcompendium.task_key import TaskKey, parse_task_key
 
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -229,6 +230,10 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert qc_out["disposition"] == "pass"
     assert qc_out["dropped_task_ids"] == expected_dropped
     assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_task_count"] == expected_final_count
+    panel_rows = object_store.read_parquet_verified(qc_out["panel_uri"], expected_sha256=qc_out["panel_sha256"])
+    assert panel_rows
+    for row in panel_rows:
+        assert parse_task_key(str(row["task_key"])) == TaskKey(source.source_id, str(row["task_id"]))
 
 
 @pytest.mark.parametrize(

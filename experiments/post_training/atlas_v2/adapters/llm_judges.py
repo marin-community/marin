@@ -27,6 +27,7 @@ from taskcompendium.pipeline.assessment_review import (
 )
 from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
 from taskcompendium.pipeline.review_requests import typed_batch_records
+from taskcompendium.task_key import format_task_key
 from zephyr.context import ZephyrContext
 
 from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification, normalize_qc_result
@@ -334,6 +335,11 @@ class QcPanelJudge:
             identity_error="Assessment task ID does not match the request",
         )
 
+        source_by_task = {
+            t.task_id: str(t.metadata["source_id"])
+            for t in tasks
+            if isinstance(t.metadata.get("source_id"), str) and str(t.metadata["source_id"]).strip()
+        }
         rows: list[dict[str, Any]] = []
         defective_ids: list[str] = []
         defect_counts: Counter[str] = Counter()
@@ -342,11 +348,14 @@ class QcPanelJudge:
 
         for rec in records:
             value = rec.value
+            source_id = source_by_task.get(rec.task_id)
+            task_key_fields = {"task_key": format_task_key(source_id, rec.task_id)} if source_id is not None else {}
             if value is None:
                 unavailable_count += 1
                 rows.append(
                     {
                         "task_id": rec.task_id,
+                        **task_key_fields,
                         "verdict": Verdict.UNKNOWN.value,
                         "defective": False,
                         "explanation": rec.detail or "Judgment unavailable",
@@ -363,6 +372,7 @@ class QcPanelJudge:
             rows.append(
                 {
                     "task_id": rec.task_id,
+                    **task_key_fields,
                     "verdict": value.verdict.value,
                     "defective": is_issue,
                     "explanation": value.explanation,
