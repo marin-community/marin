@@ -216,7 +216,19 @@ class EarlyStopCloneModel(DummyModel):
         return hax.named(logits, (position, self.Vocab)), kv_cache
 
 
-def test_generate_reuses_kv_reservation_when_one_choice_stops():
+def test_generate_reuses_kv_reservation_when_one_choice_stops(monkeypatch):
+    run_prefill = engine_module._run_prefill
+    compiled_prefill = None
+
+    def run_same_prefill(state, model, sampler, work, max_seqs_in_prefill):
+        nonlocal compiled_prefill
+        if compiled_prefill is None:
+            compiled_prefill = run_prefill.lower(state, model, sampler, work, max_seqs_in_prefill).compile()
+        return compiled_prefill(state, model, sampler, work)
+
+    # The first prefill has two choices. The waiting request has one choice and
+    # must run through the same executable when the early stop frees KV pages.
+    monkeypatch.setattr(engine_module, "_run_prefill", run_same_prefill)
     mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
     with hax.partitioning.set_mesh(mesh):
         engine = InferenceEngine.from_model_with_config(
