@@ -467,7 +467,24 @@ class GrugModelConfig:
     next-token loss. Positions whose t+2 target is past the row or in another document get only the next-token term.
     0: off."""
 
+    layer_widths: str = ""
+    """Variable-width ("bowtie") layers: each layer's block width, '/'-separated, one per layer (for example
+    ``640/384/384/384/384/640``). The residual stream, token embedding, AttnRes queries, final norm and lm_head are the
+    widest layer's width; layer ``l`` reads the stream's first ``d_l`` coordinates and writes its zero-padded output
+    back. Inside a layer the heads (MLA and KDA), the MoE latent and the routed and shared expert widths scale with
+    ``d_l / hidden_dim``; ``head_dim``, the MLA KV latent and the expert counts stay. ``hidden_dim`` keeps keying the
+    optimizer and init heuristics. Needs ``attn_res``. Empty: every layer is ``hidden_dim`` wide."""
+
     def __post_init__(self) -> None:
+        if self.layer_widths:
+            if not self.attn_res:
+                raise ValueError("layer_widths needs attn_res")
+            if len(self.widths) != self.num_layers or min(self.widths) <= 0:
+                raise ValueError(f"layer_widths needs {self.num_layers} positive widths, got {self.layer_widths!r}")
+            scaled = (self.num_heads, self.mla_num_heads, self.intermediate_dim, self.shared_expert_intermediate_dim)
+            for n in (*scaled, self.latent_dim):
+                if n is not None and any(n * width % self.hidden_dim for width in self.widths):
+                    raise ValueError(f"layer_widths {self.layer_widths!r} do not scale {n} evenly")
         if self.random_active_experts and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
             raise ValueError("random_active_experts needs attn_res, routed experts and an even num_experts_per_token")
         if not 0.0 <= self.next2_target_alpha < 1.0:
@@ -514,6 +531,18 @@ class GrugModelConfig:
         return self.latent_dim if self.latent_dim is not None else self.hidden_dim
 
     @property
+    def widths(self) -> tuple[int, ...]:
+        """Each layer's block width (``layer_widths``; ``hidden_dim`` everywhere when it is empty)."""
+        if not self.layer_widths:
+            return (self.hidden_dim,) * self.num_layers
+        return tuple(int(w) for w in self.layer_widths.split("/"))
+
+    @property
+    def residual_dim(self) -> int:
+        """Width of the residual stream, token embedding and lm_head: the widest layer."""
+        return max(self.widths)
+
+    @property
     def kv_source_layers(self) -> int:
         """The leading layers whose outputs ``attn_res_kv_layers`` read (``attn_res_kv_source_layers``)."""
         return self.num_layers // 2 if self.attn_res_kv_source_layers is None else self.attn_res_kv_source_layers
@@ -545,6 +574,28 @@ class GrugModelConfig:
     def build(self, Vocab: Axis, *, key: PRNGKeyArray) -> "Transformer":
         cfg = self if Vocab.size == self.vocab_size else dataclasses.replace(self, vocab_size=Vocab.size)
         return Transformer.init(cfg, key=key)
+
+
+def _layer_config(cfg: GrugModelConfig, width: int) -> GrugModelConfig:
+    """The config of a ``width``-wide layer (``layer_widths``): the head counts, MoE latent and expert widths scaled
+    by ``width / hidden_dim``."""
+    if width == cfg.hidden_dim:
+        return cfg
+
+    def scaled(n: int) -> int:
+        if n * width % cfg.hidden_dim:
+            raise ValueError(f"layer width {width} does not scale {n} (set at hidden_dim={cfg.hidden_dim}) evenly")
+        return n * width // cfg.hidden_dim
+
+    return dataclasses.replace(
+        cfg,
+        hidden_dim=width,
+        num_heads=scaled(cfg.num_heads),
+        mla_num_heads=None if cfg.mla_num_heads is None else scaled(cfg.mla_num_heads),
+        intermediate_dim=scaled(cfg.intermediate_dim),
+        shared_expert_intermediate_dim=scaled(cfg.shared_expert_intermediate_dim),
+        latent_dim=None if cfg.latent_dim is None else scaled(cfg.latent_dim),
+    )
 
 
 def _proj(x: jax.Array, w: jax.Array, out_sharding: P | None = None) -> jax.Array:
@@ -1350,7 +1401,7 @@ class Block(eqx.Module):
         # KDA blocks have no branch-output SConv (K3 has only the q/k/v convs).
         use_attn_sconv = cfg.sconv and "attn" in cfg.sconv_sites and not use_kda
         # Zero-init: every source scores 0, so each gate starts as a uniform average of its sources.
-        attn_res_query = reshard(jnp.zeros((cfg.hidden_dim,), jnp.float32), P(None)) if cfg.attn_res else None
+        attn_res_query = reshard(jnp.zeros((cfg.residual_dim,), jnp.float32), P(None)) if cfg.attn_res else None
         shared = None
         if cfg.dense_mlp:
             # Dense block: one SwiGLU DenseMLP(hidden, intermediate_dim), no MoE and no shared experts.
@@ -1727,6 +1778,18 @@ def _attn_res_layer(
         )
 
     h, z_attn, w_attn = mix(partial, 2 * layer_index)
+    stream_width, width = h.shape[-1], layer.rms_attn.weight.shape[-1]
+
+    def narrow(x: jax.Array) -> jax.Array:
+        """The layer's own coordinates of the stream (``layer_widths``)."""
+        return x if width == stream_width else x[..., :width]
+
+    def widen(x: jax.Array) -> jax.Array:
+        """A layer output zero-padded to the stream's width (``layer_widths``)."""
+        if width == stream_width:
+            return x
+        return jnp.pad(x, [(0, 0)] * (x.ndim - 1) + [(0, stream_width - width)])
+
     attn_branch = type(layer).attn_branch
     if cfg.attn_res_remat_attention:
         attn_branch = eqx.filter_checkpoint(attn_branch, policy=None)
@@ -1734,14 +1797,16 @@ def _attn_res_layer(
     if layer_index in cfg.attn_res_kv_layers:
         # KV-gate queries follow the per-layer gates: the KV gate of layer i is row 2 L + i.
         h_kv, _, _ = mix(None, 2 * cfg.num_layers + layer_index, leading_sources_only=True)
-        kv_input = layer.attn_input(h_kv)
-    attn_out, attn_stats = attn_branch(layer, h, mask, use_long, use_long, token_ids, kv_input)
+        kv_input = layer.attn_input(narrow(h_kv))
+    attn_out, attn_stats = attn_branch(layer, narrow(h), mask, use_long, use_long, token_ids, kv_input)
+    attn_out = widen(attn_out)
     skip_keep = None if extras is None else extras.get(_SKIP_KEEP)
     if skip_keep is not None:
         attn_out = attn_out * skip_keep[..., None].astype(attn_out.dtype)
     partial = attn_out if partial is None else partial + attn_out
     h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
-    mlp_out, router_stats = layer.mlp_branch(h, mask, None if extras is None else extras.get(_ACTIVE_K))
+    mlp_out, router_stats = layer.mlp_branch(narrow(h), mask, None if extras is None else extras.get(_ACTIVE_K))
+    mlp_out = widen(mlp_out)
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
     return partial + mlp_out, {
@@ -1835,6 +1900,28 @@ def _stack_layer_indices(cfg: GrugModelConfig) -> tuple[tuple[int, ...], tuple[i
     return tuple(i for i in range(cfg.num_layers) if i not in kda_layers), kda_layers
 
 
+class _LayerGroup(NamedTuple):
+    """Layers of one mixer kind and width, held as one stack (``Transformer.layer_stacks``)."""
+
+    layers: tuple[int, ...]
+    use_kda: bool
+    width: int
+
+
+def _layer_groups(cfg: GrugModelConfig) -> tuple[list[_LayerGroup], list[_LayerGroup]]:
+    """``(softmax_groups, kda_groups)``: each mixer kind's layers split by width (``layer_widths``), ordered by their
+    first layer. The first softmax group is ``stacked_blocks`` and the first KDA group ``kda_blocks``; the rest are
+    ``width_blocks`` and ``kda_width_blocks``. Without ``layer_widths`` each kind is one group."""
+    widths = cfg.widths
+
+    def split(layers: tuple[int, ...], use_kda: bool) -> list[_LayerGroup]:
+        order = list(dict.fromkeys(widths[i] for i in layers))
+        return [_LayerGroup(tuple(i for i in layers if widths[i] == w), use_kda, w) for w in order]
+
+    softmax_layers, kda_layers = _stack_layer_indices(cfg)
+    return split(softmax_layers, False), split(kda_layers, True)
+
+
 def _unstack_layers(stacked: ArrayStacked[Block]) -> list[Block]:
     """Split the stacked layer params into per-layer modules (split, so the grad is one concatenate)."""
     leaves, treedef = jax.tree.flatten(stacked.stacked)
@@ -1891,6 +1978,10 @@ class Transformer(eqx.Module):
     kda_blocks: ArrayStacked[Block] | None
     """The KDA (local) layers. The AttnRes loop splits each stack whole into its layers (never slices
     it), so the hybrid keeps one stack per mixer kind: fewer, larger optimizer leaves."""
+    width_blocks: tuple[ArrayStacked[Block], ...]
+    """``layer_widths``: the softmax layers of every other width than ``stacked_blocks``' (``_layer_groups``)."""
+    kda_width_blocks: tuple[ArrayStacked[Block], ...]
+    """``layer_widths``: the KDA layers of every other width than ``kda_blocks``'."""
     final_norm: RMSNorm
     final_gated_norm: GatedNorm | None
     attn_res_query_final: Float[Array, " D"] | None
@@ -1906,44 +1997,38 @@ class Transformer(eqx.Module):
     def init(cfg: GrugModelConfig, *, key: PRNGKeyArray) -> "Transformer":
         embed_key, out_key, embed_gn_key, final_gn_key, *block_keys = random.split(key, cfg.num_layers + 4)
         # The embedding is fully replicated for a local lookup.
-        token_embed = reshard(
-            _init_weight(embed_key, (cfg.vocab_size, cfg.hidden_dim), cfg.initializer_std), P(None, None)
-        )
-        output_proj = reshard(
-            _init_weight(out_key, (cfg.hidden_dim, cfg.vocab_size), cfg.initializer_std), _LM_HEAD_PARTITION_SPEC
-        )
+        d = cfg.residual_dim
+        token_embed = reshard(_init_weight(embed_key, (cfg.vocab_size, d), cfg.initializer_std), P(None, None))
+        output_proj = reshard(_init_weight(out_key, (d, cfg.vocab_size), cfg.initializer_std), _LM_HEAD_PARTITION_SPEC)
 
-        def stack(layers: tuple[int, ...], use_kda: bool) -> ArrayStacked[Block]:
-            keys = jnp.stack([block_keys[i] for i in layers])
-            return ArrayStacked.init(len(layers), Block)(cfg, key=keys, use_kda=use_kda)
+        def stack(group: _LayerGroup) -> ArrayStacked[Block]:
+            keys = jnp.stack([block_keys[i] for i in group.layers])
+            layer_cfg = _layer_config(cfg, group.width)
+            return ArrayStacked.init(len(group.layers), Block)(layer_cfg, key=keys, use_kda=group.use_kda)
 
-        softmax_layers, kda_layers = _stack_layer_indices(cfg)
+        softmax_groups, kda_groups = _layer_groups(cfg)
         return Transformer(
             token_embed=token_embed,
-            embed_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
-            embed_gated_norm=(
-                GatedNorm.init(cfg.hidden_dim, cfg.initializer_std, key=embed_gn_key) if cfg.embed_gated_norm else None
-            ),
+            embed_norm=RMSNorm.init(d, cfg.layer_norm_eps),
+            embed_gated_norm=GatedNorm.init(d, cfg.initializer_std, key=embed_gn_key) if cfg.embed_gated_norm else None,
             output_proj=output_proj,
-            stacked_blocks=stack(softmax_layers, False),
-            kda_blocks=stack(kda_layers, True) if kda_layers else None,
-            final_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
-            final_gated_norm=(
-                GatedNorm.init(cfg.hidden_dim, cfg.initializer_std, key=final_gn_key) if cfg.final_gated_norm else None
-            ),
-            attn_res_query_final=reshard(jnp.zeros((cfg.hidden_dim,), jnp.float32), P(None)) if cfg.attn_res else None,
-            entropy_head=(
-                reshard(jnp.zeros((cfg.hidden_dim,), jnp.float32), P(None)) if cfg.entropy_skip_layers else None
-            ),
+            stacked_blocks=stack(softmax_groups[0]),
+            kda_blocks=stack(kda_groups[0]) if kda_groups else None,
+            width_blocks=tuple(stack(group) for group in softmax_groups[1:]),
+            kda_width_blocks=tuple(stack(group) for group in kda_groups[1:]),
+            final_norm=RMSNorm.init(d, cfg.layer_norm_eps),
+            final_gated_norm=GatedNorm.init(d, cfg.initializer_std, key=final_gn_key) if cfg.final_gated_norm else None,
+            attn_res_query_final=reshard(jnp.zeros((d,), jnp.float32), P(None)) if cfg.attn_res else None,
+            entropy_head=reshard(jnp.zeros((d,), jnp.float32), P(None)) if cfg.entropy_skip_layers else None,
             entropy_head_bias=jnp.zeros((), jnp.float32) if cfg.entropy_skip_layers else None,
             skip_adapter=(
-                DenseMLP.init(cfg.hidden_dim, cfg.skip_adapter_dim, cfg.initializer_std, key=random.fold_in(key, 9))
+                DenseMLP.init(d, cfg.skip_adapter_dim, cfg.initializer_std, key=random.fold_in(key, 9))
                 if cfg.skip_adapter_dim
                 else None
             ),
             skip_router=(
                 reshard(
-                    random.normal(random.fold_in(key, 6), (cfg.hidden_dim,), jnp.float32) * cfg.initializer_std,
+                    random.normal(random.fold_in(key, 6), (d,), jnp.float32) * cfg.initializer_std,
                     P(None),
                 )
                 if cfg.skip_router_layers
@@ -1955,11 +2040,14 @@ class Transformer(eqx.Module):
 
     def layer_stacks(self) -> list[ArrayStacked[Block]]:
         """The block stacks; stack ``k`` holds layers ``stack_layer_indices()[k]``."""
-        return [s for s in (self.stacked_blocks, self.kda_blocks) if s is not None]
+        primary = [s for s in (self.stacked_blocks, self.kda_blocks) if s is not None]
+        return [*primary, *self.width_blocks, *self.kda_width_blocks]
 
     def stack_layer_indices(self) -> list[tuple[int, ...]]:
         """The layer indices held by each of ``layer_stacks()``, in stack order."""
-        return [indices for indices in _stack_layer_indices(self.config) if indices]
+        softmax_groups, kda_groups = _layer_groups(self.config)
+        groups = [softmax_groups[0], *kda_groups[:1], *softmax_groups[1:], *kda_groups[1:]]
+        return [group.layers for group in groups]
 
     def layers(self) -> list[Block]:
         """Every layer as its own module, in layer order (each stack split whole, never sliced)."""
@@ -2456,7 +2544,6 @@ def forward_flops_per_token(model: Transformer) -> float:
     (state read, state update, and the intra-chunk products at chunk size ``C``)."""
     cfg = model.config
     matmul = 0.0
-    q_widths: dict[str, int] = {}
     # Shapes only, so abstract models (``eqx.filter_eval_shape``) work too.
     leaves = jax.tree_util.tree_flatten_with_path(
         eqx.filter(
@@ -2473,30 +2560,22 @@ def forward_flops_per_token(model: Transformer) -> float:
         if "expert_mlp" in names:
             size *= cfg.num_experts_per_token / cfg.num_experts
         matmul += 2 * size
-        if names[-2:] == ["attn", "w_q"]:
-            q_widths[names[0]] = leaf.shape[-1]
 
     seq, window = cfg.max_seq_len, cfg.sliding_window
-    kda_layers = set(_kda_layer_indices(cfg))
-    softmax_widths = {w for name, w in q_widths.items() if not name.startswith("kda")}
-    if len(softmax_widths) > 1:
-        raise ValueError(f"softmax attention stacks disagree on the query width: {q_widths}")
-    if not softmax_widths and len(kda_layers) < cfg.num_layers:
-        raise ValueError("softmax attention layers have no w_q to size their attention core")
     core = 0.0
-    if softmax_widths:
-        (q_width,) = softmax_widths
-        for i in range(cfg.num_layers):
-            if i in kda_layers:
-                continue
+    # Each stack's layers share one query width (``layer_widths`` splits the layers by width into stacks).
+    for stack, indices in zip(model.layer_stacks(), model.stack_layer_indices(), strict=True):
+        attn = stack.stacked.attn
+        if isinstance(attn, KimiDeltaAttention):
+            heads = attn.a_log.shape[-1]
+            d_k, d_v = attn.w_q.shape[-1] // heads, attn.w_v.shape[-1] // heads
+            core += stack.num_layers * heads * (6 * d_k * d_v + 4 * cfg.kda_chunk_size * (d_k + d_v))
+            continue
+        q_width = attn.w_q.shape[-1]
+        for i in indices:
             long = _is_long_layer(i, cfg.num_layers, cfg.global_every)
             span = seq if long or window is None else min(window, seq)
             # Mean keys per query under a causal mask capped at ``span``: sum_p min(p + 1, span) / seq.
             keys = (span * (span + 1) / 2 + (seq - span) * span) / seq
             core += 2 * keys * q_width * 2  # QK^T over d_qk and PV over d_v, both q_width = heads * head_dim
-    if model.kda_blocks is not None:
-        attn = model.kda_blocks.stacked.attn
-        heads = attn.a_log.shape[-1]
-        d_k, d_v = attn.w_q.shape[-1] // heads, attn.w_v.shape[-1] // heads
-        core += model.kda_blocks.num_layers * heads * (6 * d_k * d_v + 4 * cfg.kda_chunk_size * (d_k + d_v))
     return matmul + core
