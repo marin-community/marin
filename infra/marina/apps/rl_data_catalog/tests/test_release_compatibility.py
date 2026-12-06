@@ -1189,6 +1189,10 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
     assert forge["intended_use"] == "train"
     assert forge["task_count"] == 4000
     assert forge["filtration"]["example_count"] == 4000
+    assert forge["filtration"]["population_count"] == 4000
+    assert forge["filtration"]["admitted_count"] == 4000
+    assert forge["filtration"]["excluded_count"] == 0
+    assert forge["filtration"]["state"] == "static_retained"
     assert forge["quality"] != "QUICK"
     assert forge["result"] != "BAD"
 
