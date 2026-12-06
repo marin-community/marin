@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from scripts.ops import request_for_tokens_digest as digest
 
@@ -41,5 +42,5 @@ def test_twice_weekly_runs_rotate_through_a_long_board_and_keep_a_small_job():
     shown = [{chosen.id for chosen in digest.digest_jobs(jobs, run)} for run in runs]
 
     assert all(len(ids) == digest.DIGEST_JOBS and 1 in ids for ids in shown)
-    assert all(earlier != later for earlier, later in zip(shown, shown[1:], strict=False))
+    assert all(earlier != later for earlier, later in pairwise(shown))
     assert set().union(*shown) == set(range(1, 13))
