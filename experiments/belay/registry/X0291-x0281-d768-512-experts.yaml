@@ -78,7 +78,8 @@ trials:
   step_time_change: -2%
 potential:
   score: 7
-  rationale: -0.0137 vs X0281d768 (-0.030 vs s7n-d768) at competitive-d768 equal steps; one rung, no hero-mfu → 7
+  rationale: -0.030 vs s7n-d768 (-0.0137 vs X0281d768) at competitive-d768 equal steps; one rung, no equal-time/ladder/hero-mfu
+    → 7
   model: claude-opus-5-5
   date: '2026-12-06'
   inputs_digest: e0fc866262bb
