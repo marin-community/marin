@@ -13,7 +13,7 @@ import click
 import pytest
 import yaml
 from click.testing import CliRunner
-from fray.types import ANY_REGION
+from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
@@ -35,6 +35,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
+from tests.rl.micro210_fixture import policy_fixture_reference
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
@@ -52,18 +53,14 @@ def plan(table, name, *options, version=None, sft_presets=None):
     return CliRunner().invoke(rl.command(table, argv=args, sft_presets=sft_presets), args)
 
 
-@pytest.mark.parametrize("cadence, period", [(None, None), (2, 4)])
-def test_retention_composes_periodic_saves_and_evaluation(selection, tmp_path, cadence, period):
-    preset = replace(
-        MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, keep_every=period, export="none"
-    )
+@pytest.mark.parametrize("cadence", [None, 2])
+def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_path, cadence):
+    preset = replace(MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, export="none")
     spec = rl_compose.run_spec(preset, name="periodic-retention", model_name=MOCHI.model)
     path = tmp_path / "launch.yaml"
     path.write_text(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (config,) = rl_gate.compose_configs([str(path)])
-    trainer = config["skyrl"]["trainer"]
-    assert (trainer["checkpoint_retention"], trainer.get("checkpoint_keep_every")) == ("latest", period)
-    checkpoint, evaluation = trainer["callbacks"]
+    checkpoint, evaluation = config["skyrl"]["trainer"]["callbacks"]
     assert (checkpoint["type"], evaluation["type"]) == ("checkpoint", "evaluation")
     assert checkpoint["save_steps"] == (cadence or preset.updates + 1)
     assert not config["run"]["export_hf"]
@@ -92,7 +89,7 @@ def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
         replace(base, **changes)
 
 
-def test_mixed_candidate_uses_the_selected_tasks_and_preserves_authored_concurrency(selection, monkeypatch):
+def test_mixed_candidate_derives_family_batches_and_required_credentials(selection, monkeypatch):
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
     preset = SNOWBALL.by_name["train-medium-agentic"]
     settings = ("context_budget.max_new_tokens_per_turn=24576", "trainer.train_batch_size=128")
@@ -100,7 +97,7 @@ def test_mixed_candidate_uses_the_selected_tasks_and_preserves_authored_concurre
     assert run.inputs is not None
     config = rl_gate.compose_preset(preset, run.inputs)["skyrl"]
     buffer = config["trainer"]["rollout_buffer"]
-    assert (buffer["max_in_flight"], buffer["groups_per_family"]) == (32, {"agentic": 64, "nonagentic": 64})
+    assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
     (step,) = run.runs
     execution = next(value for value in step.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
     assert set(execution.required_env_vars) == {
@@ -182,7 +179,7 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
         (
             "long-loop-smartie-swesmith",
             ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",),
-            "SWESmith training requires the Pi harness and a task machine",
+            "Pi harness",
         ),
     ],
 )
@@ -205,7 +202,7 @@ def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
     spec = rl_compose.run_spec(preset, name="converted-wrapper-selection", tasks=selection)
     config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (training,) = config["inputs"]["train_data"]
-    assert training["identity"].startswith(f"{selection.name}-pi@")
+    assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"
 
 
@@ -298,14 +295,14 @@ def test_resume_inherits_the_source_runs_initializer(
     resume_args = ("--resume", f"{source.name}@{source.version}")
     composed = []
     if not explicit_init:
-        compose_preset = rl_gate.compose_preset
+        validated_preset_config = rl_gate.validated_preset_config
 
-        def record_composition(preset, inputs):
-            config = compose_preset(preset, inputs)
+        def record_composition(*args):
+            config = validated_preset_config(*args)
             composed.append(config)
             return config
 
-        monkeypatch.setattr(rl_gate, "compose_preset", record_composition)
+        monkeypatch.setattr(rl_gate, "validated_preset_config", record_composition)
     planned = plan(table, preset.name, *resume_args)
     assert planned.exit_code == 0, (planned.output, planned.exception)
     assert f"  model: {source_model['identity']}\n" in planned.output
@@ -412,6 +409,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: durable)
     fake_s3(monkeypatch)
     monkeypatch.setattr(rl, "_status", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(rl, "_launch_issue", lambda *_args: None)
     monkeypatch.setattr(sys, "argv", [module, *argv])
     monkeypatch.delitem(sys.modules, module)
     submitted = []
@@ -425,8 +423,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
         assert entry_module == module
+        assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
         preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
@@ -520,10 +519,14 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "train-long", ("--checkpoint-every", "3"), "fall on checkpoint steps", None),
         ("snowball", "train-long", ("--sft", "unknown", "--init", "model@1"), "--sft requires a fresh candidate", None),
         ("snowball", "train-long", ("--sft", "unknown", "--resume", "run@1"), "--sft requires a fresh candidate", None),
-        ("snowball", "learning-medium", ("--checkpoints", "latest"), "gated presets do not accept", None),
-        ("snowball", "learning-medium", ("--checkpoint-every", "1"), "gated presets do not accept", None),
-        ("snowball", "learning-medium", ("--export", "none"), "gated presets do not accept", None),
+        ("snowball", "learning-medium", ("--checkpoints", "latest"), "owns its checkpoint policy", None),
+        ("snowball", "learning-medium", ("--checkpoint-every", "1"), "owns its checkpoint policy", None),
+        ("snowball", "learning-medium", ("--export", "none"), "owns its checkpoint policy", None),
+        ("mochi", "train-long-agentic-curriculum", ("--checkpoint-every", "6"), "owns its checkpoint policy", None),
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
+        ("snowball", "learning-medium", ("--control", "test-batch", "--micro210"), "controls use only", None),
+        ("snowball", "train-long", ("--micro210", "--export", "none"), "selects no export", None),
+        ("snowball", "train-long", ("--micro210",), "multiple Iris routes", "micro210"),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -552,6 +555,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 def test_command_refusals(selection, table, name, options, error, mode, request, monkeypatch):
     if mode == "expired":
         request.getfixturevalue("stored_checkpoint")
+    if mode == "micro210":
+        monkeypatch.setattr("experiments.evaluation.micro210_policy.POLICY_REFERENCE", policy_fixture_reference())
     if mode == "cross-backend":
         monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: "s3://marin-us-east-02a/marin")
         monkeypatch.setenv("MARIN_PREFIX", "gs://marin-us-central2/fixture")

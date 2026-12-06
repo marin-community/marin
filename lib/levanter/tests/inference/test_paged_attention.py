@@ -18,8 +18,8 @@ from haliax import NamedArray, Axis
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.utils import INVALID
-from levanter.grug.attention import ragged_paged_attention_append
-from levanter.grug.attention import _paged as paged_dispatch
+from levanter.layers import paged_attention as paged_dispatch
+from levanter.layers.paged_attention import ragged_paged_attention_append
 from levanter.kernels.pallas import paged_attention as paged_kernel
 from levanter.layers.attention import AttentionConfig, AttentionBackend, Attention
 from levanter.layers.attention import AttentionMask, simple_attention_with_dropout
@@ -228,7 +228,7 @@ def test_ragged_paged_attention_incremental_multi_seq():
     assert_trees_all_close(ragged.array, ref.array, atol=tol, rtol=tol)
 
 
-def test_tpu_append_accepts_traced_sm_scale(monkeypatch):
+def test_tpu_cached_attention_accepts_traced_sm_scale(monkeypatch):
     """Regression test for traced `sm_scale` captured as a static argument in shard_map."""
 
     def _fake_tpu_rpa(

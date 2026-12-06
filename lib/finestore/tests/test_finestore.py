@@ -11,6 +11,7 @@ import itertools
 import json
 import random
 import threading
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -715,6 +716,38 @@ def test_large_blob_uses_bounded_parts_without_migrating_inline_blobs(tmp_path):
     assert manifest["required_features"] == [CHUNKED_BLOBS_FEATURE]
 
 
+def _commit_object(store: DataStore, name: str, data: bytes) -> None:
+    with store.unbounded_transaction() as transaction:
+        transaction.write_object(name, data)
+
+
+def test_written_objects_are_released_once_committed(tmp_path):
+    root = str(tmp_path / "run")
+    size = 1024 * 1024
+    count = 8
+    with DataStore.open(root, flush_interval=3600) as store:
+        # The first writes register the blob tables, which stay for the life of the store.
+        _commit_object(store, "warm-up", b"w" * size)
+        store.write_object("warm-up-buffered", b"w" * size)
+        store.flush()
+        gc.collect()
+        tracemalloc.start()
+        try:
+            for index in range(count):
+                _commit_object(store, f"committed-{index}", bytes([index]) * size)
+                store.write_object(f"buffered-{index}", bytes([index]) * size)
+                store.flush()
+            gc.collect()
+            retained, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert retained < size
+    view = ReadView(root)
+    assert view.read_blob(f"committed-{count - 1}") == bytes([count - 1]) * size
+    assert view.read_blob(f"buffered-{count - 1}") == bytes([count - 1]) * size
+
+
 def test_blob_inline_boundary_and_batch_parts_survive_rewrites(monkeypatch, archive_root):
     root = archive_root
     monkeypatch.setattr(store_module, "OBJECT_PART_BYTES", 64 * 1024)
@@ -906,6 +939,23 @@ def test_read_view_remains_valid_after_compaction(archive_root):
     assert {s.generation for s in pinned.list_shards("samples")} == {0}
     assert {s.generation for s in ReadView(root).list_shards("samples")} == {1}
     assert {row["doc_id"] for row in _rows(pinned, "samples")} == {"0", "1", "2", "3"}
+
+
+def test_read_view_at_a_past_commit_ignores_later_commits_and_compaction(archive_root):
+    with DataStore.open(archive_root, writer_id="w1") as store:
+        store.table("tasks", primary_key=("task_id",), on_conflict=OnConflict.SUPERSEDE)
+        with store.transaction(author="alice", message="add a and b") as transaction:
+            transaction.table("tasks").extend([{"task_id": "a", "rev": 1}, {"task_id": "b", "rev": 1}])
+        first = transaction.token
+        with store.transaction(author="alice", message="fix a, add c") as transaction:
+            transaction.table("tasks").extend([{"task_id": "a", "rev": 2}, {"task_id": "c", "rev": 1}])
+    compact_table(archive_root, "tasks")
+
+    assert first is not None
+    past = ReadView.at(archive_root, first.commit_id)
+    assert past.commit_info is not None and past.commit_info.message == "add a and b"
+    assert {row["task_id"]: row["rev"] for row in _rows(past, "tasks")} == {"a": 1, "b": 1}
+    assert {row["task_id"]: row["rev"] for row in _rows(ReadView(archive_root), "tasks")} == {"a": 2, "b": 1, "c": 1}
 
 
 def test_recompaction_merges_all_generations(archive_root):

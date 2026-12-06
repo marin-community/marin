@@ -44,11 +44,11 @@ except Exception:
 else:
     _SPLASH_KERNEL_SUPPORTS_SINKS = "sinks" in inspect.signature(_splash_attention).parameters
 
-from levanter.grug.attention import ragged_paged_attention_append
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from .attention_mask import AttentionMask, materialize_mask
 from .kv_cache import KvPageCache
 from .normalization import LayerNormConfigBase
+from .paged_attention import ragged_paged_attention_append
 from .rotary import RotaryEmbeddings, RotaryEmbeddingsConfig
 
 logger = logging.getLogger(__name__)

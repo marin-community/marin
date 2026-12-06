@@ -11,8 +11,7 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.grug.attention import ragged_paged_attention_append
-from levanter.grug.attention._paged import _tpu_v3_available
+from levanter.layers.paged_attention import _tpu_v3_available, ragged_paged_attention_append
 from levanter.inference.page_table import PageBatchInfo
 from levanter.testing.devices import use_test_devices
 

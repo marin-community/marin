@@ -40,7 +40,7 @@ function href(span: Span): string | undefined {
       }}</code></pre>
 
       <component :is="block.ordered ? 'ol' : 'ul'" v-else-if="block.kind === 'list'">
-        <li v-for="(item, n) in block.items" :key="n">
+        <li v-for="(item, n) in block.items" :key="n" :value="block.numbers?.[n]">
           <template v-for="(span, m) in item" :key="m">
             <a
               v-if="href(span)"
@@ -128,6 +128,9 @@ pre {
 }
 
 ul, ol { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.2rem; }
+/* An app's style reset may clear list markers, and a numbered plan without its numbers misreads. */
+ul { list-style: disc; }
+ol { list-style: decimal; }
 li { overflow-wrap: anywhere; }
 
 blockquote {
