@@ -465,6 +465,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
     to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
     LRs are unchanged."""
+    muonc_init_mult: float = 0.0
+    """With ``muonc_anneal_decay``: before the first step, every rank >= 2 leaf of the ``muonh`` and ``kda_beta`` groups
+    (the matrices stepped by the MuonC rule) is multiplied by ``muonc_init_mult``, so it starts near its MuonC
+    equilibrium norm; every other leaf keeps its init. Applied by ``scale_initial_params``. 0: off."""
 
     def build(self, num_train_steps):
         learning_rate_schedule = self.lr_scheduler(num_train_steps)
@@ -629,6 +633,20 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc_anneal_decay_floor_frac must be in [0, 1] and needs muonc_anneal_decay")
         if self.muonc_anneal_air and not self.muonc_anneal_decay:
             raise ValueError("muonc_anneal_air needs muonc_anneal_decay")
+        if self.muonc_init_mult < 0 or (self.muonc_init_mult and not self.muonc_anneal_decay):
+            raise ValueError("muonc_init_mult must be non-negative and needs muonc_anneal_decay")
+
+    def scale_initial_params(self, params):
+        """``params`` with the MuonC matrices scaled by ``muonc_init_mult``; ``params`` itself when it is off."""
+        if not self.muonc_init_mult:
+            return params
+
+        def scale(param, label):
+            if label in ("muonh", "kda_beta") and _is_matrix_stack(param):
+                return param * jnp.asarray(self.muonc_init_mult, param.dtype)
+            return param
+
+        return jax.tree.map(scale, params, self.create_mask(params))
 
     def create_mask(self, params):
         paths = leaf_key_paths(params)
