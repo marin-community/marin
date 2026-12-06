@@ -33,6 +33,13 @@ trials:
   steps: 3030
   baseline: belay-X0247-control 3.0458 (same commit, seed 0)
   step_time_change: 0%
+events:
+- type: adopted
+  batch: belay-ckpt-2026-12-05
+  date: '2026-12-05'
+  comment_url: https://github.com/marin-community/marin/tree/belay-ckpt-2026-12-05
+  note: 'In the Belay Ckpt Dec 05 2026 config (ladder s7n-muonc): MuonC matrices, muonc_anneal_decay=0.2 (via X0250 and X0281)'
+  checkpoint: belay-ckpt-2026-12-05
 potential:
   score: 7
   rationale: −0.0144 at equal data = equal time (step time within 1%); ladder and MFU not run → 7
