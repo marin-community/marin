@@ -717,6 +717,7 @@ async def grade_empty_in_sandbox(
     machines: ShellboxContext,
     request: MachineSpec,
     *,
+    task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
@@ -725,10 +726,10 @@ async def grade_empty_in_sandbox(
     The grader receives the task's resources, its conversation ending in an empty assistant reply,
     an empty file where it reads an answer file, and no workspace files. This runs the grader
     regardless of the task's empty-submission policy, so its result shows whether the grader runs
-    and what it awards an empty answer. Graders that collect inputs from the task machine are
-    unsupported. Machine failures propagate.
+    and what it awards an empty answer. ``task_machine`` is the clean task machine when the grader
+    collects inputs or copies artifacts. Machine failures propagate.
     """
-    grading, placement = _grader_machine_grading(task, None, timeout)
+    grading, placement = _grader_machine_grading(task, task_machine, timeout)
     request = _verifier_request(task, placement.environment, request)
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
@@ -738,7 +739,7 @@ async def grade_empty_in_sandbox(
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
-        task, attempt, grading, submissions, machines, request, None, dict(os.environ), judge_connection, None
+        task, attempt, grading, submissions, machines, request, task_machine, dict(os.environ), judge_connection, None
     )
 
 

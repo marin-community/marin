@@ -5,10 +5,12 @@
 
 import asyncio
 import os
-from collections.abc import Callable
-from contextlib import AsyncExitStack, nullcontext
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from shellbox.context import ShellboxContext
@@ -16,6 +18,7 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Command,
+    Machine,
     MachineCapability,
     MachineSpec,
     NetworkPolicy,
@@ -33,6 +36,7 @@ from taskcompendium.models import (
     AgentMachine,
     ConversationTrace,
     EnvironmentRequirements,
+    GraderMachine,
     GradingAttempt,
     NoGrader,
     TaskSpec,
@@ -60,7 +64,7 @@ from taskcompendium.runtime.environment import resolve_host_environment, setup_c
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "21"
+CONTROLS_REVISION = "22"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 CONTROL_IMAGE_CPUS = 4
@@ -221,8 +225,7 @@ async def _control_checks(
             expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
             check = await _control(task, "negative", negative, expected, machines, controls.memory_mb, judge_connection)
         elif machines is not None:
-            grade = await _sandbox_grade(task, None, machines, controls.memory_mb, judge_connection)
-            check = control_result(grade, "empty", 0.0)
+            check = await _empty_sandbox_control(task, machines, controls.memory_mb, judge_connection)
         else:
             check = await _control(
                 task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
@@ -230,14 +233,39 @@ async def _control_checks(
         return VerificationReport([check])
 
 
-def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:
+def _needs_task_machine(task: TaskSpec) -> bool:
+    grader = task.grader
+    if isinstance(grader, NoGrader):
+        return False
+    placement = grader.placement
+    return isinstance(placement, GraderMachine) and bool(placement.collect or placement.artifacts)
+
+
+def _task_machine_environment(task: TaskSpec) -> EnvironmentRequirements:
     """Use the agent's requirements, falling back to the grader only for an empty agent environment."""
     if task.environment_requirements != EnvironmentRequirements():
         return task.environment_requirements
     environment = grader_environment(task.grader)
     if environment is None:
-        raise ValueError("An oracle requires a grader environment")
+        raise ValueError("A task machine requires an agent or grader environment")
     return environment
+
+
+async def _empty_sandbox_control(
+    task: TaskSpec,
+    machines: ShellboxContext,
+    memory_mb: int,
+    judge_connection: JudgeConnection | None,
+) -> CheckResult:
+    if not _needs_task_machine(task):
+        grade = await _sandbox_grade(task, None, machines, memory_mb, judge_connection)
+        return control_result(grade, "empty", 0.0)
+    try:
+        async with _open_task_machine(task, machines, memory_mb) as (task_machine, _, _):
+            grade = await _sandbox_grade(task, None, machines, memory_mb, judge_connection, task_machine=task_machine)
+    except (RuntimeError, OSError) as error:
+        return CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error))
+    return control_result(grade, "empty", 0.0)
 
 
 async def _control(
@@ -249,27 +277,50 @@ async def _control(
     memory_mb: int,
     judge_connection: JudgeConnection | None,
 ) -> CheckResult:
+    needs_task_machine = _needs_task_machine(task)
     if isinstance(submission, OracleCommand):
         if machines is None:
             raise ValueError("An oracle command requires a sandbox grader")
-        environment = _oracle_environment(task)
         try:
-            request = control_machine_spec(environment, memory_mb)
-            attempt = await _oracle_attempt(task, submission, machines, request, environment)
+            async with _open_task_machine(task, machines, memory_mb, include_oracle=True) as (
+                task_machine,
+                environment,
+                request,
+            ):
+                attempt = await _run_oracle_on_machine(task, submission, task_machine, request, environment)
+                if needs_task_machine:
+                    grade = await _sandbox_grade(
+                        task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine
+                    )
+                else:
+                    grade = None
         except OracleFailed as error:
             return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
         except (RuntimeError, OSError) as error:
             return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
-    elif isinstance(submission, Reply):
-        attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
+        if grade is None:
+            grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
     else:
-        attempt = GradingAttempt(
-            ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
-        )
-    if machines is None:
-        grade = grade_task(task, attempt, judge_connection=judge_connection)
-    else:
-        grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
+        if isinstance(submission, Reply):
+            attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
+        else:
+            attempt = GradingAttempt(
+                ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
+            )
+        if machines is None:
+            grade = grade_task(task, attempt, judge_connection=judge_connection)
+        elif needs_task_machine:
+            try:
+                async with _open_task_machine(task, machines, memory_mb) as (task_machine, _, _):
+                    if isinstance(submission, WorkspaceFiles):
+                        await _upload_workspace_files(task_machine, submission.files)
+                    grade = await _sandbox_grade(
+                        task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine
+                    )
+            except (RuntimeError, OSError) as error:
+                return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
+        else:
+            grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -289,23 +340,39 @@ async def _sandbox_grade(
     machines: ShellboxContext,
     memory_mb: int,
     judge_connection: JudgeConnection | None,
+    *,
+    task_machine: Machine | None = None,
 ) -> GradeResult:
     environment = grader_environment(task.grader)
     assert environment is not None
     request = control_machine_spec(environment, memory_mb)
-    return await sandbox_grade(task, attempt, machines, request, judge_connection=judge_connection)
+    return await sandbox_grade(
+        task, attempt, machines, request, task_machine=task_machine, judge_connection=judge_connection
+    )
 
 
-async def _oracle_attempt(
+async def _upload_workspace_files(machine: Machine, files: Mapping[str, bytes]) -> None:
+    if not files:
+        return
+    with TemporaryDirectory(prefix="taskcompendium-control-files-") as directory:
+        for index, (target, content) in enumerate(files.items()):
+            local = Path(directory) / f"file-{index}"
+            local.write_bytes(content)
+            await machine.upload(local, target)
+
+
+@asynccontextmanager
+async def _open_task_machine(
     task: TaskSpec,
-    command: OracleCommand,
     machines: ShellboxContext,
-    request: MachineSpec,
-    environment: EnvironmentRequirements,
-) -> GradingAttempt:
-    """Stage the worker and oracle files and execute the oracle in a fresh machine."""
-
-    resources = task.resources.all + task.resources.worker + task.resources.oracle
+    memory_mb: int,
+    *,
+    include_oracle: bool = False,
+) -> AsyncIterator[tuple[Machine, EnvironmentRequirements, MachineSpec]]:
+    """Boot a fresh task machine with staged resources and environment setup."""
+    environment = _task_machine_environment(task)
+    resources = task.resources.all + task.resources.worker + (task.resources.oracle if include_oracle else ())
+    request = control_machine_spec(environment, memory_mb)
     request = replace(request, capabilities=request.capabilities | resource_capabilities(resources))
     machines.check(request)
     async with AsyncExitStack() as lifetime:
@@ -318,41 +385,52 @@ async def _oracle_attempt(
                 await machine.upload_resource(resource)
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
         commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
-        commands.append(
-            Command(
-                (
-                    "/bin/bash",
-                    "-lc",
-                    command.command,
-                ),
-                cwd=workspace or None,
-                timeout=ORACLE_TIMEOUT,
-                output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
-                user=environment.execution_user,
-            )
-        )
         for step in commands:
             result = await machine.run(step)
             if result.exit_code != 0:
-                raise OracleFailed(
-                    f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}"
-                )
-        if command.answer_file is None:
-            files = await captured_output_files(
-                machine, task.output_paths, timeout=ORACLE_TIMEOUT, limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
-            )
-            return GradingAttempt(ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), files)
-        # Relative answers are read from the same workspace as the oracle command.
-        answer = await machine.run(
-            Command(
-                ("cat", command.answer_file),
-                cwd=workspace or None,
-                timeout=ORACLE_TIMEOUT,
-                output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
-                user=environment.execution_user,
-            )
+                detail = result.stderr.decode(errors="replace")[-2000:]
+                if include_oracle:
+                    raise OracleFailed(f"Oracle setup exited {result.exit_code}: {detail}")
+                raise RuntimeError(f"Task machine setup exited {result.exit_code}: {detail}")
+        yield machine, environment, request
+
+
+async def _run_oracle_on_machine(
+    task: TaskSpec,
+    command: OracleCommand,
+    machine: Machine,
+    request: MachineSpec,
+    environment: EnvironmentRequirements,
+) -> GradingAttempt:
+    """Execute the oracle command on a prepared task machine and capture its submission."""
+    workspace = request.workdir
+    result = await machine.run(
+        Command(
+            ("/bin/bash", "-lc", command.command),
+            cwd=workspace or None,
+            timeout=ORACLE_TIMEOUT,
+            output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+            user=environment.execution_user,
         )
-        if answer.exit_code != 0 or answer.stdout_truncated:
-            raise OracleFailed(f"Oracle wrote no readable answer file {command.answer_file}")
-        reply = TextMessage(role="assistant", content=answer.stdout.decode(errors="replace"))
-        return GradingAttempt(ConversationTrace(events=(*task.context.events, reply)))
+    )
+    if result.exit_code != 0:
+        raise OracleFailed(f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}")
+    if command.answer_file is None:
+        files = await captured_output_files(
+            machine, task.output_paths, timeout=ORACLE_TIMEOUT, limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
+        )
+        return GradingAttempt(ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), files)
+    # Relative answers are read from the same workspace as the oracle command.
+    answer = await machine.run(
+        Command(
+            ("cat", command.answer_file),
+            cwd=workspace or None,
+            timeout=ORACLE_TIMEOUT,
+            output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+            user=environment.execution_user,
+        )
+    )
+    if answer.exit_code != 0 or answer.stdout_truncated:
+        raise OracleFailed(f"Oracle wrote no readable answer file {command.answer_file}")
+    reply = TextMessage(role="assistant", content=answer.stdout.decode(errors="replace"))
+    return GradingAttempt(ConversationTrace(events=(*task.context.events, reply)))

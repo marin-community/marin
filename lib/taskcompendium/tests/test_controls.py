@@ -33,13 +33,17 @@ from taskcompendium.convert.answers import (
 )
 from taskcompendium.models import (
     AnswerType,
+    ArtifactKind,
     EnvironmentRequirements,
+    ExitCodeReward,
     GraderMachine,
     NoGrader,
     ResourceGroups,
     ScriptGrader,
     Source,
     TaskSpec,
+    VerifierArtifact,
+    VerifierCommand,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
@@ -321,3 +325,95 @@ def test_lock_backed_oracle_rejects_image_only_provider_before_acquisition():
     with pytest.raises(UnsupportedMachineSpec):
         run_controls(task, controls=controls, machines=ShellboxContext((ShellSimMachineFactory(), images)))
     assert images.created == []
+
+
+def _collecting_workspace_task(*, script: bytes = b'test "$(cat /collected/state.txt)" = solved\n') -> TaskSpec:
+    """A workspace task whose separate grader collects a state file generated on the agent machine."""
+    agent_env = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=AGENT_IMAGE,
+        working_directory="/workspace",
+        setup_commands=("cp /data/initial.txt /workspace/state.txt",),
+    )
+    grader_env = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=GRADER_IMAGE,
+        working_directory="/app",
+    )
+    task = in_process_task("numeric").model_copy(
+        update={
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "output_paths": (),
+            "environment_requirements": agent_env,
+            "resources": ResourceGroups(
+                worker=(inline_resource("data/initial.txt", b"initial"),),
+                oracle=(inline_resource("solution/solve.sh", b"printf solved > /workspace/state.txt\n"),),
+                verifier=(inline_resource("grade.sh", script),),
+            ),
+            "grader": ScriptGrader(
+                argv=("sh", "/tests/grade.sh"),
+                cwd="/app",
+                answer_path=None,
+                reward=ExitCodeReward(),
+                placement=GraderMachine(
+                    environment=grader_env,
+                    collect=(
+                        VerifierCommand(
+                            argv=("sh", "-c", "mkdir -p /tmp/collect && cp /workspace/state.txt /tmp/collect/state.txt")
+                        ),
+                    ),
+                    artifacts=(
+                        VerifierArtifact(
+                            source="/tmp/collect/state.txt", target="/collected/state.txt", kind=ArtifactKind.FILE
+                        ),
+                    ),
+                ),
+            ),
+        }
+    )
+    return TaskSpec.model_validate(task.model_dump())
+
+
+@pytest.mark.parametrize(
+    "script, status",
+    [
+        (b'test "$(cat /collected/state.txt)" = solved\n', PASS),
+        (b'test "$(cat /collected/state.txt)" = initial\n', DEFECT),
+    ],
+    ids=["grader_rejects_untouched_workspace", "grader_accepts_untouched_workspace"],
+)
+def test_empty_control_boots_clean_task_machine_for_collecting_grader(script, status):
+    images = RecordingImages()
+    task = _collecting_workspace_task(script=script)
+    assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
+    assert [machine.image for machine in images.created] == [AGENT_IMAGE, GRADER_IMAGE]
+    # Clean empty control must not stage oracle files onto the task machine.
+    assert "/solution/solve.sh" not in images.created[0].uploads
+
+
+def test_oracle_control_keeps_task_machine_alive_for_collecting_grader():
+    images = RecordingImages()
+    task = _collecting_workspace_task()
+    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
+    assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
+    assert [machine.image for machine in images.created] == [AGENT_IMAGE, GRADER_IMAGE]
+    assert "/solution/solve.sh" in images.created[0].uploads
+
+
+def test_static_workspace_and_negative_controls_collect_from_task_machine():
+    task = _collecting_workspace_task()
+    assert checks(
+        task,
+        Controls(golden=lambda _: WorkspaceFiles({"/workspace/state.txt": b"solved"})),
+        ShellboxContext((ShellSimImages(),)),
+    ) == {"golden": PASS}
+    assert checks(
+        task,
+        Controls(negative=lambda _: answer_reply(task, "no-op")),
+        ShellboxContext((ShellSimImages(),)),
+    ) == {"negative": PASS}
+
+
+def test_collecting_empty_control_reports_unavailable_task_machine_as_infra_error():
+    task = _collecting_workspace_task()
+    assert checks(task, Controls(), ShellboxContext((UnavailableImages(),))) == {"empty": CheckStatus.INFRA_ERROR}
