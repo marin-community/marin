@@ -10,6 +10,9 @@ from enum import StrEnum
 from typing import Any
 
 from finestore.rl.difficulty import DifficultyGap, MeasurementStatus, _wilson_interval
+from pydantic import BaseModel, ConfigDict
+from rolloutengine.models import RolloutLimits
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.task_key import TaskKey, format_task_key, parse_task_key
 
@@ -29,15 +32,26 @@ class SourcePin:
 
 
 @dataclass(frozen=True)
+class FrozenOrigin:
+    snapshot_id: str
+    protocol_id: str
+    registry_revision: str
+    queue_sha256: str | None
+
+
+@dataclass(frozen=True)
 class Panel:
     panel_id: str
     source_id: str
     tasks_sha256: str
     sample_size: int
-    seed: int
+    seed: int | None
     task_keys: tuple[TaskKey, ...]
+    origin: FrozenOrigin | None = None
 
     def __post_init__(self) -> None:
+        if self.seed is None and self.origin is None:
+            raise ValueError("Only an imported frozen panel may have an unknown seed")
         if self.sample_size < 1 or not self.task_keys or len(self.task_keys) > self.sample_size:
             raise ValueError("A panel must contain between one and sample_size tasks")
         if len(set(self.task_keys)) != len(self.task_keys):
@@ -48,6 +62,17 @@ class Panel:
             raise ValueError("Panel keys must belong to its source")
 
 
+class RuntimeSettings(BaseModel):
+    """Explicit execution budgets, applied without rewriting task environments."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    limits: RolloutLimits
+    machine: MachineRuntimeSpec
+    command_timeout: float | None
+    judge_base_url: str | None = None
+    judge_model: str | None = None
+
+
 @dataclass(frozen=True)
 class SolverConfig:
     solver_id: str
@@ -56,6 +81,7 @@ class SolverConfig:
     temperature: float
     attempts: int
     protocol_id: str
+    runtime: RuntimeSettings
 
     def __post_init__(self) -> None:
         if not self.solver_id or not self.model or min(self.max_tokens, self.attempts) < 1:
@@ -65,7 +91,26 @@ class SolverConfig:
 
     @property
     def fingerprint(self) -> str:
-        return canonical_sha256(self.request | {"attempts": self.attempts, "protocol_id": self.protocol_id})
+        return canonical_sha256(
+            self.request
+            | {
+                "attempts": self.attempts,
+                "protocol_id": self.protocol_id,
+                "runtime": self.runtime.model_dump(mode="json"),
+            }
+        )
+
+    @classmethod
+    def from_json(cls, value: dict[str, Any]) -> "SolverConfig":
+        return cls(**(value | {"runtime": RuntimeSettings.model_validate(value["runtime"])}))
+
+    def to_json(self) -> dict[str, Any]:
+        return self.request | {
+            "solver_id": self.solver_id,
+            "attempts": self.attempts,
+            "protocol_id": self.protocol_id,
+            "runtime": self.runtime.model_dump(mode="json"),
+        }
 
     @property
     def request(self) -> dict[str, Any]:
@@ -87,6 +132,7 @@ class Trial:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
+    origin_attempt_id: str | None = None
 
     def validate(self) -> None:
         """Enforce the persistence contract even for untyped callers."""
@@ -123,6 +169,11 @@ class GapCount:
     count: int
 
 
+class CellOrigin(StrEnum):
+    CURRENT = "current"
+    FROZEN_ARCHIVE = "frozen_archive"
+
+
 @dataclass(frozen=True)
 class Cell:
     protocol_id: str
@@ -138,6 +189,7 @@ class Cell:
     gaps: tuple[GapCount, ...]
     updated_at: str | None
     recent_scored_attempts: int
+    origin: CellOrigin = CellOrigin.CURRENT
 
     def to_json(self, registry_revision: str) -> dict[str, Any]:
         """Translate canonical measurement statuses to the live Atlas cell contract."""
@@ -147,6 +199,8 @@ class Cell:
         elif self.invalid_attempts == self.missing_attempts:
             status = MeasurementStatus.BLOCKED
         elif not self.scored_attempts and not self.gaps:
+            status = MeasurementStatus.NOT_MEASURED
+        if self.origin is CellOrigin.FROZEN_ARCHIVE:
             status = MeasurementStatus.NOT_MEASURED
         state = {
             MeasurementStatus.MEASURED: "MEASURED",
@@ -159,6 +213,7 @@ class Cell:
         return {
             "source_id": self.source_id,
             "solver": self.solver,
+            "origin": self.origin.value,
             "protocol_id": self.protocol_id,
             "registry_revision": registry_revision,
             "state": state,

@@ -13,9 +13,11 @@ from typing import Any
 from iris.cluster.client.job_info import JobInfo, get_job_info
 from marin.inference.openai_chat import OpenAIChatClient
 from shellbox.deployment import ShellboxConfig
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
+from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.models import SolverConfig
 from experiments.post_training.difficulty_v2.run_trials import run_with_runtime
 from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
@@ -25,7 +27,7 @@ from experiments.post_training.difficulty_v2.status import status
 
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dsn", required=True, help="Atlas SQLAlchemy DSN; PostgreSQL in production")
+    parser.add_argument("--dsn", help="Atlas SQLAlchemy DSN; PostgreSQL in production")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create Difficulty tables without changing Atlas tables")
     sample = commands.add_parser("sample_panel")
@@ -35,18 +37,26 @@ def argument_parser() -> argparse.ArgumentParser:
     trial.add_argument("--region", required=True, help="Region containing the task and trace buckets")
     trial.add_argument("--base-url", required=True)
     trial.add_argument("--token-env", required=True)
+    trial.add_argument("--judge-token-env")
     trial.add_argument("--timeout", type=float, required=True)
     trial.add_argument("--trace-root", required=True)
     trial.add_argument("--shellbox-config", type=Path, required=True)
     sealing = commands.add_parser("seal")
     sealing.add_argument("--manifest-root", required=True)
+    sealing.add_argument("--import-snapshot-id")
+    importing = commands.add_parser("import-seal")
+    importing.add_argument("--manifest-uri", required=True)
+    importing.add_argument("--manifest-sha256")
     reporting = commands.add_parser("status")
     reporting.add_argument("--since", default="24h")
     for command in (sample, sealing, reporting):
         command.add_argument("--sample-size", type=int, default=100)
         command.add_argument("--seed", type=int, default=0)
-    for command in (trial, sealing, reporting):
+    for command in (trial, reporting):
         command.add_argument("--solvers", type=Path, required=True, help="JSON list of SolverConfig objects")
+    sealing.add_argument("--solvers", type=Path, help="Full solver list for an active-load seal")
+    for command in commands.choices.values():
+        command.add_argument("--dsn", default=argparse.SUPPRESS)
     return parser
 
 
@@ -74,6 +84,15 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
     if source is None:
         raise ValueError("Panel is not part of the active pinned population")
     store = S3ObjectStore.for_coreweave()
+    judge = None
+    if config.runtime.judge_base_url is not None:
+        if args.judge_token_env is None:
+            raise ValueError("A configured judge route requires --judge-token-env")
+        judge = JudgeConnection(
+            config.runtime.judge_base_url,
+            os.environ[args.judge_token_env],
+            default_model=config.runtime.judge_model or "",
+        )
     written = run_with_runtime(
         db,
         store,
@@ -84,6 +103,7 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
         deployment=ShellboxConfig.model_validate_json(args.shellbox_config.read_text()),
         trace_root=args.trace_root,
         iris_job_id=job_id,
+        judge_connection=judge,
     )
     return {"written": written}
 
@@ -92,6 +112,10 @@ def dispatch(db: DifficultyDb, args: argparse.Namespace, solvers: list[SolverCon
     if args.command == "init":
         db.ensure_schema()
         return {"initialized": True}
+    if args.command == "import-seal":
+        frozen = read_frozen_seal(args.manifest_uri, expected_sha256=args.manifest_sha256)
+        db.ensure_schema()
+        return import_seal(db, frozen)
     if args.command == "status":
         return status(db, solvers=solvers, sample_size=args.sample_size, seed=args.seed, since=args.since)
     if args.command == "seal":
@@ -102,6 +126,7 @@ def dispatch(db: DifficultyDb, args: argparse.Namespace, solvers: list[SolverCon
             manifest_root=args.manifest_root,
             sample_size=args.sample_size,
             seed=args.seed,
+            import_snapshot_id=args.import_snapshot_id,
         )
     worker = regional_worker(args.region)
     if args.command == "sample_panel":
@@ -123,9 +148,11 @@ def dispatch(db: DifficultyDb, args: argparse.Namespace, solvers: list[SolverCon
 def main(argv: list[str] | None = None) -> None:
     parser = argument_parser()
     args = parser.parse_args(argv)
+    if args.dsn is None:
+        parser.error("--dsn is required")
     solvers = (
-        [SolverConfig(**value) for value in json.loads(args.solvers.read_text())]
-        if args.command in {"run_trials", "seal", "status"}
+        [SolverConfig.from_json(value) for value in json.loads(args.solvers.read_text())]
+        if args.command in {"run_trials", "seal", "status"} and args.solvers is not None
         else []
     )
     if len({solver.solver_id for solver in solvers}) != len(solvers):

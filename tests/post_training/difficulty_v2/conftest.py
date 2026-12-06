@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from rolloutengine.test_support import machine_runtime, rollout_limits
 from sqlalchemy import create_engine, insert
 from sqlalchemy.engine import make_url
 from taskcompendium.grader import verifyit_package
@@ -29,7 +30,7 @@ from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, G
 from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
-from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin
+from experiments.post_training.difficulty_v2.models import RuntimeSettings, SolverConfig, SourcePin
 
 
 def pytest_addoption(parser):
@@ -91,7 +92,19 @@ def store(tmp_path: Path) -> LocalObjectStore:
 
 @pytest.fixture
 def solver() -> SolverConfig:
-    return SolverConfig("small", "fixture-model", 64, 0.0, 2, "difficulty-v2-direct-chat-test")
+    return SolverConfig(
+        "small",
+        "fixture-model",
+        64,
+        0.0,
+        2,
+        "difficulty-v2-runtime-test",
+        RuntimeSettings(
+            limits=rollout_limits(attempt_timeout=30, model_turn_timeout=10),
+            machine=machine_runtime(),
+            command_timeout=5,
+        ),
+    )
 
 
 @pytest.fixture

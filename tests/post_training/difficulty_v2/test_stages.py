@@ -3,6 +3,7 @@
 
 """Behavioral contracts for pinned panels, resumable trials and live Atlas seals."""
 
+import asyncio
 import io
 import json
 from dataclasses import replace
@@ -35,7 +36,7 @@ from experiments.post_training.difficulty_v2.db import (
     postgres_schema,
 )
 from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin, Trial, TrialStatus
-from experiments.post_training.difficulty_v2.run_trials import RuntimeGrader, run_trials, run_with_runtime
+from experiments.post_training.difficulty_v2.run_trials import RuntimeExecutor, run_trials, run_with_runtime
 from experiments.post_training.difficulty_v2.sample_panel import panel_id, read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
 from experiments.post_training.difficulty_v2.status import status
@@ -63,17 +64,21 @@ def execute(
     db: DifficultyDb, store: LocalObjectStore, source: SourcePin, solver: SolverConfig, provider: Solver, size: int = 2
 ) -> int:
     panel = sample_panel(db, store, sample_size=size)[0]
-    return run_trials(
-        db,
-        store,
-        panel_id=panel.panel_id,
-        config=solver,
-        tasks=read_tasks(store, source),
-        client=provider,
-        grader=RuntimeGrader(ShellboxContext()),
-        trace_root="s3://regional/traces",
-        iris_job_id="fixture-job",
-    )
+
+    async def run():
+        async with ShellboxContext() as machines:
+            return await run_trials(
+                db,
+                store,
+                panel_id=panel.panel_id,
+                config=solver,
+                tasks=read_tasks(store, source),
+                execute=RuntimeExecutor(machines, provider, solver),
+                trace_root="s3://regional/traces",
+                iris_job_id="fixture-job",
+            )
+
+    return asyncio.run(run())
 
 
 def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, source, tmp_path):
@@ -98,8 +103,21 @@ def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, s
     assert panel_id(source, 2, 1) != panel.panel_id
 
 
-def test_trials_resume_missing_slots_and_retry_infrastructure_without_overwriting_scores(db, store, source, solver):
-    provider = Solver(["B", ConnectionError("capacity"), RuntimeError("worker interrupted")])
+def test_trials_resume_missing_slots_and_retry_infrastructure_without_overwriting_scores(
+    db, store, source, solver, monkeypatch
+):
+    provider = Solver(["B", ConnectionError("capacity"), "B"])
+    original = store.write_bytes_immutable
+    uploads = 0
+
+    def upload(uri, data, expected_sha256=None):
+        nonlocal uploads
+        uploads += 1
+        if uploads == 3:
+            raise RuntimeError("worker interrupted")
+        return original(uri, data, expected_sha256)
+
+    monkeypatch.setattr(store, "write_bytes_immutable", upload)
     with pytest.raises(RuntimeError, match="worker interrupted"):
         execute(db, store, source, solver, provider)
     with db.engine.connect() as conn:
@@ -107,6 +125,7 @@ def test_trials_resume_missing_slots_and_retry_infrastructure_without_overwritin
     assert [row["status"] for row in before] == ["scored", "infra_error"]
     assert before[1]["reward"] is None
     assert before[1]["gap_reason"] == DifficultyGap.HOSTED_DISPATCH_INTERRUPTED.name
+    monkeypatch.setattr(store, "write_bytes_immutable", original)
     resumed = Solver(["C", "B", "B"])
     assert execute(db, store, source, solver, resumed) == 3
     assert execute(db, store, source, solver, Solver([])) == 0
@@ -221,20 +240,7 @@ def test_status_cli_since_reports_recent_delta_and_missing_panel_gaps(db, store,
     assert report["solvers"]["small"]["scored_attempts_since"] == 2
     assert report["solvers"]["small"]["scored_attempts"] == 4
     config_file = tmp_path / "solvers.json"
-    config_file.write_text(
-        json.dumps(
-            [
-                {
-                    "solver_id": "small",
-                    "model": "fixture-model",
-                    "max_tokens": 64,
-                    "temperature": 0.0,
-                    "attempts": 2,
-                    "protocol_id": solver.protocol_id,
-                }
-            ]
-        )
-    )
+    config_file.write_text(json.dumps([solver.to_json()]))
     main(["--dsn", str(db.engine.url), "status", "--solvers", str(config_file), "--sample-size", "3", "--since", "24h"])
     actual = json.loads(capsys.readouterr().out)
     assert actual["cells"][0]["state"] == "NEEDS_ATTEMPTS"
@@ -393,3 +399,17 @@ def test_sampling_rejects_non_roundtripping_task_identity_before_persistence(db,
         sample_panel(db, store, sample_size=1)
     with db.engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0
+
+
+def test_partial_solver_publication_keeps_the_full_existing_seal(db, store, source, solver):
+    first = seal(
+        db,
+        store,
+        solvers=[solver, replace(solver, solver_id="large")],
+        manifest_root="s3://regional/seals",
+        sample_size=2,
+    )
+    with pytest.raises(ValueError, match="full solver set"):
+        seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
+    with db.engine.connect() as conn:
+        assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == first["snapshot_id"]

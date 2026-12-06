@@ -60,6 +60,7 @@ def aggregate_cells(
     population = sources.outerjoin(
         PANELS,
         and_(
+            PANELS.c.origin_snapshot_id.is_(None),
             PANELS.c.source_id == sources.c.source_id,
             PANELS.c.tasks_sha256 == sources.c.final_tasks_sha256,
             PANELS.c.sample_size == sample_size,

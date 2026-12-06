@@ -1,27 +1,36 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""D2: bounded, resumable direct-chat trials using canonical runtime grading."""
+"""D2: bounded, resumable trials using canonical agent execution and grading."""
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, Protocol
 from uuid import uuid4
 
 from finestore.rl.difficulty import DifficultyGap
 from marin.inference.openai_chat import OpenAIChatClient
+from pydantic_core import to_jsonable_python
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.shell import ShellHarness
+from rolloutengine.models import (
+    GradedRolloutInterrupted,
+    ModelRequest,
+    ModelTurn,
+    RolloutOperation,
+    TaskRolloutSpec,
+    TokenUsage,
+    TraceMode,
+)
+from rolloutengine.validation import task_machine_reason
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import MachineSpec
-from taskcompendium.chat import assistant_message
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec
-from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import chat_request
+from taskcompendium.models import TaskSpec, VerifyitGrader, grader_environment, grades_with_judge
 from taskcompendium.task_key import parse_task_key
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -31,22 +40,11 @@ from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.models import SolverConfig, Trial, TrialStatus
 
 DEFAULT_LEASE_TTL = 3600
+HARNESS = "shell"
 
 
 class ChatClient(Protocol):
     def complete(self, body: Mapping[str, Any]) -> dict[str, Any]: ...
-
-
-@dataclass(frozen=True)
-class RuntimeGrader:
-    machines: ShellboxContext
-    request: MachineSpec | None = None
-    judge_connection: JudgeConnection | None = None
-
-    def __call__(self, task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
-        return grade_task(
-            task, attempt, machines=self.machines, request=self.request, judge_connection=self.judge_connection
-        )
 
 
 @dataclass(frozen=True)
@@ -59,70 +57,123 @@ class TrialExecution:
     completion_tokens: int = 0
 
 
-def execute_trial(
-    task: TaskSpec, config: SolverConfig, client: ChatClient, grader: Callable[[TaskSpec, GradingAttempt], GradeResult]
+@dataclass(frozen=True)
+class ChatModel:
+    """Bridge the canonical one-request transport to the canonical rollout engine."""
+
+    client: ChatClient
+    config: SolverConfig
+
+    async def __call__(self, request: ModelRequest) -> ModelTurn:
+        if request.continuation is not None or request.prompt_token_ids is not None:
+            raise ValueError("Difficulty chat trials require message traces")
+        response = await asyncio.to_thread(
+            self.client.complete, self.config.request | request.options | {"messages": list(request.messages)}
+        )
+        (choice,) = response["choices"]
+        usage = response["usage"]
+        return ModelTurn(
+            choice["message"],
+            (),
+            (),
+            None,
+            choice.get("finish_reason", "stop"),
+            usage=TokenUsage(usage["prompt_tokens"], usage["completion_tokens"]),
+        )
+
+
+def classified_execution(
+    grade: GradeResult, evidence: dict[str, Any], prompt_tokens: int, completion_tokens: int
 ) -> TrialExecution:
-    """Execute and grade one submission without publishing evidence or database state."""
-    try:
-        request = chat_request(task) | config.request
-    except NotImplementedError as error:
+    if grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
         return TrialExecution(
-            TrialStatus.INFRA_ERROR, None, DifficultyGap.PRODUCTION_HARBOR_TRIALS_PENDING, {"error": str(error)}
+            TrialStatus.SCORED,
+            0.0 if grade.status is Outcome.SUBMISSION_FAILURE else grade.reward,
+            None,
+            evidence,
+            prompt_tokens,
+            completion_tokens,
         )
-    try:
-        response = client.complete(request)
-    except (ConnectionError, TimeoutError) as error:
+    if grade.status is Outcome.INFRA_ERROR:
         return TrialExecution(
-            TrialStatus.INFRA_ERROR, None, DifficultyGap.HOSTED_DISPATCH_INTERRUPTED, {"error": str(error)}
+            TrialStatus.INFRA_ERROR,
+            None,
+            DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED,
+            evidence,
+            prompt_tokens,
+            completion_tokens,
         )
-    choice = response["choices"][0]
-    attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, assistant_message(choice["message"]))),
-        stop_reason=choice.get("finish_reason"),
-    )
-    result = grader(task, attempt)
-    if result.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
-        status, reward, gap = TrialStatus.SCORED, result.reward, None
-        if result.status is Outcome.SUBMISSION_FAILURE:
-            reward = 0.0
-    elif result.status is Outcome.INFRA_ERROR:
-        status, reward, gap = TrialStatus.INFRA_ERROR, None, DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED
-    else:
-        status, reward = TrialStatus.INVALID_TASK, None
-        gap = (
-            DifficultyGap.NO_EXECUTABLE_GRADER
-            if result.status is Outcome.UNAVAILABLE
-            else DifficultyGap.INVALID_REFERENCE
-        )
-    evidence = {
-        "response": response,
-        "grade": asdict(result),
-        "conversation": attempt.conversation.model_dump(mode="json"),
-    }
-    usage = response.get("usage") or {}
-    return TrialExecution(
-        status, reward, gap, evidence, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
-    )
+    gap = DifficultyGap.NO_EXECUTABLE_GRADER if grade.status is Outcome.UNAVAILABLE else DifficultyGap.INVALID_REFERENCE
+    return TrialExecution(TrialStatus.INVALID_TASK, None, gap, evidence, prompt_tokens, completion_tokens)
 
 
-def run_trials(
+@dataclass(frozen=True)
+class RuntimeExecutor:
+    machines: ShellboxContext
+    client: ChatClient
+    config: SolverConfig
+    judge_connection: JudgeConnection | None = None
+
+    async def __call__(self, task: TaskSpec) -> TrialExecution:
+        runtime = self.config.runtime
+        if grades_with_judge(task.grader) and self.judge_connection is None:
+            raise ValueError("Judge tasks require an explicit judge connection before solver dispatch")
+        if self.judge_connection is not None and self.judge_connection.base_url != runtime.judge_base_url:
+            raise ValueError("Judge route differs from the fingerprinted runtime configuration")
+        host_judge = isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
+        spec = TaskRolloutSpec(
+            task=task,
+            harness=HARNESS,
+            limits=runtime.limits,
+            trace=TraceMode.MESSAGES,
+            task_machine=runtime.machine if task_machine_reason(task) is not None else None,
+            verifier_machine=runtime.machine if grader_environment(task.grader) is not None and not host_judge else None,
+            judge_connection=self.judge_connection,
+        )
+        engine = RolloutEngine(self.machines, {HARNESS: ShellHarness(command_timeout=runtime.command_timeout)})
+        interrupted_gap = None
+        try:
+            result = await engine.run_task(spec, ChatModel(self.client, self.config))
+            rollout, grade = result.rollout, result.grade
+        except GradedRolloutInterrupted as error:
+            # Preserve partial transcripts, while an interrupted attempt never supplies a solver score.
+            rollout = error.rollout
+            grade = GradeResult(Outcome.INFRA_ERROR, None, str(error))
+            interrupted_gap = (
+                DifficultyGap.HOSTED_DISPATCH_INTERRUPTED
+                if error.operation is RolloutOperation.MODEL
+                else DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED
+            )
+        evidence = {
+            "grade": to_jsonable_python(grade, bytes_mode="base64"),
+            "rollout": to_jsonable_python(rollout, bytes_mode="base64"),
+        }
+        turns = [step.turn for conversation in rollout.conversations for step in conversation.steps]
+        execution = classified_execution(
+            grade,
+            evidence,
+            sum(turn.usage.prompt_tokens for turn in turns if turn.usage is not None),
+            sum(turn.usage.completion_tokens for turn in turns if turn.usage is not None),
+        )
+        return replace(execution, gap=interrupted_gap) if interrupted_gap is not None else execution
+
+
+async def run_trials(
     db: DifficultyDb,
     store: ObjectStore,
     *,
     panel_id: str,
     config: SolverConfig,
     tasks: Mapping[str, TaskSpec],
-    client: ChatClient,
-    grader: Callable[[TaskSpec, GradingAttempt], GradeResult],
+    execute: Callable[[TaskSpec], Awaitable[TrialExecution]],
     trace_root: str,
     iris_job_id: str | None,
     lease_ttl: int = DEFAULT_LEASE_TTL,
 ) -> int:
-    """Publish missing trials, preserving completed receipts and retrying infrastructure errors.
-
-    An interruption after upload may leave an unreferenced immutable trace; its missing SQL slot
-    remains safe to resume. Lease ownership is fenced when each SQL receipt commits.
-    """
+    """Publish missing trials; persist evidence only while this worker owns the cell lease."""
+    runtime = config.runtime.limits
+    if runtime.attempt_timeout is None or runtime.attempt_timeout + runtime.cleanup_timeout >= lease_ttl:
+        raise ValueError("An explicit attempt and cleanup deadline must fit within the cell lease")
     panel = db.panel(panel_id)
     trace_path = StoragePath.parse(trace_root)
     written = 0
@@ -132,33 +183,36 @@ def run_trials(
             if task.id != parse_task_key(key).task_id:
                 raise ValueError("Task identity differs from selected panel member")
             started = monotonic()
-            outcome = execute_trial(task, config, client, grader)
+            outcome = await execute(task)
             evidence = outcome.evidence | {
                 "panel_id": panel_id,
                 "task_key": key,
-                "solver": config.request,
+                "solver": config.to_json(),
                 "solver_fingerprint": config.fingerprint,
                 "attempt_idx": attempt_idx,
             }
             data = (json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
             digest = sha256_bytes(data)
             uri, trace_sha = store.write_bytes_immutable(str(trace_path / f"{digest}.jsonl"), data, digest)
-            trial = Trial(
-                panel_id,
-                parse_task_key(key),
-                config.solver_id,
-                config.fingerprint,
-                attempt_idx,
-                outcome.status,
-                outcome.reward,
-                outcome.gap,
-                uri,
-                trace_sha,
-                outcome.prompt_tokens,
-                outcome.completion_tokens,
-                round((monotonic() - started) * 1000),
+            db.write_trial(
+                lease,
+                Trial(
+                    panel_id,
+                    parse_task_key(key),
+                    config.solver_id,
+                    config.fingerprint,
+                    attempt_idx,
+                    outcome.status,
+                    outcome.reward,
+                    outcome.gap,
+                    uri,
+                    trace_sha,
+                    outcome.prompt_tokens,
+                    outcome.completion_tokens,
+                    round((monotonic() - started) * 1000),
+                ),
+                lease_ttl,
             )
-            db.write_trial(lease, trial, lease_ttl)
             written += 1
     return written
 
@@ -176,20 +230,17 @@ def run_with_runtime(
     iris_job_id: str,
     judge_connection: JudgeConnection | None = None,
 ) -> int:
-    """Own the canonical Shellbox runtime around one cell execution."""
+    """Own machines, agent tools, grading and cleanup on the same event loop."""
 
     async def execute() -> int:
         async with deployment.context() as machines:
-            # grade_task owns the sync/async grading boundary; the worker runs it off the context loop.
-            return await asyncio.to_thread(
-                run_trials,
+            return await run_trials(
                 db,
                 store,
                 panel_id=panel_id,
                 config=config,
                 tasks=tasks,
-                client=client,
-                grader=RuntimeGrader(machines, judge_connection=judge_connection),
+                execute=RuntimeExecutor(machines, client, config, judge_connection),
                 trace_root=trace_root,
                 iris_job_id=iris_job_id,
             )
