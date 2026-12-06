@@ -52,8 +52,6 @@ from taskcompendium.pipeline.source_verification import (
 from taskcompendium.pipeline.stages import manifest_counts
 from taskcompendium.pipeline.verification import DIAGNOSTIC_TAIL_CHARS, control_result
 
-from .pipeline_stages import FixtureGradingMachines
-
 OBJECT_SCHEMA = {"type": "object"}
 
 # A JSON schema grader has no reference instance, so these controls grade an empty submission.
@@ -186,7 +184,7 @@ def test_exact_reuse_preserves_independent_controls_and_original_provenance(tmp_
             identity=identity,
             report_path="unused",
         )
-    changed_runtime = replace(suite, parameters={**suite.parameters, "worker_image": "fixture@sha256:" + "2" * 64})
+    changed_runtime = replace(suite, runtime_parameters={"worker_image": "fixture@sha256:" + "2" * 64})
     assert saved_trials(str(original_path), identity=verification_identity(changed_runtime, policy), attempts=2) == {}
     assert (
         saved_trials(str(original_path), identity=verification_identity(suite, replace(policy, seed=1)), attempts=2)
@@ -286,19 +284,13 @@ def test_mixed_failure_infrastructure_trial_reexecutes_without_erasing_definite_
         saved_trials(str(path), identity=identity, attempts=2)
 
 
-@pytest.mark.parametrize(
-    "runtime,reusable",
-    [
-        ({"backend": "qemu", "bundle_path": "/tmp/changeable"}, False),
-        ({"network": "allow"}, False),
-        ({"judge_base_url": "http://judge.invalid/v1"}, False),
-        ({"backend": "qemu", "worker_image": "image@sha256:" + "1" * 64}, True),
-        (FixtureGradingMachines().identity(), True),
-    ],
-    ids=["qemu_bundle_path", "network_allowed", "remote_judge", "qemu_worker_image", "offline_machines"],
-)
-def test_source_rerun_requires_immutable_offline_runtime(tmp_path, reusable_schema_row, runtime, reusable):
-    suite = replace(control_suite(SCHEMA_CONTROLS, None), parameters=runtime)
+@pytest.mark.parametrize("reusable", [True, False], ids=["reusable", "live"])
+def test_source_rerun_controls_reuse_without_publishing_runtime_parameters(tmp_path, reusable_schema_row, reusable):
+    suite = replace(
+        control_suite(SCHEMA_CONTROLS, None),
+        runtime_parameters={"controller_url": "http://controller.invalid"},
+        reuse_trials=reusable,
+    )
     source = tmp_path / "source" / "audit"
     source.mkdir(parents=True)
     (source.parent / "manifest.json").write_text(json.dumps({"input_rows": 1}))
@@ -311,6 +303,7 @@ def test_source_rerun_requires_immutable_offline_runtime(tmp_path, reusable_sche
         second = verify_source(str(source.parent), str(output), policy, suite, 1, context=context)
     first = first["verification"]
     second = second["verification"]
+    assert "controller_url" not in json.dumps(first["suite"])
     assert first["results"][0]["trials"] == second["results"][0]["trials"]
     assert first["status"] == second["status"] == "passed"
     first_ids = {item["execution_id"] for item in first["evidence"]}

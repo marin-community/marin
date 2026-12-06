@@ -227,7 +227,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Lean kernel replay",
                 family="math-proof",
                 tags=("lean", "theorem-proving", "single-turn", "license:apache-2.0"),
-                count=9475,
                 notes="Competition problems with human Lean statements and proofs; the proofs are golden controls.",
             ),
             config=CurationRecipe(
@@ -240,7 +239,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_human_proof_row,
                 ),
                 convert=convert_numina,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=NUMINA_CONTROLS,
                 inputs={name: prime_list_source(name) for name in PRIME_LISTS},

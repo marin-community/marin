@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -27,7 +28,6 @@ from taskcompendium.models import (
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection

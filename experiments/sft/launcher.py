@@ -578,6 +578,14 @@ class PreparedData:
     file: str
     tokenizer: str
 
+    def load(self, ctx: StepContext) -> LmDataConfig:
+        """Read the manifest, checking its declared tokenizer."""
+        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
+            data = draccus.decode(LmDataConfig, json.load(stream))
+        if data.tokenizer != self.tokenizer:
+            raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+        return data
+
 
 @dataclass(frozen=True)
 class SFTSpec:
@@ -605,6 +613,7 @@ class SFTSpec:
     num_train_steps: int | None = None
     num_train_epochs: int | None = None
     hf_save_dtype: str | None = None
+    field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
@@ -681,14 +690,24 @@ class SFTPreset[RecipeT: SFTRecipe]:
         )
 
 
+_COREWEAVE_CLUSTER_PREFIX = "cw-"
+
+
 def sft_child_resources(resources: ResourceConfig, coordinator_cluster: str | None) -> ResourceConfig:
-    """Route same-cluster SFT jobs through the coordinator's local Iris controller."""
+    """Route SFT jobs through the coordinator's local Iris controller.
+
+    CoreWeave clusters read each other's object storage without transfer fees, so a CoreWeave
+    coordinator also trains an SFT preset pinned to another CoreWeave cluster.
+    """
     if coordinator_cluster is None or resources.target_cluster is None:
         return resources
-    if resources.target_cluster != coordinator_cluster:
+    on_coreweave = coordinator_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    if resources.target_cluster != coordinator_cluster and not (
+        on_coreweave and resources.target_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    ):
         raise ValueError(f"SFT targets {resources.target_cluster}, but the RL coordinator targets {coordinator_cluster}")
     # A CoreWeave peer already places the coordinator and its children in one region.
-    regions = () if coordinator_cluster.startswith("cw-") else resources.regions
+    regions = () if on_coreweave else resources.regions
     return replace(resources, target_cluster=None, regions=regions)
 
 
@@ -814,6 +833,7 @@ def _trainer(
         steps_per_eval=500,
         jax_config=jax_config,
         mp=jmp.get_policy(_MARIN_PRECISION),
+        field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
         per_device_parallelism=spec.per_device_parallelism,
         use_explicit_mesh_axes=use_explicit_mesh_axes,
         mesh=spec.mesh if spec.mesh is not None else MeshConfig(),
@@ -924,10 +944,7 @@ def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterC
             if ctx.is_fingerprint:
                 data_config = LmDataConfig(tokenizer=prepared.tokenizer, auto_build_caches=False)
                 return {"prepared_data_manifest": path, "training": train_config(ctx, data_config, spec.num_train_steps)}
-            with StoragePath(path).open("r") as stream:
-                data_config = draccus.decode(LmDataConfig, json.load(stream))
-            if data_config.tokenizer != prepared.tokenizer:
-                raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+            data_config = prepared.load(ctx)
             if data_config.tokenizer != model.resolve_tokenizer(ctx):
                 raise ValueError("prepared_data file tokenizer must match the resolved SFT model tokenizer")
             return train_config(ctx, data_config, spec.num_train_steps)
