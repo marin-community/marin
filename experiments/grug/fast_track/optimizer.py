@@ -576,6 +576,19 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     kda_beta_group: str = "kda_beta"
     muon_pre_norm: str = "none"
     """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq)."""
+    matrix_direction: str = "muon"
+    """Operator node kls (2026-12-06): the direction of every MuonH sphere step. ``muon``: Newton-Schulz (the
+    recipe). ``kl_shampoo``: online KL-Shampoo (``kl_shampoo.py``) on the same momentum; the sphere step, radius and
+    angle schedule are unchanged."""
+    kls_beta: float = 0.95
+    """Node kls: weight on the old KL-Shampoo statistics (factors and eigenvalues), the paper's 1 - beta_2."""
+    kls_damping: float = 1e-3
+    """Node kls: relative damping, lambda + kls_damping * mean(lambda) before every inverse root."""
+    kls_freq: int = 1
+    """Node kls: QR refresh of the eigenbases every ``kls_freq`` updates (1: tracked online)."""
+    kls_norm: str = "matrix"
+    """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
+    sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
     muonh_decay_power: float | None = None
     """Decay shape of the MuonH LR after warmup: ``floor + (peak - floor) * (1 - p**power)`` over training
     progress ``p`` (modded-nanogpt MuonH records #345/#351). None keeps the shared schedule (linear = 1)."""
@@ -1013,19 +1026,27 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 elr_clg(groups, self.create_mask, self.elr_clg, self.elr_clg_geometry, num_train_steps, frac, clg_replay),
             ))
 
-        def muonh_at(lr):
-            return optax.chain(
-                scale_with_grug_muonh(
-                    momentum=self.momentum,
-                    nesterov=self.nesterov,
-                    steps=self.backend_steps,
-                    muon_eps=self.muon_epsilon,
-                    learning_rate=lr,
-                    coefficient_type=self.coefficient_type,
-                    pre_norm=self.muon_pre_norm,
-                ),
-                _match_named_update_sharding(),
+        def sphere_step(lr):
+            """The MuonH sphere step at ``lr``: Newton-Schulz direction, or KL-Shampoo's (node kls)."""
+            if self.matrix_direction == "kl_shampoo":
+                from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
+
+                return scale_with_kl_shampoo_h(
+                    learning_rate=lr, momentum=self.momentum, nesterov=self.nesterov, beta=self.kls_beta,
+                    damping=self.kls_damping, freq=self.kls_freq, norm=self.kls_norm,
+                )
+            return scale_with_grug_muonh(
+                momentum=self.momentum,
+                nesterov=self.nesterov,
+                steps=self.backend_steps,
+                muon_eps=self.muon_epsilon,
+                learning_rate=lr,
+                coefficient_type=self.coefficient_type,
+                pre_norm=self.muon_pre_norm,
             )
+
+        def muonh_at(lr):
+            return optax.chain(sphere_step(lr), _match_named_update_sharding())
 
         def radial_at(lr, cap, sphere_lr=None, pin=""):
             # tl-d: ``sphere_lr`` (default ``lr``) is the angular step alone; the log-radius rate stays at ``lr``
@@ -1039,15 +1060,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 if self.radial_pin_rho:
                     rho_kw["pin_rho"] = self.radial_pin_rho
             rho_lr = sphere_lr if (self.radial_rho_path == "angle" and sphere_lr is not None) else lr
-            base = scale_with_grug_muonh(
-                momentum=self.momentum,
-                nesterov=self.nesterov,
-                steps=self.backend_steps,
-                muon_eps=self.muon_epsilon,
-                learning_rate=lr if sphere_lr is None else sphere_lr,
-                coefficient_type=self.coefficient_type,
-                pre_norm=self.muon_pre_norm,
-            )
+            base = sphere_step(lr if sphere_lr is None else sphere_lr)
             return optax.chain(radial_muonh(base, learning_rate=rho_lr, cap=cap, **rho_kw), _match_named_update_sharding())
 
         def adam_moments(beta1, beta2):
@@ -1354,6 +1367,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("embed_lr_mult needs token_embed in its own group (embed_optimizer other than adam_group)")
         if not (math.isfinite(self.embed_lr_mult) and self.embed_lr_mult > 0.0):
             raise ValueError(f"embed_lr_mult must be positive and finite, got {self.embed_lr_mult!r}")
+        if self.matrix_direction not in ("muon", "kl_shampoo"):
+            raise ValueError(f"matrix_direction must be muon or kl_shampoo, got {self.matrix_direction!r}")
+        if self.matrix_direction == "kl_shampoo":
+            from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
+
+            if self.muonw or self.muon_pre_norm != "none":
+                raise ValueError("matrix_direction=kl_shampoo replaces MuonH's direction: no muonw or muon_pre_norm")
+            if not (0.0 < self.kls_beta < 1.0 and self.kls_damping >= 0.0 and self.kls_freq >= 1
+                    and self.kls_norm in KLS_NORMS):
+                raise ValueError(f"bad KL-Shampoo settings: beta={self.kls_beta} damping={self.kls_damping} "
+                                 f"freq={self.kls_freq} norm={self.kls_norm!r}")
         if self.adam_align and self.adam_align not in ADAM_ALIGN_MODES:
             raise ValueError(f"adam_align must be empty or one of {ADAM_ALIGN_MODES}, got {self.adam_align!r}")
         if self.adam_align and (

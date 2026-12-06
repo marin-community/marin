@@ -1707,6 +1707,32 @@ def adam_align_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...]
     return (*extra, f"adam_align={mode}"), f"-aa{mode}"
 
 
+KLS_ENV = "KLS"
+"""Operator node kls (2026-12-06): ``KLS=1`` replaces MuonH's Newton-Schulz direction with online KL-Shampoo
+(``matrix_direction=kl_shampoo``); ``KLS_BETA``, ``KLS_DAMPING``, ``KLS_FREQ`` and ``KLS_NORM`` set its knobs (unset:
+the config defaults). Unset KLS adds nothing (run, label and tag exactly as before)."""
+
+
+def kls_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]:
+    """The optimizer overrides and label suffix of the node-kls knobs."""
+    env = os.environ if env is None else env
+    if not env.get(KLS_ENV):
+        if any(env.get(k) for k in ("KLS_BETA", "KLS_DAMPING", "KLS_FREQ", "KLS_NORM")):
+            raise ValueError("KLS_* knobs need KLS=1")
+        return extra, ""
+    if env[KLS_ENV] != "1":
+        raise ValueError(f"{KLS_ENV} must be 1, got {env[KLS_ENV]!r}")
+    out, suffix = (*extra, "matrix_direction=kl_shampoo"), "-kls"
+    for key, field, cast in (("KLS_BETA", "kls_beta", float), ("KLS_DAMPING", "kls_damping", float),
+                             ("KLS_FREQ", "kls_freq", int), ("KLS_NORM", "kls_norm", str)):
+        raw = env.get(key)
+        if raw:
+            value = cast(raw)
+            out += (f"{field}={value!r}" if cast is not str else f"{field}={value}",)
+            suffix += f"-{key[4:].lower()[0]}{value:g}" if cast is not str else f"-{value}"
+    return out, suffix
+
+
 RADIAL_NORM_REPLAY_ENV = "RADIAL_NORM_REPLAY"
 """Operator node nrp (2026-12-04): a ``norm_replay`` table (file name in experiments/grug/fast_track) that sets every
 learned-radius slice's norm per update (``radial_norm_replay``) on the radial carrier. Unset adds nothing."""
@@ -1885,6 +1911,8 @@ def ladder(args) -> None:
     extra, suffix = adam_align_extras(extra)
     label += suffix
     extra, suffix = norm_replay_extras(extra)
+    label += suffix
+    extra, suffix = kls_extras(extra)
     label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
