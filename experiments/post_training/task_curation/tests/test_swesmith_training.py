@@ -9,7 +9,6 @@ import pytest
 from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata, read_selection_manifest
 from marin.execution.lazy import ArtifactStep, StepContext
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -130,6 +129,7 @@ def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, 
     assert native.context == task.context
     assert native.environment_requirements.setup_commands[1:] == (BOOTSTRAP,)
     assert native.environment_requirements.environment_variables["HOME"] == "/home/longloop-agent"
+    assert native.environment_requirements.execution_user == "longloop-agent"
     assert native.environment_requirements.working_directory == "/testbed"
     assert isinstance(native.grader, ScriptGrader)
     assert isinstance(native.grader.placement, AgentMachine)
@@ -139,9 +139,7 @@ def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, 
     assert manifest.tasks[task.id].grader_kind == GraderKind.IMAGE
 
 
-def test_native_selection_rejects_changed_bootstrap_or_execution_identity(task):
+def test_native_selection_rejects_changed_bootstrap(task):
     modified = task.model_copy(update={"environment_requirements": EnvironmentRequirements(setup_commands=("true",))})
     with pytest.raises(ValueError, match="does not match the admitted SWESmith setup"):
         lower_swesmith_task(modified, SWESMITH_MACHINE, {})
-    with pytest.raises(UnsupportedHarborFeature, match="deployment expects learner"):
-        lower_swesmith_task(task, SWESMITH_MACHINE.model_copy(update={"user": "learner"}), {})

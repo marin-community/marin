@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -193,15 +194,17 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
     configurations = []
     connections = []
 
-    def factory(client_factory, **kwargs):
-        connections.append(client_factory().config)
-        return SimpleNamespace()
+    class SessionRecorded(RuntimeError):
+        pass
 
-    monkeypatch.setattr(
-        "daytona.AsyncDaytona",
-        lambda config: SimpleNamespace(config=config),
-    )
-    monkeypatch.setattr("harbor.environments.daytona.DaytonaMachineFactory", factory)
+    class RecordingClient:
+        def __init__(self, config):
+            connections.append(config)
+
+        async def __aenter__(self):
+            raise SessionRecorded
+
+    monkeypatch.setattr("daytona.AsyncDaytona", RecordingClient)
     _capture_job_config(monkeypatch, tmp_path)
 
     async def create(config, *, host_capabilities, guest_environment):
@@ -209,7 +212,7 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
         monkeypatch.setenv("DAYTONA_API_KEY", "changed-after-snapshot")
         monkeypatch.setenv("DAYTONA_API_URL", "https://changed.invalid/api")
         monkeypatch.setenv("DAYTONA_TARGET", "changed-target")
-        EnvironmentFactory.create_environment_from_config(
+        environment = EnvironmentFactory.create_environment_from_config(
             config.environment,
             environment_dir=tmp_path,
             environment_name="test",
@@ -222,6 +225,9 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
             guest_environment=guest_environment,
         )
         assert guest_environment == {}
+        async with asyncio.TaskGroup() as service_tasks:
+            with pytest.raises(SessionRecorded):
+                await environment.start(False, service_tasks=service_tasks)
         if fail:
             raise RuntimeError("command failed after backend construction")
         return _FakeJob(config, tmp_path)

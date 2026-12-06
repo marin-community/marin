@@ -16,8 +16,9 @@ from rolloutengine.models import (
     RolloutOperation,
     TaskRolloutSpec,
 )
+from shellbox.image import TaskResource
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import Hold, Restart

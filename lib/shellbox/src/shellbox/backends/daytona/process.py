@@ -13,6 +13,7 @@ from pathlib import Path
 
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
 from daytona._async.process import AsyncProcess
+from rigging.task_errors import setup_exit_is_task_failure
 
 from shellbox import process_framing
 from shellbox.backends.daytona import bridge
@@ -112,7 +113,7 @@ class DaytonaProcessSession(StreamProcessSession):
             self._stdout_frames.finish()
             self._stderr_lines.finish()
             if self._code is None:
-                raise RuntimeError("Daytona process stream ended without a complete exit frame")
+                await self._raise_for_missing_exit_frame()
         except asyncio.CancelledError:
             if self._closing is None:
                 self._error = MachineTerminated("Daytona process stream was interrupted")
@@ -123,6 +124,17 @@ class DaytonaProcessSession(StreamProcessSession):
             await self._output.finish(self._error)
             if self._error is not None and self._closing is None:
                 own_cleanup(self.close())
+
+    async def _raise_for_missing_exit_frame(self) -> None:
+        """Tell a bridge that failed to run, as without ``python3``, from a stream that lost its connection."""
+        assert self._command is not None
+        async with self._provider_failures():
+            command = await self._process.get_session_command(
+                self.name, self._command, request_timeout=INTERRUPT_TIMEOUT
+            )
+        if command.exit_code is not None and setup_exit_is_task_failure(command.exit_code):
+            raise RuntimeError(f"The Daytona process bridge exited with code {command.exit_code}")
+        raise ConnectionError("Daytona process stream ended without a complete exit frame")
 
     async def _receive_stdout(self, text: str) -> None:
         for frame in self._stdout_frames.feed(text.encode("ascii").translate(None, STREAM_MARKER_BYTES)):

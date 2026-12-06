@@ -22,6 +22,7 @@ from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl import skyrl as skyrl_api
 from rigging.provenance import Provenance
@@ -266,7 +267,9 @@ def test_submission_exit_codes_and_publication_retries(
             lambda *args, **kwargs: pytest.fail("Cached coordinator run invoked native execution"),
         )
     arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--run"]
-    if case != "data-short":
+    if case == "child":
+        arguments.extend(["--tracking-gh-issue", "marin-community/marin#73"])
+    elif case != "data-short":
         arguments.extend(["--issue", "73"])
     if case != "unexpected":
         arguments.append("--wait")
@@ -316,6 +319,9 @@ def test_submission_exit_codes_and_publication_retries(
     set_job_info(None)
     result = CliRunner().invoke(selected, invoked)
     assert result.exit_code == expected, (result.output, result.exception)
+    # "data-short" passes no --issue; its run is already stored under issue 73, like a retry.
+    launch_tags = job_pb2.JobTags(category="rl", gh_issue="https://github.com/marin-community/marin/issues/73")
+    assert [call.kwargs["tags"] for call in client.submit.call_args_list] == [launch_tags] * client.submit.call_count
     if "candidate-compose" in case:
         assert "Compose document 1/2" in result.output
     if case == "unexpected":
@@ -384,6 +390,8 @@ def test_submission_exit_codes_and_publication_retries(
         repeated.output,
         repeated.exception,
     )
+    # The retry passed no --issue: its coordinator is still tagged with the run's stored issue.
+    assert [call.kwargs["tags"] for call in client.submit.call_args_list] == [launch_tags] * client.submit.call_count
     recovered = printed_status(repeated.stdout)
     assert recovered["publication"]["unserved_records"] == [] and recovered["publication"]["errors"] == []
     assert {row["attempt_id"]: row["issue"] for row in recovered["runs"]} == (
@@ -395,3 +403,18 @@ def test_submission_exit_codes_and_publication_retries(
     else:
         cached = next(row for row in published[previously_published:] if row["attempt_id"] == "native-0")
         assert cached["issue"] == 73
+
+
+@pytest.mark.parametrize(
+    ("flag", "issue", "message"),
+    [
+        ("--tracking-gh-issue", "other-org/other-repo#73", "is not in marin-community/marin"),
+        ("--issue", "https://github.com/marin-community/marin/pull/73", "is not an issue"),
+    ],
+)
+def test_the_issue_flags_refuse_what_is_not_a_marin_issue(flag, issue, message):
+    arguments = ["--preset", "speed-short", "--version", "dev", "--plan", flag, issue]
+
+    refused = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(arguments)), arguments)
+
+    assert refused.exit_code == 4 and message in refused.output
