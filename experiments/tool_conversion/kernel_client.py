@@ -11,18 +11,53 @@ Read README.md, "Scope and limits — read before reuse", before using this entr
 
 import sys
 import time
+import traceback
 from pathlib import Path
 
-from jupyter_client import BlockingKernelClient
+try:
+    from jupyter_client import BlockingKernelClient
+except ImportError:
+    BlockingKernelClient = None
+
+
+def run_cell_direct() -> None:
+    """Execute the cell in this interpreter when no kernel can start.
+
+    The persistent-kernel contract degrades to per-cell execution: stdout, stderr and
+    error exit status still flow through, but state does not survive between cells. The
+    degradation is announced on stderr so the conversation can see it.
+    """
+    print(
+        "kernel unavailable; executing the cell directly — state does not persist between cells",
+        file=sys.stderr,
+        flush=True,
+    )
+    failed = False
+    try:
+        code = sys.stdin.read()
+        exec(compile(code, "<cell>", "exec"), {"__name__": "__main__"})
+    except SystemExit:
+        raise
+    except BaseException:
+        traceback.print_exc()
+        failed = True
+    if failed:
+        raise SystemExit(1)
 
 
 def main() -> None:
-    client = BlockingKernelClient(connection_file=sys.argv[1])
+    if BlockingKernelClient is None:
+        run_cell_direct()
+        return
     deadline = time.monotonic() + 30
     while not Path(sys.argv[1]).exists():
         if time.monotonic() >= deadline:
-            raise TimeoutError("Kernel did not start")
+            # The kernel never started (no deps or a failed launch): degrade to direct
+            # execution rather than failing every cell of the conversation.
+            run_cell_direct()
+            return
         time.sleep(0.01)
+    client = BlockingKernelClient(connection_file=sys.argv[1])
     client.load_connection_file()
     client.start_channels()
     failed = False
