@@ -55,6 +55,7 @@ from experiments.post_training.task_curation.datasets.nemo_tool_calls import sou
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
@@ -74,6 +75,7 @@ from experiments.post_training.task_curation.selection import (
     ReleaseAdmission,
     ReleasedSource,
     SelectionRecipe,
+    ValidationReceipt,
     eval_lite_step,
     task_selection_step,
     validation_task,
@@ -82,6 +84,7 @@ from experiments.post_training.task_curation.swe_verified_release import convert
 from experiments.post_training.task_curation.tests.conversion import converted_task
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
+ZERO_SHA256 = "0" * 64
 
 
 @pytest.fixture(autouse=True)
@@ -438,6 +441,30 @@ def released_recipe(release: ReleasedSource, **options) -> SelectionRecipe:
     ).model_copy(update=options)
 
 
+def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
+    """Write a release in the lowered envelope form: one row per lowered_task_spec envelope."""
+    rows = [
+        {LOWERED_TASK_SPEC_COLUMN: json.dumps(LoweredSpec(task, MachineShape(), MachineShape()).envelope())}
+        for task in tasks
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return ReleasedSource(
+        uri=str(path),
+        version="2026.11.04",
+        rows=len(tasks),
+        format=PanelFormat.LOWERED,
+        family="agentic",
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        agentic=True,
+        license="Apache-2.0",
+    )
+
+
+def validation_receipt(path: Path, checks: dict[str, dict]) -> ValidationReceipt:
+    path.write_text(json.dumps(checks))
+    return ValidationReceipt(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), checks=tuple(checks))
+
+
 @pytest.mark.parametrize(
     ("setup_suffix", "existing_commands", "error"),
     [
@@ -534,7 +561,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     )
     curated = {one_turn: admitted_source(tmp_path / "curated", [one_turn_task])}
     step = task_selection_step(curated, settings)
-    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": "0" * 64}),)})
+    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": ZERO_SHA256}),)})
     assert step.fingerprint() != task_selection_step(curated, changed).fingerprint()
 
     replacement = task_file(tmp_path / "replacement.parquet", [repeated, alias, skipped, source_task("replaced")])
@@ -594,7 +621,7 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     if fault in ("harness", "harness-without-tag"):
         task = harness_task(("harbor",) if fault == "harness" else ())
     release = released_training(tmp_path / "release.parquet", task)
-    update = {"digest": {"sha256": "0" * 64}, "count": {"rows": 2}, "tag": {"agentic": False}}
+    update = {"digest": {"sha256": ZERO_SHA256}, "count": {"rows": 2}, "tag": {"agentic": False}}
     release = release.model_copy(update=update.get(fault, {}))
     release = release.model_copy(update={"admission": released_probe(tmp_path, release, (task,), graded=1)})
     settings = released_recipe(
@@ -633,7 +660,7 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
         graded = 44 if fault == "coverage" else len(admitted)
         probe = released_probe(tmp_path, release, admitted, graded=graded, pin=fault != "pin")
         if fault == "hash":
-            probe = probe.model_copy(update={"sha256": "0" * 64})
+            probe = probe.model_copy(update={"sha256": ZERO_SHA256})
         release = release.model_copy(update={"admission": probe})
     step = task_selection_step({}, released_recipe(release))
     with pytest.raises(RuntimeError) as raised:
@@ -642,14 +669,75 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
+def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
+    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    lowered = selection_module.with_agentic_tag(source_task("lowered-task"))
+    release = lowered_release(tmp_path / "lowered.parquet", lowered)
+    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"rows": 1}})
+    release = release.model_copy(update={"validation_receipt": receipt})
+    step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
+    root = Path(run(step)[0].path)
+    assert [task.id for task in read_tasks(root / TRAIN_FILENAME)] == ["lowered-task"]
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["first_use_admissions"][release.uri] == {
+        "receipt": receipt.uri,
+        "sha256": receipt.sha256,
+        "checks": ["conversion"],
+    }
+
+
+@pytest.mark.parametrize("fault", ["digest", "checks"])
+def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    task = selection_module.with_agentic_tag(source_task("first-use"))
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    checks = {"conversion": {"rows": 1}, "image_repin": {"mirrored": 1}}
+    receipt = validation_receipt(tmp_path / "receipt.json", checks)
+    if fault == "digest":
+        receipt = receipt.model_copy(update={"sha256": ZERO_SHA256})
+    if fault == "checks":
+        receipt = receipt.model_copy(update={"checks": ("absent",)})
+    release = release.model_copy(update={"validation_receipt": receipt})
+    step = task_selection_step({}, released_recipe(release))
+    with pytest.raises(RuntimeError):
+        run(step)
+    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
+    excluded = source_task("excluded")
+    shared = source_task("shared")
+    settings = recipe(tmp_path).model_copy(
+        update={
+            "sources": {"fixture:first": "calibforge", "fixture:second": "terminal_pivot"},
+            "family_limits": {"calibforge": None, "terminal_pivot": None},
+            "heldout": (),
+            "exclusions": (task_file(tmp_path / "excluded.parquet", [excluded]),),
+        }
+    )
+    curated = {
+        "fixture:first": admitted_source(
+            tmp_path / "first",
+            [source_task("a"), shared, excluded, excluded.model_copy(update={"id": "excluded-alias"})],
+        ),
+        "fixture:second": admitted_source(
+            tmp_path / "second", [source_task("b"), shared.model_copy(update={"id": "shared-alias"})]
+        ),
+    }
+    output = Path(run(task_selection_step(curated, settings))[0].path)
+    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == {"a", "b", "shared"}
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["training_rows"] == 3
+    assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
+    assert summary["source_counts"]["fixture:first"]["excluded"] == 2
+    assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
-    agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
-    evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            assert ReleasedSource.model_validate(source).admission is not None, recipe.name
+    eval_lite_path = recipes / "eval-lite.json"
+    evaluation = EvalLiteRecipe.model_validate_json(eval_lite_path.read_text())
 
     def curated(sources):
         return {
@@ -658,6 +746,15 @@ def test_grader_admission_preserves_published_selection_fingerprints():
             )
             for index, name in enumerate(sorted(set(sources)))
         }
+
+    for path in recipes.glob("*.json"):
+        if path == eval_lite_path:
+            continue
+        selection = SelectionRecipe.model_validate_json(path.read_text())
+        for release in selection.released:
+            assert release.admission is not None or release.validation_receipt is not None, path.name
+        # Building the step validates family coverage and the AAII category for each release.
+        task_selection_step(curated(selection.sources), selection)
 
     training_sources = curated(training.sources)
     assert "released" not in training.model_dump(mode="json")
@@ -668,7 +765,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
     assert task_selection_step(training_sources, explicit).fingerprint() != "7fb51836"
     evaluation_sources = curated(part.source_id for part in evaluation.sources)
     assert eval_lite_step(evaluation_sources, evaluation).fingerprint() == "4fd3f893"
-    task_selection_step(curated(agentic.sources), agentic)
 
 
 @pytest.mark.parametrize("shared_id", ["shared-unsampled", "shared-alias"])

@@ -33,7 +33,7 @@ from finestore.schema import arrow_schema
 from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
@@ -97,10 +97,16 @@ HELDOUT_FAMILIES = MappingProxyType(
 AAII_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
+        "calibforge": "coding",
         "calendar": "format",
         "competitive_coding": "coding",
+        "curriculum_easy": "coding",
+        "math_tir": "scientific_reasoning",
+        "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "swe_rebench": "coding",
+        "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
 )
@@ -130,6 +136,7 @@ LOCAL_GRADERS = frozenset((GraderKind.IN_PROCESS, GraderKind.PACKAGE))
 class PanelFormat(StrEnum):
     HISTORICAL = "historical"
     TASK_SPEC = "task_spec"
+    LOWERED = "lowered"
     TASK_DIGEST = "task_digest"
     NORMALIZED = "normalized"
     EVALUATION = "evaluation"
@@ -151,13 +158,35 @@ class ReleaseAdmission(BaseModel):
     sha256: str
 
 
+class ValidationReceipt(BaseModel):
+    """First-use admission: the release's own validation receipt, read and pinned by digest.
+
+    A released source with no prior training attempts enters a selection through the
+    validation evidence its publisher shipped with it. Each named check must appear in
+    the receipt document; admission cites it instead of a probe selection's attempts.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    uri: str
+    sha256: str
+    checks: tuple[str, ...] = ()
+
+
 class ReleasedSource(HeldoutSource):
-    format: Literal[PanelFormat.TASK_SPEC]
+    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     family: str
     sha256: str
     agentic: bool
     license: str
     admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
+    validation_receipt: ValidationReceipt | None = Field(default=None, exclude_if=lambda receipt: receipt is None)
+
+    @model_validator(mode="after")
+    def refuse_both_admission_inputs(self) -> "ReleasedSource":
+        if self.admission is not None and self.validation_receipt is not None:
+            raise ValueError(f"Released source declares both admission and validation_receipt: {self.uri}")
+        return self
 
 
 class SelectionRecipe(BaseModel):
@@ -168,7 +197,8 @@ class SelectionRecipe(BaseModel):
     name: str
     version: str
     sources: dict[str, str]
-    family_limits: dict[str, PositiveInt]
+    # None retains every eligible task after exclusions and deduplication.
+    family_limits: dict[str, PositiveInt | None]
     source_limits: dict[str, PositiveInt] | None = None
     heldout: tuple[HeldoutSource, ...]
     exclusions: tuple[HeldoutSource, ...] = ()
@@ -379,6 +409,12 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
     )
 
 
+def _parse_lowered_task_spec(raw: str) -> TaskSpec:
+    """Validate a lowered envelope row's task, refusing duplicate JSON keys."""
+    document = json.loads(raw, object_pairs_hook=unique_object)
+    return TaskSpec.model_validate(document["task"])
+
+
 def _panel_source_tasks(
     source: HeldoutSource, grader_environments: Mapping[str, EnvironmentRequirements]
 ) -> Iterator[TaskSpec]:
@@ -394,6 +430,11 @@ def _panel_source_tasks(
         tasks = (TaskSpec.model_validate_json(value) for value in raw if value is not None)
     elif source.format == PanelFormat.HISTORICAL:
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
+    elif source.format == PanelFormat.LOWERED:
+        tasks = (
+            _parse_lowered_task_spec(row[LOWERED_TASK_SPEC_COLUMN])
+            for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
+        )
     else:
         tasks = (TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]) for row in _parquet_rows(root, TASK_SPEC_COLUMN))
     for task in tasks:
@@ -457,13 +498,23 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
+def _read_pinned(uri: str, expected_sha256: str, label: str) -> bytes:
+    """Read a digest-pinned document, refusing a stale digest."""
+    contents = StoragePath(uri).read_bytes()
+    if hashlib.sha256(contents).hexdigest() != expected_sha256:
+        raise ValueError(f"{label} SHA-256 mismatch: {uri}")
+    return contents
+
+
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
+    receipt = source.validation_receipt
+    if receipt is not None:
+        _admit_first_use_release(receipt)
+        return []
     admission = source.admission
     if admission is None:
         raise ValueError(f"Released source requires admission evidence: {source.uri}")
-    contents = StoragePath(admission.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != admission.sha256:
-        raise ValueError(f"Admission record SHA-256 mismatch: {admission.uri}")
+    contents = _read_pinned(admission.uri, admission.sha256, "Admission record")
     attempts = pq.read_table(
         io.BytesIO(contents), columns=["selection", "task_id", "task_digest", "outcome"]
     ).to_pylist()
@@ -484,9 +535,24 @@ def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     return attempts
 
 
+def _admit_first_use_release(receipt: ValidationReceipt) -> None:
+    """Validate a first-use receipt: a stale digest or missing named checks refuses admission.
+
+    A first-use release has no prior probe history, so the receipt itself is the
+    admission evidence the selection records.
+    """
+    contents = _read_pinned(receipt.uri, receipt.sha256, "Validation receipt")
+    if receipt.checks:
+        document = json.loads(contents)
+        if not isinstance(document, dict) or any(check not in document for check in receipt.checks):
+            raise ValueError(f"Validation receipt does not record its named checks: {receipt.uri}")
+
+
 def _check_release_admission(
     source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
 ) -> None:
+    if source.validation_receipt is not None:
+        return
     observed = set()
     graded = set()
     for attempt in attempts:
@@ -508,18 +574,37 @@ def with_agentic_tag(task: TaskSpec) -> TaskSpec:
     return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
 
 
-def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
-    contents = StoragePath(source.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != source.sha256:
-        raise ValueError(f"Released source SHA-256 mismatch: {source.uri}")
+def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
+    contents = _read_pinned(source.uri, source.sha256, "Released source")
     parquet = pq.ParquetFile(io.BytesIO(contents))
     count = parquet.metadata.num_rows
     if count != source.rows:
         raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}, read {count}")
+    return parquet
+
+
+def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
+    available = set(columns)
+    if source.format == PanelFormat.LOWERED:
+        if LOWERED_TASK_SPEC_COLUMN not in available:
+            raise ValueError(f"Lowered release lacks its envelope column: {source.uri}")
+        return LOWERED_TASK_SPEC_COLUMN
+    if TASK_SPEC_COLUMN not in available:
+        raise ValueError(f"TaskSpec release lacks its task column: {source.uri}")
+    return TASK_SPEC_COLUMN
+
+
+def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+    parquet = _release_parquet(source)
+    column = _release_column(source, tuple(parquet.schema_arrow.names))
     released = set()
-    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[TASK_SPEC_COLUMN]):
+    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            task = TaskSpec.model_validate_json(raw)
+            task = (
+                _parse_lowered_task_spec(raw)
+                if column == LOWERED_TASK_SPEC_COLUMN
+                else TaskSpec.model_validate_json(raw)
+            )
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
@@ -628,9 +713,7 @@ def write_training(
         for source in sources:
             release = releases.get(source.source_id)
             rows = (
-                _released_records(release, attempts[source.source_id])
-                if release is not None
-                else _admitted_records(source)
+                _release_tasks(release, attempts[source.source_id]) if release is not None else _admitted_records(source)
             )
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
@@ -673,11 +756,14 @@ def write_training(
             ]
         )
         for group, limit, sources in groups:
-            count, sample = seeded_sample(
-                candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
-            )
-            if count < limit:
-                raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
+            if limit is None:
+                sample = sorted(candidates(sources), key=lambda row: seeded_order(row.task_id, config.recipe.seed))
+            else:
+                count, sample = seeded_sample(
+                    candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
+                )
+                if count < limit:
+                    raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
@@ -740,11 +826,15 @@ def prepare(config: SelectionConfig) -> None:
         )
 
         harness_datasets: set[str] = set()
+        # Only families with written rows appear: rl_compose treats every summary key as a
+        # sampleable family, so a family emptied by exclusions must not be listed.
+        training_family_counts: Counter[str] = Counter()
 
         def manifest_rows():
             yield from annotations
             for batch in pq.ParquetFile(directory / TRAIN_FILENAME).iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 for value in batch.to_pylist():
+                    training_family_counts[value["family"]] += 1
                     row = _active_selection_row(value)
                     if row.grader_kind == GraderKind.HARNESS:
                         harness_datasets.add(TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN]).source.dataset)
@@ -767,7 +857,7 @@ def prepare(config: SelectionConfig) -> None:
             "sources": [asdict(source) for source in config.sources],
             "source_counts": {source: asdict(count) for source, count in counts.items()},
             "training_rows": sum(count.selected for count in counts.values()),
-            "training_family_counts": dict(sorted(config.recipe.family_limits.items())),
+            "training_family_counts": dict(sorted(training_family_counts.items())),
             "validation_rows": len(selection.sample),
             "full_validation_rows": len(selection.full),
             "validation_family_counts": selection.family_counts,
@@ -775,8 +865,24 @@ def prepare(config: SelectionConfig) -> None:
         }
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
+        first_use = _first_use_admissions(config.recipe)
+        if first_use:
+            summary["first_use_admissions"] = first_use
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
         _publish_selection(directory, config.output_path, task_files, summary)
+
+
+def _first_use_admissions(recipe: SelectionRecipe) -> dict[str, dict[str, Any]]:
+    """The receipt each first-use release was admitted through, for the publication summary."""
+    return {
+        source.uri: {
+            "receipt": source.validation_receipt.uri,
+            "sha256": source.validation_receipt.sha256,
+            "checks": list(source.validation_receipt.checks),
+        }
+        for source in recipe.released
+        if source.validation_receipt is not None
+    }
 
 
 def _publish_selection(directory: Path, output_path: str, task_files: tuple[str, ...], summary: dict[str, Any]) -> None:
