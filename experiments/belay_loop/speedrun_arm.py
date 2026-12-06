@@ -1634,8 +1634,13 @@ def embed_lr_mult_from_env(env=None) -> float | None:
     return mult
 
 
-def embed_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str, ...], str]:
-    """The optimizer overrides and label suffix for a separate token_embed LR multiplier."""
+def embed_lr_mult_extras(
+    extra: tuple[str, ...], mult: float, *, adam_align: bool = False
+) -> tuple[tuple[str, ...], str]:
+    """The optimizer overrides and label suffix for a separate token_embed LR multiplier. With ADAM_ALIGN set (node
+    aae) the table keeps X0281's AdamC rule at ``mult`` x the Adam LR, so no ``embed_optimizer`` is set."""
+    if adam_align:
+        return (*extra, f"embed_lr_mult={mult!r}"), f"-el{mult:g}"
     return (*extra, "embed_optimizer=ademamix", f"embed_lr_mult={mult!r}"), f"-el{mult:g}"
 
 
@@ -1873,7 +1878,7 @@ def ladder(args) -> None:
         label += suffix
     embed_mult = embed_lr_mult_from_env()
     if embed_mult is not None:
-        extra, suffix = embed_lr_mult_extras(extra, embed_mult)
+        extra, suffix = embed_lr_mult_extras(extra, embed_mult, adam_align=bool(os.environ.get(ADAM_ALIGN_ENV)))
         label += suffix
     extra, suffix = radial_pin_extras(extra)
     label += suffix

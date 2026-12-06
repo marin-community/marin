@@ -39,6 +39,7 @@ def test_validation():
         _optimizer(adam_align="muonc", adam_lr_mult=2.0)
     assert _optimizer().adam_align == ""
     assert _optimizer(adam_align="muonc").adam_align == "muonc"
+    assert _optimizer(adam_align="muonc", embed_lr_mult=4.0).embed_lr_mult == 4.0  # node aae
 
 
 def test_env_helper():
@@ -48,13 +49,21 @@ def test_env_helper():
     assert adam_align_extras(("a=1",), {"ADAM_ALIGN": "muonc"}) == (("a=1", "adam_align=muonc"), "-aamuonc")
     with pytest.raises(ValueError):
         adam_align_extras((), {"ADAM_ALIGN": "x0281"})
+    from experiments.belay_loop.speedrun_arm import embed_lr_mult_extras
+
+    assert embed_lr_mult_extras(("a=1",), 4.0, adam_align=True) == (("a=1", "embed_lr_mult=4.0"), "-el4")
 
 
 def check_adam_align() -> None:
     from jax.sharding import AxisType, Mesh
 
     from experiments.grug.fast_track.model import Transformer
-    from experiments.grug.fast_track.optimizer import ADAMC_ADAM_GROUP, MUONC_ADAMC_DECAY, MUONC_ADAMW_DECAY
+    from experiments.grug.fast_track.optimizer import (
+        ADAMC_ADAM_GROUP,
+        ADAMC_EMBED_GROUP,
+        MUONC_ADAMC_DECAY,
+        MUONC_ADAMW_DECAY,
+    )
 
     mesh = Mesh(
         np.asarray(jax.devices()[:2]).reshape((1, 2, 1, 1)),
@@ -70,12 +79,16 @@ def check_adam_align() -> None:
         "base": dataclasses.replace(_optimizer(), **sched),
         "plain": dataclasses.replace(_optimizer(gate_router_weight_decay=0.0), **sched),
         "align": dataclasses.replace(_optimizer(adam_align="muonc"), **sched),
+        "align_e4": dataclasses.replace(_optimizer(adam_align="muonc", embed_lr_mult=4.0), **sched),  # node aae
     }
     labels = {name: _leaves(cfg.create_mask(params)) for name, cfg in configs.items()}
     moved = sorted(k for k, v in labels["align"].items() if v != labels["base"][k])
     assert moved and all(labels["align"][k] == ADAMC_ADAM_GROUP for k in moved), moved
     assert any("token_embed" in k for k in moved) and any(k.endswith(".router") for k in moved), moved
     assert all("token_embed" in k or k.endswith(".router") for k in moved), moved
+    # node aae: only token_embed moves on (to adamc_embed); every other leaf keeps aam's label.
+    e4_moved = sorted(k for k, v in labels["align_e4"].items() if v != labels["align"][k])
+    assert e4_moved and all("token_embed" in k and labels["align_e4"][k] == ADAMC_EMBED_GROUP for k in e4_moved)
     adam_leaves = [k for k, v in labels["base"].items() if v in _ADAM_LABELS and k not in moved]
     other = [k for k in labels["base"] if k not in moved and k not in adam_leaves]
     flat = _leaves(params)
@@ -96,6 +109,20 @@ def check_adam_align() -> None:
             lr = float(adam_lr(k))
             for leaf in other:
                 np.testing.assert_array_equal(out["align"][leaf], out["base"][leaf], err_msg=f"step {k} {leaf}")
+            for leaf in labels["align"]:
+                if leaf in e4_moved:
+                    # AdamC at 4 x the Adam LR: 4 x plain Adam's update minus (4 lr)^2 / (4 peak) lambda p.
+                    p = np.asarray(flat[leaf], np.float64)
+                    want = 4.0 * np.asarray(out["plain"][leaf], np.float64)
+                    want -= 4.0 * lr * lr / peak * MUONC_ADAMC_DECAY * p
+                    np.testing.assert_allclose(out["align_e4"][leaf], want, rtol=2e-5, atol=1e-9,
+                                               err_msg=f"step {k} e4 {leaf}")
+                elif labels["align"][leaf] == ADAMC_ADAM_GROUP:
+                    # The router weights share a group whose membership changed: same math, different fusion.
+                    np.testing.assert_allclose(out["align_e4"][leaf], out["align"][leaf], rtol=1e-6, atol=1e-12,
+                                               err_msg=f"step {k} {leaf}")
+                else:
+                    np.testing.assert_array_equal(out["align_e4"][leaf], out["align"][leaf], err_msg=f"step {k} {leaf}")
             for leaf in adam_leaves:
                 p = np.asarray(flat[leaf], np.float64)
                 want = np.asarray(out["plain"][leaf], np.float64) - (lr * MUONC_ADAMW_DECAY * p if p.ndim >= 2 else 0.0)

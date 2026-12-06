@@ -376,6 +376,9 @@ MUONC_ADAMC_DECAY = 0.3
 """``adam_align=muonc``: AdamC lambda of the ``adamc_adam`` group (router weights and token_embed), X0281's
 ``adamc_adam_decay``: ``p <- p - lr_t u - (lr_t^2 / lr_peak) lambda p``."""
 ADAMC_ADAM_GROUP = "adamc_adam"
+ADAMC_EMBED_GROUP = "adamc_embed"
+"""``adam_align=muonc`` with ``embed_lr_mult`` m != 1 (operator node aae): token_embed alone, AdamC at m x the Adam LR,
+``p <- p - m lr_t u - (m lr_t)^2 / (m lr_peak) lambda p`` (X0281's AdamC rule with its LR scaled by m)."""
 # Node hyb: the Muon-matrix groups (group 1) of either carrier; every other group is group 2. The same set as
 # angle_path_io.PATH_LABELS.
 HYB_MATRIX_LABELS = ("muonh", "muonh_radial", "kda_beta", "kda_beta_radial")
@@ -637,7 +640,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``kda_decay``, ``null_gain``, ``router``) is AdamW with decay ``MUONC_ADAMW_DECAY`` on its rank >= 2 leaves in
     place of the recipe's annealed gate/router decay; (b) the MoE router weights and ``token_embed`` move to the
     ``adamc_adam`` group, Adam at the Adam LR with AdamC decay ``MUONC_ADAMC_DECAY``. Needs the recipe's embedding
-    and Adam LR (no ``embed_optimizer`` / ``embed_lr_mult`` / ``adam_lr_mult``). Empty: off (exactly as before)."""
+    optimizer and Adam LR (no ``embed_optimizer`` / ``adam_lr_mult``). With ``embed_lr_mult`` m != 1 (node aae)
+    token_embed alone moves on to ``adamc_embed``: the same AdamC rule at m x the Adam LR. Empty: off (exactly as
+    before)."""
     radial_r0_mult: float = 1.0
     """belay-wn node bnr: the initial radius r0 of every learned-radius sphere (the ``muonh_radial`` and
     ``kda_beta_radial`` leaves) as a multiple of the model's init: those leaves are multiplied by this at init
@@ -1260,6 +1265,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     _fixed_decoupled_decay(MUONC_ADAMC_DECAY * adam_lr / adam_peak),
                     optax.scale(-adam_lr),
                 )
+                if self.embed_lr_mult != 1.0:
+                    # Node aae: token_embed on the same AdamC rule at embed_lr_mult x the Adam LR; the decay term
+                    # (m lr_t)^2 / (m lr_peak) lambda = m lr_t^2 / lr_peak lambda.
+                    transforms[ADAMC_EMBED_GROUP] = optax.chain(
+                        adam_moments(self.beta1, self.beta2),
+                        _fixed_decoupled_decay(MUONC_ADAMC_DECAY * adam_lr / adam_peak),
+                        optax.scale(-adam_lr * self.embed_lr_mult),
+                    )
             if self.radial_muonh is not None and self.radial_norm_replay:
                 # node nrp: the plain sphere step at the same angular LR, then each slice's radius from the table.
                 from experiments.grug.fast_track.norm_replay import norm_replay
@@ -1337,7 +1350,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"kda_beta_group must be kda_beta or adam, got {self.kda_beta_group!r}")
         if self.embed_weight_decay and self.embed_optimizer not in (EmbedOptimizer.ADEMAMIX, EmbedOptimizer.ADAM):
             raise ValueError("embed_weight_decay needs embed_optimizer ademamix or adam")
-        if self.embed_lr_mult != 1.0 and self.embed_optimizer == EmbedOptimizer.ADAM_GROUP:
+        if self.embed_lr_mult != 1.0 and self.embed_optimizer == EmbedOptimizer.ADAM_GROUP and not self.adam_align:
             raise ValueError("embed_lr_mult needs token_embed in its own group (embed_optimizer other than adam_group)")
         if not (math.isfinite(self.embed_lr_mult) and self.embed_lr_mult > 0.0):
             raise ValueError(f"embed_lr_mult must be positive and finite, got {self.embed_lr_mult!r}")
@@ -1346,11 +1359,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         if self.adam_align and (
             self.muonw
             or self.embed_optimizer != EmbedOptimizer.ADAM_GROUP
-            or self.embed_lr_mult != 1.0
             or self.adam_lr_mult != 1.0
         ):
-            raise ValueError("adam_align replaces the Adam side of the MuonH recipe: no muonw, embed_optimizer, "
-                             "embed_lr_mult or adam_lr_mult with it")
+            raise ValueError("adam_align replaces the Adam side of the MuonH recipe: no muonw, embed_optimizer or "
+                             "adam_lr_mult with it")
         if self.radial_muonh is not None and self.radial_muonh not in RADIAL_MODES:
             raise ValueError(f"radial_muonh must be None or one of {RADIAL_MODES}, got {self.radial_muonh!r}")
         if self.radial_muonh == "softcap" and not self.radial_muonh_cap > 0:
@@ -1621,6 +1633,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # Inkling rel-pos weights; value embeddings and their mixing weights; small per-layer gates.
             if ".rel_pos." in path_lower or _ADAM_LEAVES.search(path_lower):
                 return "adam"
+            if self.adam_align == "muonc" and self.embed_lr_mult != 1.0 and _TOKEN_EMBED.search(path_lower):
+                return ADAMC_EMBED_GROUP  # node aae
             if self.adam_align == "muonc" and (_TOKEN_EMBED.search(path_lower) or _is_router_weight(path_lower)):
                 return ADAMC_ADAM_GROUP  # node aam, as X0281's muonc_anneal_adamc
             if _TOKEN_EMBED.search(path_lower) and self.embed_optimizer != EmbedOptimizer.ADAM_GROUP:
