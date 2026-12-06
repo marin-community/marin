@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -1570,3 +1571,57 @@ def test_prune_skips_delete_prefix_when_object_store_metadata_delete_fails(tmp_p
     checkpointer._do_rm_checkpoint(cp_url)
 
     assert not delete_prefix_called
+
+
+def _make_idle(*paths: pathlib.Path) -> None:
+    idle = time.time() - checkpoint_module._INCOMPLETE_CHECKPOINT_IDLE.total_seconds() - 5
+    for path in paths:
+        os.utime(path, (idle, idle))
+
+
+def test_checkpointer_startup_cleans_abandoned_incomplete_checkpoints(tmp_path):
+    base_path = tmp_path / "checkpoints"
+    temp_path = tmp_path / "temporary"
+
+    complete_dir = base_path / "step-100"
+    complete_dir.mkdir(parents=True)
+    (complete_dir / checkpoint_module.CHECKPOINT_METADATA_FILENAME).write_text(
+        json.dumps({"step": 100, "timestamp": "2026-11-28T00:00:00", "is_temporary": False})
+    )
+    abandoned_base = base_path / "step-150"
+    abandoned_base.mkdir(parents=True)
+    abandoned_temp = temp_path / "step-200"
+    abandoned_temp.mkdir(parents=True)
+    unrelated_dir = base_path / "metrics"
+    unrelated_dir.mkdir(parents=True)
+    _make_idle(complete_dir, abandoned_base, abandoned_temp, unrelated_dir)
+
+    disabled = Checkpointer(base_path, None, [], temporary_base_path=temp_path, delete_old_temp_checkpoints=False)
+    disabled.wait_until_finished()
+    assert abandoned_base.exists()
+    assert abandoned_temp.exists()
+
+    checkpointer = Checkpointer(base_path, None, [], temporary_base_path=temp_path, delete_old_temp_checkpoints=True)
+    checkpointer.wait_until_finished()
+    assert complete_dir.exists()
+    assert unrelated_dir.exists()
+    assert not abandoned_base.exists()
+    assert not abandoned_temp.exists()
+
+
+def test_checkpointer_startup_keeps_recently_written_incomplete_checkpoint(tmp_path):
+    base_path = tmp_path / "checkpoints"
+    live_dir = base_path / "step-300"
+    live_dir.mkdir(parents=True)
+    lease_path = live_dir / tensorstore_serialization._WRITER_LEASE_NAME
+    lease_path.write_text("other-host 1\n")
+    _make_idle(live_dir)
+
+    checkpointer = Checkpointer(base_path, None, [], delete_old_temp_checkpoints=True)
+    checkpointer.wait_until_finished()
+    assert live_dir.exists()
+
+    _make_idle(lease_path)
+    checkpointer_after = Checkpointer(base_path, None, [], delete_old_temp_checkpoints=True)
+    checkpointer_after.wait_until_finished()
+    assert not live_dir.exists()
