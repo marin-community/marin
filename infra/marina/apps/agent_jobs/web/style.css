@@ -79,7 +79,7 @@ a { color: var(--green); }
 .till { display: flex; align-items: flex-end; gap: 1.4rem; margin: 0; }
 .pile { display: grid; justify-items: center; min-width: 4.6rem; }
 .pile dd { margin: 0; }
-.stack { display: flex; flex-direction: column-reverse; align-items: center; min-height: .5rem; border-bottom: 2px solid var(--ink); padding: 0 .5rem; }
+.stack { display: flex; flex-direction: column-reverse; align-items: center; min-width: 4rem; min-height: .5rem; border-bottom: 2px solid var(--ink); padding: 0 .5rem; }
 .stack i {
   width: 3rem;
   height: .46rem;
