@@ -215,9 +215,11 @@ def scale_with_okls(
             if not hasattr(p, "ndim") or p.ndim not in (2, 3, 4):
                 raise ValueError(f"OKLS needs 2D/3D/4D matrix leaves, got shape {getattr(p, 'shape', None)}")
             *batch, m, n = p.shape
-            _, fspec, _ = _specs(p.ndim, _expert_sharded(p, mesh))
+            spec, fspec, _ = _specs(p.ndim, _expert_sharded(p, mesh))
             z = lambda d: _put(jnp.zeros((*batch, d, d), jnp.float32), fspec, mesh)  # noqa: E731
-            return OKLSFactors(jnp.zeros(p.shape, jnp.float32), z(m), z(n), z(m), z(n))
+            # Every state leaf is placed as ``update`` returns it: a compiled train step rejects a state whose
+            # sharding changes between calls.
+            return OKLSFactors(_put(jnp.zeros(p.shape, jnp.float32), spec, mesh), z(m), z(n), z(m), z(n))
 
         return OKLSState(jnp.zeros([], jnp.int32), jax.tree.map(one, params))
 

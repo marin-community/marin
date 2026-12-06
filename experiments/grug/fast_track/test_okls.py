@@ -142,12 +142,15 @@ def check_sharded_and_optimizer() -> None:
             sharded = {k: jax.device_put(v, NamedSharding(mesh, specs[k])) for k, v in params.items()}
             state = jax.jit(tx.init)(sharded)
             upd = jax.jit(tx.update)
+            init_specs = jax.tree.map(lambda x: x.sharding.spec, state)
             for step in range(1, 6):
                 grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(10 + step), p.shape), params)
                 ref_dirs, ref_state = tx.update(grads, ref_state, params)
                 g_sh = {k: jax.device_put(v, NamedSharding(mesh, specs[k])) for k, v in grads.items()}
                 dirs, state = upd(g_sh, state, sharded)
                 assert dirs["m4"].sharding.spec == specs["m4"], dirs["m4"].sharding
+                # the compiled train step needs the state's sharding fixed across calls
+                assert jax.tree.map(lambda x: x.sharding.spec, state) == init_specs
                 for k in params:
                     got, want = np.asarray(dirs[k], np.float64), np.asarray(ref_dirs[k], np.float64)
                     if exact:
