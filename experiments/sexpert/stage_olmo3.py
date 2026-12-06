@@ -15,7 +15,8 @@ Three samples land under ``RAW_ROOT`` in marin-us-east-02a:
   same-named pool shard); remaining documents are dropped if their id or exact text appears in the staged
   midtrain sample. Each document goes to ``val`` with probability ``PROBE_VAL_FRACTION`` by a hash of its id.
 
-Usage: ``python -m experiments.sexpert.stage_olmo3 --part {pretrain,midtrain,probe}`` (probe needs midtrain).
+Usage: ``python -m experiments.sexpert.stage_olmo3 --part {pretrain,midtrain,probe}`` (probe needs midtrain). Run it
+with ``HF_HUB_DISABLE_XET=1`` (threaded Xet downloads hung the first midtrain staging). Copies are resumable.
 """
 
 import collections
@@ -25,6 +26,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import random
 
 import click
@@ -88,11 +90,16 @@ def fetch(repo: tuple[str, str], path: str) -> str:
 
 
 def copy_raw(repo: tuple[str, str], files: list[tuple[str, int]], out: str) -> None:
+    fs = fsspec.filesystem("s3")
+
     def one(f):
-        local = fetch(repo, f[0])
         dest = f"{out}/{f[0].split('/', 1)[1]}"
+        if fs.exists(dest) and fs.size(dest) == f[1]:  # resumable: already copied
+            return f[1]
+        local = fetch(repo, f[0])
         with open(local, "rb") as src, fsspec.open(dest, "wb") as dst:
             dst.write(src.read())
+        os.remove(local)
         return f[1]
 
     done = 0
