@@ -3,8 +3,10 @@
 
 import hashlib
 import json
+import logging
+import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,6 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
@@ -58,6 +59,7 @@ from experiments.post_training.task_curation.driver import main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
+    ATLAS_DATABASE_URL_ENV_VARS,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
     HELDOUT_FAMILIES,
@@ -71,12 +73,14 @@ from experiments.post_training.task_curation.selection import (
     GraderKind,
     HeldoutSource,
     PanelFormat,
-    ReleaseAdmission,
     ReleasedSource,
+    SelectionConfig,
     SelectionRecipe,
+    atlas_source_statuses,
     eval_lite_step,
     task_selection_step,
     validation_task,
+    write_training,
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -395,30 +399,6 @@ def released_training(path: Path, *tasks: TaskSpec) -> ReleasedSource:
     )
 
 
-def released_probe(root, release, tasks, *, graded, pin=True):
-    name, version = "probe", "2026.11.18.1"
-    selection = root / selection_module.SELECTION_PREFIX / name / version
-    selection.mkdir(parents=True)
-    (selection / "summary.json").write_text(
-        json.dumps({"recipe": {"released": [{"sha256": release.sha256}] if pin else []}})
-    )
-    rows = []
-    for index, task in enumerate(tasks):
-        tags = task.tags if "agentic" in task.tags else (*task.tags, "agentic")
-        task = task.model_copy(update={"tags": tags})
-        rows.append(
-            {
-                "selection": f"{name}@{version}",
-                "task_id": task.id,
-                "task_digest": canonical_sha256(task.model_dump(mode="json")),
-                "outcome": Outcome.GRADED if index < graded else Outcome.INFRA_ERROR,
-            }
-        )
-    attempts = root / "attempts.parquet"
-    pq.write_table(pa.Table.from_pylist(rows), attempts)
-    return ReleaseAdmission(uri=str(attempts), sha256=hashlib.sha256(attempts.read_bytes()).hexdigest())
-
-
 def harness_task(tags=("harbor",)) -> TaskSpec:
     return source_task("agent-task", dataset="long-loop-smartie-swesmith").model_copy(
         update={"grader": NoGrader(reason="The harness grades the completed trial"), "tags": tags}
@@ -502,8 +482,6 @@ def test_sealed_swe_conversion_preserves_rows_and_records_hashes(tmp_path, setup
 
 
 def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
     repeated = source_task("evaluation-overlap")
     one_turn_task = source_task("one-turn")
     alias = one_turn_task.model_copy(update={"id": "cross-source-alias"})
@@ -514,7 +492,6 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     skipped = source_task("skip-exact-task")
     tasks = (repaired, repeated, alias, skipped)
     release = released_training(tmp_path / "release.parquet", *tasks)
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     skip_list = task_file(
         tmp_path / "skip.parquet", [selection_module.with_agentic_tag(task) for task in (old_task, skipped)]
     )
@@ -584,8 +561,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         ("harness-without-tag", "harness grader requires the harbor tag"),
     ],
 )
-def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, message):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     task = source_task("agent-task")
     if fault == "schema":
         task = task.model_copy(update={"schema_version": "0.27"})
@@ -596,7 +572,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     release = released_training(tmp_path / "release.parquet", task)
     update = {"digest": {"sha256": "0" * 64}, "count": {"rows": 2}, "tag": {"agentic": False}}
     release = release.model_copy(update=update.get(fault, {}))
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, (task,), graded=1)})
     settings = released_recipe(
         release,
         admitted_graders=LOCAL_GRADERS | {GraderKind.HARNESS} if fault == "harness-without-tag" else LOCAL_GRADERS,
@@ -608,48 +583,11 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-@pytest.mark.parametrize(
-    ("fault", "error"),
-    [
-        ("missing", "requires admission evidence"),
-        ("hash", "Admission record SHA-256 mismatch"),
-        ("pin", "does not pin released source"),
-        ("size", "Found 49 of 49 graded"),
-        ("coverage", "Found 44 of 50 graded"),
-        ("repeated-task", "Found 1 of 1 graded"),
-        ("different-content", "Found 0 of 0 graded"),
-    ],
-)
-def test_selection_requires_matching_released_task_admission(tmp_path, monkeypatch, fault, error):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    tasks = tuple(source_task(f"probed-{index}") for index in range(50))
-    release = released_training(tmp_path / "release.parquet", *tasks)
-    if fault != "missing":
-        admitted = tasks[:49] if fault == "size" else tasks
-        if fault == "repeated-task":
-            admitted = (tasks[0],) * 50
-        if fault == "different-content":
-            admitted = tuple(task.model_copy(update={"tags": ("different",)}) for task in tasks)
-        graded = 44 if fault == "coverage" else len(admitted)
-        probe = released_probe(tmp_path, release, admitted, graded=graded, pin=fault != "pin")
-        if fault == "hash":
-            probe = probe.model_copy(update={"sha256": "0" * 64})
-        release = release.model_copy(update={"admission": probe})
-    step = task_selection_step({}, released_recipe(release))
-    with pytest.raises(RuntimeError) as raised:
-        run(step)
-    assert error in error_chain(raised.value)
-    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
-
-
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
     agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
     evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            assert ReleasedSource.model_validate(source).admission is not None, recipe.name
 
     def curated(sources):
         return {
@@ -1248,3 +1186,110 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         edit_tool_call(tmp_path, lambda task: task.model_copy(update={"id": excluded.id}))
     with pytest.raises(PanelRefused, match=cause):
         publish_eval_lite(settings, tmp_path)
+
+
+def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "atlas_v2.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("CREATE TABLE atlas_v2_current (load_id TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE atlas_v2_load_sources (load_id TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO atlas_v2_current (load_id) VALUES ('load-current')")
+        conn.executemany(
+            "INSERT INTO atlas_v2_load_sources (load_id, source_id, status) VALUES (?, ?, ?)",
+            [
+                ("load-current", "AI-MO:numina_math", "Available"),
+                ("load-current", "demo/pending", "Pending"),
+                ("load-pinned", "demo/pinned-only", "Available"),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    url = f"sqlite:///{db_path}"
+    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pending"], database_url=url) == {
+        "AI-MO:numina_math": "Available",
+        "demo/pending": "Pending",
+    }
+    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pinned-only"], load_id="load-pinned", database_url=url) == {
+        "demo/pinned-only": "Available"
+    }
+    assert atlas_source_statuses([], database_url=url) == {}
+
+    for var in ATLAS_DATABASE_URL_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(ValueError, match="Atlas status check requires"):
+        atlas_source_statuses(["AI-MO:numina_math"])
+
+
+def test_released_source_warns_when_atlas_status_not_available_or_unreachable_and_proceeds(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch,
+) -> None:
+    tasks = tuple(source_task(f"atlas-task-{i}") for i in range(3))
+    base_release = released_training(tmp_path / "released.parquet", *tasks)
+    release = ReleasedSource.model_validate(
+        {**base_release.model_dump(mode="json"), "source_id": "AI-MO:numina_math", "agentic": False}
+    )
+    recipe_obj = released_recipe(
+        release,
+        admitted_graders=LOCAL_GRADERS,
+        family_limits={release.family: 2},
+        atlas_load_id="load-pinned-123",
+    )
+    config = SelectionConfig(sources=(), recipe=recipe_obj, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
+
+    # 1) Available in Atlas -> succeeds with zero warnings.
+    calls: list[tuple[tuple[str, ...], str | None]] = []
+
+    def _lookup_available(source_ids: Sequence[str], load_id: str | None) -> dict[str, str]:
+        calls.append((tuple(source_ids), load_id))
+        return {"AI-MO:numina_math": "Available"}
+
+    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
+        counts = write_training(config, (), (), tmp_path / "train_ok.parquet", atlas_statuses=_lookup_available)
+    assert calls == [(("AI-MO:numina_math",), "load-pinned-123")]
+    assert counts[release.uri].selected == 2
+    assert len(read_tasks(tmp_path / "train_ok.parquet")) == 2
+    assert not caplog.records
+
+    # 2) Non-Available status (Pending) -> logs WARNING naming source_id & status, and still succeeds.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
+        counts_pending = write_training(
+            config,
+            (),
+            (),
+            tmp_path / "train_pending.parquet",
+            atlas_statuses=lambda ids, lid: {"AI-MO:numina_math": "Pending"},
+        )
+    assert counts_pending[release.uri].selected == 2
+    assert any("AI-MO:numina_math" in rec.message and "status=Pending" in rec.message for rec in caplog.records)
+
+    # 3) Missing from Atlas load -> logs WARNING with status=missing, and still succeeds.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
+        counts_missing = write_training(
+            config,
+            (),
+            (),
+            tmp_path / "train_missing.parquet",
+            atlas_statuses=lambda ids, lid: {},
+        )
+    assert counts_missing[release.uri].selected == 2
+    assert any("AI-MO:numina_math" in rec.message and "status=missing" in rec.message for rec in caplog.records)
+
+    # 4) Atlas DB unset or unreachable -> logs WARNING naming source_id & reason, and still succeeds.
+    caplog.clear()
+    for var in ATLAS_DATABASE_URL_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
+        counts_unset = write_training(config, (), (), tmp_path / "train_unset.parquet")
+    assert counts_unset[release.uri].selected == 2
+    assert any(
+        "AI-MO:numina_math" in rec.message and "Atlas status check requires" in rec.message for rec in caplog.records
+    )
