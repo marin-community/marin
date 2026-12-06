@@ -458,10 +458,17 @@ class GrugModelConfig:
     than K keeps its highest-scoring experts, renormalized like a top-k combine; the dropped slots still run (combine
     weight 0), so step time and routing balance are unchanged. ``Transformer.__call__``'s ``active_k`` overrides the
     draw with any per-token count. Needs ``attn_res`` and routed experts, and an even ``num_experts_per_token``."""
+    random_active_experts_per_layer: bool = False
+    """Like ``random_active_experts``, but each layer draws its own count for each token: the layer index joins the
+    hash (``random_active_k``'s ``layer``), so a token's 0, K/2 or K differs from layer to layer. Excludes
+    ``random_active_experts``; ``Transformer.__call__``'s ``active_k`` overrides the draw in every layer."""
 
     def __post_init__(self) -> None:
-        if self.random_active_experts and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
+        random_draw = self.random_active_experts or self.random_active_experts_per_layer
+        if random_draw and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
             raise ValueError("random_active_experts needs attn_res, routed experts and an even num_experts_per_token")
+        if self.random_active_experts and self.random_active_experts_per_layer:
+            raise ValueError("random_active_experts and random_active_experts_per_layer are exclusive")
         if self.lm_head_grad_dump_every and not self.lm_head_grad_probe:
             raise ValueError("lm_head_grad_dump_every needs lm_head_grad_probe")
         if self.lm_head_grad_clip is not None and (not self.lm_head_grad_probe or self.lm_head_grad_clip <= 0):
@@ -1846,13 +1853,18 @@ def attn_res_block_starts(cfg: GrugModelConfig) -> tuple[int, ...]:
     return starts
 
 
-def random_active_k(token_ids: Int[Array, "B S"], num_experts_per_token: int) -> Float[Array, "B S"]:
+def random_active_k(
+    token_ids: Int[Array, "B S"], num_experts_per_token: int, layer: int | None = None
+) -> Float[Array, "B S"]:
     """``random_active_experts``' per-token count of contributing routed experts: 0, K/2 or K with equal probability,
-    from a fixed hash of (sequence position, token id, previous token id). It reads no later token."""
+    from a fixed hash of (sequence position, token id, previous token id), and of ``layer`` when given
+    (``random_active_experts_per_layer``). It reads no later token."""
     pos = jnp.broadcast_to(jnp.arange(token_ids.shape[1], dtype=jnp.uint32), token_ids.shape)
     tokens = token_ids.astype(jnp.uint32)
     previous = jnp.pad(tokens[:, :-1], ((0, 0), (1, 0)))
     h = pos * jnp.uint32(2654435761) + tokens * jnp.uint32(2246822519) + previous * jnp.uint32(3266489917)
+    if layer is not None:
+        h = h + jnp.uint32(((layer + 1) * 0x9E3779B9) % 2**32)
     h = h ^ (h >> 15)
     h = h * jnp.uint32(2246822519)
     h = h ^ (h >> 13)
@@ -1974,7 +1986,8 @@ class Transformer(eqx.Module):
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``extra_mlp_active`` (traced bool) turns on the entropy-head skip of ``entropy_skip_layers``.
         ``active_k`` (a study ablation, AttnRes only) sets each token's number of contributing routed experts in
-        every layer; with ``random_active_experts`` it defaults to ``random_active_k``.
+        every layer; with ``random_active_experts`` it defaults to ``random_active_k``, and with
+        ``random_active_experts_per_layer`` to a separate ``random_active_k`` draw per layer.
         ``pre_norm_grad_probe`` (zeros ``[B, S]``) passes the stream entering ``final_norm`` through
         ``lm_head_grad_probe`` and adds each token's RMS of it as ``FINAL_NORM_INPUT_RMS_KEY``.
         ``layer_skip`` (an eval ablation, AttnRes only) drops the listed layers' attention and MLP outputs for
@@ -2148,8 +2161,11 @@ class Transformer(eqx.Module):
             if i in cfg.skip_router_layers:
                 keeps.append(extra_state["router_keep"])
             layer_extras = {_SKIP_KEEP: functools.reduce(jnp.multiply, keeps)} if keeps else None
-            if active_k is not None:
-                layer_extras = {**(layer_extras or {}), _ACTIVE_K: active_k}
+            layer_active_k = active_k
+            if layer_active_k is None and cfg.random_active_experts_per_layer:
+                layer_active_k = random_active_k(token_ids, cfg.num_experts_per_token, layer=i)
+            if layer_active_k is not None:
+                layer_extras = {**(layer_extras or {}), _ACTIVE_K: layer_active_k}
             partial, blocks, block_logits, stats = layer_fn(
                 (layer, blocks, block_logits, partial, queries, layer_extras),
                 long_layer_mask if use_long else short_layer_mask,
