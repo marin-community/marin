@@ -61,6 +61,7 @@ from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import (
     active_v2_load,
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
+    v2_assessment_response,
 )
 from infra.marina.apps.rl_data_catalog.release_gateway import (
     CandidateApi,
@@ -1232,4 +1233,181 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
     assert numina["grading_environment"]["required_counts"] == {"separate": 4030}
     assert numina["result"] is None
     assert numina["assessment"]["status"] != "complete"
+
+
+def test_atlas_v2_bridge_frozen_receipts_real_assessment_and_duplicate_groups() -> None:
+    """Frozen load receipts must survive later revocations, serve real QC samples, and attach duplicate groups."""
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_loads (
+                    load_id TEXT PRIMARY KEY,
+                    main_commit_sha TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    available_sources INTEGER NOT NULL,
+                    pending_sources INTEGER NOT NULL,
+                    excluded_sources INTEGER NOT NULL,
+                    deprecated_sources INTEGER NOT NULL DEFAULT 0,
+                    total_tasks INTEGER NOT NULL,
+                    open_action_items_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL DEFAULT '2026-12-06T00:00:00Z'
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_current (
+                    singleton_id INTEGER PRIMARY KEY,
+                    load_id TEXT NOT NULL,
+                    previous_load_id TEXT,
+                    flipped_by_run_id TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT '2026-12-06T00:00:00Z'
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_load_sources (
+                    load_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    exclusion_reason TEXT,
+                    replacement_source_id TEXT,
+                    duplicate_group_id TEXT,
+                    parent_source_id TEXT,
+                    overlap_fraction REAL,
+                    relation TEXT,
+                    final_tasks_uri TEXT,
+                    final_tasks_sha256 TEXT,
+                    final_task_count INTEGER,
+                    commit_receipt_id TEXT,
+                    receipts_json TEXT NOT NULL,
+                    PRIMARY KEY (load_id, source_id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_stage_receipts (
+                    receipt_id TEXT PRIMARY KEY,
+                    source_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    output_ref TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT '2026-12-06T00:00:00Z'
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_duplicate_groups (
+                    group_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    parent_source_id TEXT,
+                    overlap_fraction REAL,
+                    relation TEXT,
+                    PRIMARY KEY (group_id, source_id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_loads (
+                    load_id, main_commit_sha, run_id, available_sources,
+                    pending_sources, excluded_sources, deprecated_sources, total_tasks
+                ) VALUES (
+                    'load-v58', 'deadbeef', '00000000-0000-0000-0000-000000000002',
+                    2, 0, 0, 0, 200
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_current (singleton_id, load_id, previous_load_id, flipped_by_run_id)
+                VALUES (1, 'load-v58', NULL, '00000000-0000-0000-0000-000000000002')
+                """
+            )
+        )
+        # Note: r-dedup-1 is already marked 'revoked' (simulating a mid-reingest revoke after freeze).
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_stage_receipts (receipt_id, source_id, stage, status, output_ref) VALUES
+                ('r-dedup-1', 'TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2', 'dedup', 'revoked',
+                 '{"grader_type": "rule_based", "shared_vs_separate_grader": "separate"}'),
+                ('r-qc-2', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'qc_review', 'valid',
+                 '{"qc_tier": "SAMPLE", "verdict": "Good", "panel_size": 2, "issue_rate": 0.0, "judge_model": "glm-5.3", "sample_rows": [{"task_id": "t1", "verdict": "good", "status": "reviewed", "explanation": "clean"}, {"task_id": "t2", "verdict": "good", "status": "reviewed", "explanation": "clean"}]}')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_duplicate_groups (group_id, source_id, parent_source_id, overlap_fraction, relation) VALUES
+                ('dup-nl2bash', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 1.0, 'canonical'),
+                ('dup-nl2bash', 'TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 0.94, 'near_duplicate')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_load_sources (
+                    load_id, source_id, status, duplicate_group_id, final_tasks_uri,
+                    final_tasks_sha256, final_task_count, receipts_json
+                ) VALUES
+                ('load-v58', 'TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2', 'Available', 'dup-nl2bash',
+                 's3://b/nl2bash-v2.parquet', 'sha1', 100, '{"dedup": "r-dedup-1"}'),
+                ('load-v58', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'Available', 'dup-nl2bash',
+                 's3://b/nl2bash-rebuilt.parquet', 'sha2', 100, '{"qc_review": "r-qc-2"}')
+                """
+            )
+        )
+
+        v2_load = active_v2_load(conn)
+        assert v2_load is not None
+        served_sources = overlay_v2_sources_payload(
+            conn,
+            v2_load,
+            {"sources": []},
+            lifecycle_rows={},
+        )
+        by_id = {row["id"]: row for row in served_sources["sources"]}
+
+        dc = by_id["TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2"]
+        assert dc["grader_type"] == "script"
+        assert dc["grading_environment"]["required_counts"] == {"separate": 100}
+        assert dc["duplicate_group"]["group_id"] == "dup-nl2bash"
+        assert dc["duplicate_group"]["canonical_source_id"] == "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
+        assert len(dc["duplicate_group"]["members"]) == 2
+        assert v2_assessment_response(conn, v2_load, dc["id"]) is None
+
+        rebuilt = by_id["TaskTrove:tasktrove-nl2bash-rebuilt-v1"]
+        assert rebuilt["result"] == "GOOD"
+        assert rebuilt["issue_rate"] == 0.0
+        assert rebuilt["assessment"]["status"] == "complete"
+        assert rebuilt["duplicate_group"]["group_id"] == "dup-nl2bash"
+        assert rebuilt["duplicate_group"]["canonical_source_id"] == "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
+
+        assessment = v2_assessment_response(conn, v2_load, rebuilt["id"])
+        assert assessment is not None
+        assert assessment["source"] == "TaskTrove · tasktrove-nl2bash-rebuilt-v1"
+        assert assessment["result"] == "GOOD"
+        assert assessment["review_completeness"]["reviewed"] == 2
+        assert assessment["report"]["counts"]["item_count"] == 2
+
 

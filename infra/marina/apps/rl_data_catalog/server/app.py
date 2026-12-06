@@ -23,6 +23,7 @@ from .atlas_v2_bridge import (
     apply_atlas_v2_schema,
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
+    v2_assessment_response,
     v2_status_counts,
 )
 from .admission_projection import available_filtration
@@ -793,6 +794,19 @@ def create_api(services: AppletServices) -> FastAPI:
         if offset < 0:
             raise HTTPException(422, "offset must not be negative")
         with engine.connect() as connection:
+            v2_load = active_v2_load(connection)
+            if v2_load is not None:
+                v2_assessment = v2_assessment_response(
+                    connection,
+                    v2_load,
+                    source_id,
+                    limit=limit,
+                    offset=offset,
+                    verdict=verdict,
+                    search=search,
+                )
+                if v2_assessment is not None:
+                    return v2_assessment
             source = source_record(connection, source_id)
             withheld = content_is_withheld(source["declaration"])
             if source["assessment_key"] is None:
