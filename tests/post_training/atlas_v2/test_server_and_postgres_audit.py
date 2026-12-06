@@ -196,8 +196,13 @@ def _make_missing_source_http_get(
                 row: dict[str, object] = {
                     "id": sid,
                     "status": "Available",
-                    "grader_type": "rule_based",
+                    "grader_type": "script",
                     "task_count": 100,
+                    "grading_environment": {
+                        "shared_vs_separate_grader": "shared",
+                        "required_counts": {"shared": 100},
+                        "status_counts": {"Available": 100},
+                    },
                 }
                 if filtration_by_id is not None and sid in filtration_by_id:
                     if filtration_by_id[sid] is not None:

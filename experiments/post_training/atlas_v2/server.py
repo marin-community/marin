@@ -43,11 +43,23 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, title: str, rows: list[tuple[str, str]], *, metrics_html: str = "") -> None:
-            tr_html = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows)
+        def _send_html(
+            self,
+            title: str,
+            rows: list[tuple[str, str]],
+            *,
+            metrics_html: str = "",
+            rows_html: str | None = None,
+        ) -> None:
+            tr_html = (
+                rows_html
+                if rows_html is not None
+                else "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows)
+            )
             doc = (
                 f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title></head>"
-                f"<body><h1>{html.escape(title)}</h1>{metrics_html}<table><tbody>{tr_html}</tbody></table></body></html>"
+                f"<body><h1>{html.escape(title)}</h1>{metrics_html}"
+                f"<table><tbody id='rows'>{tr_html}</tbody></table></body></html>"
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -82,8 +94,17 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                         f"<div id='origin-tabs'>All ({len(avail)})</div>"
                         f"<div id='visible-count'>{len(avail)}</div>"
                     )
-                    rows = [(str(s["id"]), str(s["status"])) for s in sources] or [("load_id", load_id)]
-                    self._send_html("RL Data Atlas", rows, metrics_html=metrics_html)
+                    rows_parts = []
+                    for s in sources:
+                        grading_label = str((s.get("grading_environment") or {}).get("shared_vs_separate_grader", ""))
+                        rows_parts.append(
+                            f"<tr><td>{html.escape(str(s['id']))}</td>"
+                            f"<td>{html.escape(str(s['status']))}</td>"
+                            f"<td class='grader-cell'>{html.escape(str(s.get('grader_type') or ''))}</td>"
+                            f"<td class='grading-chips'>{html.escape(grading_label)}</td></tr>"
+                        )
+                    rows_html = "".join(rows_parts) or f"<tr><td>load_id</td><td>{html.escape(load_id)}</td></tr>"
+                    self._send_html("RL Data Atlas", [], metrics_html=metrics_html, rows_html=rows_html)
                     return
                 if route == "/status.html":
                     status_payload = project_api_status(db, load_id)

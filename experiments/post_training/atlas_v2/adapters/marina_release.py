@@ -43,7 +43,7 @@ MAIN_VIEW_METRIC_SELECTORS: tuple[str, ...] = (
 )
 
 INVALID_METRIC_TOKENS: tuple[str, ...] = ("NaN", "undefined")
-CANONICAL_GRADER_TYPES: frozenset[str] = frozenset(g.value for g in GraderType)
+CANONICAL_GRADER_TYPES: frozenset[str] = frozenset({*(g.value for g in GraderType), "script", "mixed"})
 
 
 def _is_finite_number(val: object) -> bool:
@@ -171,6 +171,19 @@ class HttpApiProber:
                                     f"/api/sources: Available source {sid!r} has invalid/blank grader_type: "
                                     f"{grader_type!r}"
                                 )
+                            grading_env = row.get("grading_environment")
+                            req_counts = grading_env.get("required_counts") if isinstance(grading_env, dict) else None
+                            status_counts = grading_env.get("status_counts") if isinstance(grading_env, dict) else None
+                            if (
+                                not isinstance(req_counts, dict)
+                                or not req_counts
+                                or not isinstance(status_counts, dict)
+                                or not status_counts
+                            ):
+                                errors.append(
+                                    f"/api/sources: Available source {sid!r} missing non-empty "
+                                    f"grading_environment.required_counts/status_counts (would render NOT MEASURED)"
+                                )
                             task_count = row.get("task_count")
                             if not _is_finite_number(task_count):
                                 errors.append(
@@ -253,6 +266,14 @@ class HeadlessPlaywrightSmokeRunner:
                                             f"main view metric {selector} rendered invalid token {bad_token!r}: "
                                             f"{text!r}"
                                         )
+                        for idx, cell_text in enumerate(page.locator("#rows tr .grader-cell").all_inner_texts()):
+                            cleaned = cell_text.strip()
+                            if not cleaned or cleaned == "Pending":
+                                error_banners.append(f"main view row {idx} rendered invalid .grader-cell: {cleaned!r}")
+                        for idx, chip_text in enumerate(page.locator("#rows tr .grading-chips").all_inner_texts()):
+                            cleaned = chip_text.strip()
+                            if not cleaned or cleaned == "NOT MEASURED":
+                                error_banners.append(f"main view row {idx} rendered invalid .grading-chips: {cleaned!r}")
                     row_counts[route] = page.locator("tbody tr").count()
                     verified.append(route)
             finally:

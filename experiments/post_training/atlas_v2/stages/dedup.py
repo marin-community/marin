@@ -30,6 +30,8 @@ DEDUP_LEASE_TTL = 600
 DEFAULT_DEDUP_VERSION = "v1"
 _WHITESPACE_RE = re.compile(r"\s+")
 _MINHASH_NUM_BANDS = 16
+VALID_SHARED_VS_SEPARATE_GRADER: frozenset[str] = frozenset({"separate", "shared", "none"})
+VALID_DEDUP_GRADER_TYPES: frozenset[str] = frozenset({*(g.value for g in GraderType), "mixed"})
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,10 @@ def derive_static_metadata(unique_tasks: list[TaskSpec]) -> StaticAtlasMetadata:
     unique_grader_configs = {
         sha256_bytes((t.grader_type.value + str(sorted(t.grader_config.items()))).encode("utf-8")) for t in unique_tasks
     }
-    shared_vs_separate = "shared" if len(unique_grader_configs) <= 1 else "separate"
+    if grader_type == GraderType.NO_GRADER.value:
+        shared_vs_separate = "none"
+    else:
+        shared_vs_separate = "shared" if len(unique_grader_configs) <= 1 else "separate"
 
     if requires_image:
         backend_capabilities = [BackendType.DAYTONA.value]
@@ -193,6 +198,13 @@ def run_dedup(
         )
 
         meta = out.metadata
+        if not meta.grader_type or meta.grader_type not in VALID_DEDUP_GRADER_TYPES:
+            raise ValueError(f"Stage 4 dedup requires canonical grader_type for {source_id!r}, got {meta.grader_type!r}")
+        if meta.shared_vs_separate_grader not in VALID_SHARED_VS_SEPARATE_GRADER:
+            raise ValueError(
+                f"Stage 4 dedup requires shared_vs_separate_grader in "
+                f"{sorted(VALID_SHARED_VS_SEPARATE_GRADER)} for {source_id!r}, got {meta.shared_vs_separate_grader!r}"
+            )
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
