@@ -428,7 +428,10 @@ def _sample_while_served(
                 if not all(_answers(url, key) for url, key in servers):
                     return pending
                 if not passes_left:
-                    raise
+                    # Failures that outlast every pass are persistent (a prompt beyond the judge's context, a verdict
+                    # with no score). They stay recorded as unscored, and pass rates exclude them.
+                    logger.warning("%s; leaving them unscored in %s", failure, archive)
+                    break
                 wait = pass_wait(failure)
                 logger.warning("%s; resuming in %.0f seconds, %d passes left", failure, wait, passes_left)
                 time.sleep(wait)
