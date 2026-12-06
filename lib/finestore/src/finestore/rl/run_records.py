@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
 from rigging.filesystem.storage_path import prefix_join
-from rigging.task_errors import ErrorCategory, RetryDisposition
+from rltypes.grading import Outcome
+from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
@@ -176,6 +177,28 @@ class AttemptRow(BaseModel):
     value_json: str
 
 
+_LEGACY_VERIFICATION_STATUS = {
+    "verified": Outcome.GRADED.value,
+    "error": Outcome.INFRA_ERROR.value,
+}
+
+
+def normalize_verification_status(value: str) -> str:
+    """Normalize legacy persisted verification status strings to canonical Outcome values."""
+    return _LEGACY_VERIFICATION_STATUS.get(value, value)
+
+
+def normalize_verification_record(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize both canonical GradeResult and legacy verification dicts on ingestion."""
+    status = raw.get("status")
+    return {
+        **raw,
+        "status": normalize_verification_status(status) if isinstance(status, str) else status,
+        "reason": raw.get("reason") if "reason" in raw else raw.get("error"),
+        "score": raw.get("score") if "score" in raw else raw.get("reward"),
+    }
+
+
 class EvaluationAnswerRow(BaseModel):
     ordinal: int
     native_uid: str
@@ -191,6 +214,11 @@ class EvaluationAnswerRow(BaseModel):
     error_treatment: str | None
     response_token_count: int | None = None
     rollout_id: str | None = None
+
+    @field_validator("verification_status", mode="before")
+    @classmethod
+    def _normalize_legacy_status(cls, value: Any) -> Any:
+        return normalize_verification_status(value) if isinstance(value, str) else value
 
 
 class EvaluationTaskRow(BaseModel):
@@ -230,6 +258,11 @@ class EvaluationTraceVerification(BaseModel):
     passed: bool | None
     score_min: float
     score_max: float
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_verification(cls, value: Any) -> Any:
+        return normalize_verification_record(value) if isinstance(value, Mapping) else value
 
 
 class EvaluationTraceFailure(BaseModel):

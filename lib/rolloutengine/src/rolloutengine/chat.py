@@ -9,8 +9,9 @@ from typing import Any
 
 import openai
 from openai.types.chat import ChatCompletion
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall, chat_messages_to_wire
 
-from rolloutengine.models import ContextRejected, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
+from rolloutengine.models import ContextRejected, ModelResponseError
 
 RESERVED_OPTIONS = frozenset({"model", "messages", "stream", "n"})
 """Request fields that the adapter sets itself. A prompt option or ``extra_body`` key with one of these names fails."""
@@ -63,7 +64,7 @@ class ChatModel:
             **({} if self.max_tokens is None else {"max_tokens": self.max_tokens}),
             **options,
             "model": self.model,
-            "messages": list(request.messages),
+            "messages": chat_messages_to_wire(request.messages),
             "extra_body": extra_body,
         }
         try:
@@ -85,16 +86,17 @@ class ChatModel:
         (choice,) = response.choices
         served = choice.message.model_dump(exclude_none=True)
         # The next request sends the message back, so it keeps only the fields that a chat server accepts.
-        message: dict[str, Any] = {"role": "assistant", "content": served.get("content") or ""}
-        if served.get("tool_calls"):
-            message["tool_calls"] = served["tool_calls"]
-        if served.get("reasoning_content"):
-            message["reasoning_content"] = served["reasoning_content"]
+        content = served.get("content") or ""
+        raw_tool_calls = served.get("tool_calls")
+        tool_calls = tuple(ToolCall.from_wire(call) for call in raw_tool_calls) if raw_tool_calls else None
+        reasoning_content = served.get("reasoning_content") or None
+        message = ChatMessage(
+            role="assistant",
+            content=content,
+            reasoning_content=reasoning_content,
+            tool_calls=tool_calls,
+        )
         metadata: dict[str, Any] = {"response_id": response.id}
-        if served.get("reasoning"):
-            metadata["reasoning"] = served["reasoning"]
-        if served.get("refusal"):
-            metadata["refusal"] = served["refusal"]
         stop_reason = choice.finish_reason
         if (
             stop_reason == "tool_calls"
@@ -108,7 +110,9 @@ class ChatModel:
             response_token_ids=(),
             logprobs=None,
             stop_reason=stop_reason,
-            text=message["content"],
+            text=content,
+            reasoning=served.get("reasoning") or None,
+            refusal=served.get("refusal") or None,
             metadata=metadata,
             usage=TokenUsage(usage.prompt_tokens, usage.completion_tokens),
         )

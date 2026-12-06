@@ -13,7 +13,7 @@ from pathlib import Path
 
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
 from daytona._async.process import AsyncProcess
-from rigging.task_errors import setup_exit_is_task_failure
+from rltypes.task_errors import setup_exit_is_task_failure
 
 from shellbox import process_framing
 from shellbox.backends.daytona import bridge

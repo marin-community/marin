@@ -10,12 +10,20 @@ interface VerificationOutcome {
   reason?: string
 }
 
+const LEGACY_VERIFICATION_STATUS: Record<string, string> = {
+  verified: 'graded',
+  error: 'infra_error',
+}
+
 function verificationOutcome(value: unknown): VerificationOutcome | null {
   if (!isRecord(value)) return null
+  const rawStatus = typeof value.status === 'string' ? value.status : undefined
+  const rawScore = 'reward' in value ? value.reward : value.score
+  const rawReason = 'error' in value ? value.error : value.reason
   return {
-    status: typeof value.status === 'string' ? value.status : undefined,
-    score: typeof value.score === 'number' || typeof value.score === 'string' ? value.score : undefined,
-    reason: typeof value.reason === 'string' ? value.reason : undefined,
+    status: rawStatus ? (LEGACY_VERIFICATION_STATUS[rawStatus] ?? rawStatus) : undefined,
+    score: typeof rawScore === 'number' || typeof rawScore === 'string' ? rawScore : undefined,
+    reason: typeof rawReason === 'string' ? rawReason : undefined,
   }
 }
 

@@ -8,9 +8,10 @@ from typing import Any
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
 from rigging.filesystem.storage_path import StoragePath
 from rigging.redaction import redact_string
-from rolloutengine.models import SETUP_COMPLETED_METRIC, RolloutOperation, TaskRolloutSpec
+from rltypes.rollouts import RolloutOperation
+from rolloutengine.models import SETUP_COMPLETED_METRIC, TaskRolloutSpec
 from shellbox.machine import ExitReason
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.runtime.environment import environment_identity
 
@@ -32,13 +33,15 @@ def attempt_receipt(
     if "agentic" not in task.tags:
         return None
     image, setup = environment_identity(task.environment_requirements)
-    grade, failure = result.grade, result.failure
+    grade, failure = result.grade, result.rollout.failure
     diagnostics = failure.diagnostics if failure is not None else {}
     operation = failure.operation if failure is not None else None
-    evidence = grade.diagnostics
+    process = grade.process
+    verifier_stdout = None if process is None or process.stdout is None else process.stdout.text
+    verifier_stderr = None if process is None or process.stderr is None else process.stderr.text
     setup_exit = diagnostics.get("setup_exit_code") if diagnostics.get("setup_reason") == ExitReason.EXITED else None
     setup_failed = "setup_reason" in diagnostics
-    completed = result.metrics.get(SETUP_COMPLETED_METRIC)
+    completed = result.rollout.metrics.get(SETUP_COMPLETED_METRIC)
     setup_completed = bool(completed) if setup is not None and completed is not None else None
     if setup_failed:
         phase = Phase.TASK_SETUP
@@ -65,8 +68,8 @@ def attempt_receipt(
         setup_exit_code=setup_exit,
         setup_stdout=None if graded else _diagnostic_tail(diagnostics.get("setup_stdout"), _OUTPUT_TAIL_CHARS),
         setup_stderr=None if graded else _diagnostic_tail(diagnostics.get("setup_stderr"), _OUTPUT_TAIL_CHARS),
-        verifier_stdout=None if graded else _diagnostic_tail(evidence.get("stdout"), _OUTPUT_TAIL_CHARS),
-        verifier_stderr=None if graded else _diagnostic_tail(evidence.get("stderr"), _OUTPUT_TAIL_CHARS),
+        verifier_stdout=None if graded else _diagnostic_tail(verifier_stdout, _OUTPUT_TAIL_CHARS),
+        verifier_stderr=None if graded else _diagnostic_tail(verifier_stderr, _OUTPUT_TAIL_CHARS),
     )
 
 

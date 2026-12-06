@@ -36,5 +36,5 @@ class ExactChatHarness(Harness):
             raise UnsupportedTask("Exact chat does not execute tools")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await session.start(Prompt(tuple(conversation_messages(context.task.context.events)), dict(self.options)))
+        await session.start(Prompt(conversation_messages(context.task.context.events), dict(self.options)))
         session.record()

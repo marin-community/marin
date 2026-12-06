@@ -11,6 +11,7 @@ from itertools import zip_longest
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
+from rltypes.rollouts import chat_messages_to_wire
 
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, TaskRow, source_order, text_prompt
 from taskcompendium.evaluation.spec import (
@@ -84,7 +85,7 @@ def prompt_variant(
     if tokenizer is None:
         raise ValueError("Prompt selection requires the run's pinned tokenizer")
     for variant in sorted(operation.variants, key=lambda variant: variant.fewshot, reverse=True):
-        text = "".join(message["content"] for message in conversation_messages(variant.context.events))
+        text = "".join(message.content or "" for message in conversation_messages(variant.context.events))
         # Zero shots is the source's final fallback; rendered-chat preflight still
         # reduces its output budget or excludes it when no output token can fit.
         if variant.fewshot == 0 or len(tokenizer.encode(text, add_special_tokens=False)) < context_window - max_tokens:
@@ -106,7 +107,7 @@ def prompt_tokens(
         return len(tokenizer.encode(prompt if prefix_chars is None else prompt[:prefix_chars], add_special_tokens=False))
     assert isinstance(operation, ChatGeneration)
     assert protocol.sampling is not None
-    messages = wire_messages(conversation_messages(case.task.context.events), operation)
+    messages = wire_messages(chat_messages_to_wire(conversation_messages(case.task.context.events)), operation)
     if prefix_chars is not None:
         message = messages[prefix_message]
         messages[prefix_message] = {**message, "content": message["content"][:prefix_chars]}

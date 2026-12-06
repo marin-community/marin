@@ -4,7 +4,7 @@
 """Taskforge values at the boundary of the existing GLM transport and continuation engine."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Protocol, override
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, Retrying, digest
@@ -20,7 +20,7 @@ from taskforge.llm.client import (
 from taskforge.llm.client import Completion as ProviderCompletion
 from taskforge.llm.policy import LLMPolicy
 from taskforge.llm.wire import replay_arguments
-from taskforge.model.llm import TOOL_SCHEMA, Completion, FinishReason, Message, ToolCall, ToolSchema, Usage
+from taskforge.model.llm import TOOL_SCHEMA, Completion, Message, ToolSchema
 from taskforge.resources.execution import Notify, retry_effect
 
 
@@ -126,9 +126,9 @@ class GlmInference(InferenceClient):
             ) from error
         return Completion(
             result.content,
-            tuple(ToolCall(call.id, call.name, call.arguments) for call in result.tool_calls),
-            FinishReason(result.finish_reason),
-            Usage(**asdict(result.usage)),
+            result.tool_calls,
+            result.finish_reason,
+            result.usage,
             result.continuations,
             result.reasoning,
             _retries(result.attempts),

@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from rltypes.grading import Outcome
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
@@ -12,7 +13,6 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,
     FinalAction,

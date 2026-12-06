@@ -13,7 +13,7 @@ from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, TERMINAL_RECEIPT_FILENAME
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.grading_result import GradingFailure, Outcome
+from rltypes.grading import GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,

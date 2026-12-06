@@ -60,8 +60,8 @@ from marin.rl.skyrl import SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempt
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
+from rltypes.grading import Outcome
 from taskcompendium.convert.answers import answer_task
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import Source
 from taskcompendium.pipeline.models import RawRow

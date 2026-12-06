@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import ClassVar, Protocol
 
-from rigging.task_errors import ErrorIdentity
+from rltypes.task_errors import ErrorIdentity
 
 from shellbox.image import (
     DockerBuildContext,

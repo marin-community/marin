@@ -4,7 +4,7 @@ import pytest
 
 from harbor.models.trial.config import AgentConfig, TrialConfig
 from harbor.models.job.config import JobConfig
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from harbor.models.job.lock import JobLock, TaskLock, TrialLock
 from harbor.models.trial.config import EnvironmentConfig, VerifierConfig
 

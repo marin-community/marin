@@ -39,8 +39,8 @@ from daytona import (
     ExecuteResponse,
     SandboxState,
 )
-from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
+from rltypes.task_errors import RetryDisposition
 
 from shellbox.backends.daytona.errors import (
     DAYTONA_DELETE_OPERATION,

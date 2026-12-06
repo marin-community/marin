@@ -1,18 +1,33 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""FineStore exchange format for native RL conversations and their attempts."""
+"""FineStore physical Parquet schemas and memory-to-Parquet codec for RL and eval rollouts."""
 
-from collections.abc import Generator, Iterator, Mapping, Sequence
+import json
+import math
+import re
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from enum import StrEnum
 from itertools import groupby
 from operator import itemgetter
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, FiniteFloat
-from rigging.task_errors import ErrorCategory, RetryDisposition
+from pydantic import BaseModel, Field, FiniteFloat, ValidationError
+from pydantic_core import PydanticSerializationError, to_json
+from rltypes.grading import GraderProcess, GraderSource, GradeVerdict, GradingFailure, Outcome
+from rltypes.rollouts import (
+    ChatMessage as RolloutChatMessage,
+)
+from rltypes.rollouts import (
+    ConversationRecord,
+    ModelRequest,
+    ModelTurn,
+    RolloutStep,
+    TokenUsage,
+    ToolCall,
+)
+from rltypes.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
@@ -26,70 +41,26 @@ ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
 RolloutPhase = Literal["train", "eval"]
 
 
-class GradeStatus(StrEnum):
-    GRADED = "graded"
-    SUBMISSION_FAILURE = "submission_failure"
-    INVALID_TASK = "invalid_task"
-    INFRA_ERROR = "infra_error"
-    UNAVAILABLE = "unavailable"
-
-
-class GradeFailure(StrEnum):
-    TIMEOUT = "timeout"
-    MISSING_REWARD = "missing_reward"
-    EMPTY_REWARD = "empty_reward"
-    INVALID_REWARD = "invalid_reward"
-    EXECUTION = "execution"
-    GRADER_EXIT = "grader_exit"
-    GRADER_TIMEOUT = "grader_timeout"
-
-
-class GradeVerdict(StrEnum):
-    PASS = "pass"
-    FAIL = "fail"
-    NOT_REPORTED = "not_reported"
-
-
-class CapturedStream(BaseModel):
-    text: str
-    truncated: bool
-
-
-class GraderProcess(BaseModel):
-    """The grader process outcome and the bounded evidence from each stream."""
-
-    exit_reason: Literal["exited", "timed_out"] | None = None
-    exit_code: int | None = None
-    stdout: CapturedStream | None = None
-    stderr: CapturedStream | None = None
-
-
-class GraderSource(StrEnum):
-    """The stage that produced a grading result or prevented grading."""
-
-    OUTPUT_CAPTURE = "output_capture"
-    SUBMISSION_VALIDATION = "submission_validation"
-    TASK_GRADING = "task_grading"
-    HARNESS = "harness"
-    EPISODE = "episode"
-    GROUP_GRADER = "group_grader"
-
-
 class RolloutGrade(BaseModel):
     """One grader's outputs for a rollout or a specific model response."""
 
     source: GraderSource
-    status: GradeStatus
+    status: Outcome
     score: float | None
     verdict: GradeVerdict
     score_min: float | None = None
     score_max: float | None = None
-    failure: GradeFailure | None = None
+    failure: GradingFailure | None = None
     reason: str | None = None
     detail_json: str | None = None
     diagnostics_json: str | None = None
     duration_seconds: float | None = None
     process: GraderProcess | None = None
+
+
+class RolloutTokenUsage(BaseModel):
+    prompt_tokens: int
+    completion_tokens: int
 
 
 class ModelGeneration(BaseModel):
@@ -104,6 +75,11 @@ class ModelGeneration(BaseModel):
     stop_reason: str
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
+    reasoning: str | None = None
+    """Provider-reported reasoning text kept outside the wire message."""
+    refusal: str | None = None
+    """Provider-reported refusal text, if any."""
+    usage: RolloutTokenUsage | None = None
     grades: list[RolloutGrade] = Field(default_factory=list)
 
 
@@ -120,6 +96,7 @@ class ChatMessage(BaseModel):
     content: str | None = None
     content_json: str | None = None
     """The wire value for content other than text, including explicit null."""
+    reasoning_content: str | None = None
     tool_calls: list[RolloutToolCall] | None = None
     tool_call_id: str | None = None
     attributes_json: str | None = None
@@ -142,13 +119,17 @@ class UnansweredRequest(BaseModel):
 
 
 class RolloutConversation(BaseModel):
-    """One recorded conversation, keyed by its position within the rollout."""
+    """One recorded conversation row, keyed by its position within the rollout."""
 
     attempt_id: str
     rollout_id: str
     conversation_index: int
     messages: list[RolloutMessage]
     unanswered_request: UnansweredRequest | None = None
+
+    def generated_messages(self) -> tuple[RolloutMessage, ...]:
+        """All entries in this conversation that were produced by a model generation."""
+        return tuple(entry for entry in self.messages if entry.generation is not None)
 
 
 class RolloutFailure(BaseModel):
@@ -180,7 +161,7 @@ class TaskInputRow(BaseModel):
 class RolloutOutcome(BaseModel):
     """The worker's assessment after applying rollout validity rules and group grading."""
 
-    status: GradeStatus
+    status: Outcome
     reward: float | None
     reason: str | None = None
 
@@ -227,6 +208,277 @@ class RolloutRecord:
 
     attempt: RolloutAttempt
     conversations: tuple[RolloutConversation, ...]
+
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _utf8(text: str) -> str:
+    return _LONE_SURROGATE.sub("\ufffd", text)
+
+
+def _sanitize_json_value(value: object) -> object:
+    if isinstance(value, str):
+        return _utf8(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {_utf8(k) if isinstance(k, str) else k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
+def rollout_json(value: object) -> str:
+    """Encode a JSON payload for Arrow storage with non-finite floats as null and invalid UTF-8 replaced."""
+    try:
+        return to_json(value, inf_nan_mode="null", fallback=None).decode("utf-8")
+    except PydanticSerializationError:
+        return to_json(_sanitize_json_value(value), inf_nan_mode="null", fallback=None).decode("utf-8")
+
+
+def _rollout_tool_call(call: ToolCall) -> RolloutToolCall:
+    attributes = dict(call.extra)
+    if call.type is not None:
+        attributes["type"] = call.type
+    return RolloutToolCall(
+        id=_utf8(call.id),
+        name=_utf8(call.name),
+        arguments_json=rollout_json(call.arguments),
+        attributes_json=rollout_json(attributes) if attributes else None,
+        function_attributes_json=rollout_json(call.function_extra) if call.function_extra else None,
+    )
+
+
+def rollout_message(
+    message: RolloutChatMessage,
+    generation: ModelGeneration | None = None,
+) -> RolloutMessage:
+    """Convert a typed ChatMessage into a FineStore RolloutMessage, keeping schema-invalid payloads raw."""
+    try:
+        extra = dict(message.extra)
+        content = content_json = None
+        if isinstance(message.content, str):
+            content = _utf8(message.content)
+        elif message.content is not None:
+            content_json = rollout_json(message.content)
+        elif "content" in extra:
+            content_json = rollout_json(extra.pop("content"))
+        chat = ChatMessage(
+            role=_utf8(message.role),
+            content=content,
+            content_json=content_json,
+            reasoning_content=_utf8(message.reasoning_content) if message.reasoning_content is not None else None,
+            tool_calls=None if message.tool_calls is None else [_rollout_tool_call(call) for call in message.tool_calls],
+            tool_call_id=_utf8(message.tool_call_id) if message.tool_call_id is not None else None,
+            attributes_json=rollout_json(extra) if extra else None,
+        )
+    except ValidationError:
+        return RolloutMessage(invalid_message_json=rollout_json(message.to_wire()), generation=generation)
+    return RolloutMessage(message=chat, generation=generation)
+
+
+def rollout_message_to_chat(entry: RolloutMessage) -> RolloutChatMessage:
+    """Reconstruct a typed ChatMessage from a stored RolloutMessage."""
+    if entry.invalid_message_json is not None:
+        raw = json.loads(entry.invalid_message_json)
+        return (
+            RolloutChatMessage.from_wire_or_raw(raw)
+            if isinstance(raw, Mapping)
+            else RolloutChatMessage(role="", content=raw)
+        )
+    assert entry.message is not None
+    chat = entry.message
+    extra = json.loads(chat.attributes_json) if chat.attributes_json else {}
+    content: Any = chat.content
+    if content is None and chat.content_json is not None:
+        content = json.loads(chat.content_json)
+        if content is None:
+            extra["content"] = None
+    tool_calls: tuple[ToolCall, ...] | None = None
+    if chat.tool_calls is not None:
+        calls: list[ToolCall] = []
+        for call in chat.tool_calls:
+            call_extra: dict[str, Any] = json.loads(call.attributes_json) if call.attributes_json else {}
+            call_type = call_extra.pop("type", None)
+            if call_type is not None and not isinstance(call_type, str):
+                call_extra["type"] = call_type
+                call_type = None
+            function_extra: dict[str, Any] = (
+                json.loads(call.function_attributes_json) if call.function_attributes_json else {}
+            )
+            calls.append(
+                ToolCall(
+                    id=call.id,
+                    name=call.name,
+                    arguments=json.loads(call.arguments_json),
+                    type=call_type,
+                    extra=call_extra,
+                    function_extra=function_extra,
+                )
+            )
+        tool_calls = tuple(calls)
+    return RolloutChatMessage(
+        role=chat.role,
+        content=content,
+        reasoning_content=chat.reasoning_content,
+        tool_calls=tool_calls,
+        tool_call_id=chat.tool_call_id,
+        extra=extra,
+    )
+
+
+def rollout_message_from_dict(
+    message: Mapping[str, object],
+    generation: ModelGeneration | None = None,
+) -> RolloutMessage:
+    """Convert an OpenAI-style wire chat message dict into a RolloutMessage, keeping malformed payloads raw."""
+    try:
+        chat = RolloutChatMessage.from_wire(message)
+    except (KeyError, TypeError, ValueError):
+        return RolloutMessage(invalid_message_json=rollout_json(message), generation=generation)
+    return rollout_message(chat, generation)
+
+
+def rollout_message_to_dict(entry: RolloutMessage) -> dict[str, Any]:
+    """Reconstruct an OpenAI-style wire chat message dict from a RolloutMessage."""
+    if entry.invalid_message_json is not None:
+        return json.loads(entry.invalid_message_json)
+    return rollout_message_to_chat(entry).to_wire()
+
+
+def unanswered_request_record(
+    request: ModelRequest,
+    *,
+    context_rejected: bool = False,
+    encode_options: Callable[[object], str] = rollout_json,
+) -> UnansweredRequest:
+    return UnansweredRequest(
+        prompt_token_ids=None if request.prompt_token_ids is None else list(request.prompt_token_ids),
+        request_options_json=encode_options(request.options),
+        context_rejected=context_rejected,
+    )
+
+
+def rollout_conversation(
+    item: ConversationRecord,
+    *,
+    attempt_id: str,
+    rollout_id: str,
+    conversation_index: int,
+    step_grades: Callable[[RolloutStep], list[RolloutGrade]] | None = None,
+    step_policy_steps: Callable[[RolloutStep], list[int | None] | None] | None = None,
+    encode_options: Callable[[object], str] = rollout_json,
+) -> RolloutConversation:
+    """Convert an in-memory ConversationRecord into a FineStore RolloutConversation row."""
+    initial_messages = item.messages[: item.steps[0].message_index] if item.steps else item.messages
+    messages = [rollout_message(message) for message in initial_messages]
+    for step in item.steps:
+        turn = step.turn
+        usage = (
+            None
+            if turn.usage is None
+            else RolloutTokenUsage(
+                prompt_tokens=turn.usage.prompt_tokens,
+                completion_tokens=turn.usage.completion_tokens,
+            )
+        )
+        generation = ModelGeneration(
+            prompt_token_ids=list(turn.prompt_token_ids),
+            response_token_ids=list(turn.response_token_ids),
+            request_options_json=encode_options(step.request_options),
+            logprobs=None if turn.logprobs is None else list(turn.logprobs),
+            response_policy_steps=None if step_policy_steps is None else step_policy_steps(step),
+            stop_reason=turn.stop_reason,
+            response_text=None if turn.text == turn.message.content else turn.text,
+            reasoning=turn.reasoning,
+            refusal=turn.refusal,
+            usage=usage,
+            grades=[] if step_grades is None else step_grades(step),
+        )
+        messages.append(rollout_message(turn.message, generation))
+        messages.extend(rollout_message(message) for message in step.transition.observations)
+    unanswered = (
+        None
+        if item.unanswered_request is None
+        else unanswered_request_record(item.unanswered_request, encode_options=encode_options)
+    )
+    return RolloutConversation(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        conversation_index=conversation_index,
+        messages=messages,
+        unanswered_request=unanswered,
+    )
+
+
+def model_turn_from_message(entry: RolloutMessage) -> ModelTurn:
+    """Reconstruct a ModelTurn from a stored RolloutMessage."""
+    generation = entry.generation
+    if generation is None:
+        raise ValueError("RolloutMessage has no ModelGeneration")
+    message = rollout_message_to_chat(entry)
+    content = message.content
+    text = (
+        generation.response_text
+        if generation.response_text is not None
+        else (content if isinstance(content, str) else "")
+    )
+    usage = (
+        TokenUsage(generation.usage.prompt_tokens, generation.usage.completion_tokens)
+        if generation.usage is not None
+        else None
+    )
+    return ModelTurn(
+        message=message,
+        prompt_token_ids=tuple(generation.prompt_token_ids),
+        response_token_ids=tuple(generation.response_token_ids),
+        logprobs=tuple(generation.logprobs) if generation.logprobs is not None else None,
+        stop_reason=generation.stop_reason,
+        text=text,
+        reasoning=generation.reasoning,
+        refusal=generation.refusal,
+        usage=usage,
+    )
+
+
+def conversation_from_evidence(raw: Mapping[str, Any]) -> RolloutConversation:
+    """Decode either a RolloutConversation or a legacy ConversationRecord evidence dict."""
+    if "steps" not in raw:
+        return RolloutConversation.model_validate(raw)
+    turns: dict[int, ModelGeneration] = {}
+    for step in raw.get("steps") or ():
+        index = step["message_index"] if "message_index" in step else len(step["messages"]) - 1
+        turn = step.get("turn") or {}
+        raw_usage = turn.get("usage")
+        usage = (
+            RolloutTokenUsage(
+                prompt_tokens=raw_usage.get("prompt_tokens") or 0,
+                completion_tokens=raw_usage.get("completion_tokens") or 0,
+            )
+            if raw_usage
+            else None
+        )
+        metadata = turn.get("metadata") or {}
+        raw_message = turn.get("message") or {}
+        raw_text = turn.get("text")
+        response_text = None if raw_text is None or raw_text == raw_message.get("content") else raw_text
+        raw_logprobs = turn.get("logprobs")
+        turns[index] = ModelGeneration(
+            prompt_token_ids=list(turn.get("prompt_token_ids") or ()),
+            response_token_ids=list(turn.get("response_token_ids") or ()),
+            request_options_json=rollout_json(step.get("request_options") or {}),
+            logprobs=None if raw_logprobs is None else list(raw_logprobs),
+            stop_reason=turn.get("stop_reason") or "",
+            response_text=response_text,
+            reasoning=turn.get("reasoning") if turn.get("reasoning") is not None else metadata.get("reasoning"),
+            refusal=turn.get("refusal") if turn.get("refusal") is not None else metadata.get("refusal"),
+            usage=usage,
+        )
+    messages = [
+        rollout_message_from_dict(message, turns.get(index)) for index, message in enumerate(raw.get("messages") or ())
+    ]
+    return RolloutConversation(attempt_id="", rollout_id="", conversation_index=0, messages=messages)
 
 
 _ATTEMPT_SCHEMA = arrow_schema(RolloutAttempt)

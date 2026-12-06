@@ -5,7 +5,7 @@
 
 Frameworks own their remaining category names and compose them with the shared
 map. No framework exception classes are imported here; transport and provider
-causes are classified through httpx's exception types and status protocols.
+causes are classified through exception MRO names and status protocols.
 """
 
 from collections.abc import Mapping
@@ -14,10 +14,7 @@ from ssl import SSLCertVerificationError
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field
-
-from rigging.timing import ExponentialBackoff
 
 
 class ErrorCategory(StrEnum):
@@ -30,7 +27,7 @@ class ErrorCategory(StrEnum):
 
 
 # Maps are keyed by exception class name, not by class. Keying by class would
-# make Rigging import the heavy framework and SDK packages that raise these
+# make rltypes import the heavy framework and SDK packages that raise these
 # errors, and would fix Harbor's exception types at the lowest layer of the
 # dependency stack. Persisted task records also carry only the name.
 # TODO: after the task-error cleanup, move the Harbor-specific names below into
@@ -131,6 +128,12 @@ class RetryDisposition(StrEnum):
 
 _TRANSIENT_HTTP_STATUS = frozenset({408, 409, 429, *range(500, 600)})
 _PERMANENT_HTTP_STATUS = frozenset({400, 401, 403, 405, 422})
+_PERMANENT_HTTPX_ERRORS = frozenset({"LocalProtocolError", "UnsupportedProtocol"})
+_TRANSIENT_HTTPX_ERRORS = frozenset({"NetworkError", "TimeoutException", "RemoteProtocolError"})
+
+
+def _has_httpx_base(error: BaseException, names: frozenset[str]) -> bool:
+    return any(cls.__module__.startswith("httpx") and cls.__name__ in names for cls in type(error).__mro__)
 
 
 def http_retry_disposition(status_code: int | None) -> RetryDisposition:
@@ -228,22 +231,12 @@ def exception_identity(
             # SDKs can translate transport exceptions with `raise ... from None`.
             current = current.__cause__ or current.__context__
             continue
-        if isinstance(
-            current,
-            (
-                PermissionError,
-                FileNotFoundError,
-                SSLCertVerificationError,
-                httpx.LocalProtocolError,
-                httpx.UnsupportedProtocol,
-            ),
+        if isinstance(current, (PermissionError, FileNotFoundError, SSLCertVerificationError)) or _has_httpx_base(
+            current, _PERMANENT_HTTPX_ERRORS
         ):
             disposition = RetryDisposition.PERMANENT
             break
-        if isinstance(
-            current,
-            (TimeoutError, ConnectionError, httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError),
-        ):
+        if isinstance(current, (TimeoutError, ConnectionError)) or _has_httpx_base(current, _TRANSIENT_HTTPX_ERRORS):
             disposition = RetryDisposition.TRANSIENT
         current = current.__cause__
     exception_type = type(error).__name__
@@ -274,27 +267,3 @@ def exception_identity(
         retry_disposition=disposition,
         provider_status_code=status_code,
     )
-
-
-def retry_delay(failure: ErrorIdentity | None, settings: RetrySettings, retries: int) -> float | None:
-    """Return the shared retry delay, or None for a terminal attempt.
-
-    Only transient dispositions retry, within the configured budget and backoff.
-    Excluded names always win, and an include list selects only its names;
-    permanent and unknown failures stay terminal.
-    """
-    if failure is None or retries >= settings.max_retries:
-        return None
-    if failure.retry_disposition is not RetryDisposition.TRANSIENT:
-        return None
-    names = {failure.exception_type, failure.cause_type} - {None}
-    if names.intersection(settings.exclude_exceptions or ()):
-        return None
-    if settings.include_exceptions is not None and not names.intersection(settings.include_exceptions):
-        return None
-    initial = min(settings.min_wait_sec, settings.max_wait_sec)
-    if initial == 0:
-        return 0.0
-    return ExponentialBackoff(
-        initial=initial, maximum=settings.max_wait_sec, factor=settings.wait_multiplier, jitter=settings.jitter
-    ).interval(retries)

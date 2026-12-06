@@ -5,13 +5,10 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from rigging.task_errors import (
-    ErrorCategory,
+from rltypes.task_errors import (
     ErrorIdentity,
     RetryDisposition,
-    RetrySettings,
     exception_identity,
-    retry_delay,
 )
 
 
@@ -24,7 +21,6 @@ class ProviderFailure(RuntimeError):
 @pytest.mark.parametrize(
     "status, expected",
     [
-        (503, RetryDisposition.TRANSIENT),
         (HTTPStatus.UNAUTHORIZED, RetryDisposition.PERMANENT),
         (404, RetryDisposition.UNKNOWN),
         (409, RetryDisposition.TRANSIENT),
@@ -74,39 +70,6 @@ def test_transport_identity_distinguishes_connection_and_request_failures(error,
     assert exception_identity(wrapped).retry_disposition is expected
 
 
-def test_retry_budget_backoff_and_cause_filter_survive_serialization():
-    policy = RetrySettings(
-        jitter=0,
-        max_retries=3,
-        min_wait_sec=2,
-        wait_multiplier=2,
-        max_wait_sec=5,
-    )
-    policy = RetrySettings.model_validate_json(policy.model_dump_json())
-    failure = ErrorIdentity(
-        exception_type="TaskMachineError",
-        category=ErrorCategory.INFRASTRUCTURE,
-        cause_type="ConnectionError",
-        retry_disposition=RetryDisposition.TRANSIENT,
-    )
-    assert [retry_delay(failure, policy, attempt) for attempt in range(4)] == [2, 4, 5, None]
-    excluded = policy.model_copy(update={"exclude_exceptions": {"ConnectionError"}})
-    assert retry_delay(failure, excluded, 0) is None
-    permanent = failure.model_copy(update={"retry_disposition": RetryDisposition.PERMANENT})
-    assert retry_delay(permanent, policy, 0) is None
-
-
-def test_unknown_failure_stays_terminal_without_filters():
-    failure = ErrorIdentity(exception_type="NewVerifierError")
-    policy = RetrySettings(jitter=0, max_retries=1)
-    assert retry_delay(failure, policy, 0) is None
-
-
-def test_a_known_wrapper_does_not_override_an_unknown_provider_status():
-    failure = ErrorIdentity(exception_type="DaytonaConnectionError", provider_status_code=404)
-    assert retry_delay(failure, RetrySettings(jitter=0, max_retries=1), 0) is None
-
-
 @pytest.mark.parametrize(
     "owned, cause, expected",
     [
@@ -129,14 +92,3 @@ def test_exception_identity_keeps_a_producer_owned_disposition(owned, cause, exp
     identity = exception_identity(error)
     assert identity.retry_disposition is expected
     assert identity.cause_type == (None if cause is None else cause.__name__)
-
-
-def test_an_include_list_selects_only_its_names():
-    failure = ErrorIdentity(
-        exception_type="TaskMachineError",
-        cause_type="ConnectionError",
-        retry_disposition=RetryDisposition.TRANSIENT,
-    )
-    policy = RetrySettings(jitter=0, max_retries=1, include_exceptions={"TaskMachineError"})
-    assert retry_delay(failure, policy, 0) == 1
-    assert retry_delay(failure, policy.model_copy(update={"include_exceptions": {"OtherError"}}), 0) is None

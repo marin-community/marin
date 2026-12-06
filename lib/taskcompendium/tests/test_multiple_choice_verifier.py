@@ -4,11 +4,11 @@
 """A multiple-choice answer verifier independent of a source importer."""
 
 import pytest
+from rltypes.grading import Outcome
 from verifyit.spec import McqSpec
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,

@@ -20,17 +20,10 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from taskforge.llm.policy import LLMPolicy, Message
+from taskforge.model.llm import FinishReason, ToolCall, Usage
 
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 """HTTP statuses a retry can cure: a timeout, rate limiting or a server-side failure."""
-
-
-class FinishReason(StrEnum):
-    STOP = "stop"
-    LENGTH = "length"
-    TOOL_CALLS = "tool_calls"
-    ABORT = "abort"
-    """vLLM aborted the request, for example while draining a worker. The client retries the attempt."""
 
 
 class AttemptOutcome(StrEnum):
@@ -44,29 +37,6 @@ class AttemptOutcome(StrEnum):
     STREAM_ERROR = "stream_error"
     ABORTED = "aborted"
     REJECTED = "rejected"
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    id: str
-    name: str
-    arguments: str
-
-
-@dataclass(frozen=True)
-class Usage:
-    prompt_tokens: int
-    completion_tokens: int
-    reasoning_tokens: int
-    cached_tokens: int
-
-    def __add__(self, other: "Usage") -> "Usage":
-        return Usage(
-            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
-            completion_tokens=self.completion_tokens + other.completion_tokens,
-            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
-            cached_tokens=self.cached_tokens + other.cached_tokens,
-        )
 
 
 @dataclass(frozen=True)

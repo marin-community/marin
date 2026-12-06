@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR
+from rltypes.grading import GradingFailure, Outcome
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -36,7 +36,6 @@ from verifyit.spec import NumericSpec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
@@ -435,8 +434,9 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
     )
 
     if wrong_path:
-        assert result.failure is GradingFailure.GRADER_EXIT and result.diagnostics["exit_code"] == 2
-        assert result.diagnostics["stderr"] == ""
+        assert result.failure is GradingFailure.GRADER_EXIT and result.process is not None
+        assert result.process.exit_code == 2
+        assert result.process.stderr is not None and result.process.stderr.text == ""
         assert (await agent.run(Command(("cat", "/app/out/a.txt")))).stdout == b"a"
         await agent.close()
         return
@@ -542,18 +542,6 @@ METRICS_FILE = (RewardFile(path=REWARD_JSON, format=RewardFileFormat.JSON_METRIC
 DETAIL = {"cases": [{"passed": True}]}
 
 
-@pytest.mark.parametrize("failure", list(GradingFailure))
-def test_grading_failures_have_an_error_identity(failure):
-    identity = grading_failure_identity(GradeResult(Outcome.INFRA_ERROR, reward=None, failure=failure))
-    assert identity is not None
-
-
-def test_grader_exit_counts_as_a_verifier_runtime_error():
-    grade = GradeResult(Outcome.INFRA_ERROR, reward=None, failure=GradingFailure.GRADER_EXIT)
-    identity = grading_failure_identity(grade)
-    assert identity is not None and identity.exception_type == VERIFIER_RUNTIME_ERROR
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reward,phase,exit_code,expected",
@@ -616,10 +604,11 @@ async def test_command_failure_classification_by_phase(
         if agent is not None:
             await agent.close()
     assert (result.status, result.reward, result.failure) == expected
-    assert result.diagnostics["stderr"] == "command failure"
-    assert result.diagnostics["stdout"] == "command output"
+    assert result.process is not None
+    assert result.process.stderr is not None and result.process.stderr.text == "command failure"
+    assert result.process.stdout is not None and result.process.stdout.text == "command output"
     if collecting:
-        assert result.diagnostics["exit_code"] == exit_code
+        assert result.process.exit_code == exit_code
 
 
 @pytest.mark.asyncio

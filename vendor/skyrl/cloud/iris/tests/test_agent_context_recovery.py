@@ -3,13 +3,14 @@
 import asyncio
 
 import numpy as np
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 import pytest
 from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextWindowExceeded, Prompt, Transition
+from rltypes.rollouts import ChatMessage, Transition
+from rolloutengine.models import ContextWindowExceeded, Prompt
 from shellbox.context import ShellboxContext
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Command
@@ -20,7 +21,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     GenerationBudgetExceededError,
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
 from verifyit.spec import NumericSpec
@@ -58,10 +59,10 @@ def agent_harnesses(monkeypatch):
 async def test_native_step_harness_keeps_length_stopped_rollout():
     class Episode:
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Start"},), {})
+            return Prompt((ChatMessage("user", "Start"),), {})
 
         async def advance(self, _turn):
-            return Transition(done=False, observations=({"role": "user", "content": "Continue"},))
+            return Transition(done=False, observations=(ChatMessage("user", "Continue"),))
 
         async def close(self):
             pass
@@ -100,10 +101,10 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
 
     async def agent(_context, complete):
         if sample_first:
-            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+            await complete(Prompt((ChatMessage("user", "Start"),), {}))
         with pytest.raises(ContextWindowExceeded):
-            await complete(Prompt(({"role": "user", "content": "Oversized"},), {}))
-        await complete(Prompt(({"role": "user", "content": "Compacted: return 12"},), {}))
+            await complete(Prompt((ChatMessage("user", "Oversized"),), {}))
+        await complete(Prompt((ChatMessage("user", "Compacted: return 12"),), {}))
 
     task = text_task().model_copy(update={"grader": verifyit_package(NumericSpec("12", 0, 0)).grader})
     request = TaskRequestBatch(
@@ -123,7 +124,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
-    assert result.failure is None
+    assert result.graded.rollout.failure is None
     assert result.grade.status == Outcome.GRADED
     assert batch["response_ids"] == [[3]]
     assert batch["loss_masks"] == [[1]]
@@ -139,7 +140,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
 
     async def agent(context, complete):
         try:
-            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+            await complete(Prompt((ChatMessage("user", "Start"),), {}))
         finally:
             await context.machine.run(Command(("sh", "-c", "touch /workspace/agent-stopped")))
 
@@ -174,9 +175,9 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         await worker.shutdown()
 
     assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
-    assert result.failure is None
-    assert result.steps == result.response_token_ids == ()
-    assert batch["verification_results"][0].score == 1.0
+    assert result.graded.rollout.failure is None
+    assert result.conversation.steps == result.conversation.response_token_ids == ()
+    assert batch["verification_results"][0].reward == 1.0
     assert batch["loss_masks"] == [[0]]
     assert batch["rollout_logprobs"][0] == pytest.approx([0.0])
 
@@ -197,7 +198,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
             return await super().create(spec)
 
     async def agent(context, complete):
-        await complete(Prompt(({"role": "user", "content": context.task.id},), {}))
+        await complete(Prompt((ChatMessage("user", context.task.id),), {}))
         if context.machine is None:
             inline_started.set()
 
@@ -230,7 +231,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
             await first_creation.wait()
             assert machines.creations == 1
             release_machine.set()
-        assert all(result.failure is None for result in pending.result())
+        assert all(result.graded.rollout.failure is None for result in pending.result())
         assert machines.creations == 2
     finally:
         await worker.shutdown()

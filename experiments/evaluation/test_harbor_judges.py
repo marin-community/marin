@@ -17,8 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.grading import grade_remote_judge_answer
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.importers.harbor.package import AnswerFile, JobSettings, image_references, lower_package
 from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage
 from verifyit.modes.grade_judge import JudgeConnection

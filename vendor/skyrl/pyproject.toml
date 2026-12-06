@@ -31,6 +31,7 @@ dependencies = [
     "loguru",
     "marin-finelog",
     "marin-finestore",
+    "marin-rltypes",
     "marin-iris",
     "marin-iris-native",
     "marin-rigging[secrets]",
@@ -231,6 +232,7 @@ marin-finelog = { path = "../../lib/finelog", editable = true }
 marin-finestore = { path = "../../lib/finestore", editable = true }
 marin-iris = { path = "../../lib/iris", editable = true }
 marin-rigging = { path = "../../lib/rigging", editable = true }
+marin-rltypes = { path = "../../lib/rltypes", editable = true }
 marin-rolloutengine = { path = "../../lib/rolloutengine", editable = true }
 marin-shellbox = { path = "../../lib/shellbox", editable = true }
 marin-taskcompendium = { path = "../../lib/taskcompendium", editable = true }

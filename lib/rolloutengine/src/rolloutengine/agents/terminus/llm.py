@@ -18,8 +18,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from rltypes.rollouts import ModelTurn, TokenUsage, chat_messages_from_wire
+
 from rolloutengine.harness.external import AgentCompletion
-from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, ModelTurn, Prompt, TokenUsage
+from rolloutengine.models import LENGTH_STOP_REASON, ContextWindowExceeded, Prompt
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +132,7 @@ class TerminusLLM:
             options["reasoning_effort"] = self._reasoning_effort
         options.update({key: value for key, value in kwargs.items() if value is not None})
         try:
-            turn = await self._complete(Prompt(tuple(messages), options))
+            turn = await self._complete(Prompt(chat_messages_from_wire(messages), options))
         except ContextWindowExceeded as error:
             raise ContextLengthExceededError(str(error)) from error
         response = _response(turn)
@@ -149,9 +151,9 @@ def _response(turn: ModelTurn) -> LLMResponse:
     else:
         prompt_tokens = len(turn.prompt_token_ids) or None
     return LLMResponse(
-        content=message.get("content") or "",
-        reasoning_content=message.get("reasoning_content") or turn.metadata.get("reasoning"),
-        tool_calls=message.get("tool_calls") or None,
+        content=message.content or "",
+        reasoning_content=message.reasoning_content or turn.reasoning,
+        tool_calls=[call.to_wire() for call in message.tool_calls] if message.tool_calls else None,
         usage=turn.usage,
         prompt_tokens=prompt_tokens,
     )

@@ -6,15 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 from omegaconf import OmegaConf
-from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import RolloutOperation
-from skyrl_gym.verification import VerificationResult
-from taskcompendium.grading_result import (
-    GRADING_DURATION_SECONDS,
-    GRADING_FAILURE,
-    GradeResult,
-    Outcome,
-)
+from rltypes.task_errors import ErrorIdentity
+from rltypes.rollouts import ConversationRecord, GradedRollout, Rollout, RolloutOperation
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy
 from skyrl_train.grader_reporting import GraderStats, write_grader_report
@@ -44,16 +38,12 @@ class ProjectionTokenizer:
 
 def projected_failure_rollout(failure: ErrorIdentity, grade: GradeResult) -> TrajectoryBatch:
     """Project one interrupted attempt the way the task worker does, as a final whole-task row."""
+    conversation = ConversationRecord((), (1,), (), (), None)
     rollout = TrainingRollout(
         task_id="fixture",
-        messages=(),
-        prompt_token_ids=(1,),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
+        graded=GradedRollout(Rollout("fixture", (conversation,), "error", failure=failure), grade),
+        conversation=conversation,
         grade=grade,
-        stop_reason="error",
-        failure=failure,
     )
     projection = WholeTaskProjection(
         OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False}),
@@ -77,16 +67,14 @@ def test_grader_report_keeps_baseline_and_final_success_by_task_and_subset(tmp_p
         rewards=[1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         is_last_step=[False, True, True, True, True, True],
         verification_results=[
-            VerificationResult.verified(1.0, passed=True),
-            VerificationResult.verified(1.0, passed=True, diagnostics={GRADING_DURATION_SECONDS: 1.0}),
-            VerificationResult.verified(0.7, passed=False, diagnostics={GRADING_DURATION_SECONDS: 3.0}),
-            VerificationResult.error(
-                "timeout", diagnostics={GRADING_DURATION_SECONDS: 9.0, GRADING_FAILURE: "timeout"}
+            GradeResult(Outcome.GRADED, 1.0, passed=True),
+            GradeResult(Outcome.GRADED, 1.0, passed=True, duration_seconds=1.0),
+            GradeResult(Outcome.GRADED, 0.7, passed=False, duration_seconds=3.0),
+            GradeResult(Outcome.INFRA_ERROR, None, "timeout", duration_seconds=9.0, failure=GradingFailure.TIMEOUT),
+            GradeResult(
+                Outcome.INFRA_ERROR, None, "worker error", duration_seconds=2.0, failure=GradingFailure.EXECUTION
             ),
-            VerificationResult.error(
-                "worker error", diagnostics={GRADING_DURATION_SECONDS: 2.0, GRADING_FAILURE: "execution"}
-            ),
-            VerificationResult.unavailable("no model output"),
+            GradeResult(Outcome.UNAVAILABLE, None, "no model output"),
         ],
     )
     model_failure = ErrorIdentity(exception_type="ModelServerError", operation=RolloutOperation.MODEL.value)
@@ -101,7 +89,7 @@ def test_grader_report_keeps_baseline_and_final_success_by_task_and_subset(tmp_p
 
     final = GraderStats()
     final.add(
-        TrajectoryBatch(rewards=[1.0], verification_results=[VerificationResult.verified(1.0)]),
+        TrajectoryBatch(rewards=[1.0], verification_results=[GradeResult(Outcome.GRADED, 1.0)]),
         [math_b],
     )
     summary = final.summary()
@@ -115,7 +103,7 @@ def test_grader_report_keeps_baseline_and_final_success_by_task_and_subset(tmp_p
     assert code["subset_id"] == "code"
     assert code["success_rate"] is None
     assert code["grading_failures"] == {"execution": 1}
-    assert code["verification_statuses"] == {"error": 1, "unavailable": 1}
+    assert code["verification_statuses"] == {"infra_error": 1, "unavailable": 1}
     assert math["subset_id"] == "math"
     assert math["data_sources"] == ["blend", "other"]
     assert math["attempted"] == 4
@@ -145,7 +133,7 @@ def test_grader_report_counts_a_grade_phase_failure_from_the_projected_identity(
     (subset,) = stats.summary()["subsets"]
     assert subset["grading_failures"] == {"execution": 1}
     assert subset["rollout_failures"] == {}
-    assert subset["verification_statuses"] == {"error": 1}
+    assert subset["verification_statuses"] == {"infra_error": 1}
 
 
 def test_grader_report_recovers_from_a_failed_write(tmp_path, monkeypatch):
@@ -188,15 +176,15 @@ async def test_training_report_counts_a_crashed_grader_in_a_rejected_group(tmp_p
     metadata = TrajectoryMetadata("row-0", "taskcompendium", "blend", task_id="task-1", subset_id="code")
     prompt = {"input": SimpleNamespace(metadata=metadata)}
     for result, loss_mask in (
-        (VerificationResult.error("crash", diagnostics={GRADING_FAILURE: "execution"}), [0]),
-        (VerificationResult.verified(1.0), [1]),
+        (GradeResult(Outcome.INFRA_ERROR, None, "crash", failure=GradingFailure.EXECUTION), [0]),
+        (GradeResult(Outcome.GRADED, 1.0), [1]),
     ):
         lease = await buffer.acquire_lease()
         batch = TrajectoryBatch(
             prompt_token_ids=[[1]],
             response_ids=[[2]],
             loss_masks=[loss_mask],
-            rewards=[result.score or 0.0],
+            rewards=[result.reward or 0.0],
             verification_results=[result],
         )
         verdict = policy.verdict(RolloutGroup(batch, "row-0", lease.policy_step, prompt))

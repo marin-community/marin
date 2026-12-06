@@ -89,7 +89,7 @@ The pinned Ray release has no Intel macOS wheel.
 
 ## Task errors
 
-[rigging.task_errors](https://github.com/marin-community/marin/blob/main/lib/rigging/src/rigging/task_errors.py)
+[rltypes.task_errors](https://github.com/marin-community/marin/blob/main/lib/rltypes/src/rltypes/task_errors.py)
 owns `ErrorCategory`, `RetrySettings` and names shared by task producers and SDKs.
 Each framework owns its remaining categories: Shellbox owns machine and Daytona
 errors, Harbor owns its native errors, and SkyRL owns its rollout errors.
@@ -118,7 +118,7 @@ counts retries after the first attempt; backoff starts at `min_wait_sec`, grows 
 to `max_wait_sec`, then applies proportional `jitter`. `exclude_exceptions` names never retry, for
 example `[AgentTimeoutError, VerifierTimeoutError]`.
 
-`rigging.task_errors.retry_delay` makes the retry decision for the task worker: only transient
+`skyrl_train.task_errors.retry_delay` makes the retry decision for the task worker: only transient
 dispositions retry; permanent and unknown dispositions stay terminal. An authored setup command
 classifies itself at raise time: a timed-out or signal-killed command retries on a fresh machine,
 while a normal non-zero exit is the task's own failure. The worker retries only attempts with no

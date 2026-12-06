@@ -11,6 +11,8 @@
 !lib/rigging/src
 !lib/finestore/pyproject.toml
 !lib/finestore/src
+!lib/rltypes/pyproject.toml
+!lib/rltypes/src
 !lib/finelog/pyproject.toml
 !lib/finelog/src
 !lib/finelog/config

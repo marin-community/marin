@@ -15,7 +15,7 @@ from urllib.request import url2pathname
 from pydantic import BaseModel, Field, field_validator
 
 from harbor.models.job.config import JobConfig
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from harbor.models.task.id import GitTaskId, LocalTaskId, PackageTaskId
 from harbor.models.trial.config import (
     AgentConfig,

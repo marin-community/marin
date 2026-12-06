@@ -13,7 +13,7 @@ from pydantic import (
     model_validator,
 )
 from upath import UPath
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 
 from harbor_config.models.metric.config import MetricConfig
 from harbor_config.models.task.id import GitTaskId, LocalTaskId, PackageTaskId

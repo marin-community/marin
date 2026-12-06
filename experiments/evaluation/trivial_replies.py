@@ -25,7 +25,7 @@ from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationR
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import retry_with_backoff
-from rolloutengine.models import ModelRequest, ModelTurn
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 
@@ -71,7 +71,7 @@ def reply_text(reply: TrivialReply, request: ModelRequest) -> str:
         return json.dumps(reply_text(JSON_REPLIES[reply], request), ensure_ascii=False)
     if reply is not TrivialReply.ECHO:
         return CONSTANT_REPLIES[reply]
-    prompts = [message["content"] for message in request.messages if message["role"] == "user"]
+    prompts = [message.content for message in request.messages if message.role == "user"]
     if not prompts:
         raise ValueError("The echo reply repeats a user message, and this request has none")
     return prompts[-1]
@@ -80,7 +80,7 @@ def reply_text(reply: TrivialReply, request: ModelRequest) -> str:
 async def reply_turn(request: ModelRequest, *, reply: TrivialReply) -> ModelTurn:
     """Answer ``request`` with ``reply`` as a completed turn that used no tokens."""
     return ModelTurn(
-        message={"role": "assistant", "content": reply_text(reply, request)},
+        message=ChatMessage(role="assistant", content=reply_text(reply, request)),
         prompt_token_ids=(),
         response_token_ids=(),
         logprobs=None,

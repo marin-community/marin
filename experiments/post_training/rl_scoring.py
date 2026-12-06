@@ -12,6 +12,7 @@ from collections.abc import Sequence
 import pyarrow as pa
 import pyarrow.compute as pc
 from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow
+from rltypes.grading import SCORED_OUTCOMES
 
 SLICE_COLUMNS = ("family", "aai_category", "source", "topic", "difficulty", "agentic")
 AAII_WEIGHTS = {"scientific_reasoning": 0.2, "coding": 0.2, "general": 0.3, "agents": 0.3}
@@ -31,7 +32,7 @@ ANSWER_SCHEMA = pa.schema(
 
 
 def _has_verified_score(answer: EvaluationAnswerRow) -> bool:
-    return answer.verification_status == "verified" and answer.verifier_score is not None
+    return answer.verification_status in SCORED_OUTCOMES and answer.verifier_score is not None
 
 
 def _scored_answer(answer: EvaluationAnswerRow) -> bool:

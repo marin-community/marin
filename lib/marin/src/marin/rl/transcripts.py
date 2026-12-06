@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import fsspec
+from finestore.rl.run_records import normalize_verification_record
 
 from marin.rl.transcript_format import to_html, to_markdown
 
@@ -276,7 +277,7 @@ def _verification_fields(turn: Turn) -> list[tuple[str, str]]:
             entries.append(("reward shaped", f"{shaped:g}"))
     if turn.score:
         entries.append(("score list mean", f"{sum(turn.score) / len(turn.score):g}"))
-    verification = turn.verification
+    verification = normalize_verification_record(turn.verification) if turn.verification else None
     if verification:
         for key, label in (("status", "verifier status"), ("score", "verifier score"), ("reason", "verifier reason")):
             value = verification.get(key)

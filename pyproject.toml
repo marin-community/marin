@@ -288,6 +288,7 @@ members = [
     "lib/levanter",
     "lib/marin",
     "lib/rigging",
+    "lib/rltypes",
     "lib/rolloutengine",
     "lib/shellbox",
     "lib/taskcompendium",
@@ -324,6 +325,7 @@ marin-haliax = { workspace = true }
 marin-levanter = { workspace = true }
 marin-core = { workspace = true }
 marin-rigging = { workspace = true }
+marin-rltypes = { workspace = true }
 marin-rolloutengine = { workspace = true }
 marin-shellbox = { workspace = true }
 marin-zephyr = { workspace = true }
@@ -460,6 +462,7 @@ project-includes = [
     "lib/skyrlrecipe/src/**/*.py",
     "lib/evalrecords/src/**/*.py",
     "lib/rigging/src/**/*.py",
+    "lib/rltypes/src/**/*.py",
     "lib/zephyr/src/**/*.py",
     "lib/verifyit/src/**/*.py",
     "lib/finestore/src/**/*.py",
@@ -478,6 +481,7 @@ search-path = [
     "lib/levanter/src",
     "lib/haliax/src",
     "lib/rigging/src",
+    "lib/rltypes/src",
     "lib/zephyr/src",
     "lib/verifyit/src",
     "lib/finestore/src",

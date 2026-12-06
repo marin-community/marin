@@ -35,11 +35,22 @@ from finestore.eval import (
 )
 from finestore.eval_rollouts import rollout_records_from_sample
 from finestore.reader import ReadView
+from finestore.rl.rollouts import conversation_from_evidence, model_turn_from_message, rollout_conversation
 from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
-from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.rollouts import (
+    ChatMessage,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    chat_messages_from_wire,
+    chat_messages_to_wire,
+)
+from rltypes.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
@@ -50,14 +61,9 @@ from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer,
 from rolloutengine.models import (
     GradedRolloutInterrupted,
     Model,
-    ModelRequest,
     ModelResponseError,
-    ModelTurn,
-    Rollout,
     RolloutLimits,
-    RolloutOperation,
     TaskRolloutSpec,
-    TokenUsage,
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
@@ -97,7 +103,6 @@ from taskcompendium.evaluation.spec import (
     PiAgent,
     TextGeneration,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -364,13 +369,19 @@ def effective_protocol(protocol: EvaluationProtocol, config: EvaluationRunConfig
     return protocol.model_copy(update={"sampling": sampling.model_copy(update={"chat_template_kwargs": kwargs})})
 
 
+_GRADE_RESULT_ADAPTER = TypeAdapter(GradeResult)
+
+
 def _sample(
     case: EvaluationCase, protocol: EvaluationProtocol, task: TaskSpec, rollout: Rollout, grade: GradeResult
 ) -> EvalSample:
     output = ""
     if rollout.conversations and rollout.conversations[-1].steps:
         turn = rollout.conversations[-1].steps[-1].turn
-        output = completion_text(turn.metadata.get("evaluation_raw_message", turn.message), turn.stop_reason, "combine")
+        raw_message = turn.metadata.get("evaluation_raw_message")
+        output = completion_text(
+            raw_message if raw_message is not None else turn.message.to_wire(), turn.stop_reason, "combine"
+        )
     detail = grade.detail or {}
     extracted = detail.get("extracted")
     metrics = detail.get("metrics", {})
@@ -389,7 +400,7 @@ def _sample(
         prompt_messages=(
             None
             if isinstance(case.item.operation, TextGeneration)
-            else [Message(**message) for message in conversation_messages(task.context.events)]
+            else [Message(**message.to_wire()) for message in conversation_messages(task.context.events)]
         ),
         output=output,
         extracted=(
@@ -400,7 +411,7 @@ def _sample(
             metric=protocol.primary_metric,
             score=grade.reward,
             passed=grade.passed,
-            detail=json.dumps(dataclasses.asdict(grade), allow_nan=False),
+            detail=json.dumps(_GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"), allow_nan=False),
         ),
         metrics=metrics,
         correct=(
@@ -418,26 +429,40 @@ def _attempt_key(dataset: str, source_row: str, trial: int) -> tuple[str, str, i
     return dataset, source_row, trial
 
 
+def _legacy_evaluation_metadata(conversation: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Read evaluation_raw_message/evaluation_request from legacy steps-format evidence metadata."""
+    steps = conversation.get("steps") or ()
+    if len(steps) == 1:
+        return (steps[0].get("turn") or {}).get("metadata") or {}
+    return {}
+
+
 def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
     """The model turn of a single-turn generation attempt that failed, if at all, only while grading."""
     failure = None if raw["failure"] is None else ErrorIdentity.model_validate(raw["failure"])
     if failure is not None and failure.operation != RolloutOperation.GRADE:
         return None
     conversations = raw["conversations"]
-    if len(conversations) != 1 or len(conversations[0]["steps"]) != 1:
+    if len(conversations) != 1:
         return None
-    turn = conversations[0]["steps"][0]["turn"]
-    usage = turn["usage"]
-    return ModelTurn(
-        message=turn["message"],
-        prompt_token_ids=tuple(turn["prompt_token_ids"]),
-        response_token_ids=tuple(turn["response_token_ids"]),
-        logprobs=tuple(turn["logprobs"]) if turn["logprobs"] is not None else None,
-        stop_reason=turn["stop_reason"],
-        text=turn["text"],
-        metadata=turn["metadata"],
-        usage=TokenUsage(**usage) if usage is not None else None,
-    )
+    generated = conversation_from_evidence(conversations[0]).generated_messages()
+    if len(generated) != 1:
+        return None
+    turn = model_turn_from_message(generated[0])
+    raw_message = raw.get("evaluation_raw_message")
+    recorded_request = raw.get("evaluation_request")
+    if raw_message is None or recorded_request is None:
+        legacy = _legacy_evaluation_metadata(conversations[0])
+        raw_message = raw_message if raw_message is not None else legacy.get("evaluation_raw_message")
+        recorded_request = recorded_request if recorded_request is not None else legacy.get("evaluation_request")
+    metadata = dict(turn.metadata)
+    if raw_message is not None:
+        metadata["evaluation_raw_message"] = raw_message
+    if recorded_request is not None:
+        metadata["evaluation_request"] = recorded_request
+    if (reused_from := raw.get(REUSED_FROM_RUN)) is not None:
+        metadata[REUSED_FROM_RUN] = reused_from
+    return dataclasses.replace(turn, metadata=metadata) if metadata != turn.metadata else turn
 
 
 def _grading_retry_turn(reader: ReadView, old: Attempt | None) -> ModelTurn | None:
@@ -523,6 +548,10 @@ async def _saved_model_turn(_request: ModelRequest, turn: ModelTurn) -> ModelTur
     return turn
 
 
+def _serialized_request(request: ModelRequest) -> dict[str, Any]:
+    return {**dataclasses.asdict(request), "messages": chat_messages_to_wire(request.messages)}
+
+
 async def _stored_or_model_turn(
     request: ModelRequest, *, stored: ModelTurn, source: dict[str, str], model: Model
 ) -> ModelTurn:
@@ -532,12 +561,14 @@ async def _stored_or_model_turn(
     recorded = metadata.pop("evaluation_request", None)
     if raw_message is None or recorded is None:
         return await model(request)
-    if canonical_sha256(recorded) != canonical_sha256(dataclasses.asdict(request)):
+    if canonical_sha256(recorded) != canonical_sha256(_serialized_request(request)):
         return await model(request)
-    if metadata.get("reasoning"):
-        # Restore the transport's message: generation_turn copied metadata["reasoning"] into the raw message.
+    if stored.reasoning:
+        # Restore the transport's message: generation_turn copied stored.reasoning into the raw message.
         raw_message = {key: value for key, value in raw_message.items() if key != "reasoning"}
-    return dataclasses.replace(stored, message=raw_message, metadata={**metadata, REUSED_FROM_RUN: source})
+    return dataclasses.replace(
+        stored, message=ChatMessage.from_wire(raw_message), metadata={**metadata, REUSED_FROM_RUN: source}
+    )
 
 
 async def generation_turn(
@@ -555,28 +586,35 @@ async def generation_turn(
             options["tool_choice"] = "none"
             options["extra_body"] = {**extra, "tools": None, "tool_choice": "none"}
         request = dataclasses.replace(
-            request, messages=tuple(wire_messages(request.messages, operation)), options=options
+            request,
+            messages=chat_messages_from_wire(wire_messages(chat_messages_to_wire(request.messages), operation)),
+            options=options,
         )
     turn = await model(request)
-    raw_message = dict(turn.message)
-    if reasoning := turn.metadata.get("reasoning"):
-        raw_message["reasoning"] = reasoning
+    raw_message = turn.message.to_wire()
+    if turn.reasoning:
+        raw_message["reasoning"] = turn.reasoning
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
-    if refusal := turn.metadata.get("refusal"):
-        raw_message["refusal"] = refusal
+    if turn.refusal:
+        raw_message["refusal"] = turn.refusal
     content = completion_text(raw_message, turn.stop_reason, selection)
+    updated_extra = (
+        {key: value for key, value in turn.message.extra.items() if key != "content"}
+        if "content" in turn.message.extra
+        else turn.message.extra
+    )
     return dataclasses.replace(
         turn,
         message=(
-            {"role": "assistant", "content": content}
+            ChatMessage(role="assistant", content=content)
             if selection == "provider_response"
-            else {**turn.message, "content": content}
+            else dataclasses.replace(turn.message, content=content, extra=updated_extra)
         ),
         text=content,
         metadata={
             **turn.metadata,
             "evaluation_raw_message": raw_message,
-            "evaluation_request": dataclasses.asdict(request),
+            "evaluation_request": _serialized_request(request),
         },
     )
 
@@ -985,11 +1023,20 @@ async def _score_rollout(
     sample = _sample(case, protocol, task, rollout, grade)
     turns = [step.turn for conversation in rollout.conversations for step in conversation.steps]
     reused_from_run = next((turn.metadata[REUSED_FROM_RUN] for turn in turns if REUSED_FROM_RUN in turn.metadata), None)
+    single_turn = turns[0] if len(rollout.conversations) == 1 and len(turns) == 1 else None
     raw = {
         **saved_task_fields(task, config.task_evidence),
         "item": case.item.model_dump(mode="json"),
-        "grade": dataclasses.asdict(grade),
-        "conversations": [dataclasses.asdict(conversation) for conversation in rollout.conversations],
+        "grade": _GRADE_RESULT_ADAPTER.dump_python(grade, mode="json"),
+        "conversations": [
+            rollout_conversation(
+                conversation,
+                attempt_id=rollout.rollout_id,
+                rollout_id=rollout.rollout_id,
+                conversation_index=index,
+            ).model_dump(mode="json")
+            for index, conversation in enumerate(rollout.conversations)
+        ],
         "rollout_metrics": rollout.metrics,
         "stop_reason": rollout.stop_reason,
         "failure": rollout.failure.model_dump(mode="json") if rollout.failure else None,
@@ -999,6 +1046,11 @@ async def _score_rollout(
         "reused_response_from_retry": attempt.retry - 1 if retry_turn is not None else None,
         REUSED_FROM_RUN: reused_from_run,
     }
+    if single_turn is not None:
+        if "evaluation_raw_message" in single_turn.metadata:
+            raw["evaluation_raw_message"] = single_turn.metadata["evaluation_raw_message"]
+        if "evaluation_request" in single_turn.metadata:
+            raw["evaluation_request"] = single_turn.metadata["evaluation_request"]
     prompt_tokens = (
         sum(turn.usage.prompt_tokens if turn.usage else len(turn.prompt_token_ids) for turn in turns) if turns else None
     )

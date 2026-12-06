@@ -24,7 +24,7 @@ from skyrl_gym.envs.nupa.verifier import NUPAVerifier
 from skyrl_gym.envs.reasoning_gym.scoring import normalize_ground_truth as normalize_reasoning_gym_ground_truth
 from skyrl_gym.envs.reasoning_gym.scoring import score_response as score_reasoning_gym_response
 from skyrl_gym.envs.text_to_sql import scoring as text_to_sql_scoring
-from skyrl_gym.verification import RolloutEvidence
+from rltypes.rollouts import ChatMessage, ModelTurn
 
 NormalizeGroundTruth = Callable[[Any], str]
 IsCorrect = Callable[[str, str], bool]
@@ -60,7 +60,12 @@ def _normalize_aime(ground_truth: Any) -> str:
 
 
 def _aime_is_correct(response: str, ground_truth: str) -> bool:
-    return AIMEVerifier(ground_truth).verify(RolloutEvidence(response=response)).passed is True
+    return (
+        AIMEVerifier(ground_truth)
+        .verify(ModelTurn(ChatMessage("assistant", response), (), (), None, "stop", text=response))
+        .passed
+        is True
+    )
 
 
 def _normalize_ifeval(ground_truth: Any) -> str:
@@ -147,7 +152,12 @@ def _normalize_nupa(ground_truth: Any) -> str:
 
 
 def _nupa_is_correct(response: str, ground_truth: str) -> bool:
-    return NUPAVerifier(ground_truth=ground_truth).verify(RolloutEvidence(response=response)).passed is True
+    return (
+        NUPAVerifier(ground_truth=ground_truth)
+        .verify(ModelTurn(ChatMessage("assistant", response), (), (), None, "stop", text=response))
+        .passed
+        is True
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -6,8 +6,9 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from rltypes.rollouts import GradedRollout, RolloutOperation
 from rolloutengine.machines import MachineSetupError, MachineSetupTimeout
-from rolloutengine.models import GradedRollout, Model, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
+from rolloutengine.models import Model, RolloutInterrupted, TaskRolloutSpec
 from shellbox.machine import (
     ExecSetupFailed,
     MachineCancelled,

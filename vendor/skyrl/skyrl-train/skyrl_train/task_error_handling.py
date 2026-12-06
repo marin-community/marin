@@ -5,7 +5,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from loguru import logger
-from rigging.task_errors import ErrorCategory, ErrorIdentity
+from rltypes.task_errors import ErrorCategory, ErrorIdentity
 
 from skyrl_train.error_treatment import ErrorTreatment
 

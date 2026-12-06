@@ -7,19 +7,33 @@ import requests
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_gym.envs.nemotron_ultra.genrm import grade_genrm_group, response_object
 from skyrl_gym.envs.nemotron_ultra.judge import OpenAIJudge
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import chat_messages_to_wire
 from taskcompendium.models import TaskSpec
 from taskcompendium.submission import conversation_messages
 
 from skyrl_train.rollouts.group_grader import GenRMGroupGraderParameters, GroupGraderSpec
 
 
+def _with_metrics(rollout: TrainingRollout, metrics: dict[str, float]) -> TrainingRollout:
+    return replace(
+        rollout,
+        graded=replace(
+            rollout.graded,
+            rollout=replace(rollout.rollout, metrics={**rollout.rollout.metrics, **metrics}),
+        ),
+    )
+
+
 def _with_grade(rollout: TrainingRollout, grade: GradeResult, metrics: dict[str, float]) -> TrainingRollout:
     # Group grades replace provisional per-turn rewards and credit.
+    conversation = rollout.conversation
     has_token_rewards = grade.status == Outcome.GRADED and any(
-        step.transition.reward is not None for step in rollout.steps
+        step.transition.reward is not None for step in conversation.steps
     )
-    last_credited = next((index for index in reversed(range(len(rollout.loss_mask))) if rollout.loss_mask[index]), None)
+    last_credited = next(
+        (index for index in reversed(range(len(conversation.loss_mask))) if conversation.loss_mask[index]), None
+    )
     steps = tuple(
         replace(
             step,
@@ -32,9 +46,14 @@ def _with_grade(rollout: TrainingRollout, grade: GradeResult, metrics: dict[str,
                 grade=grade,
             ),
         )
-        for step in rollout.steps
+        for step in conversation.steps
     )
-    return replace(rollout, grade=grade, grade_from_group=True, steps=steps, metrics={**rollout.metrics, **metrics})
+    return replace(
+        _with_metrics(rollout, metrics),
+        grade=grade,
+        grade_from_group=True,
+        conversation=replace(conversation, steps=steps),
+    )
 
 
 def grade_genrm_rollouts(
@@ -58,7 +77,7 @@ def grade_genrm_rollouts(
                     metrics,
                 )
                 if rollout.grade.status == Outcome.GRADED
-                else replace(rollout, metrics={**rollout.metrics, **metrics})
+                else _with_metrics(rollout, metrics)
             )
         return result
     judge_config = config.get("judge")
@@ -85,13 +104,14 @@ def grade_genrm_rollouts(
     for index in indices:
         rollout = rollouts[index]
         message = next(
-            (dict(message) for message in reversed(rollout.messages) if message.get("role") == "assistant"), {}
+            (message.to_wire() for message in reversed(rollout.conversation.messages) if message.role == "assistant"),
+            {},
         )
-        message["content"] = rollout.steps[-1].turn.text if rollout.steps else ""
+        message["content"] = rollout.conversation.steps[-1].turn.text if rollout.conversation.steps else ""
         responses.append(response_object(message))
     try:
         rewards, metrics = grade_genrm_group(
-            conversation_history=conversation_messages(task.context.events),
+            conversation_history=chat_messages_to_wire(conversation_messages(task.context.events)),
             response_objects=responses,
             principle=parameters.principle,
             judge=judge,

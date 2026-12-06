@@ -12,9 +12,9 @@ import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
+from rltypes.grading import Outcome
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grading import grade_remote_judge_answer
-from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.econevals import (
     BASELINE_FILENAME,
     BASELINE_INPUT,

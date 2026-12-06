@@ -635,9 +635,9 @@ def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> N
     assert agent["metrics"] == {"prompt_tokens": 16, "completion_tokens": 8}
 
 
-@pytest.mark.parametrize("legacy_step_messages", [False, True])
+@pytest.mark.parametrize("evidence_format", ["rollout_conversation", "step_index", "legacy_step_messages"])
 def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them(
-    legacy_step_messages: bool,
+    evidence_format: str,
 ) -> None:
     call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
     messages = [
@@ -651,13 +651,55 @@ def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_
     ]
     look = {"metadata": {"reasoning": "Look first."}, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
     done = {"metadata": {}, "usage": {"prompt_tokens": 14, "completion_tokens": 5}, "stop_reason": "stop"}
-    steps = (
-        [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
-        if legacy_step_messages
-        else [{"message_index": 4, "turn": look}, {"message_index": 6, "turn": done}]
-    )
+    if evidence_format == "rollout_conversation":
+        conversation = {
+            "attempt_id": "a",
+            "rollout_id": "r",
+            "conversation_index": 0,
+            "messages": [
+                {"message": messages[0], "generation": None},
+                {"message": messages[1], "generation": None},
+                {"message": messages[2], "generation": None},
+                {"message": messages[3], "generation": None},
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": "Look first.",
+                        "tool_calls": [
+                            {"id": "call-1", "name": "bash", "arguments_json": json.dumps('{"command": "ls"}')}
+                        ],
+                    },
+                    "generation": {
+                        "prompt_token_ids": [],
+                        "response_token_ids": [],
+                        "request_options_json": "{}",
+                        "stop_reason": "tool_calls",
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                    },
+                },
+                {"message": messages[5], "generation": None},
+                {
+                    "message": messages[6],
+                    "generation": {
+                        "prompt_token_ids": [],
+                        "response_token_ids": [],
+                        "request_options_json": "{}",
+                        "stop_reason": "stop",
+                        "usage": {"prompt_tokens": 14, "completion_tokens": 5},
+                    },
+                },
+            ],
+        }
+    else:
+        steps = (
+            [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+            if evidence_format == "legacy_step_messages"
+            else [{"message_index": 4, "turn": look}, {"message_index": 6, "turn": done}]
+        )
+        conversation = {"messages": messages, "steps": steps}
 
-    trajectory = attempt_trajectory({"conversations": [{"messages": messages, "steps": steps}]})
+    trajectory = attempt_trajectory({"conversations": [conversation]})
 
     assert [step["source"] for step in trajectory["steps"]] == ["system", "user", "agent", "user", "agent", "agent"]
     example, called = trajectory["steps"][2], trajectory["steps"][4]
@@ -667,6 +709,39 @@ def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_
     assert called["tool_calls"] == [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"command": "ls"}}]
     assert called["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.txt"}]
     assert trajectory["final_metrics"] == {"total_prompt_tokens": 24, "total_completion_tokens": 7}
+
+
+def test_attempt_trajectory_preserves_role_and_generation_for_invalid_message_json() -> None:
+    conversation = {
+        "attempt_id": "a",
+        "rollout_id": "r",
+        "conversation_index": 0,
+        "messages": [
+            {"message": {"role": "user", "content": "Say hi."}, "generation": None},
+            {
+                "message": None,
+                "invalid_message_json": json.dumps({"role": "assistant", "content": "bad \ud800 text"}),
+                "generation": {
+                    "prompt_token_ids": [],
+                    "response_token_ids": [],
+                    "request_options_json": "{}",
+                    "stop_reason": "stop",
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+                    "reasoning": "thought",
+                },
+            },
+        ],
+    }
+
+    trajectory = attempt_trajectory({"conversations": [conversation]})
+
+    user, agent = trajectory["steps"]
+    assert (user["source"], agent["source"]) == ("user", "agent")
+    assert agent["message"] == "bad \ud800 text"
+    assert agent["reasoning_content"] == "thought"
+    assert agent["metrics"] == {"prompt_tokens": 5, "completion_tokens": 3}
+    assert agent["annotations"] == {"stop_reason": "stop"}
+    assert trajectory["final_metrics"] == {"total_prompt_tokens": 5, "total_completion_tokens": 3}
 
 
 def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conversation() -> None:

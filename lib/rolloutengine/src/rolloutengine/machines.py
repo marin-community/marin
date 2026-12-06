@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from functools import partial
 
-from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
+from rltypes.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import (

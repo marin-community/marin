@@ -26,7 +26,8 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from pydantic import BaseModel
+from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
+from rltypes.rollouts import chat_messages_to_wire
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
@@ -36,7 +37,6 @@ from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, Jud
 from verifyit.spec import Spec, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ActionSubmission,
@@ -131,13 +131,13 @@ def _captured_files(task: TaskSpec, attempt: GradingAttempt, paths: tuple[str, .
 async def _run_checked(machine: Machine, command: Command, failure: str, *, authored: bool = False) -> None:
     result = await machine.run(command)
     if result.reason == ExitReason.TIMED_OUT:
-        raise _StepFailed(_infra_error(f"{failure}: timed out", GradingFailure.TIMEOUT, _diagnostics(result)))
+        raise _StepFailed(_infra_error(f"{failure}: timed out", GradingFailure.TIMEOUT, _process(result)))
     if result.exit_code != 0:
         raise _StepFailed(
             _infra_error(
                 f"{failure}: exit={result.exit_code}",
                 _grader_failure(result) if authored else GradingFailure.EXECUTION,
-                _diagnostics(result),
+                _process(result),
             )
         )
 
@@ -165,7 +165,7 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
             _infra_error(
                 f"Cannot inspect grading artifact {artifact.source}: timed out",
                 GradingFailure.TIMEOUT,
-                _diagnostics(result),
+                _process(result),
             )
         )
     if result.exit_code == MISSING_CAPTURE_EXIT_CODE and artifact.missing == MissingArtifactPolicy.SKIP:
@@ -179,7 +179,7 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
             _infra_error(
                 f"Cannot inspect grading artifact {artifact.source}: exit={result.exit_code}",
                 GradingFailure.EXECUTION,
-                _diagnostics(result),
+                _process(result),
             )
         )
     try:
@@ -273,26 +273,13 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
     return True
 
 
-class ProcessDiagnostics(BaseModel):
-    """The process fields present in a sandbox grader's diagnostics."""
-
-    stdout: str | None = None
-    stderr: str | None = None
-    exit_code: int | None = None
-    exit_reason: ExitReason | None = None
-    stdout_truncated: bool = False
-    stderr_truncated: bool = False
-
-
-def _diagnostics(result: Result) -> dict[str, Any]:
-    return ProcessDiagnostics(
-        stdout=result.stdout.decode(errors="replace"),
-        stderr=result.stderr.decode(errors="replace"),
+def _process(result: Result) -> GraderProcess:
+    return GraderProcess(
+        exit_reason="timed_out" if result.reason is ExitReason.TIMED_OUT else "exited",
         exit_code=result.exit_code,
-        exit_reason=result.reason,
-        stdout_truncated=result.stdout_truncated,
-        stderr_truncated=result.stderr_truncated,
-    ).model_dump(mode="json")
+        stdout=CapturedStream(text=result.stdout.decode(errors="replace"), truncated=result.stdout_truncated),
+        stderr=CapturedStream(text=result.stderr.decode(errors="replace"), truncated=result.stderr_truncated),
+    )
 
 
 def _grader_failure(result: Result) -> GradingFailure:
@@ -302,8 +289,8 @@ def _grader_failure(result: Result) -> GradingFailure:
     return GradingFailure.EXECUTION
 
 
-def _infra_error(message: str, failure: GradingFailure, diagnostics: dict[str, Any]) -> GradeResult:
-    return GradeResult(Outcome.INFRA_ERROR, None, message, diagnostics=diagnostics, failure=failure)
+def _infra_error(message: str, failure: GradingFailure, process: GraderProcess) -> GradeResult:
+    return GradeResult(Outcome.INFRA_ERROR, None, message, failure=failure, process=process)
 
 
 def _json_number(value: Any) -> bool:
@@ -336,7 +323,7 @@ def _reward_value(data: bytes, file_format: RewardFileFormat, key: str) -> tuple
     return reward, detail
 
 
-async def _file_reward(machine: Machine, reward: FileReward, timeout: float, diagnostics: dict[str, Any]) -> GradeResult:
+async def _file_reward(machine: Machine, reward: FileReward, timeout: float, process: GraderProcess) -> GradeResult:
     for file in reward.files:
         result = await machine.run(
             Command(
@@ -353,9 +340,9 @@ async def _file_reward(machine: Machine, reward: FileReward, timeout: float, dia
         if result.exit_code == MISSING_CAPTURE_EXIT_CODE:
             continue
         if result.exit_code != 0 or result.stdout_truncated:
-            return _infra_error(f"Cannot read reward file: {file.path}", GradingFailure.EXECUTION, diagnostics)
+            return _infra_error(f"Cannot read reward file: {file.path}", GradingFailure.EXECUTION, process)
         if not result.stdout.strip():
-            return _infra_error(f"Empty reward file: {file.path}", GradingFailure.EMPTY_REWARD, diagnostics)
+            return _infra_error(f"Empty reward file: {file.path}", GradingFailure.EMPTY_REWARD, process)
         if file.format is RewardFileFormat.VERDICT_JSON:
             verdict = parse_grade_result(None, result.stdout)
             passed = (
@@ -363,14 +350,14 @@ async def _file_reward(machine: Machine, reward: FileReward, timeout: float, dia
                 if verdict.reward is not None and reward.pass_above is not None
                 else None
             )
-            return replace(verdict, diagnostics=diagnostics, passed=passed)
+            return replace(verdict, process=process, passed=passed)
         try:
             value, detail = _reward_value(result.stdout, file.format, file.key)
         except (UnicodeError, ValueError, TypeError, KeyError) as error:
-            return _infra_error(f"Invalid reward file {file.path}: {error}", GradingFailure.INVALID_REWARD, diagnostics)
+            return _infra_error(f"Invalid reward file {file.path}: {error}", GradingFailure.INVALID_REWARD, process)
         passed = None if reward.pass_above is None else value > reward.pass_above
-        return GradeResult(Outcome.GRADED, value, detail=detail, passed=passed, diagnostics=diagnostics)
-    return _infra_error("Grader did not write a reward file", GradingFailure.MISSING_REWARD, diagnostics)
+        return GradeResult(Outcome.GRADED, value, detail=detail, passed=passed, process=process)
+    return _infra_error("Grader did not write a reward file", GradingFailure.MISSING_REWARD, process)
 
 
 async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float, env: Mapping[str, str]) -> GradeResult:
@@ -383,32 +370,32 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
         )
     )
-    diagnostics = _diagnostics(result)
+    process = _process(result)
     if isinstance(grader.reward, ExitCodeReward):
         passed = result.reason == ExitReason.EXITED and result.exit_code == 0
-        return GradeResult(Outcome.GRADED, float(passed), passed=passed, diagnostics=diagnostics)
+        return GradeResult(Outcome.GRADED, float(passed), passed=passed, process=process)
     if result.reason == ExitReason.TIMED_OUT:
-        return _infra_error("Grader command timed out", GradingFailure.GRADER_TIMEOUT, diagnostics)
+        return _infra_error("Grader command timed out", GradingFailure.GRADER_TIMEOUT, process)
     if isinstance(grader.reward, FileReward):
         if result.exit_code != 0 and any(file.format is RewardFileFormat.VERDICT_JSON for file in grader.reward.files):
             return _infra_error(
-                f"Grader command failed: {result.reason}, exit={result.exit_code}", _grader_failure(result), diagnostics
+                f"Grader command failed: {result.reason}, exit={result.exit_code}", _grader_failure(result), process
             )
-        return await _file_reward(machine, grader.reward, timeout, diagnostics)
+        return await _file_reward(machine, grader.reward, timeout, process)
     if result.exit_code != 0:
         return _infra_error(
-            f"Grader command failed: {result.reason}, exit={result.exit_code}", _grader_failure(result), diagnostics
+            f"Grader command failed: {result.reason}, exit={result.exit_code}", _grader_failure(result), process
         )
     lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
     try:
         reward = float(lines[-1])
     except (IndexError, ValueError):
         return _infra_error(
-            "The last line of grader stdout must be a finite numeric reward", GradingFailure.INVALID_REWARD, diagnostics
+            "The last line of grader stdout must be a finite numeric reward", GradingFailure.INVALID_REWARD, process
         )
     if not math.isfinite(reward):
-        return _infra_error("Grader returned a nonfinite reward", GradingFailure.INVALID_REWARD, diagnostics)
-    return GradeResult(Outcome.GRADED, reward, diagnostics=diagnostics)
+        return _infra_error("Grader returned a nonfinite reward", GradingFailure.INVALID_REWARD, process)
+    return GradeResult(Outcome.GRADED, reward, process=process)
 
 
 async def _verifyit_reward(
@@ -431,19 +418,20 @@ async def _verifyit_reward(
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
         )
     )
-    diagnostics = _diagnostics(result)
+    process = _process(result)
     if result.reason == ExitReason.TIMED_OUT:
-        return _infra_error("Verifier command timed out", GradingFailure.GRADER_TIMEOUT, diagnostics)
+        return _infra_error("Verifier command timed out", GradingFailure.GRADER_TIMEOUT, process)
     if result.exit_code != 0:
+        stderr = "" if process.stderr is None else process.stderr.text
         return _infra_error(
-            f"Verifier command failed (exit_code={result.exit_code}): {diagnostics['stderr']}",
+            f"Verifier command failed (exit_code={result.exit_code}): {stderr}",
             _grader_failure(result),
-            diagnostics,
+            process,
         )
     with TemporaryDirectory(prefix="taskcompendium-verdict-") as directory:
         verdict = Path(directory) / "verdict.json"
         await machine.download(VERDICT_PATH, verdict)
-        return replace(parse_grade_result(spec, verdict.read_bytes()), diagnostics=diagnostics)
+        return replace(parse_grade_result(spec, verdict.read_bytes()), process=process)
 
 
 @dataclass(frozen=True)
@@ -511,7 +499,7 @@ def _grading_files(
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
     if isinstance(grading.grader, ScriptGrader):
-        messages = conversation_messages(attempt.conversation.events)
+        messages = chat_messages_to_wire(conversation_messages(attempt.conversation.events))
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
         if grading.grader.judge is not None:
             files.append(StagedFile(JUDGE_SPEC_PATH, render_spec(grading.grader.judge).encode()))

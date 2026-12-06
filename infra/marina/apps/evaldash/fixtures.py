@@ -57,13 +57,20 @@ from finestore.eval import (
     sample_to_archive_row,
     write_sample_parquet,
 )
+from finestore.rl.rollouts import (
+    ChatMessage,
+    ModelGeneration,
+    RolloutConversation,
+    RolloutMessage,
+    RolloutTokenUsage,
+)
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from rltypes.grading import Outcome
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
-from taskcompendium.grading_result import Outcome
 
 # The one model with a run in every suite, so a view that compares models has a complete series.
 REFERENCE_MODEL = "snowball"
@@ -300,27 +307,29 @@ def _mcq_sample(task: str, doc_id: str, *, model_choice: int, target_choice: int
 def _attempt_evidence(index: int, score: float) -> dict:
     """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
     answer = f"The answer is {42 if score else 0}."
-    reply = {"role": "assistant", "content": answer}
-    messages = [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply]
-    return {
-        "conversations": [
-            {
-                "messages": messages,
-                "steps": [
-                    {
-                        "message_index": 1,
-                        "turn": {
-                            "message": reply,
-                            "text": answer,
-                            "metadata": {"reasoning": f"Problem {index} asks for a sum; adding the terms."},
-                            "usage": {"prompt_tokens": 16, "completion_tokens": 8},
-                            "stop_reason": "stop",
-                        },
-                    }
-                ],
-            }
-        ]
-    }
+    conversation = RolloutConversation(
+        attempt_id=f"fixture-{index}",
+        rollout_id=f"fixture-{index}",
+        conversation_index=0,
+        messages=[
+            RolloutMessage(message=ChatMessage(role="user", content=f"Solve problem {index}. Give the final answer.")),
+            RolloutMessage(
+                message=ChatMessage(
+                    role="assistant",
+                    content=answer,
+                    reasoning_content=f"Problem {index} asks for a sum; adding the terms.",
+                ),
+                generation=ModelGeneration(
+                    prompt_token_ids=[],
+                    response_token_ids=[],
+                    request_options_json="{}",
+                    stop_reason="stop",
+                    usage=RolloutTokenUsage(prompt_tokens=16, completion_tokens=8),
+                ),
+            ),
+        ],
+    )
+    return {"conversations": [conversation.model_dump(mode="json")]}
 
 
 def _generation_sample(task: str, doc_id: str, *, extracted: str, target: str) -> EvalSample:

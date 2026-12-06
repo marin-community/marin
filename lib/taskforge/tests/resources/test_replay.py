@@ -6,9 +6,9 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rolloutengine.models import GradedRollout, Rollout
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import GradedRollout, Rollout
 from rolloutengine.test_support import arithmetic_task, rollout_spec
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.context import Context

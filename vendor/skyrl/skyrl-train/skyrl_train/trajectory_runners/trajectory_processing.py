@@ -44,7 +44,8 @@ from skyrl_train.metric_names import ROLLOUT_FAILURE_FRACTION_METRIC
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from loguru import logger
 from skyrl_gym.metrics import aggregate_for_task
-from skyrl_gym.verification import VerificationResult, VerificationStatus, normalized_verifier_score
+from rltypes.grading import GradeResult, Outcome
+from skyrl_gym.verification import normalized_verifier_score
 from skyrl_train.trajectory_runners.types import BatchFields
 
 BATCH_ERROR_METRIC_PREFIX = "generate/errors/"
@@ -133,7 +134,7 @@ def normalized_verifier_scores(trajectory_batch: TrajectoryBatch) -> List[float 
         raise ValueError("verification_results must have one entry per reward")
     scores: List[float | None] = []
     for result in results:
-        if result is None or result.status is not VerificationStatus.VERIFIED:
+        if result is None or not result.is_scored:
             scores.append(None)
         else:
             scores.append(normalized_verifier_score(result))
@@ -155,7 +156,7 @@ def graded_row_indices(trajectory_batch: TrajectoryBatch) -> List[int]:
     return [
         index
         for index, result in enumerate(results)
-        if result is None or result.status is not VerificationStatus.SKIPPED
+        if result is None or result.status is not Outcome.SKIPPED
     ]
 
 
@@ -169,7 +170,7 @@ def get_trajectory_passes(trajectory_batch: TrajectoryBatch) -> List[bool]:
     for outcome, result in zip(outcomes, results, strict=True):
         if result is None:
             passes.append(outcome > 0.0)
-        elif result.status is not VerificationStatus.VERIFIED:
+        elif not result.is_scored:
             passes.append(False)
         else:
             passes.append(result.passed if result.passed is not None else outcome > 0.0)
@@ -649,7 +650,7 @@ def get_rollout_metrics(
     rewards: Union[List[float], List[List[float]]],
     env_metrics: Optional[List[Dict[str, Any]]] = None,
     env_classes: Optional[List[str]] = None,
-    verification_results: Optional[List[Optional[VerificationResult]]] = None,
+    verification_results: Optional[List[Optional[GradeResult]]] = None,
 ):
     """
     Computes rollout metrics including token statistics and optional environment-specific metrics.
@@ -669,7 +670,7 @@ def get_rollout_metrics(
 
 
 def rollout_successes(
-    rewards: Sequence[float | Sequence[float]], verification_results: Sequence[VerificationResult | None] | None
+    rewards: Sequence[float | Sequence[float]], verification_results: Sequence[GradeResult | None] | None
 ) -> list[bool]:
     """Resolve rollout success from verifier verdicts with reward-sign fallback."""
     successes = _reward_sign_successes(rewards)
@@ -677,10 +678,10 @@ def rollout_successes(
         for index, result in enumerate(verification_results):
             if result is None:
                 continue
-            if result.status is not VerificationStatus.VERIFIED:
+            if not result.is_scored:
                 successes[index] = False
             else:
-                successes[index] = result.passed if result.passed is not None else float(result.score) > 0.0
+                successes[index] = result.passed if result.passed is not None else float(result.reward or 0.0) > 0.0
     return successes
 
 

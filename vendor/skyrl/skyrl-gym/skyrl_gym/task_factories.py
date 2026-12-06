@@ -6,12 +6,13 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Protocol
 
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
+from rolloutengine.harness.core import Harness, HarnessContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits, TaskRolloutSpec, Transition
+from rltypes.rollouts import ModelTurn, Transition
+from rolloutengine.models import Prompt, TaskRolloutSpec
 from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
-from taskcompendium.grading_result import GradeResult
+from rltypes.grading import GradeResult
 
 from skyrl_gym.answer_tasks import (
     grade_aime,
@@ -27,7 +28,6 @@ from skyrl_gym.answer_tasks import (
 from skyrl_gym.closure_task import STRUCTURE_CLOSURE_SESSION, ClosureReplaySession
 from skyrl_gym.nemotron_tasks import NemotronTaskSession
 from skyrl_gym.sql_tasks import SQLTaskSession, SeededSQLTaskSession
-from skyrl_gym.task_records import TaskTransition
 from skyrl_gym.task_sessions import (
     AnswerTaskSession,
     CodeTaskSession,
@@ -41,7 +41,7 @@ from skyrl_gym.tool_protocol_task import ToolProtocolReplaySession
 class TaskEpisode(Protocol):
     async def prepare(self) -> Prompt: ...
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition: ...
+    async def advance(self, turn: ModelTurn) -> Transition: ...
 
     async def grade(
         self, messages: tuple[dict, ...], *, stop_reason: str, outputs: dict[str, bytes]
@@ -65,41 +65,10 @@ class _StepEpisode:
         if transition.done:
             grade = await self.episode.grade((), stop_reason=turn.stop_reason, outputs={})
             transition = replace(transition, task_grade=grade)
-        return transition.for_harness()
+        return transition
 
     async def close(self) -> None:
         await self.episode.close()
-
-
-@dataclass(frozen=True)
-class _NemotronHarness(Harness):
-    context_recovery = ContextRecovery.NEVER
-
-    open_episode: Callable[[HarnessContext], TaskEpisode]
-
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        pass
-
-    async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        episode = self.open_episode(context)
-        context.cleanup.push("episode_close", episode.close)
-        turn = await session.start(await episode.prepare())
-        while True:
-            transition = await episode.advance(turn)
-            if transition.done:
-                grade = await episode.grade((), stop_reason=turn.stop_reason, outputs={})
-                transition = replace(transition, task_grade=grade)
-            session.record(
-                observations=transition.observations if transition.done else (),
-                data=transition.for_harness().data,
-                metrics=transition.metrics,
-            )
-            if transition.done:
-                return
-            if transition.reset_conversation is not None:
-                turn = await session.start(Prompt(transition.reset_conversation, {}))
-            else:
-                turn = await session.reply(transition.observations, token_ids=transition.token_ids)
 
 
 def episode_factories(*, executor: Executor | None = None) -> dict[str, EpisodeFactory]:
@@ -141,10 +110,7 @@ def episode_harnesses(spec: TaskRolloutSpec, factories: Mapping[str, EpisodeFact
         def open_episode(context: HarnessContext, factory: EpisodeFactory = factory) -> TaskEpisode:
             return factory(spec, context.machine)
 
-        if name == "nemotron_ultra":
-            harnesses[name] = _NemotronHarness(open_episode)
-        else:
-            harnesses[name] = StepHarness(
-                lambda context, open_episode=open_episode: _StepEpisode(open_episode(context))
-            )
+        harnesses[name] = StepHarness(
+            lambda context, open_episode=open_episode: _StepEpisode(open_episode(context))
+        )
     return harnesses
