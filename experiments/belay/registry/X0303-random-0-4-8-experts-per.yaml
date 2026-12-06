@@ -1,0 +1,13 @@
+id: X0303
+slug: random-0-4-8-experts-per
+name: Random 0/4/8 experts per layer
+category: MoE and routing
+summary: Run a variant of x0292, but this time have training selection between 0/4/8 to be a random selection at each layer
+  for each activation.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7434493881
+  author: ClassicLarry
+  approved_by: ClassicLarry
