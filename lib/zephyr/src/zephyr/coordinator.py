@@ -85,6 +85,7 @@ from zephyr.writers import ensure_parent_dir
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_HEARTBEAT_TIMEOUT = 120.0
 MAX_SHARD_FAILURES = 3
 MAX_SHARD_INFRA_FAILURES = 20
 MAX_STATUS_TEXT_LENGTH = 1000
@@ -372,7 +373,7 @@ class ZephyrCoordinator:
         chunk_prefix: str,
         worker_resources: ZephyrTaskResources,
         no_workers_timeout: float = 60.0,
-        heartbeat_timeout: float = 120.0,
+        heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
         max_shard_failures: int = MAX_SHARD_FAILURES,
         max_shard_infra_failures: int = MAX_SHARD_INFRA_FAILURES,
         drain_idle_workers: bool = False,
@@ -477,6 +478,7 @@ class ZephyrCoordinator:
             stage_runner_factory,
             task_resources,
             stats_config=self._stats_config,
+            heartbeat_timeout=self._heartbeat_timeout,
             name=f"{self._name}-workers",
             count=worker_count,
             resources=worker_resources,
@@ -1656,7 +1658,7 @@ class ZephyrCoordinator:
         with suppress(Exception):
             group.shutdown()
 
-    def check_heartbeats(self, timeout: float = 120.0) -> None:
+    def check_heartbeats(self, timeout: float = DEFAULT_HEARTBEAT_TIMEOUT) -> None:
         """Marks stale workers as FAILED, re-queues their in-flight tasks."""
         with self._lock:
             now = time.monotonic()
