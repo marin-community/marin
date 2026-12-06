@@ -62,6 +62,7 @@ from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import (
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
     v2_assessment_response,
+    v2_source_response,
 )
 from infra.marina.apps.rl_data_catalog.release_gateway import (
     CandidateApi,
@@ -1409,5 +1410,12 @@ def test_atlas_v2_bridge_frozen_receipts_real_assessment_and_duplicate_groups() 
         assert assessment["result"] == "GOOD"
         assert assessment["review_completeness"]["reviewed"] == 2
         assert assessment["report"]["counts"]["item_count"] == 2
+
+        source_info = v2_source_response(conn, v2_load, rebuilt["id"])
+        assert source_info is not None
+        assert source_info["source_id"] == rebuilt["id"]
+        assert source_info["declaration"]["data_restriction"] == "open"
+        assert source_info["assessment"]["sample_items"] == 2
+        assert source_info["duplicate_group"]["group_id"] == "dup-nl2bash"
 
 

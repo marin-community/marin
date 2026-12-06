@@ -524,6 +524,69 @@ def v2_assessment_response(
     }
 
 
+def v2_source_response(
+    connection: Connection,
+    v2_load: dict[str, Any],
+    source_id: str,
+) -> dict[str, Any] | None:
+    """Serve /api/source for an Atlas v2 source (used by assessment.html and source detail pages)."""
+    by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    v2 = by_id.get(source_id)
+    if v2 is None:
+        return None
+    receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
+    dup_groups = _v2_duplicate_groups(connection)
+    synth = _synthesize_available_v2_source(
+        source_id,
+        v2,
+        v2_load,
+        None,
+        stage_receipts=receipts_by_src.get(source_id),
+    )
+    qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
+    sample_rows = qc_ref.get("sample_rows") if isinstance(qc_ref.get("sample_rows"), list) else []
+    assessment = None
+    if sample_rows:
+        assessment = {
+            "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
+            "scope": str(qc_ref.get("qc_tier") or "SAMPLE").lower(),
+            "model": {"model": str(qc_ref.get("judge_model") or "glm-5.3")},
+            "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
+            "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
+            "traces": [],
+            "sample_items": len(sample_rows),
+        }
+    return {
+        "source_id": source_id,
+        "display_name": synth["display_name"],
+        "declaration": {
+            "id": source_id,
+            "display_name": synth["display_name"],
+            "data_restriction": "open",
+            "content_withheld": False,
+            "intended_use": synth.get("intended_use", "train"),
+        },
+        "curation": {
+            "status": str(v2.get("status") or "Available"),
+            "task_count": int(v2.get("final_task_count") or 0),
+            "final_tasks_uri": v2.get("final_tasks_uri"),
+        },
+        "assessment": assessment,
+        "cohort_summaries": {},
+        "reviews": [],
+        "full_reviews": [],
+        "duplicate_group": dup_groups.get(source_id),
+        "duplicate_overlaps": [],
+        "capabilities": None,
+        "coverage": None,
+        "difficulty": None,
+        "counts": {
+            "total": int(v2.get("final_task_count") or 0),
+            "admitted": int(v2.get("final_task_count") or 0),
+        },
+    }
+
+
 def _synthesize_available_v2_source(
     source_id: str,
     v2: dict[str, Any],

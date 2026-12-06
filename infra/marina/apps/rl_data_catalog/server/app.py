@@ -24,6 +24,7 @@ from .atlas_v2_bridge import (
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
     v2_assessment_response,
+    v2_source_response,
     v2_status_counts,
 )
 from .admission_projection import available_filtration
@@ -1014,7 +1015,16 @@ def create_api(services: AppletServices) -> FastAPI:
     def source_evidence(source_id: str) -> dict[str, Any]:
         """Every quality-evidence pointer the catalog holds for one source."""
         with engine.connect() as connection:
-            source = source_record(connection, source_id)
+            try:
+                source = source_record(connection, source_id)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    v2_load = active_v2_load(connection)
+                    if v2_load is not None:
+                        v2_source = v2_source_response(connection, v2_load, source_id)
+                        if v2_source is not None:
+                            return v2_source
+                raise
             counts = selected_count_evidence(connection, source["load_id"])
             withheld = content_is_withheld(source["declaration"])
             assessment = None
