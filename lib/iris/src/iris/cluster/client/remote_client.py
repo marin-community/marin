@@ -429,8 +429,9 @@ class RemoteClusterClient:
         task_attempt: TaskAttempt,
         metadata: dict[str, str] | None = None,
         access: int = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
+        attempt_uid: str | None = None,
     ) -> str:
-        return self._endpoint_client.register(name, address, task_attempt, metadata, access)
+        return self._endpoint_client.register(name, address, task_attempt, metadata, access, attempt_uid=attempt_uid)
 
     def unregister_endpoint(self, endpoint_id: str) -> None:
         """Unregister an endpoint via RPC."""

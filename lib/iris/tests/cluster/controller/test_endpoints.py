@@ -19,6 +19,7 @@ from connectrpc.errors import ConnectError
 from iris.cluster.bundle import BundleStore
 from iris.cluster.client.endpoint_client import EndpointClient, EndpointLeaseRenewer, renew_interval
 from iris.cluster.config import AuthConfig
+from iris.cluster.controller import ops
 from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS, create_controller_auth
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.endpoints import (
@@ -28,6 +29,7 @@ from iris.cluster.controller.endpoints import (
 )
 from iris.cluster.controller.projections.endpoints import EndpointRow
 from iris.cluster.controller.pruner import prune_old_data
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.schema import tasks_table
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.types import PROXY_TIMEOUT_METADATA_KEY, JobName, TaskAttempt
@@ -61,6 +63,7 @@ def _register_request(
     task_id: JobName,
     *,
     attempt_id: int,
+    attempt_uid: str = "",
     endpoint_id: str = "",
     address: str = "h:1",
     lease: Duration | None = None,
@@ -70,6 +73,7 @@ def _register_request(
         address=address,
         task_id=task_id.to_wire(),
         attempt_id=attempt_id,
+        attempt_uid=attempt_uid,
         endpoint_id=endpoint_id,
         lease_duration=duration_to_proto(lease) if lease is not None else None,
     )
@@ -299,6 +303,65 @@ def test_register_terminal_task_raises(state):
     with pytest.raises(ConnectError) as excinfo:
         svc.register_endpoint(_register_request("svc", task, attempt_id=0), None)
     assert excinfo.value.code is Code.FAILED_PRECONDITION
+
+
+def _dispatch_single_task_job(state, name: str) -> tuple[JobName, JobName, str]:
+    """Submit ``name`` and dispatch attempt 0, returning ``(job_id, task_id, attempt_uid)``."""
+    task_id = submit_job(state, name, make_job_request(name))[0].task_id
+    job_id = task_id.parent
+    assert job_id is not None
+    with state._db.transaction() as cur:
+        batch = dispatch.drain_for_dispatch(cur)
+    uid = next(req.attempt_uid for req in batch.tasks_to_run if req.task_id == task_id.to_wire())
+    assert uid
+    return job_id, task_id, uid
+
+
+def _replace_and_dispatch_job(state, name: str, job_id: JobName) -> str:
+    """Cancel, remove, and resubmit ``name``, returning the replacement attempt 0's UID."""
+    with state._db.transaction() as cur:
+        ops.job.cancel(cur, job_id=job_id, reason="cancelled")
+        ops.job.remove_finished(cur, job_id)
+    _, _, new_uid = _dispatch_single_task_job(state, name)
+    return new_uid
+
+
+def test_register_rejects_stale_attempt_uid_after_job_resubmit(state):
+    """A zombie pod from a cancelled incarnation (same task_id and attempt_id=0, older
+    attempt_uid) cannot overwrite the replacement incarnation's endpoint, while legacy
+    clients omitting attempt_uid remain accepted."""
+    svc = _service(state)
+    job_id, task_id, old_uid = _dispatch_single_task_job(state, "svc-job")
+
+    svc.register_endpoint(
+        _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid=old_uid, address="old:1"),
+        None,
+    )
+    assert svc.resolve_endpoint("/test-user/svc-job") == "old:1"
+
+    new_uid = _replace_and_dispatch_job(state, "svc-job", job_id)
+    assert new_uid != old_uid
+
+    svc.register_endpoint(
+        _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid=new_uid, address="new:2"),
+        None,
+    )
+    assert svc.resolve_endpoint("/test-user/svc-job") == "new:2"
+
+    with pytest.raises(ConnectError) as excinfo:
+        svc.register_endpoint(
+            _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid=old_uid, address="old:1"),
+            None,
+        )
+    assert excinfo.value.code is Code.FAILED_PRECONDITION
+    assert svc.resolve_endpoint("/test-user/svc-job") == "new:2"
+
+    # Rolling-upgrade compatibility: an older client omitting attempt_uid still registers.
+    svc.register_endpoint(
+        _register_request("/test-user/svc-job", task_id, attempt_id=0, attempt_uid="", address="legacy:3"),
+        None,
+    )
+    assert svc.resolve_endpoint("/test-user/svc-job") == "legacy:3"
 
 
 def test_system_endpoints_resolve_and_list(state):
@@ -623,3 +686,47 @@ def test_start_then_close_stops_the_renewer(state):
         lambda: not renewer.is_running, timeout=Duration.from_seconds(5)
     )
     assert stopped
+
+
+def test_endpoint_client_propagates_attempt_uid_and_renewer_stops_on_stale(state):
+    """EndpointClient forwards attempt_uid on RegisterEndpointRequest, and the renewer
+    stops retrying once the controller rejects a superseded attempt with FAILED_PRECONDITION."""
+    job_id, task_id, old_uid = _dispatch_single_task_job(state, "renew-job")
+
+    svc = _service(state)
+    stub = _ServiceStub(svc)
+    endpoint_client = EndpointClient(stub)
+    endpoint_id = endpoint_client.register(
+        "/test-user/renew-job",
+        "old:1",
+        TaskAttempt(task_id=task_id, attempt_id=0),
+        attempt_uid=old_uid,
+    )
+    assert len(stub.registered) == 1
+    assert stub.registered[0].attempt_uid == old_uid
+    endpoint_client.close()
+
+    _replace_and_dispatch_job(state, "renew-job", job_id)
+
+    renew_stub = _ServiceStub(svc)
+    renewer = EndpointLeaseRenewer(renew_stub.register_endpoint)
+    start = Timestamp.now()
+    renewer.track(
+        _register_request(
+            "/test-user/renew-job",
+            task_id,
+            attempt_id=0,
+            attempt_uid=old_uid,
+            endpoint_id=endpoint_id,
+            address="old:1",
+        ),
+        Duration.from_hours(24),
+        now=start,
+    )
+
+    due = start.add(renew_interval(Duration.from_hours(24))).add(Duration.from_ms(1))
+    renewer.tick(now=due)
+    assert len(renew_stub.registered) == 1
+
+    renewer.tick(now=due.add(Duration.from_hours(1)))
+    assert len(renew_stub.registered) == 1

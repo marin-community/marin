@@ -83,6 +83,7 @@ class ClusterClient(Protocol):
         task_attempt: TaskAttempt,
         metadata: dict[str, str] | None = None,
         access: int = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
+        attempt_uid: str | None = None,
     ) -> str: ...
 
     def unregister_endpoint(self, endpoint_id: str) -> None: ...
