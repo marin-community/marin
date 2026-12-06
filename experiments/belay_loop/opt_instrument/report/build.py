@@ -1,0 +1,461 @@
+"""Better-optimizer report (issue marin-community/marin#11785): one PNG per stream plus a master PDF.
+
+Run on tiger6:  /scr/kaiyue/byte-belay-env/bin/python -I build.py     (any directory)
+Writes $OPT/figures/*.png and $OPT/figures/opt-report.pdf. Reads W&B through wb.py (stitched histories of resumed arms,
+cached under $OPT/tools/cache). The instrument agent maintains the arm lists below.
+"""
+import datetime, sys
+from pathlib import Path
+import numpy as np
+import matplotlib; matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wb
+
+import json  # noqa: E402
+
+from calc import paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
+
+HERE = Path(__file__).resolve().parent
+OUT = wb.OPT / "figures"; OUT.mkdir(exist_ok=True)
+PDF = OUT / "opt-report.pdf"
+LADDER_PNG = OUT / "ladder-ce-new-default.png"
+VERDICTS = wb.OPT / "VERDICTS.md"
+LADDER_REFS = json.loads((HERE.parent / "ladder_refs.json").read_text())
+
+BLUE, ORANGE, GRAY, GRID = "#1F77B4", "#FF7F0E", "#5F6368", "#B0B0B0"
+CAT = ["#1F77B4", "#2CA02C", "#D62728", "#9467BD", "#8C564B", "#E377C2", "#17BECF", "#BCBD22", "#FF7F0E", "#7F7F7F"]
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 11, "axes.titlesize": 12.5, "axes.titleweight": "bold",
+                     "axes.labelsize": 11.5, "xtick.labelsize": 10, "ytick.labelsize": 10, "legend.fontsize": 9.5,
+                     "axes.linewidth": 1.2, "pdf.fonttype": 42, "figure.facecolor": "white"})
+
+# ---- arms -------------------------------------------------------------------------------------------------------
+OKLS_ARMS = [("r13980", "release defaults"), ("r13981", "LR ×0.5"), ("r13982", "LR ×0.7"), ("r13983", "LR ×1.4"),
+             ("r13984", "LR ×2"), ("r13985", "β2 .9"), ("r13986", "β2 .98"), ("r13987", "β1 .95"), ("r13988", "β1 .98"),
+             ("r13989", "eps 1e-7"), ("r13990", "eps 1e-5"), ("r13991", "per-matrix norm"), ("r13992", "no pin")]
+OKLS_REF, OKLS_REF2 = "r13914", "r13927"          # pin Muon, same config twice (H100 noise)
+OKLS_CURVES = ["r13980", "r13985", "r13982", "r13983", "r13986", "r13989", "r13990"]
+# Legends use plain names only (the person cannot read run ids); ids appear only in the status page's lookup column.
+SPARROW_PAIRS = [("r13999", "r13998", "default v1 + Sparrow", "default v1", "speedrun", "Sparrow added to default v1"),
+                 ("r13979", "r13461", "default v1, old Adam side, no pin + Sparrow", "default v1, old Adam side, no pin", "speedrun",
+                  "Sparrow added to default v1, old Adam side, no pin")]
+AAE_PAIRS = [("r13959", "r13944", "default v1 + embed LR ×4", "default v1", "d768", "d768"),
+             ("r13960", "r13945", "default v1 + embed LR ×4", "default v1", "d1024", "d1024"),
+             ("r13961", "r13946", "default v1 + embed LR ×4", "default v1", "d1280", "d1280")]
+V1 = "r14007"   # speedrun, default v1, H100: the equal-time control for every speedrun candidate
+OKLS_V1_PAIRS = [("r14019", V1, "default v1 + OKLS (release defaults)", "default v1", "speedrun", "OKLS, release defaults"),
+                 ("r14026", V1, "default v1 + OKLS (β2 .9)", "default v1", "speedrun", "OKLS, β2 .9"),
+                 ("r14027", V1, "default v1 + OKLS (LR ×0.7)", "default v1", "speedrun", "OKLS, LR ×0.7")]
+SPARROW_V1_PAIRS = [("r14008", V1, "default v1 + Sparrow", "default v1", "speedrun", "Sparrow, LR ×1"),
+                    ("r14013", V1, "default v1 + Sparrow (LR ×0.7)", "default v1", "speedrun", "Sparrow, LR ×0.7"),
+                    ("r14014", V1, "default v1 + Sparrow (LR ×1.4)", "default v1", "speedrun", "Sparrow, LR ×1.4"),
+                    ("r14028", V1, "default v1 + Sparrow (w_up only)", "default v1", "speedrun", "Sparrow, w_up only"),
+                    ("r14029", V1, "default v1 + Sparrow (w_up, w_g, attention)", "default v1", "speedrun",
+                     "Sparrow, w_up + w_g + attention")]
+DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v1", "speedrun", "row/col pre-norm, output side"),
+                ("r14017", V1, "default v1 + pre-norm (input side)", "default v1", "speedrun", "row/col pre-norm, input side"),
+                ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "Polar Express coefficients"),
+                ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "NorMuon (β2 .95)"),
+                ("r14040", V1, "default v1 + ORCA", "default v1", "speedrun", "ORCA (γ 1, first 25%)")]
+D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
+               ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
+CONTROLS = [("r14007", "speedrun, default v1, H100 (equal-time control)", 3030),
+            ("r13998", "speedrun, default v1, TPU (control for the TPU screens)", 3030),
+            ("r14006", "d512, default v1", 10767),
+            ("r13944", "d768, default v1", 30389), ("r13945", "d1024, default v1", None),
+            ("r13946", "d1280, default v1", None), ("r13947", "d1536, default v1", 35568)]
+STREAM_FILES = {"directions": "no runs yet (agent started 2026-12-06)"}
+# candidates that reach the ladder: {plain name: {rung: run id}}
+LADDER_CANDIDATES: dict = {}
+
+
+def style(ax):
+    ax.set_axisbelow(True)
+    ax.grid(True, color=GRID, linestyle="--", linewidth=0.85, alpha=0.65)
+    for s in ax.spines.values():
+        s.set_color("black"); s.set_linewidth(1.2)
+
+
+def R(rid):
+    try:
+        return wb.run(rid)
+    except Exception as e:  # keep the report going when one lookup fails
+        print("W&B lookup failed", rid, e)
+        return None
+
+
+def final(c):
+    if not c:
+        return None
+    v = c["summary"].get("eval/paloma/macro_loss")
+    return v if c["state"] == "finished" and isinstance(v, (int, float)) else None
+
+
+def roll(x, w):
+    x = np.asarray(x, float)
+    if len(x) < w:
+        return x
+    k = np.ones(w) / w
+    y = np.convolve(x, k, mode="valid")
+    return np.concatenate([np.full(w - 1, np.nan), y])
+
+
+def gap(a, b, w=100):
+    """(steps, rolling mean of loss_a - loss_b) at common steps; same seed = same data order."""
+    if not a or not b:
+        return np.array([]), np.array([])
+    da = {s: l for s, _, l in a["train"]}
+    db = {s: l for s, _, l in b["train"]}
+    st = sorted(set(da) & set(db))
+    if not st:
+        return np.array([]), np.array([])
+    return np.array(st), roll([da[s] - db[s] for s in st], w)
+
+
+def frac_gap(a, b, n_bins=200):
+    """Gap against fraction of training, for runs whose step counts differ; binned means."""
+    if not a or not b or not a["train"] or not b["train"]:
+        return np.array([]), np.array([])
+    sa = np.array([s for s, _, _ in a["train"]]); la = np.array([l for _, _, l in a["train"]])
+    sb = np.array([s for s, _, _ in b["train"]]); lb = np.array([l for _, _, l in b["train"]])
+    nb = b.get("steps") or sb.max() + 1
+    na = a.get("steps") or nb
+    fa, fb = sa / na, sb / nb
+    edges = np.linspace(0, 1, n_bins + 1)
+    xs, ys = [], []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        ma, mb = (fa >= lo) & (fa < hi), (fb >= lo) & (fb < hi)
+        if ma.sum() and mb.sum():
+            xs.append((lo + hi) / 2); ys.append(la[ma].mean() - lb[mb].mean())
+    return np.array(xs), np.array(ys)
+
+
+def window_gap(a, b):
+    """Amendment-1 paired readout: mean train-loss gap (a - b) over the last 20% of training, aligned on the fraction of
+    training when step counts differ (equal-time runs). None unless both runs are finished."""
+    if not a or not b or a["state"] != "finished" or b["state"] != "finished" or not a.get("steps") or not b.get("steps"):
+        return None
+    r = paired_gap([t[0] for t in a["train"]], [t[2] for t in a["train"]], a["steps"],
+                   [t[0] for t in b["train"]], [t[2] for t in b["train"]], b["steps"], 0.8)
+    return r["gap"]
+
+
+# ---- pages --------------------------------------------------------------------------------------------------------
+def page_status(pdf):
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    fig = plt.figure(figsize=(11, 8.5))
+    fig.text(0.04, 0.95, "Better optimizer for the Belay ladder: report", fontsize=17, weight="bold")
+    fig.text(0.04, 0.92, f"Built {now} from W&B. Plan: marin-community/marin#11785 (preregistered 2026-12-06, amendment 1).",
+             fontsize=9.5, color=GRAY)
+    rule = ("Decision rule: better than default v1 = leads by ≥0.003 Paloma at d512 AND d768 (same seed, equal wall-clock),\n"
+            "and does not lose at the speedrun (Δ ≤ +0.003).")
+    fig.text(0.04, 0.89, rule, fontsize=10, va="top", linespacing=1.5)
+    rows = []
+    for rid, what, steps in CONTROLS:
+        c = R(rid)
+        f = final(c)
+        if c and c["train"]:
+            last = c["train"][-1][0] + 1
+            prog = f"{last}/{steps}" if steps else f"{last}"
+        else:
+            prog = "not started"
+        rows.append([what, c["state"] if c else "queued", prog, f"{f:.4f}" if f else "—", rid])
+    ax = fig.add_axes([0.04, 0.53, 0.92, 0.265]); ax.axis("off")
+    ax.set_title("Default v1 controls", loc="left", fontsize=12.5)
+    t = ax.table(cellText=rows, colLabels=["control run", "W&B state", "steps logged", "final Paloma", "run id"], loc="upper left",
+                 colWidths=[0.53, 0.11, 0.14, 0.12, 0.08], cellLoc="left")
+    t.auto_set_font_size(False); t.set_fontsize(9.5); t.scale(1, 1.45)
+    for (r, _), cell in t.get_celld().items():
+        cell.set_edgecolor("#DDDDDD")
+        if r == 0:
+            cell.set_text_props(weight="bold"); cell.set_facecolor("#F2F2F2")
+        elif _ == 4:
+            cell.set_text_props(color=GRAY, fontsize=8)
+    lines = ["Pages, grouped by stream (every candidate is compared against default v1 on the same seed):",
+             "  OKLS: 2. tuning bars (final Paloma of every setting, default v1 line)   3. OKLS on default v1 − default v1, live",
+             "  Sparrow: 4. default v1 + Sparrow − default v1 (H100)   5. TPU screens",
+             "  Cheap directions: 6. pre-norm, Polar Express (ORCA next) − default v1",
+             "  Ladder: 7. default v1 + embed LR ×4 at d768/d1024/d1280   8. d1536 reference runs   9. final Paloma by rung",
+             "          10. CE vs the Belay baseline ladder   11. verdicts table",
+             "",
+             "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
+             "100-step mean; below zero = candidate better. Two H100 runs of one speedrun config differed by 0.008 Paloma",
+             "(default v1, old Adam side, and its rerun), so the paired gap is the low-noise readout beside each Paloma Δ.",
+             "Every comparison uses the same seed for candidate and control.",
+             "",
+             "Names used in every figure:",
+             "  default v1 = softcap radial MuonH + AIR + family pin ρ1.25 + X0281 Adam side (the current WN default).",
+             "  default v1, old Adam side = default v1 with the previous Adam settings (embedding LR ×4, no X0281 alignment).",
+             "      OKLS round 1 used this Adam side, so it is OKLS round 1's baseline.",
+             "  …, no pin = without the family pin (the previous center recipe).",
+             "  default v1 + embed LR ×4 = default v1 with the embedding Adam LR ×4 (X0281 alignment kept).",
+             "  + OKLS / + Sparrow / + pre-norm / + Polar Express / + NorMuon / + ORCA = default v1 with that change to the",
+             "      matrix direction only.   X0250, X0281, X0287v2 = earlier Belay ladder recipes (reference lines).",
+             "  Paired gap last 20% = mean train-loss gap over the last 20% of training (amendment 1), next to every Paloma Δ."]
+    fig.text(0.04, 0.505, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
+    pdf.savefig(fig); fig.savefig(OUT / "1-status.png", dpi=150); plt.close(fig)
+
+
+def page_okls(pdf):
+    """OKLS tuning bars: final Paloma of every OKLS setting on ONE absolute axis, with default v1 as the reference line.
+    Settings run on default v1 (blue) and round-1 settings run on the old Adam side (gray) are both shown; the old-Adam-side
+    control and its rerun mark round 1's own reference and the H100 run-to-run noise."""
+    v1 = final(R(V1))
+    old, old2 = final(R(OKLS_REF)), final(R(OKLS_REF2))
+    rows = []   # (label, value or None, group, state)
+    for rid, short in [(p[0], p[5]) for p in OKLS_V1_PAIRS]:
+        c = R(rid)
+        rows.append((short.replace("OKLS, ", "") + "  [on default v1]", final(c), "v1", c["state"] if c else "queued"))
+    for rid, lab in OKLS_ARMS:
+        c = R(rid)
+        rows.append((lab + "  [old Adam side]", final(c), "old", c["state"] if c else "queued"))
+    done = sorted([r for r in rows if r[1] is not None], key=lambda r: r[1])
+    pending = [r for r in rows if r[1] is None]
+    order = done + pending
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(15, 6.6), gridspec_kw=dict(width_ratios=[1.15, 1]))
+    refs = [v for v in (v1, old, old2) if v]
+    lo = min([r[1] for r in done] + refs) - 0.006
+    hi = (max(refs) if refs else lo + 0.05) + 0.045
+    y = np.arange(len(order))
+    for i, (lab, v, grp, st) in enumerate(order):
+        col = BLUE if grp == "v1" else "#9AA0A6"
+        if v is None:
+            txt = "diverged (NaN)" if st in ("finished", "crashed", "failed") else ("running" if st == "running" else "queued")
+            a1.text(lo + 0.001, i, txt, va="center", ha="left", fontsize=8.5, color=ORANGE if "NaN" in txt else GRAY, style="italic")
+            continue
+        a1.barh(i, min(v, hi) - lo, left=lo, color=col, height=0.66)
+        if v > hi:
+            a1.text(hi - 0.0005, i, f"{v:.4f} (slow, off scale) ", va="center", ha="right", fontsize=8.5, color="white", weight="bold")
+        else:
+            a1.text(v + 0.0006, i, f"{v:.4f}", va="center", ha="left", fontsize=8.5)
+    a1.set_yticks(y, [r[0] for r in order]); a1.set_ylim(len(order) - 0.5, -0.5)
+    if old and old2:
+        a1.axvspan(min(old, old2), max(old, old2), color=ORANGE, alpha=0.12, lw=0,
+                   label=f"same config run twice on H100: noise band ({abs(old2 - old):.4f})")
+    if old:
+        a1.axvline(old, color=GRAY, lw=1.6, ls="--", label=f"default v1, old Adam side (round 1's control) {old:.4f}")
+    if v1:
+        a1.axvline(v1, color="black", lw=2.2, label=f"default v1 {v1:.4f}")
+    else:
+        a1.plot([], [], color="black", lw=2.2, label="default v1 (control running; line appears when it finishes)")
+    a1.set_xlim(lo, hi)
+    a1.set_xlabel("final Paloma macro loss (speedrun, s408, H100, 3030 steps; lower is better)")
+    a1.set_title("OKLS 1/2 · tuning: every setting's final Paloma", loc="left")
+    a1.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=8.5); style(a1)
+    # right: gap curves, each against its own same-seed control
+    for i, (cand, ctrl, cname, kname, setting, short) in enumerate(OKLS_V1_PAIRS):
+        x, g = gap(R(cand), R(ctrl))
+        if len(x):
+            a2.plot(x, g, color=CAT[i], lw=2.4, label=f"{short.replace('OKLS, ', '')} [on default v1]")
+    ref = R(OKLS_REF)
+    for i, rid in enumerate(OKLS_CURVES):
+        x, g = gap(R(rid), ref)
+        if len(x):
+            a2.plot(x, g, color=CAT[(i + 3) % len(CAT)], lw=1.2, alpha=0.55,
+                    label=f"{dict(OKLS_ARMS)[rid]} [old Adam side]")
+    a2.axhline(0, color="black", lw=1.2)
+    a2.set_xlim(0, 3030); a2.set_ylim(-0.03, 0.12)
+    a2.set_xlabel("step"); a2.set_ylabel("train-loss gap to the same-seed control (100-step mean)")
+    a2.set_title("OKLS 1/2 · gap to same-seed control", loc="left")
+    a2.text(0.98, 0.03, "β2 .98, eps 1e-7: gap above +0.12 throughout", transform=a2.transAxes, ha="right", fontsize=8.5, color=GRAY)
+    a2.legend(frameon=False, fontsize=7.8, loc="upper right"); style(a2)
+    fig.text(0.01, 0.005, "Blue bars: OKLS on default v1 (the comparison that decides). Gray bars: round 1, run on the old Adam side "
+             "before default v1 existed. Equal steps; OKLS ran 3.3 it/s vs 4.1 it/s, so equal time would give it ~2440 steps.",
+             fontsize=9, color=GRAY)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    pdf.savefig(fig); fig.savefig(OUT / "2-okls-tuning.png", dpi=150); plt.close(fig)
+
+
+def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", total_steps=None):
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.4))
+    drawn = set()  # a control shared by several pairs is drawn once, in black, under one name
+    shared = {p[1] for p in pairs if sum(q[1] == p[1] for q in pairs) > 1}
+    # one smoothing window for every curve on the raw panel (a longer window on the control alone would bias it early)
+    lens = [len(c["train"]) for c in (R(p[0]) for p in pairs) if c and c["train"]]
+    W = max(5, min(200, min(lens) // 10)) if lens else 200
+    for i, (cand, ctrl, cname, kname, setting, short) in enumerate(pairs):
+        a, b = R(cand), R(ctrl)
+        col = CAT[i]
+        if by_fraction:
+            x, g = frac_gap(a, b)
+            x, g = x[x > 0.02], g[x > 0.02]
+        else:
+            x, g = gap(a, b)
+        fa, fb = final(a), final(b)
+        wg = window_gap(a, b)
+        tail = (f" (Paloma Δ {fa - fb:+.4f}" + (f", paired gap last 20% {wg:+.4f})" if wg is not None else ")")
+                if fa and fb else (" (running)" if len(x) else " (not started)"))
+        lab = f"{short}{tail}"
+        if len(x):
+            a1.plot(x, g, color=col, lw=2.0, label=lab)
+        else:
+            a1.plot([], [], color=col, label=lab)
+        for rid, c, ls, nm in ((cand, a, "-", f"{cname}, {setting}"), (ctrl, b, "--", f"{kname}, {setting}")):
+            if rid in drawn:
+                continue
+            drawn.add(rid)
+            colr = "black" if rid in shared else col
+            is_ctrl = rid == ctrl
+            if c and c["train"]:
+                s = np.array([t[0] for t in c["train"]])
+                l = roll([t[2] for t in c["train"]], W)
+                ntot = (b["train"][-1][0] + 1) if (b and b["train"]) else (s.max() + 1)
+                xx = s / ntot if by_fraction else s
+                # controls: thick and faded (dashes vanish on dense noisy curves); candidates: thin and solid on top
+                a2.plot(xx, l, color=colr, lw=3.2 if is_ctrl else 1.3, alpha=0.35 if is_ctrl else 1.0,
+                        zorder=1 if is_ctrl else 3, label=nm + (" (control)" if is_ctrl else ""))
+    a1.axhline(0, color="black", lw=1.2)
+    if not any(len(ln.get_xdata()) for ln in a1.get_lines()[:-1]):
+        a1.set_xlim(0, 1.0 if by_fraction else (total_steps or 1))
+        a1.text(0.5, 0.5, "waiting for runs to start", transform=a1.transAxes, ha="center", va="center", fontsize=12, color=GRAY)
+    if ylim:
+        a1.set_ylim(*ylim)
+    xl = "fraction of training (each run's own steps)" if by_fraction else "step"
+    a1.set_xlabel(xl); a1.set_ylabel("train-loss gap, candidate − control" + ("" if by_fraction else " (100-step mean)"))
+    a1.set_title(title, loc="left"); a1.legend(frameon=False, loc="upper right", fontsize=9); style(a1)
+    a2.set_xlabel(xl); a2.set_ylabel(f"train loss ({W}-step mean)")
+    a2.set_title("Raw curves (thin = candidate, thick faded = control)", loc="left")
+    # the raw panel always spans the whole run (the person's request): x = all steps of the longest run
+    lines = [ln for ln in a2.get_lines() if len(ln.get_xdata())]
+    if lines:
+        xmax = 1.0 if by_fraction else (total_steps or max(float(np.max(ln.get_xdata())) for ln in lines) * 1.01)
+        a2.set_xlim(0, xmax)
+        ys = [y for ln in lines for x, y in zip(ln.get_xdata(), ln.get_ydata()) if np.isfinite(y) and x >= 0.03 * xmax]
+        ys += [ln.get_ydata()[np.isfinite(ln.get_ydata())][-1] for ln in lines if np.isfinite(ln.get_ydata()).any()]
+        if ys:
+            a2.set_ylim(min(ys) - 0.03, max(ys) + 0.05)
+    # one legend entry per distinct name
+    h, l = a2.get_legend_handles_labels(); seen = {}
+    for hh, ll in zip(h, l):
+        seen.setdefault(ll, hh)
+    a2.legend(seen.values(), seen.keys(), frameon=False, ncol=1 if len(seen) <= 4 else 2, fontsize=9); style(a2)
+    if note:
+        fig.text(0.01, 0.005, note, fontsize=9, color=GRAY)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    pdf.savefig(fig); fig.savefig(OUT / fname, dpi=150); plt.close(fig)
+
+
+def page_ladder_paloma(pdf):
+    """Final Paloma vs training compute for the reference recipes and default v1 (left), and each recipe minus default v1
+    at the same rung (right). Candidates are added here when they reach the ladder (LADDER_CANDIDATES)."""
+    comp = LADDER_REFS["compute"]
+    rungs = [r for r in ("d512", "d768", "d1024", "d1280", "d1536")]
+    series = {k: dict(v) for k, v in LADDER_REFS["paloma"].items()}
+    v1 = {}
+    for rung, rid in LADDER_REFS["default_v1_runs"].items():
+        f = final(R(rid))
+        if f:
+            v1[rung] = f
+    series = {"default v1": v1, **series}
+    for name, runs in LADDER_CANDIDATES.items():
+        series[name] = {rung: f for rung, rid in runs.items() if (f := final(R(rid)))}
+    cols = {"default v1": "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.6))
+    for i, (name, d) in enumerate(series.items()):
+        rs = [r for r in rungs if r in d]
+        if not rs:
+            continue
+        c = cols.get(name, CAT[(i + 3) % len(CAT)])
+        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=2.4 if name == "default v1" else 1.6,
+                ms=5, label=name)
+        if name != "default v1":
+            rr = [r for r in rs if r in v1]
+            if rr:
+                a2.plot([comp[r] for r in rr], [d[r] - v1[r] for r in rr], "o-", color=c, lw=1.6, ms=5, label=name)
+    a1.set_xscale("log"); a2.set_xscale("log")
+    a1.set_xlabel("training compute (FLOPs, analytic, input embedding excluded)")
+    a1.set_ylabel("final Paloma macro loss")
+    a1.set_title("Ladder · final Paloma by rung (d512 → d1536)", loc="left")
+    for r in rungs:
+        a1.annotate(r, (comp[r], max(d.get(r, 0) for d in series.values())), textcoords="offset points", xytext=(0, 8),
+                    ha="center", fontsize=8.5, color=GRAY)
+    a1.legend(frameon=False); style(a1)
+    a2.axhline(0, color="black", lw=2.0, label="default v1")
+    a2.axhspan(-0.003, 0.003, color=ORANGE, alpha=0.12, lw=0, label="±0.003 (decision bar)")
+    a2.set_xlabel("training compute (FLOPs)")
+    a2.set_ylabel("final Paloma − default v1 at the same rung (below 0 = better)")
+    a2.set_title("Ladder · difference to default v1", loc="left")
+    a2.legend(frameon=False, fontsize=9); style(a2)
+    miss = [r for r in rungs if r not in v1]
+    fig.text(0.01, 0.005, "Seeds differ between the reference recipes (seed 0) and default v1 (d768 s8, d1024 s2, d1280 s1, d1536 s0)."
+             + (f" default v1 at {', '.join(miss)}: not finished yet." if miss else "") + " X0250 has no d1536 run.",
+             fontsize=9, color=GRAY)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    pdf.savefig(fig); fig.savefig(OUT / "ladder.png", dpi=150); plt.close(fig)
+
+
+def page_verdicts(pdf):
+    """VERDICTS.md (the lead's table) as a page; run ids only in the small gray lookup columns."""
+    rows, header = [], None
+    for line in VERDICTS.read_text().splitlines() if VERDICTS.exists() else []:
+        if not line.startswith("|") or set(line.replace("|", "").strip()) <= set("-: "):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if header is None:
+            header = cells
+        else:
+            rows.append(cells)
+    fig = plt.figure(figsize=(14, 1.8 + 0.42 * max(len(rows), 1)))
+    ax = fig.add_axes([0.02, 0.02, 0.96, 0.84]); ax.axis("off")
+    fig.text(0.02, 0.95, "Verdicts · every comparison against default v1 (the lead's VERDICTS.md)", fontsize=13, weight="bold")
+    if not header:
+        ax.text(0.0, 0.5, "VERDICTS.md not found", fontsize=11, color=GRAY)
+    elif not rows:
+        ax.text(0.0, 0.6, "No comparison has finished yet.", fontsize=11, color=GRAY)
+    if header and rows:
+        idcols = {i for i, h in enumerate(header) if h.lower() in ("run", "control")}
+        order = [i for i in range(len(header)) if i not in idcols] + sorted(idcols)
+        t = ax.table(cellText=[[r[i] if i < len(r) else "" for i in order] for r in rows],
+                     colLabels=[header[i] for i in order], loc="upper left", cellLoc="left")
+        t.auto_set_font_size(False); t.set_fontsize(8.5); t.scale(1, 1.4)
+        for (r, cidx), cell in t.get_celld().items():
+            cell.set_edgecolor("#DDDDDD")
+            if r == 0:
+                cell.set_text_props(weight="bold"); cell.set_facecolor("#F2F2F2")
+            elif order[cidx] in idcols:
+                cell.set_text_props(color=GRAY, fontsize=7.5)
+    pdf.savefig(fig); fig.savefig(OUT / "verdicts.png", dpi=150); plt.close(fig)
+
+
+def page_ladder(pdf):
+    if not LADDER_PNG.exists():
+        return
+    img = plt.imread(LADDER_PNG)
+    h, w = img.shape[:2]
+    fig = plt.figure(figsize=(11, 11 * h / w + 0.6))
+    ax = fig.add_axes([0, 0, 1, 1 - 0.6 / (11 * h / w + 0.6)]); ax.imshow(img); ax.axis("off")
+    fig.text(0.02, 0.985, "Ladder: final Paloma and compute efficiency (CE vs the Belay baseline ladder); d1536 baseline "
+             "is a fit until the Belay MuonH baseline at d1536 finishes", fontsize=11, weight="bold", va="top")
+    pdf.savefig(fig); plt.close(fig)
+
+
+def main():
+    H100 = ("Speedrun s408 on H100, 3030 steps (equal steps). Equal time is applied once each method's H100 step time is "
+            "measured; a slower method then gets proportionally fewer steps.")
+    with PdfPages(PDF) as pdf:
+        page_status(pdf)                                                                       # 1
+        page_okls(pdf)                                                                         # 2  OKLS 1/2
+        page_pairs(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png",
+                   ylim=(-0.06, 0.12), note=H100, total_steps=3030)                            # 3  OKLS 2/2
+        page_pairs(pdf, SPARROW_V1_PAIRS, "Sparrow 1/2 · default v1 + Sparrow − default v1 (H100)",
+                   "4-sparrow-vs-default.png", ylim=(-0.06, 0.06), note=H100, total_steps=3030)  # 4
+        page_pairs(pdf, SPARROW_PAIRS, "Sparrow 2/2 · TPU screens: with − without Sparrow", "5-sparrow-tpu.png",
+                   total_steps=3030, ylim=(-0.06, 0.06), note="Equal-step screens on TPU v4.")  # 5
+        page_pairs(pdf, DIR_V1_PAIRS, "Cheap directions · variant − default v1 (H100)", "6-directions-vs-default.png",
+                   ylim=(-0.06, 0.06), note=H100, total_steps=3030)                            # 6
+        page_pairs(pdf, AAE_PAIRS, "Ladder checks 1/2 · default v1 + embed LR ×4 − default v1", "7-aae.png",
+                   by_fraction=True, ylim=(-0.03, 0.03),
+                   note="Embedding LR ×4 is adopted only between rounds, and only if it wins at two or more rungs.")  # 7
+        page_pairs(pdf, D1536_PAIRS, "Ladder checks 2/2 · d1536 reference runs − default v1", "8-d1536.png",
+                   ylim=None, total_steps=35568,
+                   note="These fill the d1536 point of the CE plot (no extrapolation). About 50 h each on 32 H100.")  # 8
+        page_ladder_paloma(pdf)                                                                # 9  Ladder 1/2
+        page_ladder(pdf)                                                                       # 10 Ladder 2/2 (CE)
+        page_verdicts(pdf)                                                                     # 11
+    print("wrote", PDF)
+
+
+if __name__ == "__main__":
+    main()
