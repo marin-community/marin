@@ -437,7 +437,26 @@ def v2_assessment_response(
     issue_rate = qc_ref.get("issue_rate")
     panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
     reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
-    verdict_counts = qc_ref.get("defect_counts") if isinstance(qc_ref.get("defect_counts"), dict) else {}
+    verdict_counts_raw = qc_ref.get("defect_counts") if isinstance(qc_ref.get("defect_counts"), dict) else {}
+    verdict_counts = {
+        "good": int(verdict_counts_raw.get("good") or 0),
+        "some_issues": int(verdict_counts_raw.get("some_issues") or 0),
+        "bad": int(verdict_counts_raw.get("bad") or 0),
+        "unknown": int(verdict_counts_raw.get("unknown") or 0),
+    }
+    if sum(verdict_counts.values()) == 0:
+        for row in sample_rows:
+            if isinstance(row, dict):
+                v = str(row.get("verdict") or "unknown").lower()
+                if v in verdict_counts:
+                    verdict_counts[v] += 1
+    confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
+    for row in sample_rows:
+        if isinstance(row, dict):
+            c = str(row.get("confidence") or "unrecorded").lower()
+            confidence_counts[c if c in confidence_counts else "unrecorded"] += 1
+    conclusive = verdict_counts["good"] + verdict_counts["some_issues"] + verdict_counts["bad"]
+    good_fraction = (verdict_counts["good"] / conclusive) if conclusive > 0 else None
 
     filtered_items = []
     for row in sample_rows:
@@ -502,24 +521,55 @@ def v2_assessment_response(
                 "mode": qc_tier.lower(),
                 "status": "complete",
                 "processed_rows": panel_size,
+                "admission_counts": {"admitted": task_count, "excluded": 0},
+                "verification": None,
             },
             "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
             "traces": [],
             "assessment": {
                 "admitted": {
                     "grade": (result_val or "unknown").lower(),
+                    "reviewed": reviewed,
+                    "sample_count": panel_size,
+                    "population": task_count,
+                    "verdict_counts": verdict_counts,
+                    "defect_counts": {},
+                    "confidence_counts": confidence_counts,
+                    "good_fraction": good_fraction,
+                    "grade_reason": f"Atlas v2 Stage 8 QC via {qc_ref.get('judge_model') or 'glm-5.3'}",
+                    "missing_evidence": 0,
+                    "packets_with_omissions": 0,
                     "examples": examples,
-                }
+                },
+                "excluded": {
+                    "grade": "unknown",
+                    "reviewed": 0,
+                    "sample_count": 0,
+                    "population": 0,
+                    "verdict_counts": {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0},
+                    "defect_counts": {},
+                    "confidence_counts": {"high": 0, "medium": 0, "low": 0, "unrecorded": 0},
+                    "good_fraction": None,
+                    "grade_reason": "No excluded cohort sampled",
+                    "missing_evidence": 0,
+                    "packets_with_omissions": 0,
+                    "examples": [],
+                },
             },
             "counts": {
                 "item_count": len(filtered_items),
                 "population": task_count,
                 "reviewed": reviewed,
                 "verdict_counts": verdict_counts,
-                "confidence_counts": {},
+                "confidence_counts": confidence_counts,
                 "defect_counts": {},
             },
-            "evidence": {"items": page_items},
+            "evidence": {
+                "total": len(filtered_items),
+                "offset": offset,
+                "limit": limit,
+                "items": page_items,
+            },
         },
     }
 
