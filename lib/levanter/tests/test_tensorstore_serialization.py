@@ -723,6 +723,116 @@ def test_the_next_commit_rewrites_the_manifest_the_previous_holder_published(tmp
     assert manifest.read_text() == "v2"
 
 
+class _HandoffClock:
+    """A fake clock whose every poll sleep lasts ``step`` and passes the lock to a new holder.
+
+    With ``refresh``, the same holder refreshes the lock file instead. After ``handoffs`` steps the
+    lock is released. With ``handoffs=None`` the lock file never changes.
+    """
+
+    def __init__(self, lock, handoffs: int | None, step: float, *, refresh: bool = False):
+        self.now = 0.0
+        self._lock = lock
+        self._left = handoffs
+        self._step = step
+        self._refresh = refresh
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        del seconds
+        self.now += self._step
+        if self._left is None:
+            return
+        if self._left == 0:
+            self._lock.unlink()
+            return
+        self._left -= 1
+        if self._refresh:
+            os.utime(self._lock, ns=(self._left, self._left))
+            return
+        handoff = self._lock.with_name("handoff")
+        handoff.write_text(f"holder {self._left}\n")
+        os.replace(handoff, self._lock)
+
+
+@pytest.mark.parametrize("refresh", [False, True], ids=["many_short_holds", "one_refreshed_hold"])
+def test_a_live_lock_keeps_its_waiter_past_the_timeout(tmp_path, monkeypatch, refresh):
+    timeout = 1.0
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
+    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
+    lock.write_text("holder 0\n")
+    clock = _HandoffClock(lock, handoffs=10, step=0.2, refresh=refresh)
+    monkeypatch.setattr(tensorstore_serialization, "time", clock)
+
+    tensorstore_serialization._CommitOrder(str(tmp_path)).acquire().release()
+
+    assert clock.now > timeout
+
+
+class _StopAfter:
+    """Stands in for a holder's stop event: lets its refresh loop run ``rounds`` times."""
+
+    def __init__(self, rounds: int):
+        self._rounds = rounds
+
+    def wait(self, timeout: float) -> bool:
+        del timeout
+        self._rounds -= 1
+        return self._rounds < 0
+
+
+def test_a_held_commit_refreshes_its_lock_file(tmp_path, monkeypatch):
+    # The background refresh never fires on its own; the test runs the loop inline.
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_REFRESH", 3600)
+    held = tensorstore_serialization._CommitOrder(str(tmp_path)).acquire()
+    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
+    os.utime(lock, ns=(0, 0))
+
+    stop = held._stop
+    held._stop = _StopAfter(rounds=1)
+    held._refresh(held._fd)
+    held._stop = stop
+
+    assert lock.stat().st_mtime_ns > 0
+    held.release()
+    assert not lock.exists()
+
+
+def test_a_hold_past_the_cap_stops_refreshing_its_lock_file(tmp_path, monkeypatch):
+    """A hung commit's lock goes stale, so its waiters time out instead of waiting forever."""
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_REFRESH", 3600)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_MAX_HOLD", 0)
+    held = tensorstore_serialization._CommitOrder(str(tmp_path)).acquire()
+    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
+    os.utime(lock, ns=(0, 0))
+
+    stop = held._stop
+    held._stop = _StopAfter(rounds=5)
+    held._refresh(held._fd)
+    held._stop = stop
+
+    assert lock.stat().st_mtime_ns == 0
+    held.release()
+
+
+def test_a_commit_times_out_behind_a_holder_that_stopped_refreshing(tmp_path, monkeypatch):
+    timeout = 1.0
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_TIMEOUT_S", timeout)
+    monkeypatch.setattr(tensorstore_serialization, "_COMMIT_ORDER_CHECK", 0)
+    lock = tmp_path / tensorstore_serialization._COMMIT_ORDER_LOCK_NAME
+    lock.write_text("holder 0\n")
+    clock = _HandoffClock(lock, handoffs=None, step=0.25)
+    monkeypatch.setattr(tensorstore_serialization, "time", clock)
+
+    with pytest.raises(TimeoutError):
+        tensorstore_serialization._CommitOrder(str(tmp_path)).acquire()
+
+    assert clock.now == timeout
+
+
 def test_a_live_remote_writer_keeps_its_lock_file(tmp_path):
     """A lease refreshed by another host means the lock file is still a live commit."""
     lock = tmp_path / "manifest.ocdbt.__lock"
