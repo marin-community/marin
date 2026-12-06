@@ -191,6 +191,11 @@ def _commit_runtime_outcome(
             exclusion_reason=reason,
         )
 
+    if results.controls_tested <= 0:
+        raise ValueError(
+            f"Stage 6 runtime_check requires controls_tested > 0 for {source.source_id!r}, got {results.controls_tested}"
+        )
+
     with db.transaction() as tx:
         tx.resolve_action_items(source.source_id, StageName.RUNTIME_CHECK)
         receipt = tx.insert_stage_receipt(

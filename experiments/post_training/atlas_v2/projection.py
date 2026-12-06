@@ -10,7 +10,7 @@ from typing import Any
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
 
 from experiments.post_training.atlas_v2.db import AtlasDb
-from experiments.post_training.atlas_v2.models import InfraActionItem, SourceStatus
+from experiments.post_training.atlas_v2.models import GraderType, InfraActionItem, SourceStatus, StageName
 from experiments.post_training.atlas_v2.runner import group_action_items
 
 
@@ -32,6 +32,18 @@ def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
         "created_at": meta.created_at.isoformat(),
         "is_live": current is not None and current.load_id == load_id,
     }
+
+
+_CANONICAL_GRADER_TYPES: frozenset[str] = frozenset(g.value for g in GraderType)
+
+
+def _resolve_grader_type(db: AtlasDb, source_id: str) -> str:
+    dedup = db.get_valid_receipt(source_id, StageName.DEDUP)
+    if dedup is not None:
+        raw = dedup.output_ref.get("grader_type")
+        if isinstance(raw, str) and raw in _CANONICAL_GRADER_TYPES:
+            return raw
+    return GraderType.RULE_BASED.value
 
 
 def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
@@ -59,6 +71,7 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
             "final_tasks_uri": rec.final_tasks_uri,
             "final_tasks_sha256": rec.final_tasks_sha256,
             "task_count": rec.final_task_count or 0,
+            "grader_type": _resolve_grader_type(db, rec.source_id),
             "filtration": {
                 "population_count": rec.final_task_count or 0,
                 "admitted_count": (rec.final_task_count or 0) if rec.status == SourceStatus.AVAILABLE else 0,

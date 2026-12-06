@@ -4,6 +4,7 @@
 """Release Stage 2 (compat_probe) adapters: static asset validator and HTTP API prober."""
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright
 
+from experiments.post_training.atlas_v2.models import GraderType
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProbeReport,
     PlaywrightSmokeReport,
@@ -41,6 +43,14 @@ MAIN_VIEW_METRIC_SELECTORS: tuple[str, ...] = (
 )
 
 INVALID_METRIC_TOKENS: tuple[str, ...] = ("NaN", "undefined")
+CANONICAL_GRADER_TYPES: frozenset[str] = frozenset(g.value for g in GraderType)
+
+
+def _is_finite_number(val: object) -> bool:
+    if isinstance(val, bool) or not isinstance(val, int | float):
+        return False
+    return math.isfinite(val)
+
 
 HttpGetFn = Callable[[str], tuple[int, bytes]]
 
@@ -144,16 +154,27 @@ class HttpApiProber:
                             filtration = row.get("filtration")
                             if not isinstance(filtration, dict):
                                 errors.append(f"/api/sources: Available source {sid!r} missing 'filtration' object")
-                                continue
-                            missing_fields = [
-                                field
-                                for field in REQUIRED_FILTRATION_FIELDS
-                                if filtration.get(field) is None or isinstance(filtration.get(field), bool)
-                            ]
-                            if missing_fields:
+                            else:
+                                missing_fields = [
+                                    field
+                                    for field in REQUIRED_FILTRATION_FIELDS
+                                    if not _is_finite_number(filtration.get(field))
+                                ]
+                                if missing_fields:
+                                    errors.append(
+                                        f"/api/sources: Available source {sid!r} has null/missing filtration fields: "
+                                        f"{missing_fields}"
+                                    )
+                            grader_type = row.get("grader_type")
+                            if not isinstance(grader_type, str) or grader_type not in CANONICAL_GRADER_TYPES:
                                 errors.append(
-                                    f"/api/sources: Available source {sid!r} has null/missing filtration fields: "
-                                    f"{missing_fields}"
+                                    f"/api/sources: Available source {sid!r} has invalid/blank grader_type: "
+                                    f"{grader_type!r}"
+                                )
+                            task_count = row.get("task_count")
+                            if not _is_finite_number(task_count):
+                                errors.append(
+                                    f"/api/sources: Available source {sid!r} has invalid/NaN task_count: {task_count!r}"
                                 )
                     else:
                         available_sources = len(rows)

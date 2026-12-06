@@ -193,7 +193,12 @@ def _make_missing_source_http_get(
         if url.endswith("/api/sources"):
             rows = []
             for sid in sources_ids:
-                row: dict[str, object] = {"id": sid, "status": "Available"}
+                row: dict[str, object] = {
+                    "id": sid,
+                    "status": "Available",
+                    "grader_type": "rule_based",
+                    "task_count": 100,
+                }
                 if filtration_by_id is not None and sid in filtration_by_id:
                     if filtration_by_id[sid] is not None:
                         row["filtration"] = filtration_by_id[sid]
