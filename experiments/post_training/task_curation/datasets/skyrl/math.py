@@ -574,7 +574,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version="2" if source.controls is MATH_CONTROLS else "1",
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

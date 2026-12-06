@@ -480,7 +480,8 @@ def _prepare_hendrycks_math(example: Mapping[str, Any], index: int, contract: Ve
     subject = example.get("subject")
     if not all(isinstance(value, str) and value for value in (problem, solution, level, subject)):
         raise TypeError("Hendrycks MATH rows require problem, solution, level, and subject strings.")
-    row = _math_row(problem, _boxed_answer(solution), source, index, contract)
+    answer = _boxed_answer(solution).removesuffix(".").rstrip()
+    row = _math_row(problem, answer, source, index, contract)
     row["extra_info"].update({"level": level, "subject": subject})
     return row
 
