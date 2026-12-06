@@ -969,9 +969,8 @@ class GrugModelConfig:
     attn_res_static_boundaries: bool = False
     """``scan_layers``: make each scanned unit ``lcm(global_every, AttnRes block size)`` layers so every unit layer is
     a block boundary in every unit or in none, and resolve the boundary at trace time. Without it the boundary is a
-    traced predicate and its ``lax.cond``s (the block logits, their backward, the fused source-grad roll) each copy
-    the predicate to the host and block it (192 per step at hero shape), so the host never runs ahead of the GPU.
-    Same math."""
+    traced predicate and its ``lax.cond``s (the block logits and their backward) each copy the predicate to the host
+    and block it (144 per step at hero shape), so the host never runs ahead of the GPU. Same math."""
     attn_res_fused_block_mix: bool = False
     """``scan_layers`` with ``attn_res_two_phase``: the attention and MLP gates' phase-1 mixes of the completed
     blocks (and their weight gradients) as Pallas kernels that read only the filled history slots, once for both
@@ -5275,7 +5274,15 @@ def _accumulate_source_grads(
 
         if static_boundary is not None:
             return roll_back(updated, d_partial) if static_boundary else (updated, d_partial)
-        return jax.lax.cond(boundary, roll_back, lambda u, p: (u, p), updated, d_partial)
+        # A traced boundary selects rather than branches: a lax.cond here returns the stack from both branches, and
+        # XLA copies it into the conditional's result, the whole [N, B, S, D] stack at every layer. Off a boundary
+        # the slot is written back unchanged, and the partial is selected rather than given an added zero, which
+        # would turn a -0.0 cotangent into +0.0.
+        d_slot = jax.lax.dynamic_index_in_dim(updated, slot, axis=0, keepdims=False)
+        cleared = jax.lax.dynamic_update_index_in_dim(
+            updated, jnp.where(boundary, jnp.zeros_like(d_slot), d_slot), slot, axis=0
+        )
+        return cleared, jnp.where(boundary, d_partial + d_slot.astype(d_partial.dtype), d_partial)
     d_slot = jax.lax.dynamic_index_in_dim(d_sources, slot, axis=0, keepdims=False).astype(jnp.float32)
     for weights, d_mix in zip(gate_weights, d_mixes, strict=True):
         d_slot = d_slot + jax.lax.dynamic_index_in_dim(weights, slot, axis=0, keepdims=False)[..., None] * d_mix
