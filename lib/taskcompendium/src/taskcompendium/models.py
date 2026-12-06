@@ -904,9 +904,14 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     specs, a verifyit judge's parameters and a script grader's ``judge``, carried
     ``strip_candidate_reasoning_blocks`` and top-level ``temperature``. The upgrade moves them
     into ``candidate_steps`` and ``sampling``.
+
+    Populations published from a sibling schema also serialize fields this schema never defined
+    as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
+    is kept and fails validation rather than silently losing its meaning.
     """
     if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
         return payload
+    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
     grader = payload.get("grader")
     return {
         **payload,
