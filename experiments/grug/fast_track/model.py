@@ -157,6 +157,9 @@ class SExpertMode(StrEnum):
     biased logit of the K-th best S expert (stop-gradient): zero leak once every non-S expert ranks below it."""
     MASK = "mask"
     """A hard routing mask: probe tokens select only S experts."""
+    REMAP = "remap"
+    """Probe tokens route freely, then each selected non-S expert is replaced by its group's S expert (the
+    ``sexpert_stride``-aligned expert below it), so S experts learn their groups' tokens (``expert_remap_stride``)."""
 
 
 class RouterCombine(StrEnum):
@@ -474,6 +477,10 @@ class GrugModelConfig:
     """Weight of the summed-over-layers S-expert auxiliary loss (``SExpertMode.AUX``)."""
     sexpert_router_stopgrad: bool = True
     """The auxiliary loss reads the router logits of the stop-gradient router input, so it trains only the router."""
+    expert_remap_stride: int = 0
+    """Every token's selected experts are replaced by their group's first expert (``e - e % stride``) after routing:
+    the router keeps choosing among all experts, but only every ``stride``-th expert runs, which trains and scores like
+    merging each group's routing into one expert. 0: off."""
     expert_keep: tuple[int, ...] = ()
     """Routing restricted to these experts, layer-major (``num_layers`` equal groups of expert ids): the other experts
     are never selected, which trains and scores exactly like deleting them. Empty: every expert."""
@@ -497,6 +504,10 @@ class GrugModelConfig:
             raise ValueError(f"sexpert_stride must divide num_experts={self.num_experts}, got {self.sexpert_stride}")
         if self.sexpert_mode != SExpertMode.NONE and not self.sexpert_stride:
             raise ValueError("sexpert_mode needs sexpert_stride")
+        if self.expert_remap_stride < 0 or (self.expert_remap_stride and self.num_experts % self.expert_remap_stride):
+            raise ValueError(f"expert_remap_stride must divide num_experts, got {self.expert_remap_stride}")
+        if self.expert_remap_stride and self.expert_keep:
+            raise ValueError("expert_remap_stride and expert_keep are two different cuts; pick one")
         if self.sexpert_mode == SExpertMode.AUX and self.attn_res_layer_backward != AttnResLayerBackward.SAVE:
             # The auxiliary loss leaves each layer as a stat; the RECOMPUTE backward drops stat cotangents.
             raise ValueError("sexpert_mode=aux needs attn_res_layer_backward=save")
@@ -1346,9 +1357,13 @@ class MoEMLP(eqx.Module):
         if self.w_latent_down is not None and self.latent_norm is not None:
             # Keep the expert input scale independent of the down-projection initialization.
             routed_input = self.latent_norm(reshard(projected[1], _batch_spec()))
-        routed_flat, overflow = _run_expert_bank(
-            self.expert_mlp, self.cfg, routed_input, selected_experts, combine_weights
-        )
+        run_experts = selected_experts
+        if self.cfg.expert_remap_stride:
+            run_experts = selected_experts - selected_experts % self.cfg.expert_remap_stride
+        elif probe_flat is not None and self.cfg.sexpert_mode == SExpertMode.REMAP:
+            leaders = selected_experts - selected_experts % self.cfg.sexpert_stride
+            run_experts = jnp.where(probe_flat[:, None], leaders, selected_experts)
+        routed_flat, overflow = _run_expert_bank(self.expert_mlp, self.cfg, routed_input, run_experts, combine_weights)
         router_stats["capacity_overflow"] = overflow.dropped
         router_stats["sender_capacity_overflow"] = overflow.sender_dropped
         router_stats["receiver_capacity_overflow"] = overflow.receiver_dropped
