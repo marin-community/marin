@@ -5,6 +5,7 @@
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
+    acecode_89k,
     campaign_releases,
     nemo_tool_calls,
     structure_closure,
@@ -70,6 +71,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
+        acecode_89k.source(tuple(f"data/train-{index:05d}-of-00011.parquet" for index in range(11))),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),
