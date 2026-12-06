@@ -64,8 +64,8 @@ def main():
     t = cfg.trainer.trainer
     tracker = dataclasses.replace(
         t.tracker,
-        entity="understanding-sam",
-        project="research-loop-belay-wn",
+        entity=os.environ.get("WANDB_ENTITY") or "marin-community",
+        project=os.environ.get("WANDB_PROJECT") or "belay-wn",
         group="d1536-center-x0281-s0",
         name=name,
         id=uuid.uuid4().hex[:16],
