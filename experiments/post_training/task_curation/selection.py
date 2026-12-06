@@ -150,21 +150,10 @@ class HeldoutSource(BaseModel):
 
 
 class ReleaseAdmission(BaseModel):
-    """Admission evidence for a released source: a validation receipt or a probe-selection attempts record.
-
-    A JSON document is a fail-closed validation receipt: it must name the release's
-    SHA-256 and record a passing outcome for every check it names. A Parquet file is
-    an attempts record from an immutable probe selection.
-    """
-
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     uri: str
     sha256: str
-    checks: tuple[str, ...] = ()
-
-
-PASSING_OUTCOMES = frozenset({"passed", "pass", "ok", "success", "succeeded"})
 
 
 class ReleasedSource(HeldoutSource):
@@ -484,23 +473,12 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
 
 
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
-    """Read a release's admission evidence: a JSON receipt admits first use; Parquet is a probe record."""
     admission = source.admission
     if admission is None:
         raise ValueError(f"Released source requires admission evidence: {source.uri}")
     contents = StoragePath(admission.uri).read_bytes()
     if hashlib.sha256(contents).hexdigest() != admission.sha256:
         raise ValueError(f"Admission record SHA-256 mismatch: {admission.uri}")
-    if contents[:4] == b"PAR1":
-        return _probe_attempts(source, admission, contents)
-    document = json.loads(contents)
-    if not isinstance(document, dict):
-        raise ValueError(f"Admission record is neither Parquet nor a JSON object: {admission.uri}")
-    _check_validation_receipt(source, admission, document)
-    return []
-
-
-def _probe_attempts(source: ReleasedSource, admission: ReleaseAdmission, contents: bytes) -> list[dict[str, Any]]:
     attempts = pq.read_table(
         io.BytesIO(contents), columns=["selection", "task_id", "task_digest", "outcome"]
     ).to_pylist()
@@ -521,29 +499,9 @@ def _probe_attempts(source: ReleasedSource, admission: ReleaseAdmission, content
     return attempts
 
 
-def _check_validation_receipt(source: ReleasedSource, admission: ReleaseAdmission, document: dict[str, Any]) -> None:
-    """Fail-closed admission through the release's pinned validation receipt.
-
-    The receipt document must name the release it validates and record a passing
-    outcome for every named check; anything else refuses the release.
-    """
-    if not admission.checks:
-        raise ValueError(f"Validation receipt must name at least one check: {admission.uri}")
-    if document.get("release_sha256") != source.sha256:
-        raise ValueError(f"Validation receipt does not pin released source {source.uri} by SHA-256: {admission.uri}")
-    for check in admission.checks:
-        record = document.get(check)
-        outcome = record.get("outcome") if isinstance(record, dict) else record
-        if not isinstance(outcome, str) or outcome.strip().lower() not in PASSING_OUTCOMES:
-            raise ValueError(f"Validation receipt check {check!r} has no passing outcome: {admission.uri}")
-
-
 def _check_release_admission(
     source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
 ) -> None:
-    if not attempts and source.admission is not None and source.admission.checks:
-        # A fail-closed receipt admits the release without prior attempts.
-        return
     observed = set()
     graded = set()
     for attempt in attempts:
@@ -825,15 +783,6 @@ def prepare(config: SelectionConfig) -> None:
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
         recipe_document = config.recipe.model_dump(mode="json")
         recipe_document["admitted_graders"] = sorted(config.recipe.admitted_graders)
-        first_use = {
-            source.uri: {
-                "receipt": source.admission.uri,
-                "sha256": source.admission.sha256,
-                "checks": list(source.admission.checks),
-            }
-            for source in config.recipe.released
-            if source.admission is not None and source.admission.checks
-        }
         summary = {
             "selection_strata": (
                 SelectionDefinition(
@@ -856,8 +805,6 @@ def prepare(config: SelectionConfig) -> None:
         }
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
-        if first_use:
-            summary["first_use_admissions"] = first_use
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
         _publish_selection(directory, config.output_path, task_files, summary)
 
