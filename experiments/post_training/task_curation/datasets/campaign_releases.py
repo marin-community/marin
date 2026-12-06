@@ -13,6 +13,7 @@ image locators, absent image bytes and omitted verifier material cannot be used
 to execute tasks from the screened public release alone.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from finestore.rl.curation import (
@@ -24,9 +25,16 @@ from finestore.rl.curation import (
     huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
+from marin.execution.lazy import ArtifactStep
 
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
+from experiments.post_training.task_curation.campaign import CampaignArtifact
+from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
+from experiments.post_training.task_curation.prebuilt import (
+    PrebuiltCohort,
+    import_canonical_prebuilt,
+    import_prebuilt,
+)
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -43,6 +51,7 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+TASKTROVE_UPSTREAM_URL = huggingface_dataset_url(TASKTROVE_REPO, TASKTROVE_REVISION)
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -116,6 +125,27 @@ def _rebuilt_cohort(
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
+    return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
+
+
+def _canonical_cohort(
+    config: PrebuiltCohort,
+    info: SourceInfo,
+    *,
+    lock_grader: _LockGraderEvidence | None = None,
+) -> RlDataSource[PrebuiltCohort]:
+    """A cohort published as canonical task specs rather than lowered envelopes."""
+    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+
+
+def _cohort(
+    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PrebuiltCohort,
+    info: SourceInfo,
+    *,
+    lock_grader: _LockGraderEvidence | None = None,
+) -> RlDataSource[PrebuiltCohort]:
+    """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
         oversight = OversightEvidence(
@@ -134,7 +164,7 @@ def _rebuilt_cohort(
             oversight=oversight,
         )
     return RlDataSource(
-        pipeline=import_prebuilt,
+        pipeline=pipeline,
         config=config,
         info=replace(info, dataset=config.dataset),
     )
@@ -885,7 +915,14 @@ def sources() -> list[RlDataSource]:
                 ),
             )
         ),
-        RlDataSource(
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="nemotron-ultra-math-tir-boxed-v11-dedup",
+                version="2026.12.03.1",
+                repo=MATHTIR_DEDUP_REPO,
+                revision=MATHTIR_DEDUP_REVISION,
+                expected_rows=MATHTIR_DEDUP_ROWS,
+            ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
@@ -895,6 +932,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.NEMOTRON,
                 family="math-answer",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "1,501 first-of-group survivors of the math_tir Boxed v11 release "
                     "(open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1 @ "
@@ -908,7 +946,6 @@ def sources() -> list[RlDataSource]:
                     "control) survive deduplication. The release manifest and "
                     "per-group lineage receipts record the kept and dropped rows."
                 ),
-                dataset=mathtir_dedup,
                 independent_qc=IndependentQC(
                     verdict=Verdict.SOME_ISSUES,
                     method="read-back verification of the pinned release (sha256, row count, TaskSpec parse, "
@@ -918,6 +955,109 @@ def sources() -> list[RlDataSource]:
                     admitted=MATHTIR_DEDUP_ROWS,
                     evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
                 ),
-            )
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="calibforge-v3-rebuilt",
+                version="2026.12.04.1",
+                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
+                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
+                expected_rows=1347,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-rebuilt-v3",
+                upstream_name="Snowball Smartie CalibForge V3 rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                family="terminal",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                notes=(
+                    "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
+                    "superseding smartie-calibforge-rebuilt-v1."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-curriculum-easy-rebuilt-v2",
+                version="2026.12.04.1",
+                repo=(
+                    "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-"
+                    "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
+                ),
+                revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
+                expected_rows=457,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-curriculum-easy-rebuilt-v2",
+                upstream_name="TaskTrove curriculum-easy retained cohort v2 (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                family="terminal",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                notes=(
+                    "457 retained TaskTrove DCAgent__exp_rpt_curriculum-easy tasks (2026-12-04 canonical "
+                    "TaskSpec release) superseding tasktrove-curriculum-easy-rebuilt-v1."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="polaris-dataset-53k-contracts-v7",
+                version="2026.12.04.1",
+                repo="open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1",
+                revision="50a68c9be84f3c208ce9000d4ac7fda99eeb60fc",
+                expected_rows=51767,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="polaris-dataset-53k-contracts-v7",
+                upstream_name="POLARIS Dataset 53K contracts v7 (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.POLARIS_PROJECT,
+                upstream_url="https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K",
+                family="math-answer",
+                tags=("rlvr", "math", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                notes=(
+                    "51,767 POLARIS-Project/Polaris-Dataset-53K math tasks (2026-12-04 contracts v7 "
+                    "canonical TaskSpec release)."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="nemotron-ultra-reasoning-gym-grader-v11",
+                version="2026.12.04.1",
+                repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1",
+                revision="6642249ad2ed0a92cb9c328ee9091361624148d7",
+                expected_rows=2064,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="nemotron-ultra-reasoning-gym-grader-v11",
+                upstream_name="Nemotron Ultra reasoning_gym grader v11 (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.NEMOTRON,
+                upstream_url=(
+                    "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/"
+                    "482392c14c6418e26804ea2e5d10359df9877df4"
+                ),
+                family="reasoning",
+                tags=("rlvr", "reasoning-gym", "license:cc-by-4.0", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                notes="2,064 Nemotron Ultra reasoning_gym tasks (2026-12-04 grader v11 canonical TaskSpec release).",
+            ),
         ),
     ]
