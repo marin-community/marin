@@ -14,7 +14,9 @@ Axis names used in the shape annotations:
     E       experts in the model
     Elocal  experts held by this shard
     Echunk  experts in one sequential chunk, Elocal / chunks
-    C       rows in one chunk's receiver buffer, the per-chunk capacity
+    C       rows one chunk accepts, the per-chunk capacity
+    Rrecv   rows in one chunk's receiver buffer: C, plus room to start each expert's rows on the
+            expert MLP's receiver alignment
     S       shards on the expert axis
     U       expert-granular transfers on the expert axis
     R       shadowed experts, ShadowExperts.count
@@ -49,20 +51,31 @@ from levanter.grug._moe.sonic import (
 )
 from levanter.grug._moe.ep_common import (
     ExpertA2aParams,
+    _aligned_group_sizes,
+    _aligned_receiver_rows,
     _clip_receiver_group_sizes,
     _expert_granular_a2a_params,
     _prefix_cap_counts,
+    _receiver_group_spans,
     _sort_activations,
 )
+from levanter.grug._moe.mxfp8.triton_quant import mxfp8_triton_quant_available
+from levanter.grug.mxfp8 import ExpertMxfp8
+from levanter.utils.jax_utils import nvidia_compute_capability
 
 logger = logging.getLogger(__name__)
 
-# QuACK's grouped GEMMs are written for SM100 and ship only with the CUDA 13 GPU extra.
+# QuACK's grouped GEMMs and the MXFP8 expert MLP's block-scaled GEMMs are written for SM100, and
+# ship only with the CUDA 13 GPU extra.
 _SM100_COMPUTE_CAPABILITY = 10.0
 
 # Sequential local-expert chunks per MoE layer; capacity splits evenly across chunks. Falls
 # back to a single chunk when the local expert count is not divisible.
 _EXPERT_CHUNKS = 2
+
+# The receiver alignment of an expert MLP that takes each expert's rows right after the previous
+# expert's.
+_PACKED_RECEIVER_ALIGNMENT = 1
 
 
 def capacity_block_experts(local_experts: int) -> int:
@@ -117,14 +130,17 @@ class _RoutingWeightGradient(StrEnum):
     EXPERT_SIDE = auto()
 
 
-class _ExpertMlp(Protocol):
+class _ExpertMlp[Residuals](Protocol):
     """Runs the expert MLP over a receiver buffer laid out expert-major, with its own backward.
 
-    Implementations take both views of the buffer's group sizes: the physical sizes, which charge
-    trailing padding to the last expert, and the active sizes, which count only received rows.
-    Rows past the active count are unspecified, and may be non-finite, in ``x_dispatch`` and in
-    the output's cotangent. Implementations keep them out of the active output rows and out of
-    the weight gradients, and leave their own output rows past the active count unspecified.
+    Each expert's rows start at a multiple of ``receiver_alignment`` rows; with alignment 1 they
+    follow the previous expert's rows directly. Implementations take both views of the buffer's
+    group sizes: the physical sizes, the rows each expert spans up to the next expert's start, with
+    the buffer's trailing rows charged to the last expert, and the active sizes, which count only
+    received rows. The active rows are a prefix of each expert's span. Every other row, an
+    alignment gap or the trailing rows, is unspecified and may be non-finite, in ``x_dispatch`` and
+    in the output's cotangent. Implementations keep those rows out of the active output rows and
+    out of the weight gradients, and leave their own output rows there unspecified.
 
     ``backward`` also returns each row's ``<y, dy>`` in fp32, the gradient of a per-row scale
     applied to the output. With an EXPERT_SIDE ``routing_weight_gradient``, the routed-expert
@@ -136,23 +152,30 @@ class _ExpertMlp(Protocol):
         """The routing-weight gradient the routed-expert backward takes with this expert MLP."""
         ...
 
+    @property
+    def receiver_alignment(self) -> int:
+        """The row multiple at which each expert's rows start in the receiver buffer this MLP takes."""
+        ...
+
     def forward(
         self,
-        x_dispatch: Float[Array, "C H"],
+        x_dispatch: Float[Array, "Rrecv H"],
         moe_w13_local: Float[Array, "Echunk H I2"],
         moe_w2_local: Float[Array, "Echunk I H"],
         physical_group_sizes: Int[Array, "Echunk"],
         active_group_sizes: Int[Array, "Echunk"],
-    ) -> tuple[Float[Array, "C H"], tuple[jax.Array, ...]]: ...
+        /,
+    ) -> tuple[Float[Array, "Rrecv H"], Residuals]: ...
 
     def apply(
         self,
-        x_dispatch: Float[Array, "C H"],
+        x_dispatch: Float[Array, "Rrecv H"],
         moe_w13_local: Float[Array, "Echunk H I2"],
         moe_w2_local: Float[Array, "Echunk I H"],
         physical_group_sizes: Int[Array, "Echunk"],
         active_group_sizes: Int[Array, "Echunk"],
-    ) -> tuple[Float[Array, "C H"], object]:
+        /,
+    ) -> tuple[Float[Array, "Rrecv H"], object]:
         """`forward`'s output without the residuals, for a forward pass whose backward recomputes.
 
         Also returns the value the residuals' last-produced member stands for, so a caller can
@@ -161,21 +184,28 @@ class _ExpertMlp(Protocol):
         ...
 
     def backward(
-        self, residuals: tuple[jax.Array, ...], cotangent: Float[Array, "C H"]
-    ) -> tuple[Float[Array, "C H"], Float[Array, "Echunk H I2"], Float[Array, "Echunk I H"], Float[Array, "C"]]: ...
+        self, residuals: Residuals, cotangent: Float[Array, "Rrecv H"], /, *, rounding_key: jax.Array | None = None
+    ) -> tuple[
+        Float[Array, "Rrecv H"], Float[Array, "Echunk H I2"], Float[Array, "Echunk I H"], Float[Array, "Rrecv"] | None
+    ]: ...
 
 
 @dataclasses.dataclass(frozen=True)
 class _RaggedDotExpertMlp:
     """Portable expert MLP over XLA's `ragged_dot`, including static trailing rows.
 
-    `ragged_dot` covers the whole static buffer, so the rows past the active count are zeroed on
-    the way in and on the way out. The output mask also zeroes their cotangent rows, which keeps
-    them out of the weight gradients.
+    It takes a packed receiver buffer, so the rows that were not received are the rows past the
+    active count. `ragged_dot` covers the whole static buffer, so those rows are zeroed on the way
+    in and on the way out. The output mask also zeroes their cotangent rows, which keeps them out
+    of the weight gradients.
     """
 
     activation_fn: Callable[[jax.Array], jax.Array]
     routing_weight_gradient: _RoutingWeightGradient
+
+    @property
+    def receiver_alignment(self) -> int:
+        return _PACKED_RECEIVER_ALIGNMENT
 
     def _apply(self, x_dispatch, moe_w13_local, moe_w2_local, physical_group_sizes, active_group_sizes):
         active = (jnp.arange(x_dispatch.shape[0]) < jnp.sum(active_group_sizes))[:, None]
@@ -194,7 +224,8 @@ class _RaggedDotExpertMlp:
         out = self._apply(x_dispatch, moe_w13_local, moe_w2_local, physical_group_sizes, active_group_sizes)
         return out, out
 
-    def backward(self, residuals, cotangent):
+    def backward(self, residuals, cotangent, *, rounding_key=None):
+        del rounding_key
         x_dispatch, moe_w13_local, moe_w2_local, physical_group_sizes, active_group_sizes, out = residuals
         _, vjp = jax.vjp(
             lambda x, w13, w2: self._apply(x, w13, w2, physical_group_sizes, active_group_sizes),
@@ -216,6 +247,10 @@ class _CuteExpertMlp:
     """
 
     routing_weight_gradient: _RoutingWeightGradient
+
+    @property
+    def receiver_alignment(self) -> int:
+        return _PACKED_RECEIVER_ALIGNMENT
 
     @staticmethod
     def _operands(moe_w13_local, moe_w2_local, active_group_sizes):
@@ -242,15 +277,16 @@ class _CuteExpertMlp:
         w13_interleaved, cumulative_group_sizes = self._operands(moe_w13_local, moe_w2_local, active_group_sizes)
         return _expert_mlp_quack_apply(x_dispatch, w13_interleaved, moe_w2_local, cumulative_group_sizes)
 
-    def backward(self, residuals, cotangent):
+    def backward(self, residuals, cotangent, *, rounding_key=None):
+        del rounding_key
         from levanter.grug._moe.sonic_cute import _expert_mlp_quack_wgrad_backward  # noqa: PLC0415
 
         dx, dw13_interleaved, dw2, output_dot_cotangent = _expert_mlp_quack_wgrad_backward(residuals, cotangent)
         return dx, _deinterleave_gate_up(dw13_interleaved), dw2, output_dot_cotangent
 
 
-@functools.cache
-def _quack_grouped_gemm_available() -> bool:
+def _sm100_gpu_present() -> bool:
+    """Whether this process's GPU is an NVIDIA SM100 (Blackwell) or newer device."""
     if jax.default_backend() != "gpu":
         return False
     device = jax.devices("gpu")[0]
@@ -258,7 +294,12 @@ def _quack_grouped_gemm_available() -> bool:
     # a gfx architecture name such as "gfx942".
     if "nvidia" not in device.device_kind.lower():
         return False
-    if float(device.compute_capability) < _SM100_COMPUTE_CAPABILITY:
+    return float(device.compute_capability) >= _SM100_COMPUTE_CAPABILITY
+
+
+@functools.cache
+def _quack_grouped_gemm_available() -> bool:
+    if not _sm100_gpu_present():
         return False
     try:
         # `sonic_cute` pulls in `quack_moe_cute`, which imports QuACK's varlen entry points at
@@ -275,12 +316,47 @@ def _quack_grouped_gemm_available() -> bool:
     return True
 
 
-def _select_expert_mlp(activation_fn: Callable[[jax.Array], jax.Array], dtype: jnp.dtype) -> _ExpertMlp:
-    """Pick the fastest expert-MLP kernel this process can actually run, and its routing-weight gradient.
+def _select_mxfp8_expert_mlp(
+    activation_fn: Callable[[jax.Array], jax.Array], dtype: jnp.dtype, precision: ExpertMxfp8
+) -> _ExpertMlp:
+    """Select the requested block-scaled SwiGLU implementation."""
+    option = f"ragged_expert_mxfp8={precision.value}"
+    if activation_fn is not jax.nn.silu:
+        raise ValueError(f"{option} requires SiLU experts; got {activation_fn!r}")
+    if dtype != jnp.bfloat16:
+        raise ValueError(f"{option} requires bfloat16 tokens; got {jnp.dtype(dtype).name}")
+    capability = nvidia_compute_capability()
+    if capability is None or int(capability) != 10 or (precision == ExpertMxfp8.NVFP4 and capability != 10.0):
+        raise ValueError(f"{option} requires an NVIDIA SM100 GPU; got {jax.devices()[0].device_kind!r}")
+    if not mxfp8_triton_quant_available():
+        raise ImportError(f"{option} requires the Triton quantizer from Levanter's GPU extra")
+    try:
+        if precision == ExpertMxfp8.NVFP4:
+            from levanter.grug._moe.mxfp8.nvfp4_expert import _Nvfp4ExpertMlp  # noqa: PLC0415
 
-    QuACK's kernel fuses SwiGLU, so it only applies to SiLU. Everything else -- another
-    activation, a non-SM100 GPU, a TPU or CPU, or a build without the GPU extra -- runs the
-    portable `ragged_dot` path, which computes the same function.
+            return _Nvfp4ExpertMlp()
+        from levanter.grug._moe.mxfp8.expert_mlp import _Mxfp8ExpertMlp  # noqa: PLC0415
+
+        return _Mxfp8ExpertMlp(routing_weight_gradient=_RoutingWeightGradient.EXPERT_SIDE)
+    except ImportError as exc:
+        raise ImportError(f"{option} requires the CUDA 13 GPU extra: {exc}") from exc
+
+
+def _select_expert_mlp(
+    activation_fn: Callable[[jax.Array], jax.Array], dtype: jnp.dtype, mxfp8: ExpertMxfp8
+) -> _ExpertMlp:
+    """Pick the expert-MLP kernel for ``mxfp8``, and its routing-weight gradient.
+
+    ``ExpertMxfp8.NONE`` picks the fastest kernel in the tokens' dtype that this process can
+    actually run. QuACK's kernel fuses SwiGLU, so it only applies to SiLU. Everything else --
+    another activation, a non-SM100 GPU, a TPU or CPU, or a build without the GPU extra -- runs
+    the portable `ragged_dot` path, which computes the same function.
+
+    ``ExpertMxfp8.ALL`` is an explicit request for the MXFP8 expert MLP, which runs only for SiLU
+    experts on bfloat16 tokens on an SM100 GPU, and takes the expert-side gradient. Any other
+    activation, dtype, or device, an MXFP8 expert MLP that does not import, or a missing Triton
+    for its quantizer, raises: a bfloat16 kernel in its place would train in a number format other
+    than the one requested.
 
     ``dtype`` is the tokens' dtype, which the expert outputs and their cotangents share. The
     expert-side gradient divides ``<h, dh>`` by ``w``, and ``dh`` comes from the row cotangent
@@ -297,6 +373,8 @@ def _select_expert_mlp(activation_fn: Callable[[jax.Array], jax.Array], dtype: j
     buffer and the return transport. It takes the exact gradient, which holds for every weight and
     dtype.
     """
+    if mxfp8 != ExpertMxfp8.NONE:
+        return _select_mxfp8_expert_mlp(activation_fn, dtype, mxfp8)
     if activation_fn is jax.nn.silu and _quack_grouped_gemm_available():
         if dtype == jnp.float16:
             return _CuteExpertMlp(routing_weight_gradient=_RoutingWeightGradient.EXACT)
@@ -449,11 +527,18 @@ class _ExpertRouting(NamedTuple):
     all_group_sizes: Int[Array, "S E"]
     chunk_clipped_group_sizes: tuple[Int[Array, "S E"], ...]
     shard_id: Int[Array, ""]
+    rounding_key: jax.Array | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class _ExpertLayout:
-    """Static shapes of the chunked expert pipeline on one shard."""
+    """Static shapes of the chunked expert pipeline on one shard.
+
+    ``chunk_capacity`` is the static bound on the rows one chunk accepts. Clipping and drops count
+    against the traced logical chunk capacity, which never exceeds it. Each chunk's receiver buffer
+    has ``receiver_rows`` rows: that bound plus room for every expert's rows to start on the expert
+    MLP's ``receiver_alignment``.
+    """
 
     tokens_per_shard: int
     topk: int
@@ -466,6 +551,14 @@ class _ExpertLayout:
     @property
     def chunks(self) -> int:
         return self.local_experts // self.chunk_experts
+
+    @property
+    def receiver_alignment(self) -> int:
+        return self.expert_mlp.receiver_alignment
+
+    @property
+    def receiver_rows(self) -> int:
+        return _aligned_receiver_rows(self.chunk_capacity, self.chunk_experts, self.receiver_alignment)
 
 
 class _ChunkPlan(NamedTuple):
@@ -499,6 +592,7 @@ def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_Chunk
                 clipped_group_sizes,
                 routing.shard_id,
                 local_expert_size=layout.local_experts,
+                receiver_alignment=layout.receiver_alignment,
             )
             active_all = jnp.sum(  # [Elocal]
                 clipped_group_sizes.reshape(layout.ep_size, layout.ep_size, layout.local_experts)[
@@ -508,18 +602,21 @@ def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_Chunk
             )
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
             active_group_sizes = active_all[experts]  # [Echunk]
-            total_valid = jnp.sum(active_group_sizes, dtype=jnp.int32)
-            physical_group_sizes = active_group_sizes.at[-1].add(layout.chunk_capacity - total_valid)  # [Echunk]
+            physical_group_sizes = _receiver_group_spans(  # [Echunk]
+                active_group_sizes, receiver_rows=layout.receiver_rows, alignment=layout.receiver_alignment
+            )
             plans.append(_ChunkPlan(dispatch_params, return_params, physical_group_sizes, active_group_sizes))
     return tuple(plans)
 
 
-def _dispatch_chunk(sorted_x: Float[Array, "TK H"], plan: _ChunkPlan, layout: _ExpertLayout) -> Float[Array, "C H"]:
+def _dispatch_chunk(
+    sorted_x: Float[Array, "TK H"], plan: _ChunkPlan, layout: _ExpertLayout
+) -> Float[Array, "Rrecv H"]:
     # Accepted rows are the prefix of each unclipped expert group and receiver offsets pack
-    # arrivals expert-major, so the received buffer feeds the grouped MLP directly: no sender
-    # compaction and no receiver-side permute.
-    dispatch_init = _transport_buffer(  # [C, H]
-        layout.chunk_capacity,
+    # arrivals expert-major, from each expert's aligned start, so the received buffer feeds the
+    # grouped MLP directly: no sender compaction and no receiver-side permute or padding.
+    dispatch_init = _transport_buffer(  # [Rrecv, H]
+        layout.receiver_rows,
         sorted_x.shape[1],
         sorted_x.dtype,
         plan.dispatch_params.send_sizes,
@@ -577,9 +674,9 @@ def _routed_experts_forward(
                 # drops it and must not be held to it. (Dispatching chunk c+1 during chunk c's MLP
                 # measured 3 ms per layer slower in a rematted four-GPU layer scan.)
                 source, _ = jax.lax.optimization_barrier((sorted_x, previous_ready))
-            x_dispatch = _dispatch_chunk(source, plan, layout)  # [C, H]
+            x_dispatch = _dispatch_chunk(source, plan, layout)  # [Rrecv, H]
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
-            out_dispatch, expert_mlp_residuals, previous_ready = chunk_mlp(  # [C, H]
+            out_dispatch, expert_mlp_residuals, previous_ready = chunk_mlp(  # [Rrecv, H]
                 x_dispatch,
                 moe_w13_local[experts],
                 moe_w2_local[experts],
@@ -698,7 +795,7 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
         plan, expert_mlp_residuals = chunk_residuals[chunk_index]
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
             out_dispatch_init = _transport_buffer(
-                layout.chunk_capacity,
+                layout.receiver_rows,
                 hidden_dim,
                 out_cotangent.dtype,
                 plan.return_params.recv_sizes,
@@ -708,8 +805,9 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
             out_dispatch_cotangent = jax.lax.ragged_all_to_all(
                 returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
             )
+            key = None if routing.rounding_key is None else jax.random.fold_in(routing.rounding_key, chunk_index)
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
-                expert_mlp_residuals, out_dispatch_cotangent
+                expert_mlp_residuals, out_dispatch_cotangent, rounding_key=key
             )
             # Chunks read disjoint rows of the sorted buffer, so each writes its rows of one
             # shared cotangent buffer, and the rows no chunk writes are the dropped assignments.
@@ -782,6 +880,7 @@ def _shadow_routing(
     count: int,
     rows: int,
     topk: int,
+    receiver_alignment: int,
 ) -> tuple[_ShadowRouting, Int[Array, "S E"]]:
     """Pick the EP group's ``count`` most-loaded experts and the assignments each shard computes for them.
 
@@ -801,16 +900,24 @@ def _shadow_routing(
     group_sizes = all_group_sizes[shard_id]  # [E]
     shadowed = shadowed_by_rank[shard_id]  # [R]
     group_ends = jnp.cumsum(group_sizes)[experts]  # [R]
-    buffer_ends = jnp.cumsum(shadowed)  # [R]
-    slot = jnp.arange(rows, dtype=jnp.int32)  # [B]
+    spans = _aligned_group_sizes(shadowed, receiver_alignment)
+    buffer_ends = jnp.cumsum(spans)  # [R]
+    buffer_rows = _aligned_receiver_rows(rows, count, receiver_alignment)
+    slot = jnp.arange(buffer_rows, dtype=jnp.int32)  # [B]
     expert_of_slot = jnp.minimum(jnp.searchsorted(buffer_ends, slot, side="right"), count - 1)  # [B]
-    # Slot j of expert i's segment reads the sorted row `group_end - shadowed + (j - segment start)`,
-    # which is `group_end - (buffer_end - j)`.
-    sorted_rows = group_ends[expert_of_slot] - (buffer_ends[expert_of_slot] - slot)
-    active = slot < buffer_ends[-1]
+    # Each group takes the tail of its sorted assignments. Its active rows end before its alignment gap.
+    if receiver_alignment == 1:
+        active_end = buffer_ends[expert_of_slot]
+        active = slot < buffer_ends[-1]
+    else:
+        active_end = (buffer_ends - spans + shadowed)[expert_of_slot]
+        active = slot < active_end
+    sorted_rows = group_ends[expert_of_slot] - (active_end - slot)
     assignments = jnp.where(active, sorted_indices[jnp.where(active, sorted_rows, 0)], assignments_per_shard + slot)
     positions = (
-        jnp.full((assignments_per_shard,), rows, jnp.int32).at[assignments].set(slot, mode="drop", unique_indices=True)
+        jnp.full((assignments_per_shard,), buffer_rows, jnp.int32)
+        .at[assignments]
+        .set(slot, mode="drop", unique_indices=True)
     )
     routing = _ShadowRouting(
         experts=experts,
@@ -891,30 +998,29 @@ def _shadow_experts(
     w2: Float[Array, "R I H"],
     shadow: _ShadowRouting,
     expert_mlp: _ExpertMlp,
+    rounding_key: jax.Array | None,
 ) -> Float[Array, "Tlocal H"]:
     """The shadowed experts' weighted output for this shard's tokens, from its own rows only.
 
     ``weights`` must be zero except at shadowed assignments.
     """
-    out, _ = _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp)
+    out, _ = _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp, rounding_key)
     return out
 
 
-def _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp):
+def _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp, rounding_key):
     rows = shadow.assignments.shape[0]
     tokens = jnp.minimum(shadow.assignments // weights.shape[1], x_local.shape[0] - 1)
     x_rows = jnp.take(x_local, tokens, axis=0)  # [B, H]
-    # The grouped MLP covers every buffer row: the inactive tail joins the last group, whose
-    # `group_sizes` entry still counts only its active rows.
-    physical = shadow.group_sizes.at[-1].add(rows - jnp.sum(shadow.group_sizes, dtype=jnp.int32))
+    physical = _receiver_group_spans(shadow.group_sizes, receiver_rows=rows, alignment=expert_mlp.receiver_alignment)
     out_rows, residuals = expert_mlp.forward(x_rows, w13, w2, physical, shadow.group_sizes)  # [B, H]
     out = _shadow_combine(out_rows, shadow.positions, weights).astype(x_local.dtype)
     kept_rows = None if expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE else out_rows
-    return out, (weights, shadow, residuals, kept_rows)
+    return out, (weights, shadow, residuals, kept_rows, rounding_key)
 
 
 def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
-    weights, shadow, mlp_residuals, kept_rows = residuals
+    weights, shadow, mlp_residuals, kept_rows, rounding_key = residuals
     rows = shadow.assignments.shape[0]
     tokens_per_shard, topk = weights.shape
     active = shadow.assignments < tokens_per_shard * topk
@@ -925,7 +1031,7 @@ def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
         out_cotangent.dtype
     )  # [B, H]
     x_rows_cotangent, w13_cotangent, w2_cotangent, row_output_dot = expert_mlp.backward(
-        mlp_residuals, out_rows_cotangent
+        mlp_residuals, out_rows_cotangent, rounding_key=rounding_key
     )
     keep = (shadow.positions < rows).astype(jnp.float32)
     x_cotangent = _shadow_combine(x_rows_cotangent, shadow.positions, keep)
@@ -944,7 +1050,7 @@ def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
         .reshape(weights.shape)
         .astype(weights.dtype)
     )
-    return x_cotangent, weights_cotangent, w13_cotangent, w2_cotangent, None
+    return x_cotangent, weights_cotangent, w13_cotangent, w2_cotangent, None, None
 
 
 _shadow_experts.defvjp(_shadow_experts_fwd, _shadow_experts_bwd)
@@ -957,11 +1063,13 @@ def _moe_mlp_ep_ragged_a2a_local(
     token_valid_local: Bool[Array, "Tlocal"],
     moe_w13_local: Float[Array, "Elocal H I2"],
     moe_w2_local: Float[Array, "Elocal I H"],
+    rounding_key: jax.Array | None = None,
     *,
     activation_fn: Callable[[jax.Array], jax.Array],
     num_experts: int,
     capacity_factor: float,
     token_sharding_axes: tuple[str, ...],
+    mxfp8: ExpertMxfp8,
     shadow_experts: ShadowExperts | None = None,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
     local_experts = moe_w13_local.shape[0]
@@ -987,6 +1095,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     chunks = local_experts // chunk_experts
     chunk_capacity = max(chunk_experts, int(math.ceil(physical_capacity / chunks)))
 
+    expert_mlp = _select_expert_mlp(activation_fn, x_local.dtype, mxfp8)
     with jax.named_scope("dispatch"):
         assignment_valid = _assignment_validity(token_valid_local, tokens=tokens_per_shard, topk=topk)
         flat_selected = jnp.where(assignment_valid, selected_experts_local.reshape(-1), num_experts)  # [TK]
@@ -1015,6 +1124,7 @@ def _moe_mlp_ep_ragged_a2a_local(
                 sorted_indices,
                 shard_id,
                 count=shadow_experts.count,
+                receiver_alignment=expert_mlp.receiver_alignment,
                 rows=math.ceil(rows_per_token * tokens_per_shard),
                 topk=topk,
             )
@@ -1035,6 +1145,9 @@ def _moe_mlp_ep_ragged_a2a_local(
         accepted = accepted.reshape(tokens_per_shard, topk)
         sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)  # [TK, H]
 
+    if rounding_key is not None:
+        for axis in token_sharding_axes:
+            rounding_key = jax.random.fold_in(rounding_key, jax.lax.axis_index(axis))
     routing = _ExpertRouting(
         sorted_indices=sorted_indices,
         accepted=accepted,
@@ -1042,6 +1155,7 @@ def _moe_mlp_ep_ragged_a2a_local(
         all_group_sizes=all_group_sizes,
         chunk_clipped_group_sizes=chunk_clipped_group_sizes,
         shard_id=shard_id,
+        rounding_key=rounding_key,
     )
     layout = _ExpertLayout(
         tokens_per_shard=tokens_per_shard,
@@ -1050,7 +1164,7 @@ def _moe_mlp_ep_ragged_a2a_local(
         ep_size=ep_size,
         chunk_experts=chunk_experts,
         chunk_capacity=chunk_capacity,
-        expert_mlp=_select_expert_mlp(activation_fn, x_local.dtype),
+        expert_mlp=expert_mlp,
     )
     # A dropped or padding assignment gets weight zero, so the combine never reads its unwritten
     # row, and the `where` discards any gradient for it.
@@ -1070,6 +1184,7 @@ def _moe_mlp_ep_ragged_a2a_local(
                 w2_shadow,
                 shadow,
                 layout.expert_mlp,
+                None if rounding_key is None else jax.random.fold_in(rounding_key, chunks),
             )
             out_local = out_local + shadow_out
             kept_local = kept_local + jnp.sum(shadow.group_sizes, dtype=jnp.int32)
