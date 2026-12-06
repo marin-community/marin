@@ -93,7 +93,8 @@ def copy_raw(repo: tuple[str, str], files: list[tuple[str, int]], out: str) -> N
     fs = fsspec.filesystem("s3")
 
     def one(f):
-        dest = f"{out}/{f[0].split('/', 1)[1]}"
+        # Ai2 names some Dolmino training shards ``mid-train-test_*``; tokenization refuses "test" in training paths.
+        dest = f"{out}/{f[0].split('/', 1)[1]}".replace("mid-train-test", "mid-train-shard")
         if fs.exists(dest) and fs.size(dest) == f[1]:  # resumable: already copied
             return f[1]
         local = fetch(repo, f[0])
