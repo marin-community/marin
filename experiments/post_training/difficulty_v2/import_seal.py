@@ -7,6 +7,7 @@ import hashlib
 import json
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Literal
 
@@ -135,18 +136,88 @@ def read_outcomes(stream: BinaryIO, reference: SealedFile) -> tuple[ScoredOutcom
     return tuple(outcomes)
 
 
-def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
-    """Atomically archive every scored outcome, preserving identity without claiming Atlas population equivalence."""
+@dataclass(frozen=True)
+class PanelImport:
+    panel: Panel
+    rows: list[dict[str, Any]]
+
+
+def staged_panels(frozen: FrozenSeal) -> Iterator[PanelImport]:
+    """Project frozen outcome identities and ordering into validated SQL row values."""
     manifest = frozen.manifest
-    expected = manifest.summary["outcomes"]["scored"]
-    if len(frozen.outcomes) != expected:
-        raise ValueError("Incomplete scored outcome archive")
     groups: dict[FrozenOrigin, dict[str, list[ScoredOutcome]]] = defaultdict(lambda: defaultdict(list))
     for outcome in frozen.outcomes:
         origin = FrozenOrigin(
             manifest.snapshot_id, outcome.solver_protocol_id, outcome.registry_revision, outcome.queue_sha256
         )
         groups[origin][outcome.source_id].append(outcome)
+    for origin, sources in groups.items():
+        for source_id, outcomes in sources.items():
+            members: dict[str, str] = {}
+            for row in outcomes:
+                prior = members.setdefault(row.task_id, row.task_sha256)
+                if prior != row.task_sha256:
+                    raise ValueError("One frozen task identity has conflicting task hashes")
+            inventory = sorted(members.items())
+            tasks_digest = canonical_sha256({"frozen_tasks": inventory})
+            identifier = canonical_sha256(
+                {
+                    "snapshot_id": manifest.snapshot_id,
+                    "source_id": source_id,
+                    "tasks_sha256": tasks_digest,
+                    "protocol_id": origin.protocol_id,
+                    "registry_revision": origin.registry_revision,
+                    "queue_sha256": origin.queue_sha256,
+                }
+            )
+            panel = Panel(
+                identifier,
+                source_id,
+                tasks_digest,
+                len(members),
+                None,
+                tuple(TaskKey(source_id, task_id) for task_id, _ in inventory),
+                origin,
+            )
+            indices: dict[tuple[str, str], int] = defaultdict(int)
+            values = []
+            for row in sorted(outcomes, key=lambda row: (row.recorded_at, row.attempt_id)):
+                identity = (row.task_id, row.solver)
+                idx = indices[identity]
+                indices[identity] += 1
+                fingerprint = canonical_sha256(
+                    {
+                        "snapshot_id": manifest.snapshot_id,
+                        "solver": row.solver,
+                        "protocol_id": row.solver_protocol_id,
+                    }
+                )
+                trial = Trial(
+                    identifier,
+                    TaskKey(source_id, row.task_id),
+                    row.solver,
+                    fingerprint,
+                    idx,
+                    TrialStatus.SCORED,
+                    row.reward,
+                    None,
+                    str(StoragePath.parse(frozen.manifest_uri).parent / ATTEMPTS_FILE),
+                    manifest.files[ATTEMPTS_FILE].sha256,
+                    0,
+                    0,
+                    0,
+                    row.attempt_id,
+                )
+                values.append(trial_values(trial, row.recorded_at))
+            yield PanelImport(panel, values)
+
+
+def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
+    """Atomically archive every scored outcome, preserving identity without claiming Atlas population equivalence."""
+    manifest = frozen.manifest
+    expected = manifest.summary["outcomes"]["scored"]
+    if len(frozen.outcomes) != expected:
+        raise ValueError("Incomplete scored outcome archive")
     with db.engine.begin() as conn:
         claimed = conn.execute(
             db.conflict_insert(conn, IMPORTS)
@@ -171,67 +242,10 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
             ):
                 raise ValueError("Frozen import receipt conflicts with existing content")
         else:
-            for origin, sources in groups.items():
-                for source_id, outcomes in sources.items():
-                    members: dict[str, str] = {}
-                    for row in outcomes:
-                        prior = members.setdefault(row.task_id, row.task_sha256)
-                        if prior != row.task_sha256:
-                            raise ValueError("One frozen task identity has conflicting task hashes")
-                    inventory = sorted(members.items())
-                    tasks_digest = canonical_sha256({"frozen_tasks": inventory})
-                    identifier = canonical_sha256(
-                        {
-                            "snapshot_id": manifest.snapshot_id,
-                            "source_id": source_id,
-                            "tasks_sha256": tasks_digest,
-                            "protocol_id": origin.protocol_id,
-                            "registry_revision": origin.registry_revision,
-                            "queue_sha256": origin.queue_sha256,
-                        }
-                    )
-                    panel = Panel(
-                        identifier,
-                        source_id,
-                        tasks_digest,
-                        len(members),
-                        None,
-                        tuple(TaskKey(source_id, task_id) for task_id, _ in inventory),
-                        origin,
-                    )
-                    conn.execute(insert(PANELS).values(**panel_values(panel, db.now())))
-                    indices: dict[tuple[str, str], int] = defaultdict(int)
-                    values = []
-                    for row in sorted(outcomes, key=lambda row: (row.recorded_at, row.attempt_id)):
-                        identity = (row.task_id, row.solver)
-                        idx = indices[identity]
-                        indices[identity] += 1
-                        fingerprint = canonical_sha256(
-                            {
-                                "snapshot_id": manifest.snapshot_id,
-                                "solver": row.solver,
-                                "protocol_id": row.solver_protocol_id,
-                            }
-                        )
-                        trial = Trial(
-                            identifier,
-                            TaskKey(source_id, row.task_id),
-                            row.solver,
-                            fingerprint,
-                            idx,
-                            TrialStatus.SCORED,
-                            row.reward,
-                            None,
-                            str(StoragePath.parse(frozen.manifest_uri).parent / ATTEMPTS_FILE),
-                            manifest.files[ATTEMPTS_FILE].sha256,
-                            0,
-                            0,
-                            0,
-                            row.attempt_id,
-                        )
-                        values.append(trial_values(trial, row.recorded_at))
-                    for start in range(0, len(values), IMPORT_BATCH_SIZE):
-                        conn.execute(insert(TRIALS), values[start : start + IMPORT_BATCH_SIZE])
+            for batch in staged_panels(frozen):
+                conn.execute(insert(PANELS).values(**panel_values(batch.panel, db.now())))
+                for start in range(0, len(batch.rows), IMPORT_BATCH_SIZE):
+                    conn.execute(insert(TRIALS), batch.rows[start : start + IMPORT_BATCH_SIZE])
         actual = conn.execute(
             select(func.count())
             .select_from(TRIALS.join(PANELS))
@@ -262,6 +276,7 @@ def imported_cells(conn: Connection, snapshot_id: str) -> list[Cell]:
         .select_from(TRIALS.join(PANELS))
         .where(PANELS.c.origin_snapshot_id == snapshot_id)
         .group_by(PANELS.c.source_id, TRIALS.c.solver_id)
+        .order_by(PANELS.c.source_id, TRIALS.c.solver_id)
     ).mappings()
     return [
         Cell(

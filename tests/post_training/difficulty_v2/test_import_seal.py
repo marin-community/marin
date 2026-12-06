@@ -80,6 +80,7 @@ def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, sto
         seal(db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history") == result
     )
     saved = store.read_json_verified(result["manifest_uri"], result["manifest_sha256"])
+    assert [cell["source_id"] for cell in saved["cells"]] == ["source/a", "source/b"]
     assert sum(cell["scored_attempts"] for cell in saved["cells"]) == 4
     assert all(
         cell["measurement_status"] == "not_measured" and cell["origin"] == "frozen_archive" for cell in saved["cells"]

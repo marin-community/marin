@@ -32,7 +32,9 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql.dml import Insert as PostgresInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.sqlite.dml import Insert as SqliteInsert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.schema import CreateColumn, CreateIndex, CreateTable
 from taskcompendium.task_key import format_task_key, parse_task_key
@@ -199,7 +201,7 @@ class DifficultyDb:
         return existing
 
     @staticmethod
-    def conflict_insert(conn: Connection, table: Table) -> Any:
+    def conflict_insert(conn: Connection, table: Table) -> PostgresInsert | SqliteInsert:
         if conn.dialect.name == "postgresql":
             return pg_insert(table)
         if conn.dialect.name == "sqlite":

@@ -5,7 +5,9 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 
 import httpx
 import pytest
@@ -25,7 +27,7 @@ class Replies:
         self.messages = iter(messages)
         self.requests = []
 
-    def complete(self, body):
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
         self.requests.append(body)
         return {
             "choices": [{"message": next(self.messages), "finish_reason": "stop"}],

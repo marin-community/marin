@@ -6,6 +6,7 @@
 import asyncio
 import io
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -46,7 +47,7 @@ class Solver:
     def __init__(self, replies: list[str | Exception]):
         self.replies = iter(replies)
 
-    def complete(self, body: Any) -> dict[str, Any]:
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
         reply = next(self.replies)
         if isinstance(reply, Exception):
             raise reply
