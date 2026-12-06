@@ -1151,8 +1151,18 @@ def build_cache(
         max_workers=min(128, len(shard_jobs)),
         name="levanter-cache-build",
     )
-    shard_results = ctx.execute(Dataset.from_list(shard_jobs).map(process_shard), verbose=False).results
-    shard_results = sorted(shard_results, key=lambda r: r["index"])
+    outcome = ctx.execute(Dataset.from_list(shard_jobs).map(process_shard), verbose=False)
+    preprocessing_counters = {
+        name: value for name, value in outcome.counters.items() if not name.startswith("zephyr/")
+    }
+    if preprocessing_counters:
+        logger.info(
+            "Cache preprocessing counters for %s: %s",
+            cache_dir,
+            preprocessing_counters,
+            extra={"cache_preprocessing_counters": preprocessing_counters},
+        )
+    shard_results = sorted(outcome.results, key=lambda r: r["index"])
 
     shard_cache_paths = [s["path"] for s in shard_results]
     ledger = consolidate_shard_caches(
