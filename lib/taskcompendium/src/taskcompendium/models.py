@@ -22,8 +22,6 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 from shellbox.image import TaskResource
-from shellbox.machine import Backend
-from shellbox.machine import CommandSemantics as CommandSemantics
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
@@ -316,7 +314,6 @@ class ProviderRequirement(BaseModel):
 class EnvironmentRequirements(MachineRequirements):
     """Shellbox machine requirements with TaskCompendium's setup and tool bindings."""
 
-    required_backend: Backend | None = Field(default=None, exclude_if=lambda value: value is None)
     setup_commands: tuple[str, ...] = ()
     tool_providers: dict[str, ProviderRequirement] = Field(default_factory=dict)
 
