@@ -18,8 +18,10 @@ import json
 import operator
 import os
 import sys
+import time
 from collections.abc import Callable
 
+import wandb
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -31,9 +33,13 @@ def _env_float(key: str, default: float) -> float:
     return float(raw) if raw else default
 
 
+def _min_steps() -> float:
+    return _env_float("CANARY_MIN_STEPS", 200)
+
+
 def _thresholds() -> list[tuple[str, str, Callable[[float, float], bool], float]]:
     return [
-        ("_step", "Steps completed", operator.ge, _env_float("CANARY_MIN_STEPS", 200)),
+        ("_step", "Steps completed", operator.ge, _min_steps()),
         ("train/loss", "Final loss", operator.le, _env_float("CANARY_MAX_LOSS", 8.0)),
     ]
 
@@ -50,10 +56,17 @@ def resolve_canary_output_path() -> str:
     return str(StoragePath(scheme="mirror", segments=output_path.segments, rooted=False))
 
 
+METRICS_FILENAME = "tracker_metrics.jsonl"
+
+
+def read_metrics_text(output_path: str) -> str:
+    """Read the canary's metrics replica."""
+    return (StoragePath(output_path) / METRICS_FILENAME).read_text()
+
+
 def read_summary(output_path: str) -> dict:
     """Read the summary dict from tracker_metrics.jsonl."""
-    metrics_file = f"{output_path}/tracker_metrics.jsonl"
-    record = json.loads(StoragePath(metrics_file).read_text().strip())
+    record = json.loads(read_metrics_text(output_path).strip())
     return record["summary"]
 
 
@@ -93,6 +106,58 @@ def print_report(results: list[tuple[str, float | None, float, bool]]) -> None:
     print()
 
 
+# W&B ingests history a little after the job exits; give it this long to catch up.
+WANDB_HISTORY_WAIT_SECONDS = 180
+WANDB_POLL_SECONDS = 15
+
+
+def check_wandb_history(path: str, min_steps: float) -> str | None:
+    """Return a warning unless the W&B run finished and logged history through ``min_steps``."""
+    api = wandb.Api(timeout=60)
+    deadline = time.monotonic() + WANDB_HISTORY_WAIT_SECONDS
+    while True:
+        try:
+            run = api.run(path)
+        except (wandb.errors.CommError, ValueError) as e:  # what wandb raises for a missing run
+            return f"Could not read W&B run {path}: {e}"
+        last_step = run.lastHistoryStep
+        if last_step >= min_steps and run.state == "finished":
+            print(f"W&B run {path}: state={run.state}, last history step {last_step}")
+            return None
+        if time.monotonic() >= deadline:
+            return (
+                f"W&B run {path} has state={run.state} and last history step {last_step} "
+                f"(need >= {min_steps:g}); the trainer's W&B upload was lost."
+            )
+        time.sleep(WANDB_POLL_SECONDS)
+        api.flush()
+
+
+def report_lost_wandb_history(message: str, output_path: str) -> None:
+    """Emit a GitHub warning and preserve the metrics replica for diagnostics."""
+    print(f"::warning title=Canary W&B history lost::{message}")
+    copy_dir = os.environ.get("CANARY_METRICS_COPY_DIR")
+    if copy_dir:
+        os.makedirs(copy_dir, exist_ok=True)
+        with open(os.path.join(copy_dir, METRICS_FILENAME), "w") as f:
+            f.write(read_metrics_text(output_path))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a") as f:
+            f.write("wandb_history_lost=true\n")
+
+
+def _wandb_run_path() -> str | None:
+    run_id = os.environ.get("RUN_ID")
+    if not run_id:
+        return None
+    if not os.environ.get("WANDB_API_KEY"):
+        raise RuntimeError("RUN_ID is set but WANDB_API_KEY is not; cannot check the canary's W&B history.")
+    # Without WANDB_ENTITY, wandb.Api resolves the API key's default entity, as wandb.init does.
+    parts = [os.environ.get("WANDB_ENTITY"), os.environ.get("WANDB_PROJECT", "marin"), run_id]
+    return "/".join(p for p in parts if p)
+
+
 def main():
     # The GPU lane's output lives on CoreWeave object storage; this configures
     # s3:// access from CW_KEY_* when they are present (no-op on the GCS lane).
@@ -108,6 +173,12 @@ def main():
     if any(not passed for _, _, _, passed in results):
         print("FAILED: One or more metrics breached thresholds.")
         sys.exit(1)
+
+    wandb_path = _wandb_run_path()
+    if wandb_path is None:
+        print("Skipping the W&B history check: RUN_ID is not set.")
+    elif (wandb_error := check_wandb_history(wandb_path, _min_steps())) is not None:
+        report_lost_wandb_history(wandb_error, output_path)
     print("PASSED: All metrics within thresholds.")
 
 
