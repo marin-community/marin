@@ -4,7 +4,7 @@ name: X0281 + larger MuonC matrix init
 category: Optimizers
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: competitive-d768
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7266595705
@@ -79,6 +79,13 @@ trials:
   commit: c4c8fd4e70
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.8441
+  delta:
+  - -0.0064
+  steps: 10767
+  baseline: belay-X0281d512-seed0 2.8505 (same commit, seed 0)
+  step_time_change: 0%
 - id: t004
   variant: X0281 + muonc_init_mult start
   rung: competitive-d768
