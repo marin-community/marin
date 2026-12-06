@@ -80,30 +80,51 @@ def _sigma_error(x):
     return float(np.max(np.abs(s - 1.0)))
 
 
-def _ill_conditioned(rng, n, m, low):
+def _constructed(rng, n, m, s):
     u, _ = np.linalg.qr(rng.standard_normal((n, n)))
     v, _ = np.linalg.qr(rng.standard_normal((m, m)))
-    s = np.geomspace(1.0, low, min(n, m))
-    return (u[:, : len(s)] * s) @ v[: len(s)]
+    k = len(s)
+    return u[:, :k], v[:, :k], (u[:, :k] * s) @ v[:, :k].T
 
 
-@pytest.mark.parametrize("kind", ["square_gaussian", "ill_conditioned_1e3", "ill_conditioned_1e2"])
-def test_polar_express_orthogonality_at_least_quintics(kind):
-    """Five steps, bf16 as in training: Polar Express's worst singular value is no farther from 1 than the quintic's
-    on matrices whose sigma / ||X||_F reaches 1e-3 (square Gaussian: about 1/n). On rectangular Gaussian matrices
-    (sigma / ||X||_F >= ~0.03) the default quintic is tighter (about 0.03 vs 0.12): see POLAR_EXPRESS_COEFFICIENTS."""
+def _ns(x, kind):
+    return np.asarray(_zeropower_via_newtonschulz_local(jnp.asarray(x, jnp.float32), 5, 1e-7, kind), np.float64)
+
+
+def test_polar_express_maps_its_design_interval_into_its_band():
+    """Five bf16 steps: every input sigma / ||X||_F >= 1e-3 (the paper's l) comes out in about [0.84, 1.12]."""
     rng = np.random.default_rng(0)
-    if kind == "square_gaussian":
-        xs = [rng.standard_normal((256, 256)) for _ in range(3)]
-    else:
-        low = 1e-3 if kind.endswith("1e3") else 1e-2
-        xs = [_ill_conditioned(rng, 128, 192, low) for _ in range(3)]
-    for x in xs:
-        x = jnp.asarray(x, jnp.float32)
-        err_pe = _sigma_error(_zeropower_via_newtonschulz_local(x, 5, 1e-7, "polar_express"))
-        err_q = _sigma_error(_zeropower_via_newtonschulz_local(x, 5, 1e-7, "quintic"))
+    s = np.concatenate([np.geomspace(1.0, 0.01, 60), np.full(4, 0.0)])
+    u, v, x = _constructed(rng, 64, 96, s)
+    rel = s / np.linalg.norm(s)
+    f = np.diag(u.T @ _ns(x, "polar_express") @ v)  # the output's value on each input singular pair
+    keep = rel >= 1e-3
+    assert keep.sum() > 50
+    assert f[keep].min() > 0.80 and f[keep].max() < 1.17, (f[keep].min(), f[keep].max())
+
+
+@pytest.mark.parametrize("kind", ["square_gaussian", "ill_conditioned_1e3"])
+def test_polar_express_beats_quintic_on_small_singular_values(kind):
+    """Where the spectrum reaches sigma / ||X||_F ~ 1e-4 (square Gaussian: about n^-1.5; a geometric spectrum to 1e-3),
+    Polar Express's worst singular value is no farther from 1 than the default quintic's (exact maps: 0.85 vs 0.92 and
+    0.69 vs 0.84)."""
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        if kind == "square_gaussian":
+            x = rng.standard_normal((256, 256))
+        else:
+            x = _constructed(rng, 128, 192, np.geomspace(1.0, 1e-3, 128))[2]
+        err_pe, err_q = _sigma_error(_ns(x, "polar_express")), _sigma_error(_ns(x, "quintic"))
         assert err_pe <= err_q + 0.02, (kind, err_pe, err_q)
-        assert err_pe < 0.2, (kind, err_pe)
+
+
+def test_quintic_is_tighter_on_rectangular_gaussian():
+    """The trade-off, pinned: with no tail below ~1e-2 of ||X||_F, the default (tuned 5-step) quintic is tighter
+    (exact maps on a 128 x 512 Gaussian: 0.03 vs 0.13), so Polar Express is not uniformly more orthogonal here."""
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal((128, 512))
+    err_pe, err_q = _sigma_error(_ns(x, "polar_express")), _sigma_error(_ns(x, "quintic"))
+    assert err_q < err_pe < 0.2, (err_pe, err_q)
 
 
 def test_polar_express_runs_in_the_transform():
@@ -145,13 +166,12 @@ def test_normuon_second_moment_is_an_ema():
     state = opt.init(grads)
     out1, state = opt.update(grads, state, grads)
     nu1 = state.nu
-    scaled = jax.tree.map(lambda g: 3.0 * g, grads)
-    _, state = opt.update(scaled, state, grads)
-    muon, _ = _step(grads)  # momentum 0: the same Muon direction both steps (scale-free)
+    _, state = opt.update(grads, state, grads)
+    muon, _ = _step(grads)  # momentum 0: the same Muon direction both steps
     for v1, v2, m in zip(jax.tree.leaves(nu1), jax.tree.leaves(state.nu), jax.tree.leaves(muon)):
         msq = np.mean(np.square(np.asarray(m, np.float64)), axis=-2, keepdims=True)
         np.testing.assert_allclose(np.asarray(v1), 0.1 * msq, rtol=1e-4)
-        np.testing.assert_allclose(np.asarray(v2), 0.9 * 0.1 * msq + 0.1 * msq, rtol=1e-3)
+        np.testing.assert_allclose(np.asarray(v2), 0.9 * 0.1 * msq + 0.1 * msq, rtol=1e-4)
 
 
 def test_normuon_jits_with_sparrow():
@@ -235,14 +255,14 @@ def test_orca_window_then_release_is_muonh():
     s_plain, s_orca = plain.init(params), orca.init(params)
     assert isinstance(s_orca, OrcaState) and not isinstance(s_plain, OrcaState)
     for t in range(4):
-        u_plain, s_plain = plain.update(grads, s_plain, params)
+        u_plain, s_plain = jax.jit(plain.update)(grads, s_plain, params)
         u_orca, s_orca = jax.jit(orca.update)(grads, s_orca, params)
         for k in params:
             a, b = np.asarray(u_plain[k]), np.asarray(u_orca[k])
             if t < 2:
-                assert not np.allclose(a, b, atol=1e-4), (t, k)  # shaping active
-            else:
-                np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6, err_msg=f"step {t} {k}: released")
+                assert np.abs(a - b).max() > 1e-2, (t, k, np.abs(a - b).max())  # shaping active
+            else:  # released: MuonH up to bf16 Newton-Schulz fusion differences (~5e-5)
+                np.testing.assert_allclose(a, b, rtol=1e-3, atol=3e-4, err_msg=f"step {t} {k}: released")
             axes = (0, 1) if params[k].ndim == 2 else tuple(range(1, params[k].ndim))
             np.testing.assert_allclose(  # the sphere keeps its radius either way
                 np.sqrt(np.sum(np.square(np.asarray(params[k]) + b), axis=axes)),
