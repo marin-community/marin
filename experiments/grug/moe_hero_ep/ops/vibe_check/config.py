@@ -60,6 +60,7 @@ def sampling_model() -> dict:
         moe_implementation=DEFAULT_DROPLESS_MOE_IMPLEMENTATION,
         expert_chunks=1,
         shadow_experts=None,
+        overflow_rounds=False,
     )
     return draccus.encode(model)
 
