@@ -289,8 +289,10 @@ def scale_with_grug_muonh(
     learning_rate,
     coefficient_type: CoefficientType,
     pre_norm: str,
+    sparrow: bool = False,
 ) -> optax.GradientTransformation:
-    """MuonH transform for the stacked model: Newton-Schulz direction + Frobenius hyperball step."""
+    """MuonH transform for the stacked model: Newton-Schulz direction + Frobenius hyperball step.
+    ``sparrow``: the Sparrow direction (``grugmuon_stacked._grug_scale_with_muon``) instead of Muon's."""
     muon_transform = _grug_scale_with_muon(
         momentum=momentum,
         nesterov=nesterov,
@@ -298,6 +300,7 @@ def scale_with_grug_muonh(
         muon_eps=muon_eps,
         coefficient_type=coefficient_type,
         pre_norm=pre_norm,
+        sparrow=sparrow,
     )
 
     def update_fn(updates, state, params=None):
@@ -576,6 +579,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     kda_beta_group: str = "kda_beta"
     muon_pre_norm: str = "none"
     """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq)."""
+    muon_sparrow: bool = False
+    """Operator node sparrow (2026-12-06): the Sparrow direction (arXiv 2611.31513) on the MuonH and learned-radius
+    MuonH groups: ReLU^2 first-layer matrices (expert / shared w_up) take RowClip(Spectral(Row(G))), the KDA output gate
+    Row(G), every other matrix Muon's. The hyperball step is unchanged (direction-normalized SparrowH). Off: Muon."""
     matrix_direction: str = "muon"
     """Operator node kls (2026-12-06): the direction of every MuonH sphere step. ``muon``: Newton-Schulz (the
     recipe). ``kl_shampoo``: the paper's QR KL-Shampoo (``kl_shampoo.py``) on the same momentum. ``okls``: Tilde's
@@ -1059,6 +1066,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 learning_rate=lr,
                 coefficient_type=self.coefficient_type,
                 pre_norm=self.muon_pre_norm,
+                sparrow=self.muon_sparrow,
             )
 
         def muonh_at(lr):
@@ -1435,6 +1443,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("radial_pin pins learned log-radii; it needs radial_muonh nonsi/softcap, not frozen")
         if self.radial_pin_rho and (not self.radial_pin or not self.radial_pin_rho > 1.0):
             raise ValueError(f"radial_pin_rho bounds a pinned group: it needs radial_pin and rho > 1, got {self.radial_pin_rho}")
+        if self.muon_sparrow and self.muon_pre_norm != "none":
+            raise ValueError("muon_sparrow sets its own pre-normalization; it excludes muon_pre_norm")
+        if self.muon_sparrow and self.matrix_direction != "muon":
+            raise ValueError(f"muon_sparrow replaces the Newton-Schulz direction; matrix_direction={self.matrix_direction!r}")
         if self.radial_rho_path not in ("base", "angle"):
             raise ValueError(f"radial_rho_path must be 'base' or 'angle', got {self.radial_rho_path!r}")
         if self.radial_rho_path != "base" and self.radial_muonh is None:

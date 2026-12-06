@@ -27,6 +27,7 @@ The optimizer config (routing, LR groups, the MuonH hyperball step) lives in ``o
 import functools
 import json
 import math
+import re
 import os
 import time
 from importlib import import_module
@@ -93,14 +94,62 @@ def _pre_normalize(x, mode: str):
     return (x32 / (jnp.sqrt(jnp.sum(jnp.square(x32), axis=axis, keepdims=True)) + 1e-8)).astype(x.dtype)
 
 
+SPARROW_ROWSPEC = re.compile(r"(?:^|\.)(?:mlp\.expert_mlp\.w_up|shared\.\d+\.w_up)$")
+"""Sparrow (arXiv 2611.31513) row + spectral leaves: the first matrix of the ReLU^2 MLPs (routed and shared experts,
+ungated in the S7 recipe; with a gate their w_gate would join), which the paper's Lipschitz bound constrains in both
+the row (2 -> inf) and the spectral norm."""
+SPARROW_ROW = re.compile(r"(?:^|\.)kda_blocks\.\w+(?:\.\d+)?\.attn\.w_g$")
+"""Sparrow row-only leaves: gate matrices on the Muon groups (the KDA output gate ``sigmoid(x W_g)``); the attention
+gate, KDA decay and router are Adam leaves here."""
+
+
+def _leaf_name(path) -> str:
+    parts = []
+    for key in path:
+        for attr in ("name", "key", "idx"):
+            if hasattr(key, attr):
+                parts.append(str(getattr(key, attr)))
+                break
+        else:
+            parts.append(str(key).strip(".[]'\""))
+    return ".".join(parts).lower()
+
+
+def sparrow_mode(name: str, shape) -> str:
+    """``rowspec`` (Row -> Spectral -> RowClip), ``row`` (Row only) or ``spectral`` (Muon) for one leaf. Leaves are
+    laid out [..., fan_in, fan_out], so the paper's rows (output units) are our columns (norms over axis -2). The
+    row bound is redundant unless fan_out > fan_in (r = s min(1, sqrt(fan_in / fan_out)))."""
+    if SPARROW_ROWSPEC.search(name) and shape[-1] > shape[-2]:
+        return "rowspec"
+    if SPARROW_ROW.search(name):
+        return "row"
+    return "spectral"
+
+
+def _col_clip(x, limit):
+    """RowClip in our layout: every output unit's column scaled to norm at most ``limit`` (rows of the paper)."""
+    x32 = x.astype(jnp.float32)
+    norm = jnp.sqrt(jnp.sum(jnp.square(x32), axis=-2, keepdims=True))
+    return (x32 / jnp.maximum(1.0, norm / limit)).astype(x.dtype)
+
+
 def _grug_scale_with_muon(
-    momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, coefficient_type="quintic", pre_norm="none"
+    momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, coefficient_type="quintic", pre_norm="none", sparrow=False
 ):
     """Muon gradient transformation for the stacked model (2D/3D/4D leaves).
 
     ``pre_norm`` normalizes the momentum before Newton-Schulz (MuonEq, arXiv 2603.28254): ``"out"`` gives
     every output unit's column unit norm, ``"in"`` every input unit's row.
+
+    ``sparrow`` (operator node sparrow, arXiv 2611.31513 Algorithm 1, the direction-normalized SparrowH of its
+    appendix): per leaf (``sparrow_mode``), ``rowspec`` leaves take RowClip_r(Spectral_s(Row(G))), i.e. every output
+    unit's momentum column normalized, Newton-Schulz, then every output column clipped to r/s = sqrt(fan_in / fan_out)
+    of the orthogonal factor (to norm 1 after Muon's sqrt(fan_out / fan_in) scale); ``row`` leaves take Row(G) (unit
+    output columns, no Newton-Schulz); the rest are Muon unchanged. The caller's hyperball step rescales the direction,
+    so only its direction matters.
     """
+    if sparrow and pre_norm != "none":
+        raise ValueError("sparrow sets its own pre-normalization; it excludes pre_norm")
     steps = int(steps)
     _newton_schulz_coefficients(coefficient_type, steps)
 
@@ -146,6 +195,18 @@ def _grug_scale_with_muon(
 
         if pre_norm != "none":
             updates = jax.tree.map(lambda x: _pre_normalize(x, pre_norm), updates, is_leaf=lambda x: x is None)
+        if sparrow:
+            flat, treedef = jax.tree_util.tree_flatten_with_path(updates, is_leaf=lambda x: x is None)
+            modes = [sparrow_mode(_leaf_name(p), x.shape) if _is_matrix_stack(x) else "skip" for p, x in flat]
+            raw = [x for _, x in flat]
+            # Column norms of computed intermediates reduce over sharded axes: pin each to its parameter's own named
+            # sharding first (as the hyperball step does; issue #8073). No mesh (CPU tests): a no-op.
+            targets = [_target_named_sharding(p) for p in jax.tree.leaves(params, is_leaf=lambda x: x is None)]
+            pin = lambda x, t: reshard(x, t) if t is not None and hasattr(x, "ndim") else x
+            updates = jax.tree.unflatten(
+                treedef,
+                [_pre_normalize(pin(x, t), "out") if m == "rowspec" else x for (_, x), m, t in zip(flat, modes, targets)],
+            )
         mesh = jax.sharding.get_abstract_mesh()
         if mesh.empty or not _intra_rack_axes(mesh):
             updates = jax.tree_util.tree_map_with_path(
@@ -156,6 +217,17 @@ def _grug_scale_with_muon(
             )
         else:
             updates = _bucketed_newton_schulz(updates, params, mesh, steps, muon_eps, coefficient_type)
+        if sparrow:
+            outs = jax.tree.leaves(updates, is_leaf=lambda x: x is None)
+
+            def finish(o, g, m, t):
+                if m == "rowspec":
+                    return _col_clip(pin(o, t), 1.0)  # RowClip_r after Muon's shape scale: r/s * sqrt(fan_out/fan_in) = 1
+                if m == "row":
+                    return _pre_normalize(pin(g, t), "out").astype(o.dtype)  # Row(G); the hyperball sets its length
+                return o
+
+            updates = jax.tree.unflatten(treedef, [finish(o, g, m, t) for o, g, m, t in zip(outs, raw, modes, targets)])
         return updates, ScaleByMuonState(momentum_buffer=buf)
 
     return optax.GradientTransformation(init_fn, update_fn)

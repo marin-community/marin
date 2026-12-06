@@ -1935,6 +1935,12 @@ def ladder(args) -> None:
         label += suffix
     extra, suffix = radial_pin_extras(extra)
     label += suffix
+    sparrow = os.environ.get("MUON_SPARROW") or "0"
+    if sparrow not in ("0", "1"):
+        raise ValueError(f"MUON_SPARROW must be 0 or 1, got {sparrow!r}")
+    if sparrow == "1":
+        # Operator node sparrow (arXiv 2611.31513): the Sparrow direction on the MuonH groups (optimizer.muon_sparrow).
+        extra, label = (*extra, "muon_sparrow=true"), label + "-sparrow"
     extra, suffix = adam_align_extras(extra)
     label += suffix
     extra, suffix = norm_replay_extras(extra)
