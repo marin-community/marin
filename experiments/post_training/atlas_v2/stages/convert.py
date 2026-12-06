@@ -31,6 +31,16 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 CONVERT_LEASE_TTL = 600
 
 
+class AllRowsRejectedError(ValueError):
+    """Raised by a RowConverter when raw rows were present but every row was rejected."""
+
+    def __init__(self, *, raw_rows: int, rejected_rows: int, rejection_reasons: dict[str, int]) -> None:
+        self.raw_rows = raw_rows
+        self.rejected_rows = rejected_rows
+        self.rejection_reasons = dict(rejection_reasons)
+        super().__init__(f"All {rejected_rows}/{raw_rows} raw rows were rejected by converter: {self.rejection_reasons}")
+
+
 class RowConverter(Protocol):
     """Optional source-specific converter (e.g. origin/main CurationRecipe.convert)."""
 
@@ -221,6 +231,22 @@ def run_convert(
                 delegated
                 if delegated is not None
                 else [_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)]
+            )
+        except AllRowsRejectedError as exc:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source.source_id,
+                stage=StageName.CONVERT,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={
+                    "error": str(exc),
+                    "raw_rows": exc.raw_rows,
+                    "rejected_rows": exc.rejected_rows,
+                    "rejection_reasons": exc.rejection_reasons,
+                },
+                exclusion_reason="all-rows-rejected",
             )
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
             return commit_stage_exclusion(

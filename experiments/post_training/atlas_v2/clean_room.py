@@ -70,6 +70,7 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     "grading-census-incomplete": StageName.CONVERT,
     "conversion-failed": StageName.CONVERT,
     "converter-format-mismatch": StageName.CONVERT,
+    "all-rows-rejected": StageName.CONVERT,
     "empty-source": StageName.CONVERT,
     # Stage 4: dedup (within-source dedup & static population retention)
     "duplicate-of-source": StageName.DEDUP,
