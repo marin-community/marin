@@ -362,6 +362,21 @@ pub fn metadata_cache_stats() -> MetadataCacheStats {
     shared_runtime().metadata_cache.stats()
 }
 
+/// Per-entry hit counts for the cached footers whose key contains
+/// `key_fragment`. Tests share one process-wide cache, so a test reads the
+/// entries of its own segments here; [`metadata_cache_stats`] totals every
+/// test's lookups.
+#[cfg(test)]
+pub(crate) fn metadata_cache_entry_hits(key_fragment: &str) -> Vec<usize> {
+    shared_runtime()
+        .metadata_cache
+        .list_entries()
+        .into_iter()
+        .filter(|(key, _)| key.as_ref().contains(key_fragment))
+        .map(|(_, entry)| entry.hits)
+        .collect()
+}
+
 /// Build a read-only `SessionContext` matching DuckDB's externally-observable
 /// result shape.
 ///
@@ -936,6 +951,7 @@ fn decode_log_rows(
 mod tests {
     use super::*;
     use crate::store::ipc::{decode_one_record_batch, encode_ipc};
+    use crate::store::segment::{discover_segments, write_segment_to_dir};
     use crate::test_support::unique_dir;
     use datafusion::arrow::array::{Int64Array, RecordBatch};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
@@ -943,10 +959,9 @@ mod tests {
     use parquet::arrow::ArrowWriter;
     use parquet::file::metadata::ParquetMetaDataReader;
 
-    #[test]
-    fn metadata_cache_stats_report_what_the_runtime_caches() {
-        let limit_bytes = 8 * MEBIBYTE;
-        let runtime = build_runtime(MIN_QUERY_POOL_BYTES, Some(limit_bytes));
+    /// A cache entry for a small real footer, keyed by `location`, with the
+    /// footer's own size.
+    fn footer_entry(location: &Path) -> (CachedFileMetadataEntry, usize) {
         let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
         let batch =
             RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1, 2]))])
@@ -959,7 +974,6 @@ mod tests {
             .parse_and_finish(&bytes::Bytes::from(file))
             .unwrap();
         let footer_bytes = footer.memory_size();
-        let location = Path::from("table/seg_L0_000000000001.parquet");
         let meta = object_store::ObjectMeta {
             location: location.clone(),
             last_modified: Default::default(),
@@ -967,27 +981,100 @@ mod tests {
             e_tag: None,
             version: None,
         };
-
-        // Insert the way a scan does: through the cache the runtime hands out.
-        runtime.env.cache_manager.get_file_metadata_cache().put(
-            &location,
-            CachedFileMetadataEntry::new(
-                meta,
-                Arc::new(CachedParquetMetaData::new(Arc::new(footer))),
-            ),
+        let entry = CachedFileMetadataEntry::new(
+            meta,
+            Arc::new(CachedParquetMetaData::new(Arc::new(footer))),
         );
+        (entry, footer_bytes)
+    }
 
+    #[test]
+    fn metadata_cache_stats_survive_eviction() {
+        let first = Path::from("table/seg_L0_000000000001.parquet");
+        let second = Path::from("table/seg_L0_000000000002.parquet");
+
+        // Measure what one entry charges, then size a cache to hold exactly one.
+        let roomy = build_runtime(MIN_QUERY_POOL_BYTES, Some(8 * MEBIBYTE));
+        let (entry, footer_bytes) = footer_entry(&first);
+        roomy
+            .env
+            .cache_manager
+            .get_file_metadata_cache()
+            .put(&first, entry);
+        let entry_bytes = roomy.metadata_cache.stats().size_bytes;
+
+        let runtime = build_runtime(MIN_QUERY_POOL_BYTES, Some(entry_bytes));
+        // Insert and look up the way a scan does: through the cache the runtime
+        // hands out.
         let scan_cache = runtime.env.cache_manager.get_file_metadata_cache();
-        assert!(scan_cache.get(&location).is_some());
+        scan_cache.put(&first, footer_entry(&first).0);
+        assert!(scan_cache.get(&first).is_some());
+        scan_cache.put(&second, footer_entry(&second).0);
+        assert!(
+            scan_cache.get(&first).is_none(),
+            "the first entry is evicted"
+        );
         assert!(scan_cache
             .get(&Path::from("table/absent.parquet"))
             .is_none());
 
         let stats = runtime.metadata_cache.stats();
-        assert_eq!(stats.limit_bytes, limit_bytes);
+        assert_eq!(stats.limit_bytes, entry_bytes);
         assert_eq!(stats.entries, 1);
-        assert_eq!(stats.hits, 1);
-        assert!(stats.size_bytes >= footer_bytes, "{stats:?}");
+        assert_eq!(
+            stats.hits, 1,
+            "eviction keeps the hit, the two misses add none"
+        );
+        assert!(stats.size_bytes > footer_bytes, "{stats:?}");
+    }
+
+    #[tokio::test]
+    async fn a_warm_scan_of_a_local_segment_hits_the_metadata_cache() {
+        let dir = unique_dir("metadata_cache_local_scan");
+        std::fs::create_dir_all(&dir).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("n", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2])),
+                Arc::new(Int64Array::from(vec![10, 20])),
+            ],
+        )
+        .unwrap();
+        write_segment_to_dir(&dir, 1, 1, &batch).unwrap();
+        let paths: Vec<String> = discover_segments(&dir)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let segment_dir = dir.file_name().unwrap().to_string_lossy().into_owned();
+
+        let scan = || async {
+            let providers = vec![RegisteredProvider {
+                name: "t".to_string(),
+                provider: NamespaceProvider::build_with_local_artifacts(
+                    Arc::clone(&schema),
+                    &paths,
+                )
+                .unwrap(),
+            }];
+            let result = run_query_over(&make_ctx(), providers, r#"SELECT sum(n) FROM "t""#)
+                .await
+                .unwrap();
+            assert_eq!(result.batches[0].num_rows(), 1);
+        };
+
+        scan().await;
+        let cold = metadata_cache_stats().hits;
+        let cold_entry = metadata_cache_entry_hits(&segment_dir);
+        assert_eq!(cold_entry.len(), 1, "the cold scan caches the footer");
+        scan().await;
+        assert!(metadata_cache_entry_hits(&segment_dir)[0] > cold_entry[0]);
+        assert!(metadata_cache_stats().hits > cold);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
