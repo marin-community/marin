@@ -949,7 +949,7 @@ class InferenceServer:
 
     @contextmanager
     def shutdown_on_exit(self) -> collections.abc.Iterator[None]:
-        """Shut down after serving and preserve an exception from the serving loop."""
+        """Shut down after serving. Log a timeout during error recovery."""
         try:
             yield
         except BaseException:

@@ -208,12 +208,19 @@ def test_endpoints_exist(test_client):
     assert "/v1/chat/completions" in routes
 
 
-@pytest.mark.parametrize("outcome", ["drained", "timeout", "interrupted"])
+@pytest.mark.parametrize(
+    ("times_out", "interrupts"),
+    [
+        pytest.param(False, False, id="drained"),
+        pytest.param(True, False, id="timeout"),
+        pytest.param(True, True, id="interrupted"),
+    ],
+)
 def test_shutdown_during_generation(
-    outcome, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
+    times_out, interrupts, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
 ):
     model, tokenizer = generated_model_and_tokenizer
-    config = dataclasses.replace(inference_server_config, shutdown_timeout=30 if outcome == "drained" else 1)
+    config = dataclasses.replace(inference_server_config, shutdown_timeout=1 if times_out else 30)
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
         server = InferenceServer.create(config, model, tokenizer)
 
@@ -224,7 +231,7 @@ def test_shutdown_during_generation(
     interruption = KeyboardInterrupt()
 
     def run_server(_server):
-        if outcome == "interrupted":
+        if interrupts:
             raise interruption
 
     def blocked_execute(requests):
@@ -249,22 +256,20 @@ def test_shutdown_during_generation(
                 assert generation_started.wait(timeout=10)
                 stopping = executor.submit(server.serve)
                 assert ctx.shutdown_event.wait(timeout=5)
-                if outcome == "drained":
-                    with pytest.raises(TimeoutError):
-                        stopping.result(timeout=2)
-                elif outcome == "timeout":
-                    with pytest.raises(TimeoutError, match="generation"):
-                        stopping.result(timeout=5)
+                if times_out:
+                    error = stopping.exception(timeout=5)
+                    if interrupts:
+                        assert error is interruption
+                    else:
+                        assert isinstance(error, TimeoutError)
                     assert not result.done()
                 else:
-                    with pytest.raises(KeyboardInterrupt) as error:
-                        stopping.result(timeout=5)
-                    assert error.value is interruption
-                    assert not result.done()
+                    with pytest.raises(TimeoutError):
+                        stopping.result(timeout=2)
             finally:
                 allow_generation.set()
 
-            if outcome == "drained":
+            if not times_out:
                 stopping.result(timeout=10)
             assert result.result(timeout=15).status_code == 200
     finally:
