@@ -12,6 +12,7 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 276fcc0d0f3ffd3ac4b312d0acf7ea2a676ebf83
+- daded812d5495c6f7af43b9091515d886d0cf5ae
 trials:
 - id: t001
   variant: Bowtie widths, layer_widths=640/384/384/384/384/640
