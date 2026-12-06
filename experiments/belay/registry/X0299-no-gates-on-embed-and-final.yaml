@@ -4,7 +4,7 @@ name: No gates on embed and final norms
 category: Normalization
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433670239
@@ -25,3 +25,10 @@ trials:
     final_gated_norm: 'false'
   commit: 9713a89d2b
   priority: interactive
+  loss:
+  - 3.0245
+  delta:
+  - -0.0016
+  steps: 3030
+  baseline: belay-X0299-control 3.0262 (same commit, seed 0)
+  step_time_change: 0%
