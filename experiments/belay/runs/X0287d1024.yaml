@@ -1,0 +1,14 @@
+experiment: X0287d1024
+track: competitive-d1024
+runs:
+  seed0:
+    seed: 0
+    variant: X0281 + muonc_init_mult start
+    flags:
+    - --opt-set
+    - muonc_init_mult=2.828
+  control:
+    seed: 0
+    variant: competitive-d1024 control
+    control: true
+    shared: belay-X0281d1024-seed0
