@@ -11,7 +11,7 @@ intake:
   author: daniel-monroe
   approved_by: ClassicLarry
 code_commits:
-- 59c3408b476a7a4ddd4f410fb4cc2f56c30ed5c4
+- 9ae39ba86084e26ed7906d227b81bab1a38ab8fd
 trials:
 - id: t001
   variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
