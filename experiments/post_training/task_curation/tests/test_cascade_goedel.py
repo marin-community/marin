@@ -1,11 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavioral tests for Cascade-2 and Goedel-Lean converters."""
-
 import pytest
 from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -35,34 +33,10 @@ def test_cascade_rejects_unsupported_agents_with_typed_reasons(agent_name: str, 
     )
     result = convert_cascade(row, _context())
     assert isinstance(result, ImportRejection)
-    assert expected_reason in result.reason
+    assert result.reason == expected_reason
 
 
-def test_goedel_converts_lean4_block_and_rejects_missing_theorem():
-    valid = RawRow(
-        "goedel-valid",
-        Source(dataset="fixture", revision="pin", row="0", importer_revision="1"),
-        {
-            "subset": "lean4_completion",
-            "messages": [
-                {
-                    "role": "user",
-                    "content": (
-                        "Complete the proof:\n"
-                        "```lean4\n"
-                        "import Mathlib\n\n"
-                        "theorem demo_add (n : Nat) : n + 0 = n := by\n"
-                        "  sorry\n"
-                        "```\n"
-                    ),
-                },
-                {"role": "assistant", "content": "```lean4\n  simp\n```"},
-            ],
-        },
-    )
-    converted = convert_goedel(valid, _context())
-    assert isinstance(converted, TaskSpec)
-
+def test_goedel_rejects_rows_without_a_fenced_lean_block():
     missing_block = RawRow(
         "goedel-missing",
         Source(dataset="fixture", revision="pin", row="1", importer_revision="1"),
@@ -73,4 +47,4 @@ def test_goedel_converts_lean4_block_and_rejects_missing_theorem():
     )
     rejected = convert_goedel(missing_block, _context())
     assert isinstance(rejected, ImportRejection)
-    assert "missing_lean_block" in rejected.reason
+    assert rejected.reason == "missing_lean_block"

@@ -1,15 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Goedel-Lean RL V2: Lean 4 revision/completion RL data with a kernel-replay checker.
+"""Goedel-Lean RL V2 proof revision and completion tasks.
 
-The dataset (Goedel-LM/RL_dataset_V2) carries multi-turn chat transcripts: the user
-provides incomplete or incorrect Lean 4 code, the assistant produces a proof attempt,
-and the user provides compiler-error feedback. Two subpopulations by ``subset``:
-``lean4_revision`` (revise an incorrect proof) and ``lean4_completion`` (complete a
-partial proof). The proofs are model-generated attempts, not verified golden proofs.
-The Lean kernel-replay grader (``lean/lean_grade.py``) fails closed: a proof that
-doesn't kernel-check scores 0.
+Source transcripts contain model-generated proofs and compiler feedback.
+The grader scores proofs by replaying them in the Lean kernel.
 """
 
 import re
@@ -33,11 +28,9 @@ GOEDEL_FILES = (
     "data/train-00001-of-00003.parquet",
     "data/train-00002-of-00003.parquet",
 )
-GOEDEL_GRADER = LEAN_KERNEL_GRADER_PACKAGES
 
 
 def convert_goedel(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Convert one Goedel-Lean row into a Lean proof TaskSpec."""
     data = row.data
     subset = data.get("subset", "")
     messages = data.get("messages", [])
@@ -91,7 +84,6 @@ class GoedelSubset:
 
 
 def subset_selector(expected: str):
-    """Row selector keeping only one subset's rows: each recipe converts its own subset."""
     return lambda data, context: data.get("subset") == expected
 
 
@@ -102,7 +94,6 @@ SUBSETS = (
 
 
 def sources() -> list[RlDataSource]:
-    """Two RlDataSource declarations (one per subset) for the Goedel-Lean RL V2 dataset."""
     return [
         RlDataSource(
             pipeline=process_rows,
@@ -133,7 +124,7 @@ def sources() -> list[RlDataSource]:
                 convert=convert_goedel,
                 version="1",
                 intended_use=IntendedUse.TRAIN,
-                grader=GOEDEL_GRADER,
+                grader=LEAN_KERNEL_GRADER_PACKAGES,
             ),
         )
         for subset in SUBSETS

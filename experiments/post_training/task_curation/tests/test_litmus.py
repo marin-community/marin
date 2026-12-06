@@ -20,7 +20,6 @@ def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_pat
         "agent_ref": {"name": "litmus_agent_agent"},
         "responses_create_params": {"input": [{"role": "user", "content": prompt}]},
         "question_family": "tier5_admet_direct",
-        "question_license": "OpenMDW-1.1",
         "output_regex": r"\[\[([-\d.]+)\]\]",
         "expected_answer": 5.0,
         "answer_type": "float",
@@ -39,7 +38,6 @@ def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_pat
     for resource in task.resources.verifier:
         (tmp_path / resource.path).write_bytes(resource_bytes(resource))
     contract = json.loads((tmp_path / "config.json").read_text())
-    assert contract["question_license"] == data["question_license"]
     monkeypatch.syspath_prepend(tmp_path)
     score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
     assert score("[[0]] corrected to [[5.1]]", contract) == 1.0

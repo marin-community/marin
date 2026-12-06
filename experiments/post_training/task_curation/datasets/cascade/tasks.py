@@ -20,6 +20,8 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 HERE = Path(__file__).parent
 REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
+# Atlas v49 tracks only these Cascade-2 subsets.
+ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL")
 SUPPORTED_AGENTS = ("mcqa_simple_agent", "structured_outputs_simple_agent", "math_with_judge_simple_agent")
 SCORER = grade_script(
     HERE / "grade.py",
@@ -62,7 +64,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     return blend_task(row, request, package)
 
 
-def sources(subsets: tuple[str, ...] = ("IF-RL", "SWE-RL")) -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         RlDataSource(
             pipeline=process_rows,
@@ -94,5 +96,5 @@ def sources(subsets: tuple[str, ...] = ("IF-RL", "SWE-RL")) -> list[RlDataSource
                 grader=GRADER_PACKAGES,
             ),
         )
-        for subset in subsets
+        for subset in ATLAS_V49_SUBSETS
     ]
