@@ -1817,6 +1817,51 @@ def sparrow_scope_extras(extra: tuple[str, ...], sparrow_on: bool, env=None) -> 
     return (*extra, f"muon_sparrow_scope={scope}"), f"-sps{scope.replace('_', '')}"
 
 
+DIRECTION_ENVS = ("MUON_PRE_NORM", "MUON_COEF", "MUON_NORMUON", "ORCA_GAMMA", "ORCA_FRAC")
+"""Operator-optimizer directions (amendment 1 item 2), on the MuonH groups; unset adds nothing (run, label and tag
+exactly as before):
+- ``MUON_PRE_NORM`` ``in`` / ``out``: MuonEq row / column pre-normalization (``muon_pre_norm``; with ``MUON_SPARROW``
+  the Muon matrices only);
+- ``MUON_COEF`` ``polar_express``: Polar Express's Newton-Schulz quintics (``coefficient_type``; ``quintic`` default);
+- ``MUON_NORMUON`` beta2 (paper 0.95): NorMuon's per-output-unit normalization (``muon_normuon_beta2``);
+- ``ORCA_GAMMA`` (paper 1) with ``ORCA_FRAC`` (default 0.25): ORCA's early shaping (``orca_gamma``, ``orca_fraction``)."""
+
+
+def direction_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str, dict]:
+    """The optimizer overrides, label suffix and arm-result metrics of the directions knobs (``DIRECTION_ENVS``)."""
+    env = os.environ if env is None else env
+    label, metrics = "", {}
+    pre = env.get("MUON_PRE_NORM") or ""
+    if pre:
+        if pre not in ("in", "out"):
+            raise ValueError(f"MUON_PRE_NORM must be in or out, got {pre!r}")
+        extra, label = (*extra, f"muon_pre_norm={pre}"), label + f"-pn{pre}"
+        metrics["muon_pre_norm_in"], metrics["muon_pre_norm_out"] = float(pre == "in"), float(pre == "out")
+    coef = env.get("MUON_COEF") or ""
+    if coef and coef != "quintic":
+        if coef != "polar_express":
+            raise ValueError(f"MUON_COEF must be quintic or polar_express, got {coef!r}")
+        extra, label = (*extra, f"coefficient_type={coef}"), label + "-pe"
+        metrics["polar_express"] = 1.0
+    normuon = env.get("MUON_NORMUON") or ""
+    if normuon:
+        beta2 = float(normuon)
+        if not 0.0 < beta2 < 1.0:
+            raise ValueError(f"MUON_NORMUON is NorMuon's beta2 in (0, 1), got {normuon!r}")
+        extra, label = (*extra, f"muon_normuon_beta2={beta2!r}"), label + f"-nm{beta2:g}"
+        metrics["normuon_beta2"] = beta2
+    gamma, frac = env.get("ORCA_GAMMA") or "", env.get("ORCA_FRAC") or ""
+    if frac and not gamma:
+        raise ValueError("ORCA_FRAC is ORCA's window; it needs ORCA_GAMMA")
+    if gamma:
+        g, f = float(gamma), float(frac or 0.25)
+        if not g > 0 or not 0.0 < f <= 1.0:
+            raise ValueError(f"ORCA_GAMMA must be > 0 and ORCA_FRAC in (0, 1], got {gamma!r}, {frac!r}")
+        extra, label = (*extra, f"orca_gamma={g!r}", f"orca_fraction={f!r}"), label + f"-orca{g:g}f{f:g}"
+        metrics.update(orca_gamma=g, orca_fraction=f)
+    return extra, label, metrics
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1982,6 +2027,8 @@ def ladder(args) -> None:
         extra, label = (*extra, "muon_sparrow=true"), label + "-sparrow"
     extra, suffix = sparrow_scope_extras(extra, sparrow == "1")
     label += suffix
+    extra, suffix, direction_metrics = direction_extras(extra)
+    label += suffix
     extra, suffix = adam_align_extras(extra)
     label += suffix
     extra, suffix = norm_replay_extras(extra)
@@ -2043,6 +2090,7 @@ def ladder(args) -> None:
                                         else 2.0 if "radial_muonh=softcap" in VARIANTS[args.variant][0] else 0.0)
     metrics["logit_mult"] = float(next((float(m.split("=", 1)[1]) for m in hlw_model_sets(args.variant, steps)
                                         if m.startswith("logit_mult=")), 1.0))  # node scr: hlw constant logged
+    metrics.update(direction_metrics)  # operator-optimizer directions
     metrics["embed_lr_mult"] = 1.0 if embed_mult is None else embed_mult  # proposer j13431
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
     metrics.update(elr_shape_metrics(elr_shape, elr_head, steps))

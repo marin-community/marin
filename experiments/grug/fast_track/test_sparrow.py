@@ -7,7 +7,6 @@ No training: the Muon transform alone on leaves named and shaped like the S7 rec
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, sparrow_mode
 
@@ -77,9 +76,12 @@ def test_row_leaf_is_unit_output_columns_of_the_momentum():
     assert np.allclose(np.asarray(cos), 1.0, atol=1e-5)
 
 
-def test_sparrow_refuses_pre_norm():
-    with pytest.raises(ValueError, match="pre_norm"):
-        _grug_scale_with_muon(pre_norm="out", sparrow=True)
+def test_sparrow_combines_with_pre_norm():
+    """Operator-optimizer directions: pre-norm now applies to the Muon leaves beside Sparrow (test_directions)."""
+    grads = _tree()
+    opt = _grug_scale_with_muon(pre_norm="out", sparrow=True)
+    out, _ = opt.update(grads, opt.init(grads), grads)
+    assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(out))
 
 
 def test_sparrow_jits():
