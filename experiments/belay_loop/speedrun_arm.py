@@ -415,8 +415,8 @@ def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir
     trainer = trainer_cfg.trainer
     tracker = dataclasses.replace(
         trainer.tracker,
-        entity=os.environ.get("WANDB_ENTITY") or trainer.tracker.entity,
-        project=os.environ.get("WANDB_PROJECT") or "research-loop-belay-wn",
+        entity=os.environ.get("WANDB_ENTITY") or "marin-community",
+        project=os.environ.get("WANDB_PROJECT") or "belay-wn",
         name=wandb_name,
         id=wandb_id,
         group=os.environ.get("WANDB_RUN_GROUP") or f"belay-wn-{os.environ.get('LOOP_NODE') or 'bs2'}",
