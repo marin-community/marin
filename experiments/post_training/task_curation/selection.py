@@ -33,7 +33,7 @@ from finestore.schema import arrow_schema
 from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
@@ -181,6 +181,12 @@ class ReleasedSource(HeldoutSource):
     license: str
     admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
     validation_receipt: ValidationReceipt | None = Field(default=None, exclude_if=lambda receipt: receipt is None)
+
+    @model_validator(mode="after")
+    def refuse_both_admission_inputs(self) -> "ReleasedSource":
+        if self.admission is not None and self.validation_receipt is not None:
+            raise ValueError(f"Released source declares both admission and validation_receipt: {self.uri}")
+        return self
 
 
 class SelectionRecipe(BaseModel):
@@ -403,9 +409,10 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
     )
 
 
-def _parse_task_spec(raw: str, *, lowered: bool) -> TaskSpec:
+def _parse_lowered_task_spec(raw: str) -> TaskSpec:
+    """Validate a lowered envelope row's task, refusing duplicate JSON keys."""
     document = json.loads(raw, object_pairs_hook=unique_object)
-    return TaskSpec.model_validate(document["task"] if lowered else document)
+    return TaskSpec.model_validate(document["task"])
 
 
 def _panel_source_tasks(
@@ -425,7 +432,7 @@ def _panel_source_tasks(
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
     elif source.format == PanelFormat.LOWERED:
         tasks = (
-            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], lowered=True)
+            _parse_lowered_task_spec(row[LOWERED_TASK_SPEC_COLUMN])
             for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
         )
     else:
@@ -491,16 +498,23 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
+def _read_pinned(uri: str, expected_sha256: str, label: str) -> bytes:
+    """Read a digest-pinned document, refusing a stale digest."""
+    contents = StoragePath(uri).read_bytes()
+    if hashlib.sha256(contents).hexdigest() != expected_sha256:
+        raise ValueError(f"{label} SHA-256 mismatch: {uri}")
+    return contents
+
+
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     receipt = source.validation_receipt
     if receipt is not None:
-        return _validated_first_use_attempts(source, receipt)
+        _admit_first_use_release(receipt)
+        return []
     admission = source.admission
     if admission is None:
         raise ValueError(f"Released source requires admission evidence: {source.uri}")
-    contents = StoragePath(admission.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != admission.sha256:
-        raise ValueError(f"Admission record SHA-256 mismatch: {admission.uri}")
+    contents = _read_pinned(admission.uri, admission.sha256, "Admission record")
     attempts = pq.read_table(
         io.BytesIO(contents), columns=["selection", "task_id", "task_digest", "outcome"]
     ).to_pylist()
@@ -521,26 +535,23 @@ def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     return attempts
 
 
-def _validated_first_use_attempts(source: ReleasedSource, receipt: ValidationReceipt) -> list[dict[str, Any]]:
-    """Read a first-use receipt, refusing a stale digest or missing named checks.
+def _admit_first_use_release(receipt: ValidationReceipt) -> None:
+    """Validate a first-use receipt: a stale digest or missing named checks refuses admission.
 
-    Returns no attempts: a first-use release has no prior probe history, so the
-    receipt itself is the admission evidence the selection records.
+    A first-use release has no prior probe history, so the receipt itself is the
+    admission evidence the selection records.
     """
-    contents = StoragePath(receipt.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != receipt.sha256:
-        raise ValueError(f"Validation receipt SHA-256 mismatch: {receipt.uri}")
+    contents = _read_pinned(receipt.uri, receipt.sha256, "Validation receipt")
     if receipt.checks:
         document = json.loads(contents)
         if not isinstance(document, dict) or any(check not in document for check in receipt.checks):
             raise ValueError(f"Validation receipt does not record its named checks: {receipt.uri}")
-    return []
 
 
 def _check_release_admission(
     source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
 ) -> None:
-    if not attempts and source.validation_receipt is not None:
+    if source.validation_receipt is not None:
         return
     observed = set()
     graded = set()
@@ -564,9 +575,7 @@ def with_agentic_tag(task: TaskSpec) -> TaskSpec:
 
 
 def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
-    contents = StoragePath(source.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != source.sha256:
-        raise ValueError(f"Released source SHA-256 mismatch: {source.uri}")
+    contents = _read_pinned(source.uri, source.sha256, "Released source")
     parquet = pq.ParquetFile(io.BytesIO(contents))
     count = parquet.metadata.num_rows
     if count != source.rows:
@@ -591,7 +600,11 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
     released = set()
     for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            task = _parse_task_spec(raw, lowered=source.format == PanelFormat.LOWERED)
+            task = (
+                _parse_lowered_task_spec(raw)
+                if column == LOWERED_TASK_SPEC_COLUMN
+                else TaskSpec.model_validate_json(raw)
+            )
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
@@ -813,7 +826,9 @@ def prepare(config: SelectionConfig) -> None:
         )
 
         harness_datasets: set[str] = set()
-        training_family_counts: Counter[str] = Counter(dict.fromkeys(config.recipe.family_limits, 0))
+        # Only families with written rows appear: rl_compose treats every summary key as a
+        # sampleable family, so a family emptied by exclusions must not be listed.
+        training_family_counts: Counter[str] = Counter()
 
         def manifest_rows():
             yield from annotations
@@ -828,15 +843,6 @@ def prepare(config: SelectionConfig) -> None:
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
         recipe_document = config.recipe.model_dump(mode="json")
         recipe_document["admitted_graders"] = sorted(config.recipe.admitted_graders)
-        first_use = {
-            source.uri: {
-                "receipt": source.validation_receipt.uri,
-                "sha256": source.validation_receipt.sha256,
-                "checks": list(source.validation_receipt.checks),
-            }
-            for source in config.recipe.released
-            if source.validation_receipt is not None
-        }
         summary = {
             "selection_strata": (
                 SelectionDefinition(
@@ -859,10 +865,24 @@ def prepare(config: SelectionConfig) -> None:
         }
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
+        first_use = _first_use_admissions(config.recipe)
         if first_use:
             summary["first_use_admissions"] = first_use
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
         _publish_selection(directory, config.output_path, task_files, summary)
+
+
+def _first_use_admissions(recipe: SelectionRecipe) -> dict[str, dict[str, Any]]:
+    """The receipt each first-use release was admitted through, for the publication summary."""
+    return {
+        source.uri: {
+            "receipt": source.validation_receipt.uri,
+            "sha256": source.validation_receipt.sha256,
+            "checks": list(source.validation_receipt.checks),
+        }
+        for source in recipe.released
+        if source.validation_receipt is not None
+    }
 
 
 def _publish_selection(directory: Path, output_path: str, task_files: tuple[str, ...], summary: dict[str, Any]) -> None:

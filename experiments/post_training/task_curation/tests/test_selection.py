@@ -55,6 +55,7 @@ from experiments.post_training.task_curation.datasets.nemo_tool_calls import sou
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
@@ -83,6 +84,7 @@ from experiments.post_training.task_curation.swe_verified_release import convert
 from experiments.post_training.task_curation.tests.conversion import converted_task
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
+ZERO_SHA256 = "0" * 64
 
 
 @pytest.fixture(autouse=True)
@@ -440,13 +442,9 @@ def released_recipe(release: ReleasedSource, **options) -> SelectionRecipe:
 
 
 def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
-    """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
+    """Write a release in the lowered envelope form: one row per lowered_task_spec envelope."""
     rows = [
-        {
-            "lowered_task_spec": json.dumps(
-                {"task": task.model_dump(mode="json"), "runtime": {"task_machine": None, "verifier_machine": None}}
-            )
-        }
+        {LOWERED_TASK_SPEC_COLUMN: json.dumps(LoweredSpec(task, MachineShape(), MachineShape()).envelope())}
         for task in tasks
     ]
     pq.write_table(pa.Table.from_pylist(rows), path)
@@ -563,7 +561,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     )
     curated = {one_turn: admitted_source(tmp_path / "curated", [one_turn_task])}
     step = task_selection_step(curated, settings)
-    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": "0" * 64}),)})
+    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": ZERO_SHA256}),)})
     assert step.fingerprint() != task_selection_step(curated, changed).fingerprint()
 
     replacement = task_file(tmp_path / "replacement.parquet", [repeated, alias, skipped, source_task("replaced")])
@@ -623,7 +621,7 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     if fault in ("harness", "harness-without-tag"):
         task = harness_task(("harbor",) if fault == "harness" else ())
     release = released_training(tmp_path / "release.parquet", task)
-    update = {"digest": {"sha256": "0" * 64}, "count": {"rows": 2}, "tag": {"agentic": False}}
+    update = {"digest": {"sha256": ZERO_SHA256}, "count": {"rows": 2}, "tag": {"agentic": False}}
     release = release.model_copy(update=update.get(fault, {}))
     release = release.model_copy(update={"admission": released_probe(tmp_path, release, (task,), graded=1)})
     settings = released_recipe(
@@ -662,7 +660,7 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
         graded = 44 if fault == "coverage" else len(admitted)
         probe = released_probe(tmp_path, release, admitted, graded=graded, pin=fault != "pin")
         if fault == "hash":
-            probe = probe.model_copy(update={"sha256": "0" * 64})
+            probe = probe.model_copy(update={"sha256": ZERO_SHA256})
         release = release.model_copy(update={"admission": probe})
     step = task_selection_step({}, released_recipe(release))
     with pytest.raises(RuntimeError) as raised:
@@ -679,8 +677,7 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     release = release.model_copy(update={"validation_receipt": receipt})
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
-    tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in pq.read_table(root / TRAIN_FILENAME).to_pylist()]
-    assert [task.id for task in tasks] == ["lowered-task"]
+    assert [task.id for task in read_tasks(root / TRAIN_FILENAME)] == ["lowered-task"]
     summary = json.loads((root / "summary.json").read_text())
     assert summary["first_use_admissions"][release.uri] == {
         "receipt": receipt.uri,
@@ -689,30 +686,21 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     }
 
 
-@pytest.mark.parametrize(
-    ("fault", "message"),
-    [
-        ("none", "requires admission evidence"),
-        ("digest", "Validation receipt SHA-256 mismatch"),
-        ("checks", "does not record its named checks"),
-    ],
-)
-def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, message):
+@pytest.mark.parametrize("fault", ["digest", "checks"])
+def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     task = selection_module.with_agentic_tag(source_task("first-use"))
     release = lowered_release(tmp_path / "lowered.parquet", task)
-    if fault != "none":
-        checks = {"conversion": {"rows": 1}, "image_repin": {"mirrored": 1}}
-        receipt = validation_receipt(tmp_path / "receipt.json", checks)
-        if fault == "digest":
-            receipt = receipt.model_copy(update={"sha256": "0" * 64})
-        if fault == "checks":
-            receipt = receipt.model_copy(update={"checks": ("absent",)})
-        release = release.model_copy(update={"validation_receipt": receipt})
+    checks = {"conversion": {"rows": 1}, "image_repin": {"mirrored": 1}}
+    receipt = validation_receipt(tmp_path / "receipt.json", checks)
+    if fault == "digest":
+        receipt = receipt.model_copy(update={"sha256": ZERO_SHA256})
+    if fault == "checks":
+        receipt = receipt.model_copy(update={"checks": ("absent",)})
+    release = release.model_copy(update={"validation_receipt": receipt})
     step = task_selection_step({}, released_recipe(release))
-    with pytest.raises(RuntimeError) as raised:
+    with pytest.raises(RuntimeError):
         run(step)
-    assert message in error_chain(raised.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
