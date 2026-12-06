@@ -1351,7 +1351,9 @@ def test_atlas_v2_bridge_frozen_receipts_real_assessment_and_duplicate_groups() 
                 ('r-dedup-1', 'TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2', 'dedup', 'revoked',
                  '{"grader_type": "rule_based", "shared_vs_separate_grader": "separate"}'),
                 ('r-qc-2', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'qc_review', 'valid',
-                 '{"qc_tier": "SAMPLE", "verdict": "Good", "panel_size": 2, "issue_rate": 0.0, "judge_model": "glm-5.3", "sample_rows": [{"task_id": "t1", "verdict": "good", "status": "reviewed", "explanation": "clean"}, {"task_id": "t2", "verdict": "good", "status": "reviewed", "explanation": "clean"}]}')
+                 '{"qc_tier": "SAMPLE", "verdict": "Good", "panel_size": 2, "issue_rate": 0.0, "judge_model": "glm-5.3", "sample_rows": [{"task_id": "t1", "verdict": "good", "status": "reviewed", "explanation": "clean"}, {"task_id": "t2", "verdict": "good", "status": "reviewed", "explanation": "clean"}]}'),
+                ('r-decon-2', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'decontaminate', 'valid',
+                 '{"contamination_status": "NO ISSUES", "input_tasks": 100, "contaminated_tasks": 0, "per_benchmark_counts": {}}')
                 """
             )
         )
@@ -1374,7 +1376,7 @@ def test_atlas_v2_bridge_frozen_receipts_real_assessment_and_duplicate_groups() 
                 ('load-v58', 'TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2', 'Available', 'dup-nl2bash',
                  's3://b/nl2bash-v2.parquet', 'sha1', 100, '{"dedup": "r-dedup-1"}'),
                 ('load-v58', 'TaskTrove:tasktrove-nl2bash-rebuilt-v1', 'Available', 'dup-nl2bash',
-                 's3://b/nl2bash-rebuilt.parquet', 'sha2', 100, '{"qc_review": "r-qc-2"}')
+                 's3://b/nl2bash-rebuilt.parquet', 'sha2', 100, '{"qc_review": "r-qc-2", "decontaminate": "r-decon-2"}')
                 """
             )
         )
@@ -1401,6 +1403,8 @@ def test_atlas_v2_bridge_frozen_receipts_real_assessment_and_duplicate_groups() 
         assert rebuilt["result"] == "GOOD"
         assert rebuilt["issue_rate"] == 0.0
         assert rebuilt["assessment"]["status"] == "complete"
+        assert rebuilt["lexical_contamination"]["contaminated_tasks"] == 0
+        assert rebuilt["lexical_contamination"]["measured_tasks"] == 100
         assert rebuilt["duplicate_group"]["group_id"] == "dup-nl2bash"
         assert rebuilt["duplicate_group"]["canonical_source_id"] == "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
 

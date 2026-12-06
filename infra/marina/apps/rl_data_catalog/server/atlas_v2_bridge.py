@@ -700,6 +700,18 @@ def _synthesize_available_v2_source(
     )
     assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
+    lexical_contamination = None
+    if decontam_ref and contam_status != "NOT MEASURED":
+        contaminated_tasks = int(decontam_ref.get("contaminated_tasks") or 0)
+        measured_tasks = int(decontam_ref.get("input_tasks") or task_count)
+        per_bench = decontam_ref.get("per_benchmark_counts")
+        matched_evals = sorted(k for k, v in per_bench.items() if v) if isinstance(per_bench, dict) else []
+        lexical_contamination = {
+            "contaminated_tasks": contaminated_tasks,
+            "measured_tasks": measured_tasks,
+            "ngram_length": int(decontam_ref.get("ngram_size") or 8),
+            "matched_evals": matched_evals,
+        }
     return {
         "id": source_id,
         "display_name": display_name,
@@ -729,6 +741,7 @@ def _synthesize_available_v2_source(
         "result": qc_result,
         "issue_rate": qc_issue_rate,
         "contamination_status": contam_status,
+        "lexical_contamination": lexical_contamination,
         "grader_type": primary_grader,
         "grader_type_counts": grader_counts or ({primary_grader: task_count} if primary_grader else {}),
         "grading_environment": _grading_environment_from_receipts(dedup_ref, task_count),
@@ -861,6 +874,31 @@ def overlay_v2_sources_payload(
         sid = str(row.get("id") or "")
         if row.get("duplicate_group") is None and sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
+        sr = stage_receipts_by_source.get(sid) or {}
+        if row.get("lexical_contamination") is None and sr.get("decontaminate"):
+            dref = _parse_json_obj(sr.get("decontaminate"))
+            dstatus = str(dref.get("contamination_status") or row.get("contamination_status") or "NO ISSUES")
+            if dstatus != "NOT MEASURED":
+                per_bench = dref.get("per_benchmark_counts")
+                matched_evals = sorted(k for k, v in per_bench.items() if v) if isinstance(per_bench, dict) else []
+                row["contamination_status"] = dstatus
+                row["lexical_contamination"] = {
+                    "contaminated_tasks": int(dref.get("contaminated_tasks") or 0),
+                    "measured_tasks": int(dref.get("input_tasks") or row.get("task_count") or 0),
+                    "ngram_length": int(dref.get("ngram_size") or 8),
+                    "matched_evals": matched_evals,
+                }
+        qref = _parse_json_obj(sr.get("qc_review"))
+        if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
+            qverdict = str(qref.get("verdict") or "").upper().replace(" ", "_")
+            if qverdict in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}:
+                qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
+                row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
+                row["review_scope"] = row["quality"]
+                row["result"] = qverdict
+                if isinstance(qref.get("issue_rate"), (int, float)):
+                    row["issue_rate"] = float(qref["issue_rate"])
+                row["assessment"] = {"status": "complete"}
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
 
