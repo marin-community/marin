@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.projection import (
+    project_api_assessment,
     project_api_load_meta,
     project_api_source_statuses,
     project_api_sources,
@@ -134,6 +135,13 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                     return
                 if route == "/api/source-statuses":
                     self._send_json(200, project_api_source_statuses(db, load_id))
+                    return
+                if route == "/api/assessment":
+                    source_id = params.get("source_id", [None])[0]
+                    if not source_id:
+                        self._send_json(400, {"error": "missing source_id query parameter"})
+                        return
+                    self._send_json(200, project_api_assessment(db, load_id, source_id))
                     return
                 if route == "/api/difficulty":
                     self._send_json(200, {"load_id": load_id, "seals": []})

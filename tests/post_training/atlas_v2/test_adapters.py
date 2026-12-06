@@ -271,27 +271,70 @@ def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
     assert len(atlas_db.list_ingest_action_items(run_id)) == 1
 
 
-def test_qc_panel_judge_parses_fenced_json_and_filters_unknown_ids() -> None:
-    fenced = (
-        "```json\n"
-        + json.dumps(
+def _assess_task_response(
+    *,
+    task_id: str,
+    verdict: str,
+    explanation: str = "Checked evidence.",
+    evidence_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    args = {
+        "task_id": task_id,
+        "verdict": verdict,
+        "explanation": explanation,
+        "evidence_ids": evidence_ids or ["task"],
+    }
+    return {
+        "choices": [
             {
-                "verdict": "Some issues",
-                "defective_task_ids": ["t1", "nonexistent_id"],
-                "defect_counts": {"ambiguous": 1},
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": f"call_{task_id}",
+                            "type": "function",
+                            "function": {
+                                "name": "assess_task",
+                                "arguments": json.dumps(args),
+                            },
+                        }
+                    ],
+                },
             }
-        )
-        + "\n```"
+        ]
+    }
+
+
+class _PerTaskChatTransport:
+    def __init__(self, responses_by_task: dict[str, dict[str, Any]]) -> None:
+        self._responses = responses_by_task
+        self.seen_bodies: list[Mapping[str, Any]] = []
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self.seen_bodies.append(body)
+        user_payload = json.loads(body["messages"][1]["content"])
+        return self._responses[str(user_payload["task_id"])]
+
+
+def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
+    # 1 issue out of 4 reviewed tasks => 10 * 1 > 4 and 2 * 1 < 4 => SOME_ISSUES via SourceQualityResult.
+    transport = _PerTaskChatTransport(
+        {
+            "t1": _assess_task_response(task_id="t1", verdict="some_issues", explanation="ambiguous wording"),
+            "t2": _assess_task_response(task_id="t2", verdict="good"),
+            "t3": _assess_task_response(task_id="t3", verdict="good"),
+            "t4": _assess_task_response(task_id="t4", verdict="good"),
+        }
     )
-    judge = QcPanelJudge(_FakeCompletionClient(fenced), model_id="qc-test-v1")
-    tasks = [
-        TaskSpec(task_id="t1", prompt="ambiguous?", grader_type=GraderType.RULE_BASED),
-        TaskSpec(task_id="t2", prompt="clear?", grader_type=GraderType.RULE_BASED),
-    ]
+    judge = QcPanelJudge(transport, model_id="qc-test-v1", max_concurrent=2)
+    tasks = [TaskSpec(task_id=f"t{i}", prompt=f"Task {i}?", grader_type=GraderType.RULE_BASED) for i in range(1, 5)]
     judgment = judge.review_panel(tasks)
-    assert judgment.verdict == "Some issues"
+    assert judgment.verdict == "SOME_ISSUES"
     assert judgment.defective_task_ids == ["t1"]
-    assert judgment.defect_counts == {"ambiguous": 1}
+    assert judgment.defect_counts == {"some_issues": 1}
+    assert len(transport.seen_bodies) == 4
+    assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
 
 
 def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_path: Path) -> None:
@@ -520,17 +563,10 @@ class _FakeChatTransport:
 
 
 def test_openai_compatible_llm_client_with_triage_failsafe_and_qc_panel() -> None:
-    qc_payload = json.dumps({"verdict": "Good", "defective_task_ids": [], "defect_counts": {}})
-    ok_transport = _FakeChatTransport({"choices": [{"message": {"content": qc_payload}}]})
-    ok_client = OpenAICompatibleLlmClient(
-        base_url="https://ortet.example/v1",
-        api_key="test-key",
-        timeout=30.0,
-        transport=ok_transport,
-    )
-    qc_judge = QcPanelJudge(ok_client, model_id="gpt-5-mini")
+    ok_transport = _FakeChatTransport(_assess_task_response(task_id="t1", verdict="good"))
+    qc_judge = QcPanelJudge(ok_transport, model_id="gpt-5-mini", max_concurrent=1)
     judgment = qc_judge.review_panel([TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED)])
-    assert judgment.verdict == "Good"
+    assert judgment.verdict == "GOOD"
     assert ok_transport.seen_bodies[0]["model"] == "gpt-5-mini"
 
     err_client = OpenAICompatibleLlmClient(
@@ -571,6 +607,21 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
                 "shared_vs_separate_grader": "shared",
             },
         )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.QC_REVIEW,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "qc_tier": "SAMPLE",
+                "verdict": "Good",
+                "qc_result": "GOOD",
+                "issue_rate": 0.0,
+                "panel_uri": "s3://bucket/qc/frontend-contract/sample/panel.parquet",
+                "panel_sha256": "a" * 64,
+            },
+        )
     snap = run_snapshot_db(
         db=atlas_db,
         specs=[src],
@@ -588,3 +639,6 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
     assert payload["daytona_snapshot_limit"] == DAYTONA_SAFE_SNAPSHOT_LIMIT
     assert payload["count"] == 1
     assert payload["sources"][0]["id"] == "org/frontend-contract"
+    assert payload["sources"][0]["result"] == "GOOD"
+    assert payload["sources"][0]["issue_rate"] == 0.0
+    assert payload["sources"][0]["assessment"]["status"] == "complete"

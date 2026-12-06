@@ -104,6 +104,21 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
                     "grading_environment": env,
                 },
             )
+            tx.insert_stage_receipt(
+                source_id=src.source_id,
+                stage=StageName.QC_REVIEW,
+                stage_commit_sha=sha,
+                input_pin={},
+                output_ref={
+                    "disposition": "pass",
+                    "qc_tier": "SAMPLE",
+                    "verdict": "Good",
+                    "qc_result": "GOOD",
+                    "issue_rate": 0.0,
+                    "panel_uri": f"s3://bucket/qc/{src.source_id}/sample.parquet",
+                    "panel_sha256": "b" * 64,
+                },
+            )
 
     snap = run_snapshot_db(
         db=atlas_db,
@@ -152,6 +167,39 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
             main_commit_sha=sha,
         )
 
+    # An Available source with dedup but missing Stage 7 qc_review must also fail snapshot_db closed.
+    bad_qc_db = LocalAtlasDb(":memory:")
+    src_missing_qc = make_source(source_id="org/missing-qc", spec_commit_sha=sha)
+    with bad_qc_db.transaction() as tx:
+        tx.upsert_registry_status(
+            source_id=src_missing_qc.source_id,
+            status=SourceStatus.AVAILABLE,
+            upstream=src_missing_qc.upstream,
+            digests=src_missing_qc.component_digests(),
+            spec_commit_sha=sha,
+            on_main=True,
+        )
+        tx.insert_stage_receipt(
+            source_id=src_missing_qc.source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "grader_type": "rule_based",
+                "shared_vs_separate_grader": "shared",
+            },
+        )
+    with pytest.raises(PrerequisiteMissingError, match="org/missing-qc"):
+        run_snapshot_db(
+            db=bad_qc_db,
+            specs=[src_missing_qc],
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha=sha,
+            main_commit_sha=sha,
+        )
+
 
 @pytest.mark.parametrize(
     ("bad_row_patch", "expected_error_fragment"),
@@ -163,6 +211,8 @@ def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
         ({"filtration": {"population_count": 10, "admitted_count": None, "excluded_count": 0}}, "filtration"),
         ({"grading_environment": None}, "NOT MEASURED"),
         ({"grading_environment": {"required_counts": {}, "status_counts": {"assessed": 1}}}, "NOT MEASURED"),
+        ({"result": None}, "Not assessed"),
+        ({"assessment": {"status": "pending"}}, "incomplete assessment"),
     ],
 )
 def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
@@ -208,6 +258,9 @@ def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
             "evidence_url": "s3://bucket/tasks.parquet",
         },
         "filtration": {"population_count": 1, "admitted_count": 1, "excluded_count": 0},
+        "result": "GOOD",
+        "issue_rate": 0.0,
+        "assessment": {"status": "complete"},
     }
     base_row.update(bad_row_patch)
 

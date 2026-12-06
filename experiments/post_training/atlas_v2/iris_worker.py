@@ -12,6 +12,7 @@ from typing import Any
 from uuid import UUID
 
 import click
+from marin.inference.openai_chat import OpenAIChatClient
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     ConcurrentRuntimeControlExecutor,
@@ -60,6 +61,7 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
     TriageSummary,
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
+from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.sources import all_sources
 
 _REMOTE_STORAGE_PREFIXES = ("s3://", "gs://", "r2://")
@@ -238,7 +240,7 @@ def main(
         raise click.UsageError("--dry-run cannot be used against a PostgreSQL DSN")
 
     effective_iris_job_id = iris_job_id or os.environ.get("IRIS_JOB_ID")
-    effective_llm_key = llm_api_key or os.environ.get("OPENAI_API_KEY")
+    effective_llm_key = llm_api_key or os.environ.get(GLM_BULK_TOKEN_ENV) or os.environ.get("OPENAI_API_KEY")
     effective_daytona_key = daytona_api_key or os.environ.get("DAYTONA_API_KEY")
 
     env_builder: EnvBuilder
@@ -251,18 +253,23 @@ def main(
     else:
         if not llm_base_url or not effective_llm_key:
             raise click.UsageError(
-                "Production iris-worker requires --llm-base-url and --llm-api-key (or OPENAI_API_KEY); "
-                "pass --dry-run for local SQLite dry runs"
+                f"Production iris-worker requires --llm-base-url and --llm-api-key "
+                f"(or {GLM_BULK_TOKEN_ENV} / OPENAI_API_KEY); pass --dry-run for local SQLite dry runs"
             )
         if not effective_daytona_key:
             raise click.UsageError(
                 "Production iris-worker requires --daytona-api-key (or DAYTONA_API_KEY); "
                 "pass --dry-run for local SQLite dry runs"
             )
-        llm_client = OpenAICompatibleLlmClient(base_url=llm_base_url, api_key=effective_llm_key)
+        chat_client = OpenAIChatClient(base_url=llm_base_url, token=effective_llm_key, timeout=GLM_REQUEST_TIMEOUT)
+        llm_client = OpenAICompatibleLlmClient(
+            base_url=llm_base_url,
+            api_key=effective_llm_key,
+            transport=chat_client,
+        )
         env_builder = _make_daytona_env_builder(effective_daytona_key)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
-        qc_judge = QcPanelJudge(llm_client, model_id=llm_model)
+        qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 
     git_sha = current_git_sha()
     raw_map = all_sources()

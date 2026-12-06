@@ -18,6 +18,7 @@ from experiments.post_training.atlas_v2.models import (
     StageName,
     StageReceipt,
     TaskSpec,
+    normalize_qc_result,
     seeded_sample,
     slug,
 )
@@ -89,17 +90,24 @@ def run_qc_review(
         panel = (
             retained if qc_tier == QcTier.FULL else seeded_sample(retained, n=min(sample_size, len(retained)), seed=0)
         )
+        if not panel:
+            raise ValueError(f"qc_review for {source_id!r} requires a non-empty retained task panel")
+        if not judge.model_id or not judge.model_id.strip():
+            raise ValueError(f"qc_review for {source_id!r} requires a non-empty judge.model_id")
 
         judgment = judge.review_panel(panel)
+        qc_result = normalize_qc_result(judgment.verdict)
+        defective_unique = sorted(set(judgment.defective_task_ids))
+        issue_rate = round(len(defective_unique) / len(panel), 6)
         evidence_rows = judgment.rows or [
-            {"task_id": t.task_id, "defective": t.task_id in judgment.defective_task_ids} for t in panel
+            {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
         ]
         panel_path = str(
             StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"
         )
         panel_uri, panel_sha256 = store.write_parquet_immutable(panel_path, evidence_rows)
 
-        dropped_ids = sorted(set(judgment.defective_task_ids)) if qc_mode == ExecutionMode.STRICT else []
+        dropped_ids = defective_unique if qc_mode == ExecutionMode.STRICT else []
 
         with db.transaction() as tx:
             if existing is not None:
@@ -124,6 +132,9 @@ def run_qc_review(
                     "qc_tier": qc_tier.value,
                     "qc_mode": qc_mode.value,
                     "verdict": judgment.verdict,
+                    "qc_result": qc_result,
+                    "issue_rate": issue_rate,
+                    "judge_model": judge.model_id,
                     "panel_size": len(panel),
                     "defect_counts": judgment.defect_counts,
                     "dropped_task_ids": dropped_ids,

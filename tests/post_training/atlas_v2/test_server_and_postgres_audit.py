@@ -30,7 +30,11 @@ from experiments.post_training.atlas_v2.models import (
     ReleaseStageName,
     SourceStatus,
 )
-from experiments.post_training.atlas_v2.projection import project_api_sources, project_api_status
+from experiments.post_training.atlas_v2.projection import (
+    project_api_assessment,
+    project_api_sources,
+    project_api_status,
+)
 from experiments.post_training.atlas_v2.release.compat_probe import run_compat_probe
 from experiments.post_training.atlas_v2.release.flip_live import run_flip_live
 from experiments.post_training.atlas_v2.runner import (
@@ -478,15 +482,29 @@ def test_projection_never_advertises_unbacked_completed_assessment(atlas_db: Loc
                 source_id="TaskTrove:tasktrove-nl2bash-rebuilt-v1",
                 status=SourceStatus.AVAILABLE,
                 task_count=42,
-            )
+            ),
+            LiveSourceSnapshot(
+                source_id="TaskTrove:pending-unassessed",
+                status=SourceStatus.PENDING,
+                pending_reasons=("runtime-pending",),
+                task_count=10,
+            ),
         ],
     )
-    payload = project_api_sources(atlas_db, recreation.load_id)
-    assert len(payload["sources"]) == 1
-    row = payload["sources"][0]
-    assert row["result"] is None
-    assert row["issue_rate"] is None
-    assert row["assessment"] == {"status": "pending"}
+    rows = {r["id"]: r for r in project_api_sources(atlas_db, recreation.load_id)["sources"]}
+    avail = rows["TaskTrove:tasktrove-nl2bash-rebuilt-v1"]
+    assert avail["result"] == "GOOD"
+    assert avail["issue_rate"] == 0.0
+    assert avail["assessment"]["status"] == "complete"
+    served = project_api_assessment(atlas_db, recreation.load_id, "TaskTrove:tasktrove-nl2bash-rebuilt-v1")
+    assert served["result"] == "GOOD"
+
+    pending = rows["TaskTrove:pending-unassessed"]
+    assert pending["result"] is None
+    assert pending["issue_rate"] is None
+    assert pending["assessment"] == {"status": "pending"}
+    with pytest.raises(KeyError, match="No assessment available"):
+        project_api_assessment(atlas_db, recreation.load_id, "TaskTrove:pending-unassessed")
 
 
 @pytest.mark.parametrize(

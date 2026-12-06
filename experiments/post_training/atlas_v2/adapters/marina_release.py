@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from experiments.post_training.atlas_v2.models import GraderType
+from experiments.post_training.atlas_v2.models import CANONICAL_QC_RESULTS, GraderType
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProbeReport,
     PlaywrightSmokeReport,
@@ -202,7 +202,20 @@ class HttpApiProber:
                                 errors.append(
                                     f"/api/sources: Available source {sid!r} has invalid/NaN task_count: {task_count!r}"
                                 )
-                            if _advertises_assessment(row) and sid not in assessment_probe_ids:
+                            result_val = row.get("result")
+                            if not isinstance(result_val, str) or result_val not in CANONICAL_QC_RESULTS:
+                                errors.append(
+                                    f"/api/sources: Available source {sid!r} has missing/invalid QC result "
+                                    f"{result_val!r} (expected one of {sorted(CANONICAL_QC_RESULTS)}; "
+                                    f"'Not assessed' is forbidden)"
+                                )
+                            assessment = row.get("assessment")
+                            if not isinstance(assessment, dict) or assessment.get("status") != "complete":
+                                errors.append(
+                                    f"/api/sources: Available source {sid!r} has incomplete assessment status "
+                                    f"{assessment!r} (expected status='complete')"
+                                )
+                            if sid not in assessment_probe_ids:
                                 assessment_probe_ids.append(sid)
                     else:
                         available_sources = len(rows)

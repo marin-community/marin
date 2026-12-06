@@ -514,6 +514,26 @@ class RegistryRow:
     commit_receipt_id: UUID | None = None
 
 
+CANONICAL_QC_RESULTS: frozenset[str] = frozenset({"GOOD", "SOME_ISSUES", "BAD"})
+
+_QC_VERDICT_TO_RESULT: dict[str, str] = {
+    "good": "GOOD",
+    "some issues": "SOME_ISSUES",
+    "some_issues": "SOME_ISSUES",
+    "bad": "BAD",
+}
+
+
+def normalize_qc_result(raw: str | None) -> str:
+    """Normalize a QC verdict string to GOOD | SOME_ISSUES | BAD; reject 'Not assessed' or blank."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"Invalid QC verdict {raw!r}; expected one of {sorted(CANONICAL_QC_RESULTS)}")
+    normalized = _QC_VERDICT_TO_RESULT.get(raw.strip().lower())
+    if normalized is None:
+        raise ValueError(f"Invalid QC verdict {raw!r}; expected one of {sorted(CANONICAL_QC_RESULTS)}")
+    return normalized
+
+
 @dataclass(frozen=True)
 class SnapshotSourceInput:
     source_id: str
@@ -528,6 +548,10 @@ class SnapshotSourceInput:
     grader_type: str | None = None
     shared_vs_separate_grader: str | None = None
     grading_environment: dict[str, Any] | None = None
+    qc_result: str | None = None
+    qc_issue_rate: float | None = None
+    qc_panel_uri: str | None = None
+    qc_panel_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -672,3 +696,7 @@ class LoadSourceRecord:
     grader_type: str | None = None
     shared_vs_separate_grader: str | None = None
     grading_environment: dict[str, Any] | None = None
+    qc_result: str | None = None
+    qc_issue_rate: float | None = None
+    qc_panel_uri: str | None = None
+    qc_panel_sha256: str | None = None

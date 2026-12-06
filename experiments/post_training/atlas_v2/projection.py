@@ -63,6 +63,25 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
     for rec in load_sources:
         task_count = rec.final_task_count or 0
         mapped_grader = GRADER_TYPE_UI_MAP.get(rec.grader_type) if rec.grader_type is not None else None
+        has_frozen_assessment = (
+            rec.qc_result is not None
+            and rec.qc_issue_rate is not None
+            and rec.qc_panel_uri is not None
+            and rec.qc_panel_sha256 is not None
+        )
+        assessment_payload: dict[str, Any] = (
+            {
+                "status": "complete",
+                "panel_uri": rec.qc_panel_uri,
+                "panel_sha256": rec.qc_panel_sha256,
+                "admitted": {
+                    "grade": rec.qc_result,
+                    "issue_rate": rec.qc_issue_rate,
+                },
+            }
+            if has_frozen_assessment
+            else {"status": "pending"}
+        )
         entry: dict[str, Any] = {
             "id": rec.source_id,
             "status": rec.status.value,
@@ -79,9 +98,9 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
                 "excluded_count": task_count if rec.status == SourceStatus.EXCLUDED else 0,
             },
             # Never advertise a completed assessment or GOOD/0.0 result without a served /api/assessment payload.
-            "result": None,
-            "issue_rate": None,
-            "assessment": {"status": "pending"},
+            "result": rec.qc_result if has_frozen_assessment else None,
+            "issue_rate": rec.qc_issue_rate if has_frozen_assessment else None,
+            "assessment": assessment_payload,
             "duplicate_group": rec.duplicate_group_id,
             "parent_source_id": rec.parent_source_id,
             "folded_children": sorted(children_by_parent.get(rec.source_id, []), key=lambda c: str(c["source_id"])),
@@ -161,4 +180,36 @@ def project_api_source_statuses(db: AtlasDb, load_id: str) -> dict[str, Any]:
         "load_id": load_id,
         "count": len(rows),
         "sources": rows,
+    }
+
+
+def project_api_assessment(db: AtlasDb, load_id: str, source_id: str) -> dict[str, Any]:
+    """Project /api/assessment?source_id=<id> purely from the frozen load's QC metadata."""
+    meta = db.get_load_metadata(load_id)
+    if meta is None:
+        raise KeyError(f"Unknown load_id: {load_id}")
+    rec = next((r for r in db.list_load_sources(load_id) if r.source_id == source_id), None)
+    if (
+        rec is None
+        or rec.qc_result is None
+        or rec.qc_issue_rate is None
+        or rec.qc_panel_uri is None
+        or rec.qc_panel_sha256 is None
+    ):
+        raise KeyError(f"No assessment available for source {source_id!r} in load {load_id!r}")
+    return {
+        "load_id": load_id,
+        "source": rec.source_id,
+        "source_id": rec.source_id,
+        "result": rec.qc_result,
+        "issue_rate": rec.qc_issue_rate,
+        "panel_uri": rec.qc_panel_uri,
+        "panel_sha256": rec.qc_panel_sha256,
+        "report": {
+            "scope": "admitted",
+            "verdict": rec.qc_result,
+            "issue_rate": rec.qc_issue_rate,
+            "panel_uri": rec.qc_panel_uri,
+            "panel_sha256": rec.qc_panel_sha256,
+        },
     }

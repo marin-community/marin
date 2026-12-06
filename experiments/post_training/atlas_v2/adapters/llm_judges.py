@@ -1,24 +1,43 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Concrete Stage 6 Failure-Triage Judge and Stage 7 QC Panel Judge adapters."""
+"""Concrete Stage 6 Failure-Triage Judge and Stage 7 QC Panel Judge adapters.
+
+Stage 7 QC delegates directly to the existing origin/main assessment pipeline:
+`taskcompendium.pipeline.assessment`, `taskcompendium.pipeline.assessment_review`,
+`taskcompendium.pipeline.chat_requests`, `finestore.rl.curation.SourceQualityResult`,
+`marin.inference.openai_chat.OpenAIChatClient`, and `experiments.post_training.glm`.
+"""
 
 import json
+import os
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict
+from functools import partial
 from typing import Any, Protocol
 
+from finestore.rl.curation import SourceQualityResult, Verdict
 from marin.inference.openai_chat import OpenAIChatClient
+from taskcompendium.pipeline.assessment import AssessmentSampling, TaskJudgment, prepare_assessment
+from taskcompendium.pipeline.assessment_review import (
+    ASSESSMENT_RUBRIC,
+    TOOL_NAME,
+    AssessmentModel,
+    grade_assessment,
+)
+from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
+from taskcompendium.pipeline.review_requests import typed_batch_records
+from zephyr.context import ZephyrContext
 
-from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification
+from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification, normalize_qc_result
 from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
     FailureTriageDecision,
     TriageSummary,
 )
-
-VALID_QC_VERDICTS: frozenset[str] = frozenset({"Good", "Some issues", "Bad"})
+from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT, resolve_glm_base_url
 
 TRIAGE_SYSTEM_PROMPT = (
     "You are an RL dataset runtime failure-triage judge. For each failed task, classify the root cause "
@@ -26,13 +45,6 @@ TRIAGE_SYSTEM_PROMPT = (
     "'infra_or_non_source' (caused by sandbox, disk, network, timeout, harness, or ambiguous cause). "
     "When uncertain, ALWAYS choose 'infra_or_non_source'. Respond strictly with JSON: "
     '{"decisions": [{"task_id": "...", "classification": "...", "signature": "...", "diagnosis": "..."}]}'
-)
-
-QC_SYSTEM_PROMPT = (
-    "You are an RL dataset content quality reviewer. Evaluate each task in the panel for clarity, "
-    "solvability, and grading alignment. Respond strictly with JSON: "
-    '{"verdict": "Good|Some issues|Bad", "defective_task_ids": [...], '
-    '"defect_counts": {"<category>": <int>}, "rows": [{"task_id": "...", "defective": bool, "note": "..."}]}'
 )
 
 
@@ -181,61 +193,203 @@ class RuntimeFailureTriageJudge:
         return TriageSummary(decisions=decisions)
 
 
-class QcPanelJudge:
-    """Stage 7 LLM content quality judge (SAMPLE or FULL panel; never excludes a source)."""
+def run_taskcompendium_assessment(
+    context: ZephyrContext,
+    *,
+    curated_root: str,
+    inputs_root: str,
+    output_root: str,
+    cache_root: str,
+    sampling: AssessmentSampling,
+    model: AssessmentModel,
+    rubric: str = ASSESSMENT_RUBRIC,
+    base_url: str | None = None,
+    relay_job: str | None = None,
+    token: str | None = None,
+    max_concurrent: int = 8,
+) -> None:
+    """Run origin/main's exact prepare_assessment + grade_assessment pipeline over OpenAIChatClient."""
+    prepare_assessment(
+        context,
+        curated_root=curated_root,
+        sampling=sampling,
+        output_root=inputs_root,
+    )
+    resolved_base_url = base_url or resolve_glm_base_url(relay_job)
+    resolved_token = token or os.environ[GLM_BULK_TOKEN_ENV]
+    submit = partial(
+        chat_output,
+        OpenAIChatClient(resolved_base_url, resolved_token, timeout=GLM_REQUEST_TIMEOUT),
+        max_concurrent=max_concurrent,
+    )
+    grade_assessment(
+        context,
+        curated_root=curated_root,
+        inputs_root=inputs_root,
+        rubric=rubric,
+        model=model,
+        submit=submit,
+        cache_root=cache_root,
+        output_root=output_root,
+    )
 
-    def __init__(self, client: CompletionClient, *, model_id: str) -> None:
-        self._client = client
-        self._model_id = model_id
+
+class QcPanelJudge:
+    """Stage 7 QC judge delegating to taskcompendium.pipeline.assessment_review and SourceQualityResult."""
+
+    def __init__(
+        self,
+        chat_client: ChatClient,
+        *,
+        model: AssessmentModel | None = None,
+        model_id: str | None = None,
+        rubric: str = ASSESSMENT_RUBRIC,
+        max_concurrent: int = 8,
+    ) -> None:
+        if model is None:
+            if not model_id:
+                raise ValueError("QcPanelJudge requires either model or model_id")
+            model = AssessmentModel(model=model_id, revision=model_id)
+        self._chat_client = chat_client
+        self._model = model
+        self._rubric = rubric
+        self._max_concurrent = max_concurrent
 
     @property
     def model_id(self) -> str:
-        return self._model_id
+        return self._model.model
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         if not tasks:
-            return QcPanelJudgment(verdict="Good", defective_task_ids=[], defect_counts={}, rows=[])
+            raise ValueError("QcPanelJudge.review_panel requires a non-empty task panel")
 
-        user_payload = json.dumps(
-            {
-                "tasks": [
+        schema = TaskJudgment.model_json_schema()
+        requests: list[dict[str, Any]] = []
+        allowed_by_task: dict[str, set[str]] = {}
+        for task in tasks:
+            evidence = {
+                "task": {
+                    "task_id": task.task_id,
+                    "prompt": task.prompt,
+                    "grader_type": task.grader_type.value,
+                    "has_reference": bool(task.reference_solution),
+                },
+            }
+            allowed = sorted({*evidence, "curation"})
+            allowed_by_task[task.task_id] = set(allowed)
+            task_schema = json.loads(json.dumps(schema))
+            task_schema["properties"]["evidence_ids"]["items"] = {"type": "string", "enum": allowed}
+            requests.append(
+                {
+                    "custom_id": task.task_id,
+                    "method": "POST",
+                    "url": "/v1/chat/completions",
+                    "body": {
+                        "model": self._model.model,
+                        "messages": [
+                            {"role": "system", "content": self._rubric},
+                            {
+                                "role": "user",
+                                "content": json.dumps(
+                                    {
+                                        "task_id": task.task_id,
+                                        "cohort": "admitted",
+                                        "evidence": evidence,
+                                        "allowed_evidence_ids": allowed,
+                                    },
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                ),
+                            },
+                        ],
+                        "tools": [
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": TOOL_NAME,
+                                    "description": "Record a cited task assessment",
+                                    "strict": True,
+                                    "parameters": task_schema,
+                                },
+                            }
+                        ],
+                        "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
+                        "parallel_tool_calls": False,
+                        "max_tokens": self._model.max_tokens,
+                    },
+                }
+            )
+
+        output = chat_output(self._chat_client, requests, max_concurrent=self._max_concurrent)
+
+        def _validate(raw_args: str, task_id: str) -> TaskJudgment:
+            judgment = TaskJudgment.model_validate(json.loads(raw_args))
+            if not set(judgment.evidence_ids).issubset(allowed_by_task[task_id]):
+                raise ValueError("Judgment cites unknown evidence sections")
+            return judgment
+
+        records = typed_batch_records(
+            output.output,
+            [t.task_id for t in tasks],
+            tool_name=TOOL_NAME,
+            validate=_validate,
+            identity_error="Assessment task ID does not match the request",
+        )
+
+        rows: list[dict[str, Any]] = []
+        defective_ids: list[str] = []
+        defect_counts: Counter[str] = Counter()
+        unavailable_count = 0
+        uncertain_count = 0
+
+        for rec in records:
+            value = rec.value
+            if value is None:
+                unavailable_count += 1
+                rows.append(
                     {
-                        "task_id": t.task_id,
-                        "prompt": t.prompt,
-                        "grader_type": t.grader_type.value,
-                        "has_reference": bool(t.reference_solution),
+                        "task_id": rec.task_id,
+                        "verdict": Verdict.UNKNOWN.value,
+                        "defective": False,
+                        "explanation": rec.detail or "Judgment unavailable",
+                        "evidence_ids": [],
                     }
-                    for t in tasks
-                ]
-            },
-            sort_keys=True,
-        )
-        raw = self._client.complete(
-            system_prompt=QC_SYSTEM_PROMPT,
-            user_prompt=user_payload,
-            model=self._model_id,
-        )
-        parsed = json.loads(_strip_code_fences(raw))
-        if not isinstance(parsed, dict):
-            raise ValueError("QC judge response must be a JSON object")
+                )
+                continue
+            if value.verdict == Verdict.UNKNOWN:
+                uncertain_count += 1
+            is_issue = value.verdict in (Verdict.SOME_ISSUES, Verdict.BAD)
+            if is_issue:
+                defective_ids.append(rec.task_id)
+                defect_counts[value.verdict.value] += 1
+            rows.append(
+                {
+                    "task_id": rec.task_id,
+                    "verdict": value.verdict.value,
+                    "defective": is_issue,
+                    "explanation": value.explanation,
+                    "evidence_ids": list(value.evidence_ids),
+                }
+            )
 
-        verdict = str(parsed.get("verdict") or "Some issues")
-        if verdict not in VALID_QC_VERDICTS:
-            raise ValueError(f"Invalid QC verdict {verdict!r}; expected one of {sorted(VALID_QC_VERDICTS)}")
-
-        valid_task_ids = {t.task_id for t in tasks}
-        defective_ids = sorted(
-            {str(tid) for tid in parsed.get("defective_task_ids") or [] if str(tid) in valid_task_ids}
+        reviewed = len(tasks) - unavailable_count - uncertain_count
+        quality = SourceQualityResult(
+            reviewed=reviewed,
+            issue_count=len(defective_ids),
+            issues=sorted(defect_counts),
+            repair_recommendation="",
+            unavailable_count=unavailable_count,
+            uncertain_count=uncertain_count,
         )
-        raw_counts = parsed.get("defect_counts") or {}
-        defect_counts = {str(k): int(v) for k, v in raw_counts.items()} if isinstance(raw_counts, dict) else {}
-        rows = parsed.get("rows")
-        if not isinstance(rows, list):
-            rows = [{"task_id": t.task_id, "defective": t.task_id in defective_ids} for t in tasks]
+        if quality.verdict == Verdict.UNKNOWN:
+            raise ValueError(
+                f"QC assessment produced inconclusive verdict (reviewed={reviewed}, "
+                f"unavailable={unavailable_count}, uncertain={uncertain_count})"
+            )
 
         return QcPanelJudgment(
-            verdict=verdict,
-            defective_task_ids=defective_ids,
-            defect_counts=defect_counts,
+            verdict=normalize_qc_result(quality.verdict.value),
+            defective_task_ids=sorted(defective_ids),
+            defect_counts=dict(defect_counts),
             rows=rows,
         )

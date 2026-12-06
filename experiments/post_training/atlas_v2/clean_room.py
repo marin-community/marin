@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from marina.client import DEFAULT_MARINA_URL, applet_query
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.adapters.source_specs import extract_spdx_licenses_from_tags
@@ -38,6 +37,7 @@ from experiments.post_training.atlas_v2.models import (
     StageName,
     UpstreamHost,
     UpstreamPin,
+    normalize_qc_result,
     sha256_json,
     slug,
 )
@@ -215,11 +215,14 @@ def _map_grader_type(raw: str | None) -> GraderType:
 
 def fetch_live_catalog_reference(
     *,
-    marina_url: str = DEFAULT_MARINA_URL,
+    marina_url: str | None = None,
     applet_id: str = LIVE_ATLAS_APPLET_ID,
 ) -> list[LiveSourceSnapshot]:
     """Read-only SELECT of all sources from live Atlas Postgres via Marina."""
-    query = applet_query(marina_url, applet_id)
+    # Optional dependency: marina-client is installed in live-catalog environments, not minimal unit-test images.
+    from marina.client import DEFAULT_MARINA_URL, applet_query  # noqa: PLC0415
+
+    query = applet_query(marina_url or DEFAULT_MARINA_URL, applet_id)
     result = query(
         """
         SELECT source_id,
@@ -411,6 +414,11 @@ def _commit_clean_room_stage_receipt(
                 "disposition": "pass",
                 "qc_tier": "SAMPLE",
                 "verdict": snapshot.qc_verdict,
+                "qc_result": normalize_qc_result(snapshot.qc_verdict),
+                "issue_rate": 0.0,
+                "panel_size": snapshot.task_count,
+                "panel_uri": f"{DEFAULT_STORAGE_ROOT}/qc/{slug(source.source_id)}/sample/clean-room.parquet",
+                "panel_sha256": sha256_json({"source_id": source.source_id, "qc_verdict": snapshot.qc_verdict}),
                 "dropped_task_ids": [],
             },
             StageName.DECONTAMINATE: {

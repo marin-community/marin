@@ -39,6 +39,7 @@ from sqlalchemy.exc import IntegrityError as SqlAlchemyIntegrityError
 from sqlalchemy.pool import StaticPool
 
 from experiments.post_training.atlas_v2.models import (
+    CANONICAL_QC_RESULTS,
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_LEASE_TTL,
     AtlasCurrent,
@@ -64,6 +65,7 @@ from experiments.post_training.atlas_v2.models import (
     UpstreamHost,
     UpstreamPin,
     expand_cascade,
+    normalize_qc_result,
     sha256_json,
 )
 
@@ -219,6 +221,10 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("grader_type", Text),
         Column("shared_vs_separate_grader", Text),
         Column("grading_environment_json", Text),
+        Column("qc_result", Text),
+        Column("qc_issue_rate", Float),
+        Column("qc_panel_uri", Text),
+        Column("qc_panel_sha256", Text),
     )
 
     release_receipts = Table(
@@ -997,6 +1003,26 @@ class _SqlAtlasTx:
         grading_env = dict(raw_env) if isinstance(raw_env, dict) else None
         return grader_type, shared_vs_separate, grading_env
 
+    @staticmethod
+    def _extract_qc_review(
+        receipts: Mapping[StageName, StageReceipt],
+    ) -> tuple[str | None, float | None, str | None, str | None]:
+        qc = receipts.get(StageName.QC_REVIEW)
+        if qc is None:
+            return None, None, None, None
+        raw_result = qc.output_ref.get("qc_result") or qc.output_ref.get("verdict")
+        try:
+            qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
+        except ValueError:
+            qc_result = None
+        raw_rate = qc.output_ref.get("issue_rate")
+        qc_issue_rate = float(raw_rate) if isinstance(raw_rate, int | float) and not isinstance(raw_rate, bool) else None
+        raw_uri = qc.output_ref.get("panel_uri")
+        qc_panel_uri = str(raw_uri) if isinstance(raw_uri, str) and raw_uri.strip() else None
+        raw_sha = qc.output_ref.get("panel_sha256")
+        qc_panel_sha256 = str(raw_sha) if isinstance(raw_sha, str) and raw_sha.strip() else None
+        return qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256
+
     def query_snapshot_inputs(self) -> list[SnapshotSourceInput]:
         reg_t = TABLES["registry"]
         rows = (
@@ -1011,6 +1037,7 @@ class _SqlAtlasTx:
             sid = str(row["source_id"])
             receipts = self.get_valid_receipts(sid)
             grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
+            qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
             inputs.append(
                 SnapshotSourceInput(
                     source_id=sid,
@@ -1027,6 +1054,10 @@ class _SqlAtlasTx:
                     grader_type=grader_type,
                     shared_vs_separate_grader=shared_vs_separate,
                     grading_environment=grading_env,
+                    qc_result=qc_result,
+                    qc_issue_rate=qc_issue_rate,
+                    qc_panel_uri=qc_panel_uri,
+                    qc_panel_sha256=qc_panel_sha256,
                 )
             )
         return inputs
@@ -1104,11 +1135,23 @@ class _SqlAtlasTx:
             status_val = str(row["status"])
             receipts = self.get_valid_receipts(sid)
             grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
+            qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
             if status_val == SourceStatus.AVAILABLE.value and (grader_type is None or shared_vs_separate is None):
                 raise PrerequisiteMissingError(
                     f"Available source {sid!r} cannot be snapshotted without Stage 4 dedup "
                     f"grader_type and shared_vs_separate_grader "
                     f"(got grader_type={grader_type!r}, shared_vs_separate_grader={shared_vs_separate!r})"
+                )
+            if status_val == SourceStatus.AVAILABLE.value and (
+                qc_result not in CANONICAL_QC_RESULTS
+                or qc_issue_rate is None
+                or qc_panel_uri is None
+                or qc_panel_sha256 is None
+            ):
+                raise PrerequisiteMissingError(
+                    f"Available source {sid!r} cannot be snapshotted without a valid Stage 7 qc_review "
+                    f"verdict, issue_rate, and panel_uri/sha256 "
+                    f"(got qc_result={qc_result!r}, qc_issue_rate={qc_issue_rate!r}, qc_panel_uri={qc_panel_uri!r})"
                 )
             receipts_map = {s.value: str(r.receipt_id) for s, r in receipts.items()}
             dup = dup_by_source.get(sid)
@@ -1131,6 +1174,10 @@ class _SqlAtlasTx:
                     grader_type=grader_type,
                     shared_vs_separate_grader=shared_vs_separate,
                     grading_environment_json=_to_json(grading_env) if grading_env is not None else None,
+                    qc_result=qc_result,
+                    qc_issue_rate=qc_issue_rate,
+                    qc_panel_uri=qc_panel_uri,
+                    qc_panel_sha256=qc_panel_sha256,
                 )
             )
 
@@ -1652,6 +1699,10 @@ class SqlAtlasDb:
                         grading_environment=(
                             _from_json(r["grading_environment_json"]) if r["grading_environment_json"] else None
                         ),
+                        qc_result=r["qc_result"],
+                        qc_issue_rate=float(r["qc_issue_rate"]) if r["qc_issue_rate"] is not None else None,
+                        qc_panel_uri=r["qc_panel_uri"],
+                        qc_panel_sha256=r["qc_panel_sha256"],
                     )
                     for r in rows
                 ]
