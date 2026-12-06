@@ -18,7 +18,8 @@ trials:
   batch: X0299
   date: '2026-12-06'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0299
-  wandb: []
+  wandb:
+  - belay-X0299-seed0
   settings:
     embed_gated_norm: 'false'
     final_gated_norm: 'false'
