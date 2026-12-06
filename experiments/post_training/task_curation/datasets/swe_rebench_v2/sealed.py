@@ -3,8 +3,8 @@
 
 """Sealed SWE-rebench-V2.1 repaired cohort declaration."""
 
-# Build provenance: the unmerged atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort
-# through datasets/repair_releases.py and
+# The atlas-env-audit branch at 71f91c2cd0 records the canonical release cut in
+# datasets/repair_releases.py and binds its receipts in
 # ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
 
 from finestore.rl.status_taxonomy import DataRestriction
