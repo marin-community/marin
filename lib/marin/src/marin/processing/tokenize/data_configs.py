@@ -59,6 +59,7 @@ def lm_mixture_data_config(
     max_train_batches: dict[str, int] | None = None,
     num_validation_sequences: dict[str, int] | None = None,
     shuffle_before_trainval_split: bool = True,
+    validation_document_fraction: dict[str, float] | None = None,
     mixture_block_size: int | None = None,
     block_cross_document_attention: bool = True,
 ) -> LmDataConfig:
@@ -74,6 +75,8 @@ def lm_mixture_data_config(
         max_train_batches: Maximum number of batches to use for the training set per dataset.
         num_validation_sequences: Number of validation sequences to take from the training set per dataset.
         shuffle_before_trainval_split: Whether to shuffle before splitting into train/val. Defaults to True.
+        validation_document_fraction: Fraction of each named dataset's documents to hold out for validation,
+            chosen by document content so the split survives cache rebuilds. See ``LmDataConfig``.
         block_cross_document_attention: Whether to mask attention across document boundaries.
     """
     component_configs = {name: step_to_lm_mixture_component(step) for name, step in components.items()}
@@ -98,6 +101,7 @@ def lm_mixture_data_config(
         max_train_batches=max_train_batches,
         num_validation_sequences=num_validation_sequences,
         shuffle_before_trainval_split=shuffle_before_trainval_split,
+        validation_document_fraction=validation_document_fraction,
         block_cross_document_attention=block_cross_document_attention,
         **kwargs,
     )
