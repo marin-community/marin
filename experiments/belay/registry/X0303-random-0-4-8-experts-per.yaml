@@ -13,3 +13,9 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 89bf1022a8c55ed1bfb7ce054ee4e8db75b8972b
+potential:
+  score: 5
+  rationale: 'No result yet: held on a 1-node grant (needs 2); escalated'
+  model: claude-opus-5-5
+  date: '2026-12-06'
+  inputs_digest: abb80d7e554f
