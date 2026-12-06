@@ -6,6 +6,7 @@
 import io
 import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -164,6 +165,8 @@ def run_convert(
         )
         discovered = _discover_matching_files(manifest, source.converter.source_format)
         if not discovered:
+            archived_paths = sorted(str(f["relpath"]) for f in manifest.get("files") or () if isinstance(f, dict))
+            archived_exts = sorted({Path(p).suffix.lower() or "<none>" for p in archived_paths})
             return commit_stage_exclusion(
                 db=db,
                 lock=lock,
@@ -171,8 +174,16 @@ def run_convert(
                 stage=StageName.CONVERT,
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
-                output_ref={"error": "no raw files matched source_format"},
-                exclusion_reason="empty-source",
+                output_ref={
+                    "error": (
+                        f"no raw files matched expected source_format={source.converter.source_format.value!r}; "
+                        f"archived_extensions={archived_exts}, archived_files={archived_paths[:20]}"
+                    ),
+                    "expected_source_format": source.converter.source_format.value,
+                    "archived_extensions": archived_exts,
+                    "archived_files": archived_paths[:20],
+                },
+                exclusion_reason="converter-format-mismatch",
             )
 
         all_raw_records: list[dict[str, Any]] = []

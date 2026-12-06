@@ -373,3 +373,55 @@ def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure
 
     rolled_back = atlas_db.get_atlas_current()
     assert rolled_back is not None and rolled_back.load_id == rel_1.load_id
+
+
+def test_convert_distinguishes_format_mismatch_from_truly_empty_dataset(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    # 1) Archive has a .csv file while converter expects JSONL -> converter-format-mismatch (NOT empty-source).
+    mismatch_dir = tmp_path / "csv_only"
+    mismatch_dir.mkdir()
+    (mismatch_dir / "data.csv").write_text("prompt,answer\nhello,world\n", encoding="utf-8")
+    src_mismatch = make_source(source_id="demo/format-mismatch", repo="demo/format-mismatch")
+    deps_mismatch = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/format-mismatch": mismatch_dir},
+        licenses_by_repo={"demo/format-mismatch": ("MIT",)},
+    )
+    out_mismatch = run_batch_pipeline(
+        db=atlas_db,
+        deps=deps_mismatch,
+        specs=[src_mismatch],
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    assert out_mismatch.outcomes[0].final_status == SourceStatus.EXCLUDED
+    row_mismatch = atlas_db.get_registry_row("demo/format-mismatch")
+    assert row_mismatch is not None and row_mismatch.exclusion_reason == "converter-format-mismatch"
+    conv_receipt = atlas_db.get_valid_receipt("demo/format-mismatch", StageName.CONVERT)
+    assert conv_receipt is not None
+    assert conv_receipt.output_ref["archived_extensions"] == [".csv"]
+    assert conv_receipt.output_ref["archived_files"] == ["data.csv"]
+
+    # 2) Archive has a matching .jsonl file with 0 rows -> empty-source.
+    empty_dir = tmp_path / "empty_jsonl"
+    empty_dir.mkdir()
+    (empty_dir / "tasks.jsonl").write_text("", encoding="utf-8")
+    src_empty = make_source(source_id="demo/truly-empty", repo="demo/truly-empty")
+    deps_empty = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/truly-empty": empty_dir},
+        licenses_by_repo={"demo/truly-empty": ("MIT",)},
+    )
+    out_empty = run_batch_pipeline(
+        db=atlas_db,
+        deps=deps_empty,
+        specs=[src_empty],
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    assert out_empty.outcomes[0].final_status == SourceStatus.EXCLUDED
+    row_empty = atlas_db.get_registry_row("demo/truly-empty")
+    assert row_empty is not None and row_empty.exclusion_reason == "empty-source"

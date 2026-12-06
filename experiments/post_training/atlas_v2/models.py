@@ -611,11 +611,15 @@ class GroupedActionItem:
     evidence_uris: list[str]
 
 
+INFRA_BLOCK_STATUS_LABEL = "Blocked on infra fixes"
+
+
 @dataclass(frozen=True)
-class PendingInfraBlock:
+class UnresolvableSourceInfraBlock:
     source_id: str
     action_items: list[InfraActionItem]
     evidence_uri: str
+    status_label: str = INFRA_BLOCK_STATUS_LABEL
 
 
 @dataclass(frozen=True)

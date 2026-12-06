@@ -15,7 +15,6 @@ from experiments.post_training.atlas_v2.models import (
     ControlMode,
     ExecutionMode,
     InfraActionItem,
-    PendingInfraBlock,
     PrerequisiteMissingError,
     RLSource,
     SourceLock,
@@ -24,6 +23,7 @@ from experiments.post_training.atlas_v2.models import (
     StageReceipt,
     TaskSpec,
     TriageClassification,
+    UnresolvableSourceInfraBlock,
     seeded_sample,
     slug,
 )
@@ -153,7 +153,7 @@ def _commit_runtime_outcome(
     triage: TriageSummary,
     report_uri: str,
     report_sha256: str,
-) -> StageReceipt | PendingInfraBlock:
+) -> StageReceipt | UnresolvableSourceInfraBlock:
     if triage.infra_action_items:
         with db.transaction() as tx:
             tx.record_ingest_action_items(
@@ -166,7 +166,7 @@ def _commit_runtime_outcome(
             )
             tx.set_source_status(source.source_id, SourceStatus.PENDING)
             tx.release_source_lock(lock)
-        return PendingInfraBlock(
+        return UnresolvableSourceInfraBlock(
             source_id=source.source_id,
             action_items=triage.infra_action_items,
             evidence_uri=report_uri,
@@ -235,7 +235,7 @@ def run_runtime_check(
     max_concurrency: int = DEFAULT_CONCURRENCY,
     sample_size: int = DEFAULT_CONTROL_SAMPLE_SIZE,
     storage_root: str = DEFAULT_STORAGE_ROOT,
-) -> StageReceipt | PendingInfraBlock:
+) -> StageReceipt | UnresolvableSourceInfraBlock:
     """Execute Stage 6 (runtime_check) atomically for a single source."""
     with db.stage_lease(
         source_id=source.source_id,

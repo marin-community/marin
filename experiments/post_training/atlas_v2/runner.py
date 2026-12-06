@@ -13,7 +13,6 @@ from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
     GroupedActionItem,
     InfraActionItem,
-    PendingInfraBlock,
     ReleaseReceipt,
     RevocationEvent,
     RLSource,
@@ -22,6 +21,7 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageName,
     StageReceipt,
+    UnresolvableSourceInfraBlock,
     is_blocked_receipt,
 )
 from experiments.post_training.atlas_v2.release.compat_probe import (
@@ -98,7 +98,7 @@ class SourceRunOutcome:
     final_status: SourceStatus
     executed_stages: list[StageName]
     receipts: dict[StageName, StageReceipt]
-    infra_block: PendingInfraBlock | None = None
+    infra_block: UnresolvableSourceInfraBlock | None = None
 
 
 @dataclass(frozen=True)
@@ -191,7 +191,7 @@ def _run_one_stage(
     stage: StageName,
     verb: RunVerb,
     ctx: RunContext,
-) -> StageReceipt | PendingInfraBlock:
+) -> StageReceipt | UnresolvableSourceInfraBlock:
     if stage == StageName.LICENSE_CHECK:
         return run_license_check(
             db=db,
@@ -324,7 +324,7 @@ def run_source_pipeline(
     stop_idx = PER_SOURCE_STAGES.index(stop_after)
     target_stages = PER_SOURCE_STAGES[: stop_idx + 1]
     executed: list[StageName] = []
-    infra_block: PendingInfraBlock | None = None
+    infra_block: UnresolvableSourceInfraBlock | None = None
 
     while True:
         valid = db.get_valid_receipts(source.source_id)
@@ -338,7 +338,7 @@ def run_source_pipeline(
         result = _run_one_stage(db=db, deps=deps, source=source, stage=next_stage, verb=verb, ctx=ctx)
         executed.append(next_stage)
 
-        if isinstance(result, PendingInfraBlock):
+        if isinstance(result, UnresolvableSourceInfraBlock):
             infra_block = result
             break
         if is_blocked_receipt(result):
