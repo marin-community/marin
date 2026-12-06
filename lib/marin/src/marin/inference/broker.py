@@ -130,9 +130,10 @@ class InferenceBroker:
             self._worker_metadata[worker_id] = metadata
             self._worker_heartbeats[worker_id] = self._clock()
 
-    def heartbeat(self, worker_id: str) -> None:
+    def heartbeat(self, worker_id: str, metadata: InferenceWorkerMetadata) -> None:
         with self._lock:
             self._update_readiness()
+            self._worker_metadata.setdefault(worker_id, metadata)
             self._worker_heartbeats[worker_id] = self._clock()
 
     def finish(self) -> None:
