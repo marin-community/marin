@@ -52,8 +52,8 @@ trials:
   baseline: belay-X0299-control 3.0262 (same commit, seed 0)
   step_time_change: +1%
 potential:
-  score: 5
-  rationale: +0.0021 at equal data (noise), 5% faster step; equal-time run pending -> 5
+  score: 6
+  rationale: -0.0063 at equal time (5% faster); +0.0021 noise at equal data; ladder and MFU not run -> 6
   model: claude-opus-5-5
   date: '2026-12-06'
-  inputs_digest: 6f21f18c15b2
+  inputs_digest: c8566a0bb105
