@@ -29,7 +29,7 @@ _RPA_V3_VMEM_LIMIT_BYTES = MappingProxyType(
     }
 )
 _RPA_V3_WIDE_DECODE_TILES = (4096, 2048)
-FUSED_KV_APPEND_MAX_TOKENS = 32
+_WIDE_DECODE_MAX_TOKENS = 32
 _FUSED_KV_PREFILL_LIMITS = MappingProxyType(
     {
         pltpu.ChipVersion.TPU_V5P: 65_536,
@@ -234,7 +234,7 @@ def _tpu_v3(
     decode_block = (512 if sliding_window is not None else 1024) if append else 2048
     decode_compute_block = 512
     decode_cores = 1
-    if append and sliding_window is None and q.shape[0] <= FUSED_KV_APPEND_MAX_TOKENS and q.shape[2] == 4:
+    if append and sliding_window is None and q.shape[0] <= _WIDE_DECODE_MAX_TOKENS and q.shape[2] == 4:
         if chip == pltpu.ChipVersion.TPU_V6E and q.shape[1] == 1:
             decode_block, decode_compute_block = _RPA_V3_WIDE_DECODE_TILES
         elif chip == pltpu.ChipVersion.TPU_V5P and q.shape[1] == 2:
