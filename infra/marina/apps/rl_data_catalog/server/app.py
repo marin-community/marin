@@ -18,6 +18,13 @@ from sqlalchemy.engine import Connection
 from taskcompendium.source_fingerprints import DuplicateReview
 
 from ..migrate import apply_migrations  # noqa: TID252
+from .atlas_v2_bridge import (
+    active_v2_load,
+    apply_atlas_v2_schema,
+    overlay_v2_source_statuses,
+    overlay_v2_sources_payload,
+    v2_status_counts,
+)
 from .admission_projection import available_filtration
 from .audit import register_audit_routes
 from .cohort_summaries import COHORT_SUMMARY_VERSION, materialize_cohort_summaries
@@ -166,6 +173,7 @@ def table_source_record(source: dict[str, Any]) -> dict[str, Any]:
 
 def migrate(connection: Connection) -> None:
     apply_migrations(connection)
+    apply_atlas_v2_schema(connection)
 
     def rows(sql: str, parameters: dict[str, Any]) -> list[dict[str, Any]]:
         result = connection.execute(text(sql), parameters)
@@ -492,9 +500,14 @@ def create_api(services: AppletServices) -> FastAPI:
                         **{key: projected[key] for key in ("notes", "exclusion_claims", "pending_claims")},
                     }
                 records.append(record)
+            v2_load = active_v2_load(connection)
+            counts_out = inventory["counts"]
+            if v2_load is not None:
+                records = overlay_v2_source_statuses(connection, v2_load, records)
+                counts_out = v2_status_counts(v2_load)
         return {
             "sources": records,
-            "counts": inventory["counts"],
+            "counts": counts_out,
             "snapshot_id": metadata["snapshot_id"],
             "synced_at": effective_synced_at(metadata),
         }
@@ -502,9 +515,10 @@ def create_api(services: AppletServices) -> FastAPI:
     @api.get("/sources")
     def sources(projection: SourceProjection = SourceProjection.COMPLETE) -> dict[str, Any]:
         with engine.connect() as connection:
+            v2_load = active_v2_load(connection)
             metadata = loaded_catalog(connection)
             input_key = inventory_cache_key(connection, metadata["load_id"])
-            cached = inventory_responses.get(projection)
+            cached = inventory_responses.get(projection) if v2_load is None else None
             if cached is not None and cached.input_key == input_key:
                 return cached.payload
             lifecycle = connection.execute(text(LIFECYCLE_SELECT), {"load_id": metadata["load_id"]}).mappings().one()
@@ -632,16 +646,22 @@ def create_api(services: AppletServices) -> FastAPI:
                     }
                 )
             final_key = inventory_cache_key(connection, metadata["load_id"])
-        payload = {
-            "sources": (
-                [table_source_record(row) for row in inventory] if projection == SourceProjection.TABLE else inventory
-            ),
-            "snapshot_id": metadata["snapshot_id"],
-            "created_at": metadata["created_at"],
-            "synced_at": effective_synced_at(metadata),
-            "daytona_snapshot_limit": DAYTONA_SAFE_SNAPSHOT_LIMIT,
-            "counts": lifecycle["counts"],
-        }
+            payload = {
+                "sources": (
+                    [table_source_record(row) for row in inventory]
+                    if projection == SourceProjection.TABLE
+                    else inventory
+                ),
+                "snapshot_id": metadata["snapshot_id"],
+                "created_at": metadata["created_at"],
+                "synced_at": effective_synced_at(metadata),
+                "daytona_snapshot_limit": DAYTONA_SAFE_SNAPSHOT_LIMIT,
+                "counts": lifecycle["counts"],
+            }
+            if v2_load is not None:
+                return overlay_v2_sources_payload(
+                    connection, v2_load, payload, lifecycle_rows=lifecycle_rows
+                )
         # A concurrent input change must not leave a cached mixture of versions.
         # Store at most one payload per projection; HTTP headers are never cached.
         if final_key == input_key:
@@ -1167,5 +1187,51 @@ def create_api(services: AppletServices) -> FastAPI:
                     },
                 )
         return Response(record["content"], media_type="text/plain", headers={"ETag": record["sha256"]})
+
+    @api.get("/load-meta")
+    def load_meta() -> dict[str, Any]:
+        with engine.connect() as connection:
+            v2_load = active_v2_load(connection)
+            if v2_load is not None:
+                return {
+                    "load_id": v2_load["load_id"],
+                    "previous_load_id": v2_load["previous_load_id"],
+                    "main_commit_sha": v2_load["main_commit_sha"],
+                    "available_sources": v2_load["available_sources"],
+                    "pending_sources": v2_load["pending_sources"],
+                    "excluded_sources": v2_load["excluded_sources"],
+                    "deprecated_sources": v2_load["deprecated_sources"],
+                    "total_tasks": v2_load["total_tasks"],
+                    "created_at": v2_load["created_at"],
+                    "is_live": True,
+                }
+            metadata = loaded_catalog(connection)
+            return {
+                "load_id": metadata["load_id"],
+                "snapshot_id": metadata["snapshot_id"],
+                "created_at": metadata["created_at"],
+                "loaded_at": metadata["loaded_at"],
+                "is_live": True,
+            }
+
+    @api.get("/status")
+    def status() -> dict[str, Any]:
+        with engine.connect() as connection:
+            v2_load = active_v2_load(connection)
+            if v2_load is None:
+                raise HTTPException(404, "Atlas v2 status unavailable (legacy catalog active)")
+            raw_actions = v2_load["open_action_items_json"]
+            actions = json.loads(raw_actions) if isinstance(raw_actions, str) else list(raw_actions or [])
+            return {
+                "load_id": v2_load["load_id"],
+                "status_counts": {
+                    "Available": v2_load["available_sources"],
+                    "Pending": v2_load["pending_sources"],
+                    "Excluded": v2_load["excluded_sources"],
+                    "Deprecated": v2_load["deprecated_sources"],
+                },
+                "total_tasks": v2_load["total_tasks"],
+                "open_action_list": actions,
+            }
 
     return api
