@@ -1,0 +1,15 @@
+id: X0302
+slug: cheap-hashed-bigrams-sparse-row-adam
+name: Cheap hashed bigrams (sparse row Adam)
+category: Embeddings and inputs
+summary: '**Title:** Re-introduce and optimize bi-grams (cheap X0009) **Track:** speedrun **Category:** Embeddings and inputs
+  **Idea:** Restore X0009''s hashed bigram AttnRes source, but make its cost scale with tokens, not table size (modded-nanogpt
+  `track_1_short/ngram_table.py`, minus sharding): 1. bf16 table; Adam with beta1 = 0 and one fp32 second moment per row (X0174''s
+  math). 2. Gradient w.r.t. the…'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433972921
+  author: daniel-monroe
+  approved_by: ClassicLarry
