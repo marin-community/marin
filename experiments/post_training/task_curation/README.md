@@ -13,6 +13,10 @@ The recipe names the source IDs, assigns them to selection families, sets
 family quotas and pins the complete heldout inputs in retained storage.
 The step filters heldout overlap and cross-source duplicates before sampling,
 then writes canonical `task_spec` Parquet for training and evaluation.
+Globally unique task identity across sources is the composite pair `(source_id, task.id)`,
+joined losslessly as `<source_id>::<task_id>` via `taskcompendium.task_key` (`TaskKey`,
+`format_task_key`, `parse_task_key`), where `source_id` never contains `::` and parsing splits on
+the first `::`.
 See [task selection](../../../docs/references/task-curation.md#final-task-selection) for the recipe and
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).

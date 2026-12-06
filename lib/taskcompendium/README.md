@@ -107,7 +107,7 @@ for publication, execution, and retry/resume contracts.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Stable identity for this task. |
+| `id` | Stable identity for this task **within its source**. Globally unique task identity is the composite pair `(source_id, task.id)`, serialized losslessly as `<source_id>::<task_id>` via `taskcompendium.task_key` (`TaskKey`, `format_task_key`, `parse_task_key`). `source_id` must not contain `::`, so parsing on the first `::` preserves any `:`, `/`, `@`, or `::` inside `task.id`. |
 | `context` | An ordered conversation, optionally ending in an unfinished assistant text message. |
 | `environment_requirements` | Required capabilities, pinned initial workspace, and named tool-provider contracts. |
 | `final_tools` | An ordered list of functions that terminate a chat. They are not backed by a tool provider. |
