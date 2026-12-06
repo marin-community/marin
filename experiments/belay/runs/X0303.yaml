@@ -1,0 +1,13 @@
+experiment: X0303
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: random 0/4/8 routed experts per token per layer
+    flags:
+    - --model-set
+    - random_active_experts_per_layer=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
