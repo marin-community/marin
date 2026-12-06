@@ -1,0 +1,12 @@
+id: X0301
+slug: no-gates-on-any-norm
+name: No gates on any norm
+category: Normalization
+summary: 'Track: speedrun'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433651981
+  author: daniel-monroe
+  approved_by: ClassicLarry
