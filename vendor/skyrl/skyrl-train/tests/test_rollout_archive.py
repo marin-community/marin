@@ -3,7 +3,6 @@
 
 import json
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 from finestore.reader import ReadView
@@ -103,7 +102,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         Model(),
         ShellboxContext((ShellSimMachineFactory(),)),
         RetrySettings(),
@@ -212,7 +211,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         FailingModel(),
         ShellboxContext(),
         RetrySettings(),
@@ -263,7 +262,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         DirectModelClient(UnavailableEngine()),
         ShellboxContext(),
         RetrySettings(max_retries=0),
@@ -293,7 +292,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         MalformedModel(),
         ShellboxContext(),
         RetrySettings(),
@@ -333,7 +332,7 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
     )
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         TimedOutModel(),
         ShellboxContext(),
         RetrySettings(),
@@ -366,7 +365,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
         cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        WholeTaskProjection(cfg),
         InvalidReasoningModel(),
         ShellboxContext(),
         RetrySettings(),

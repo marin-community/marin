@@ -26,7 +26,7 @@ from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
 from verifyit.spec import NumericSpec
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
 
-from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
+from cloud.iris.tests.task_worker_fixtures import ScriptedClient, sampled_reply
 
 
 @pytest.fixture
@@ -111,7 +111,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
     )
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient(replies),
         ShellboxContext(),
         agents=agent_harnesses(agent),
@@ -160,7 +160,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
     )
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         WaitingClient(),
         ShellboxContext((ShellSimMachineFactory(),)),
         agents=agent_harnesses(agent),
@@ -215,7 +215,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
     request = TaskRequestBatch(rows=(*rows, task_input(lowered_task(text_task("inline"), "pi"))))
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([sampled_reply()] * 3),
         ShellboxContext((machines,)),
         agents=agent_harnesses(agent),
