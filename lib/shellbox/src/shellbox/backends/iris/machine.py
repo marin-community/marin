@@ -12,13 +12,15 @@ import math
 import os
 import re
 import shlex
+import stat
 import tarfile
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -26,6 +28,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cli.connect import ControllerEndpoint, connect_controller
 from iris.client import IrisClient, Job, Task
+from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
@@ -35,60 +38,48 @@ from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSE
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
-from shellbox.image import RegistryImage
+from shellbox.image import RegistryImage, TaskResource
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutcomeUnknown,
-    CommandSemantics,
     ExecSetupFailed,
-    ExecutionRequirements,
     ExitReason,
     GuestHelperFailed,
     GuestPathError,
+    Machine,
     MachineCancelled,
+    MachineCapability,
     MachineResourceExhausted,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
     ProcessScope,
+    RequestNotSent,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    check_guest_file,
+    matches_execution_requirements,
+    read_file_script,
+    write_file_script,
 )
+from shellbox.task import MachineFactory
+from shellbox.transfer import upload_resource_archive
 
 # The worker runs `docker exec` or `kubectl exec` with the command as argv, and Linux caps one
 # argument at 128 KiB (MAX_ARG_STRLEN). An upload chunk travels base64-encoded inside one
 # `sh -c` script, so 64 KiB of data (87,384 encoded bytes) leaves room for the target path.
 TRANSFER_CHUNK_BYTES = 64 * 1024
-# Guest path classes, as exit statuses above those sh and coreutils use for their own failures, and their errnos.
-PATH_ERRNOS = {101: errno.EISDIR, 102: errno.ENOENT, 103: errno.ENOTDIR, 104: errno.EACCES, 106: errno.ENAMETOOLONG}
-# Classifies why "$p" cannot be used, with sh builtins and ``test`` only; falling through means no path fault.
-# The walk drops one trailing component per pass, so it ends within the path's depth. ``test`` cannot tell a
-# looping link from a dangling one, so both report ENOENT.
-CLASSIFY_PATH = (
-    'if [ ${{#p}} -ge 4096 ]; then exit 106; fi; if [ -d "$p" ]; then exit 101; fi; '
-    'if [ -e "$p" ]; then [ -{access} "$p" ] || exit 104; else a=$p; while :; do '
-    'leaf=${{a##*/}}; [ ${{#leaf}} -le 255 ] || exit 106; [ ! -L "$a" ] || exit 102; '
-    "case $a in */*) a=${{a%/*}}; a=${{a:-/}};; *) a=.;; esac; "
-    '[ ! -e "$a" ] || break; done; [ -d "$a" ] || exit 103; [ -x "$a" ] || exit 104; {missing}; fi; '
-)
-# Prints the size of a readable file; a directory exits 101 before anything is read.
-READ_FILE = 'if [ ! -d "$p" ] && [ -r "$p" ]; then wc -c < "$p"; exit; fi; ' + (
-    CLASSIFY_PATH.format(access="r", missing="exit 102") + "exit 1"
-)
-# Creates or truncates a file, then classifies only a failed attempt: a dangling link may still be writable.
-WRITE_FILE = (
-    "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
-    # ``true``, not the special builtin ``:``, whose failed redirection would exit a POSIX shell.
-    'if { [ -d "$d" ] || mkdir -p -- "$d"; } && true > "$p"; then exit 0; fi; '
-    + CLASSIFY_PATH.format(access="w", missing='[ -w "$a" ] || exit 104')
-    + "exit 1"
-)
+READ_FILE_SIZE = read_file_script('wc -c < "$p"')
+TRUNCATE_FILE = write_file_script('true > "$p"')
 
 logger = logging.getLogger(__name__)
+
+GUEST_TIMEOUT = 'if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 "$@"; fi; shift; exec "$@"'
+GUEST_TIMEOUT_GRACE = 30.0
 
 DEFAULT_MEMORY_MB = 2048
 DEFAULT_DISK_MB = 10240
@@ -132,13 +123,15 @@ def _raise_if_unreachable(error: BaseException) -> None:
     """Report a controller that stayed unreachable through the Iris client's own retry as ``MachineUnavailable``."""
     if isinstance(error, MachineUnavailable):
         return
+    if _never_connected(error):
+        raise RequestNotSent(f"Iris request was never sent: {error}") from error
     if (isinstance(error, ConnectError) and error.code == Code.UNAVAILABLE) or isinstance(
         error, (ConnectionError, httpx.ConnectError)
     ):
         raise MachineUnavailable(f"Iris controller unavailable: {error}") from error
 
 
-def never_connected(error: BaseException) -> bool:
+def _never_connected(error: BaseException) -> bool:
     """The request failed to open a connection, so the controller never received it."""
     cause: BaseException | None = error
     while cause is not None:
@@ -236,7 +229,7 @@ class ExecOutput:
     stderr: str
 
 
-class IrisMachine:
+class IrisMachine(Machine):
     """One Iris task container; file transfer uses bounded base64 exec calls."""
 
     def __init__(
@@ -367,21 +360,18 @@ class IrisMachine:
         return response.stdout
 
     async def _path_checked(self, script: str, path: str) -> str:
-        """Run a ``READ_FILE`` or ``WRITE_FILE`` script on a caller-chosen ``path``.
+        """Run a file transfer script on a caller-chosen ``path``.
 
         A classified path fault raises ``GuestPathError``; any other failure is the guest helpers'.
         """
         response = await self._script(f"LC_ALL=C; p={shlex.quote(path)}; {script}")
-        if (code := PATH_ERRNOS.get(response.exit_code)) is not None:
-            raise GuestPathError(code, os.strerror(code), path)
-        if response.exit_code:
-            raise GuestHelperFailed(f"Iris command failed ({response.exit_code}): {response.stderr or response.stdout}")
+        check_guest_file(response.exit_code, response.stderr or response.stdout, path)
         return response.stdout
 
     async def _upload_bytes(self, data: bytes, target: str, *, caller_path: bool = False) -> None:
         quoted = shlex.quote(target)
         if caller_path:
-            await self._path_checked(WRITE_FILE, target)
+            await self._path_checked(TRUNCATE_FILE, target)
         else:
             await self._checked(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))} && : > {quoted}")
         for offset in range(0, len(data), TRANSFER_CHUNK_BYTES):
@@ -392,7 +382,7 @@ class IrisMachine:
         self, source: str, limit: int | None = None, *, caller_path: bool = False
     ) -> tuple[bytes, bool]:
         quoted = shlex.quote(source)
-        measured = self._path_checked(READ_FILE, source) if caller_path else self._checked(f"wc -c < {quoted}")
+        measured = self._path_checked(READ_FILE_SIZE, source) if caller_path else self._checked(f"wc -c < {quoted}")
         size = int((await measured).strip())
         count = size if limit is None else min(size, limit)
         chunks = []
@@ -403,7 +393,7 @@ class IrisMachine:
             if len(chunks[-1]) != length:
                 # The pipeline reports only its encoder's status; a file that vanished reads as a short chunk.
                 if caller_path:
-                    await self._path_checked(READ_FILE, source)
+                    await self._path_checked(READ_FILE_SIZE, source)
                 raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {offset} of {source}")
         return b"".join(chunks), size > count
 
@@ -418,6 +408,23 @@ class IrisMachine:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
     async def run(self, command: Command) -> Result:
+        timeout = command.timeout
+        if command.timeout_in_guest and timeout is not None and timeout > 0 and command.argv:
+            started = time.monotonic()
+            result = await self._run(
+                replace(
+                    command,
+                    argv=("sh", "-c", GUEST_TIMEOUT, "shellbox-timeout", f"{timeout:g}s", *command.argv),
+                    timeout=timeout + GUEST_TIMEOUT_GRACE,
+                    timeout_in_guest=False,
+                )
+            )
+            if result.exit_code == 137 and time.monotonic() - started >= timeout:
+                return replace(result, reason=ExitReason.TIMED_OUT)
+            return result
+        return await self._run(command)
+
+    async def _run(self, command: Command) -> Result:
         if self._closed:
             raise MachineTerminated("Machine is closed")
         if command.user is not None and command.user not in await self._user_identity():
@@ -467,7 +474,7 @@ class IrisMachine:
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
             except Exception as error:
-                if _exec_was_refused(error) or never_connected(error):
+                if _exec_was_refused(error) or _never_connected(error):
                     raise MachineUnavailable(f"Iris exec was never sent: {error}") from error
                 raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
             if (failure := _command_failure(response)) is not None:
@@ -496,7 +503,7 @@ class IrisMachine:
                         detail = f"(exit {removed.exit_code}): {removed.stderr or removed.stdout}"
                         logger.warning("Could not remove Iris command capture files %s %s", paths, detail)
 
-    async def reset(self) -> None:
+    async def reset(self) -> bool:
         """Exclusively clear task roots and non-runtime processes; preserve mount points."""
         if self.spec.workdir == "/":
             raise MachineTerminated("Cannot reset the filesystem root as a task workdir")
@@ -510,6 +517,13 @@ class IrisMachine:
         except BaseException:
             await self.close()
             raise
+        return True
+
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is None:
+            await super().upload_resource(resource)
+        else:
+            await upload_resource_archive(self, resource)
 
     async def upload(self, source: Path, target: str) -> None:
         if source.is_dir():
@@ -526,12 +540,17 @@ class IrisMachine:
                 await self._script(f"rm -f {shlex.quote(remote_archive)}")
             return
         await self._upload_bytes(source.read_bytes(), target, caller_path=True)
+        mode = stat.S_IMODE(source.stat().st_mode)
+        await self._checked(f"chmod {mode:o} -- {shlex.quote(target)}")
 
     async def download_file(self, source: str, target: Path) -> None:
         """Download one file; a directory raises ``GuestPathError`` with ``EISDIR`` before any transfer."""
         data, _ = await self._download_bytes(source, caller_path=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+    async def _write_file(self, target: str, data: bytes) -> None:
+        await self._upload_bytes(data, target, caller_path=True)
 
     async def download(self, source: str, target: Path) -> None:
         try:
@@ -579,14 +598,22 @@ class IrisMachine:
                 self.endpoint.close()
 
 
-class IrisMachineFactory:
+def _default_iris_controller_url() -> str | None:
+    """Read the controller address available to the current worker."""
+    if url := os.environ.get("IRIS_CONTROLLER_URL"):
+        return url
+    job = get_job_info()
+    return job.controller_address if job is not None else None
+
+
+class IrisMachineFactory(MachineFactory):
     """Submit a CPU-only Iris SANDBOX job from a registry image.
 
     Secret references are resolved only at job submission. A factory configured
     with secrets must be reserved for trusted private grading, never actor jobs.
     """
 
-    backend: Backend = Backend.GVISOR
+    backend: Backend = Backend.IRIS
 
     def __init__(
         self,
@@ -598,8 +625,8 @@ class IrisMachineFactory:
         disk_mb: int = DEFAULT_DISK_MB,
         secret_env: Mapping[str, SecretSpec] | None = None,
     ):
-        if (cluster is None) == (controller_url is None):
-            raise ValueError("Specify exactly one Iris cluster or controller URL")
+        if cluster is not None and controller_url is not None:
+            raise ValueError("Specify either an Iris cluster or a controller URL")
         self.cluster = cluster
         self.controller_url = controller_url
         self.scheduling_timeout = scheduling_timeout
@@ -614,14 +641,16 @@ class IrisMachineFactory:
             raise UnsupportedMachineSpec("Iris requires a registry image reference")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
-        check_execution_requirements(
-            requirements,
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return matches_execution_requirements(
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.PERSISTENT_PROCESS,
             image_reference=source.reference,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> IrisMachine:
@@ -637,9 +666,16 @@ class IrisMachineFactory:
                         raise
                 else:
                     if status.state == TaskState.RUNNING:
-                        created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
-                        if created.exit_code:
-                            raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        if spec.workdir:
+                            created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
+                            if created.exit_code:
+                                raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        else:
+                            default = await asyncio.to_thread(machine._exec_sync, ["pwd", "-L"])
+                            workdir = default.stdout.removesuffix("\n")
+                            if default.exit_code or not PurePosixPath(workdir).is_absolute():
+                                raise RuntimeError(f"Cannot resolve Iris image workdir: {default.stderr}")
+                            machine.spec = replace(spec, workdir=workdir)
                         return machine
                     if status.state is TaskState.KILLED:
                         raise MachineCancelled(f"Iris sandbox task was killed before running: {status.error_message}")
@@ -655,8 +691,16 @@ class IrisMachineFactory:
                 error.add_note(f"Sandbox cleanup failed: {cleanup_error}")
             raise
 
+    @cached_property
+    def _controller(self) -> str | None:
+        if self.cluster is not None:
+            return None
+        return self.controller_url or _default_iris_controller_url()
+
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
-        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self.controller_url)
+        if self.cluster is None and self._controller is None:
+            raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
+        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self._controller)
         url, credentials = endpoint.url, endpoint.credentials
         client = None
         job = None

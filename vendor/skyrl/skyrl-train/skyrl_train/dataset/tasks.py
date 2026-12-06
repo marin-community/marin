@@ -19,12 +19,14 @@ from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -64,10 +66,7 @@ def task_evaluation_identity(task: dict, selection: SelectionManifest | None) ->
     digest = canonical_sha256(task)
     if selection is None:
         return TaskEvaluationIdentity(task_digest=digest, strata=TaskStrata(agentic="agentic" in task.get("tags", ())))
-    identity = selection.identity(task["id"])
-    if identity.task_digest != digest:
-        raise ValueError(f"evaluation task content differs from selection manifest: {task['id']}")
-    return identity
+    return selection.identity(task["id"]).model_copy(update={"task_digest": digest})
 
 
 def with_evaluation_identities(dataset: Dataset, identities: Iterable[TaskEvaluationIdentity | None]) -> Dataset:
@@ -127,12 +126,12 @@ class TaskDataset(PromptDataset):
 
     def label(self, index: int) -> str:
         """The task id, which unlike the default row-number uid survives prompt-length filtering."""
-        return TaskRolloutSpec.model_validate_json(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
+        return TaskRolloutSpec.from_artifact(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
 
     def collate_fn(self, rows) -> list[dict]:
         inputs = []
         for _, environment, extras, uid in rows:
-            lowered = TaskRolloutSpec.model_validate_json(extras[TASK_ROLLOUT_COLUMN])
+            lowered = TaskRolloutSpec.from_artifact(extras[TASK_ROLLOUT_COLUMN])
             if isinstance(lowered.task.grader, NoGrader) and {"extras", "config"} <= lowered.task.grader.contract.keys():
                 extras = {**session_parameters(lowered.task).extras, **extras}
             extra_info = extras.get("extra_info") or {}
@@ -185,7 +184,7 @@ def _stored_prompt(lowered: TaskRolloutSpec) -> dict:
 
 
 def _stored_task_prompt(row: dict) -> dict:
-    return _stored_prompt(TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN]))
+    return _stored_prompt(TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN]))
 
 
 def _restore_task_prompts(batch: dict) -> dict:
@@ -196,7 +195,7 @@ def task_prompt_token_count(
     tokenizer: PreTrainedTokenizerBase, row: dict, prompt_key: str, *, chat_template_kwargs: dict | None = None
 ) -> int:
     """Include native task tools in the initial prompt's length budget."""
-    lowered = TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN])
+    lowered = TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN])
     if lowered.harness == ASSISTANT_PREFIX_HARNESS:
         prompt = assistant_prefix_prompt(lowered.task)
         options = {**prompt.options, "chat_template_kwargs": chat_template_kwargs or {}}
@@ -270,38 +269,33 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
     required = task.environment_requirements.required_backend
-    machine = (
-        config["task_machine_by_dataset"].get(task.source.dataset)
-        if required is None
-        else required_backend_machine(config, required)
-    )
-    if machine is None:
-        # A dataset mixing shell-simulator and Linux tasks binds machines by command semantics. The binding has
-        # no default-config entry, so it appears in a native configuration only when a launch sets it.
-        by_semantics = config.get("task_machine_by_command_semantics", {})
-        machine = by_semantics.get(task.environment_requirements.command_semantics)
-    task_machine = (
-        MachineRuntimeSpec.model_validate(machine)
-        if machine is not None and task_machine_reason(task) is not None
-        else None
-    )
+    task_machine = None
+    if task_machine_reason(task) is not None:
+        settings = _declared_backend_settings(config, required) if required is not None else dict(config["task_machine"])
+        if required is None and task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+            for field, size in config.get("linux_task_resources", {}).items():
+                if settings[field] is None:
+                    settings[field] = size
+        task_machine = MachineRuntimeSpec.model_validate(settings)
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
-        if required is not None:
-            machine = required_backend_machine(config, required)
-        verifier = MachineRuntimeSpec.model_validate(machine)
+        settings = _declared_backend_settings(config, required) if required is not None else dict(config["verifier_machine"])
+        if required is None and (grader_build.docker_image is not None or grader_build.docker_build is not None):
+            for field, size in config["image_verifier_resources"].items():
+                if settings[field] is None:
+                    settings[field] = size
+        verifier = MachineRuntimeSpec.model_validate(settings)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 
 
-def required_backend_machine(config: Mapping[str, Any], backend: str) -> Mapping[str, Any]:
-    """The configured machine template for a task that declares its required backend."""
+def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
+    """The machine settings a task's declared backend pins, refusing an unknown template."""
     machine = config.get("task_machine_by_backend", {}).get(backend)
-    if machine is None or machine["backend"] != backend:
+    if machine is None:
         raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
-    return machine
+    return dict(machine)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:

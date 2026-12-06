@@ -152,7 +152,7 @@ location. Review requests are cached under `CACHE_DIR/review-cache` unless
 `--review-cache` selects another location. `GLM_BULK_TOKEN` supplies credentials.
 Package-backed and image graders retain their normal environment prerequisites.
 `--image-backend daytona` selects a remote image grader for local curation.
-`--image-backend gvisor` requires an authenticated Iris driver inside the
+`--image-backend iris` requires an authenticated Iris driver inside the
 execution cluster with Pod networking; a controller URL alone is insufficient.
 Worker-image and coordinator flags apply only to Iris execution.
 Use `--input-root`, `--input-file` or `--input` only when deliberately replacing

@@ -11,9 +11,9 @@ import pyarrow.parquet as pq
 import pytest
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import run
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
