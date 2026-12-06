@@ -1,7 +1,7 @@
 # Understanding `MARIN_PREFIX`
 
 Marin uses a storage prefix as the default root for experiment artifacts. Set the
-`MARIN_PREFIX` environment variable to choose the root for a run.
+`MARIN_PREFIX` variable in the experiment's environment to choose the root for a run.
 
 ## What is the Prefix Used For?
 
@@ -17,9 +17,9 @@ their existing locations. See [Lazy artifacts](lazy-artifacts.md).
 
 ## Specifying the Prefix
 
-Set `MARIN_PREFIX` in the environment the experiment runs in. Run the
+From the repository root, run the
 [two-step example](https://github.com/marin-community/marin/blob/main/experiments/tutorials/hello_world.py)
-from the repository root to write artifacts under a local directory.
+to write artifacts under a local directory.
 
 ```bash
 export MARIN_PREFIX=./local_store

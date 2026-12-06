@@ -3,7 +3,7 @@
 Marin's execution model is built around **lazy artifacts**: typed, identity-keyed handles
 that describe what to build without doing any work at definition time. An experiment script
 constructs `ArtifactStep[T]` handles, lowers them to a runnable step graph, and hands the
-graph to `StepRunner`. The runner reuses successful builds of fixed-version artifacts.
+graph to `StepRunner`.
 
 ## Artifacts: `name@version` handles
 
