@@ -1943,6 +1943,12 @@ def ladder(args) -> None:
     label += suffix
     extra, suffix = okls_extras(extra)
     label += suffix
+    sparrow = os.environ.get("MUON_SPARROW") or "0"
+    if sparrow not in ("0", "1"):
+        raise ValueError(f"MUON_SPARROW must be 0 or 1, got {sparrow!r}")
+    if sparrow == "1":
+        # Operator node sparrow (arXiv 2611.31513): the Sparrow direction on the MuonH groups (optimizer.muon_sparrow).
+        extra, label = (*extra, "muon_sparrow=true"), label + "-sparrow"
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
@@ -2710,11 +2716,21 @@ def air_table(kind: str, steps: int, alpha_div: float = 8.0, cumulative_mult: fl
     return {"path": rel, "seq": kind, "entry": entry, "file_n": steps, "digest": digest}
 
 
+def air_env(env, name: str, default: str) -> str:
+    """One AIR shape setting read under either spelling: this line's ``AIR_<name>`` or the operator-center line's
+    ``ELR_AIR_<name>`` (operator-optimizer integration, 2026-12-06). An arm command written for either branch then
+    sets the same recipe; both set to different values is an error, never a silent pick."""
+    a, b = env.get(f"AIR_{name}"), env.get(f"ELR_AIR_{name}")
+    if a is not None and b is not None and float(a) != float(b):
+        raise ValueError(f"AIR_{name}={a!r} and ELR_AIR_{name}={b!r} disagree; set one")
+    return a if a is not None else b if b is not None else default
+
+
 def air_table_from_env(steps: int, env=None) -> dict | None:
     env = os.environ if env is None else env
     kind = env.get(AIR_ENV) or None
-    alpha_div = float(env.get("AIR_ALPHA_DIV", "8"))
-    cumulative_mult = float(env.get("AIR_CUM_MULT", "1"))
+    alpha_div = float(air_env(env, "ALPHA_DIV", "8"))
+    cumulative_mult = float(air_env(env, "CUM_MULT", "1"))
     if kind is None and (alpha_div != 8.0 or cumulative_mult != 1.0):
         raise ValueError("AIR shape and cumulative-angle settings require ELR_AIR")
     return None if kind is None else air_table(kind, steps, alpha_div, cumulative_mult)
