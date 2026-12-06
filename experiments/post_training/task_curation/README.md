@@ -20,7 +20,7 @@ for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiment
 The #105 loop-judge mix (see [marin-logbooks #105](https://github.com/marin-community/marin-logbooks/issues/105))
 is pinned in `recipes/mochi-loop-judge-105-mix-v2.json`: six released families — calibforge
 (lowered), curriculum_easy, math_tir, polaris, reasoning_gym and swe_rebench —
-each admitted through its publisher's validation receipt, with the frozen
+each declared with its canonical Atlas `source_id`, with the frozen
 `mochi-closure-115` protocol panel (64 tasks per family) excluded from the
 final mix. Every family retains its full post-exclusion pool; the training
 arms weight steps per family at rollout time rather than sampling the pool.
