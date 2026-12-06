@@ -1566,6 +1566,8 @@ def run_finished(experiment: str, *, dry_run: bool) -> None:
     body = updated(read_thread(registry_id) or "", new_title, number, section, analysis)
     earlier = {}
     for i, t in enumerate(trials):
+        if not t.get("wandb"):  # a planned trial that never launched has nothing to reproduce
+            continue
         trial_experiment, key = run_parts(t["wandb"][0])
         earlier[i + 1] = reproduce(trial_experiment, t["commit"], key)
     body = with_reproduce(body, earlier)  # sections written before posts carried a Reproduce line
@@ -1593,11 +1595,12 @@ def run_finished(experiment: str, *, dry_run: bool) -> None:
         print(f"{experiment} recorded; {len(rungs_left)} other rung(s) or sweep value(s) of {registry_id} still running")
         say_next("stop (the last one to finish scores the entry)")
         return
-    if is_sweep_member(experiment):  # the sweep is complete: it is judged by its best value
-        overall, status = sweep_verdict(trials, baseline)
+    if is_sweep_member(experiment) and (judged := sweep_verdict(trials, baseline)) is not None:
+        overall, status = judged  # the sweep is complete: it is judged by its best value
         if idea is not None:
             report_idea(idea.id, {"state": "recorded", "result": {**result, "summary": status}}, dry_run=dry_run)
-    if spec.track in LADDER_RUNGS:  # the ladder is complete: it is judged by its projection to hero compute
+    # A complete ladder (every rung) is judged by its projection to hero compute; one rung on its own keeps its verdict.
+    if spec.track in LADDER_RUNGS and ladder_complete(load_entry(registry_id)):
         overall, status = record_projection(registry_id, dry_run=dry_run)
         if idea is not None:
             report_idea(idea.id, {"state": "recorded", "result": {**result, "summary": status}}, dry_run=dry_run)
@@ -1661,10 +1664,24 @@ def sweep_members_left(trials: list[dict], finished: str, live: set[str]) -> lis
     return sorted(e for e in members if e != finished and (e in live or latest[e].get("loss") is None))
 
 
-def sweep_verdict(trials: list[dict], baseline: Baseline) -> tuple[Verdict, str]:
+def ladder_complete(entry: dict) -> bool:
+    """Every rung of the projection basis has a result on the entry, so its ladder can be projected."""
+    return set(PROJECTION_BASIS.rung_flops) <= set(latest_ladder_trials(entry))
+
+
+def trial_delta(trial: dict) -> float | None:
+    """The trial's Δ vs its control (the loss Δ when both are recorded), or None before it has a result."""
+    values = trial.get("loss_delta") or trial.get("delta")
+    return float(values[0]) if values else None
+
+
+def sweep_verdict(trials: list[dict], baseline: Baseline) -> tuple[Verdict, str] | None:
     """A finished sweep's verdict (a win if any value won) and status line naming its best value, from each member's
-    latest trial (for speedrun, the equal-time one when it ran)."""
-    scored = [(t["delta"][0], t) for e, t in latest_by_experiment(trials).items() if is_sweep_member(e)]
+    latest trial with a result (for speedrun, the equal-time one when it ran). None when no member has one."""
+    latest = latest_by_experiment(trials).items()
+    scored = [(d, t) for e, t in latest if is_sweep_member(e) and (d := trial_delta(t)) is not None]
+    if not scored:
+        return None
     delta, best = min(scored, key=lambda pair: pair[0])
     overall = overall_verdict([verdict(d, baseline) for d, _ in scored])
     return overall, f"sweep {overall}: best {best['variant']} (Δ {delta:+.4f})"

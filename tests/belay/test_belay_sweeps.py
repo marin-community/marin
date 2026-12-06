@@ -3,8 +3,8 @@
 
 import pytest
 
-from experiments.belay.__main__ import sweep_members_left, sweep_verdict
-from experiments.belay.config import TRACKS, Track
+from experiments.belay.__main__ import ladder_complete, sweep_members_left, sweep_verdict
+from experiments.belay.config import PROJECTION_BASIS, TRACKS, Track
 from experiments.belay.results import Verdict
 from experiments.belay.submit import is_sweep_member, parse_sweep, registry_of, sweep_members
 
@@ -53,6 +53,27 @@ def test_a_finished_sweep_is_judged_by_its_best_value_using_each_values_latest_t
         trial("t003", "belay-X0229v1-seed0-t", -0.002, "cap, qk_mult=22.6"),  # v1's equal-time result
         trial("t004", "belay-X0229v3-seed0", -0.006, "cap, qk_mult=30"),
     ]
-    overall, status = sweep_verdict(trials, TRACKS[Track.SPEEDRUN])
+    judged = sweep_verdict(trials, TRACKS[Track.SPEEDRUN])
+    assert judged is not None
+    overall, status = judged
     assert overall is Verdict.WIN
     assert "best cap, qk_mult=30" in status
+
+
+def test_a_sweep_member_without_a_result_is_left_out_of_the_verdict() -> None:
+    trials = [trial("t001", "belay-X0287v1-seed0", -0.006, "init 2x"), trial("t002", "belay-X0287v2-seed0")]
+    judged = sweep_verdict(trials, TRACKS[Track.SPEEDRUN])
+    assert judged is not None and "best init 2x" in judged[1]
+    assert sweep_verdict([trial("t001", "belay-X0287v1-seed0")], TRACKS[Track.SPEEDRUN]) is None
+
+
+def test_only_a_ladder_with_every_rung_recorded_is_projected() -> None:
+    one_rung = {"trials": [{"id": "t001", "rung": "competitive-d768", "delta": [-0.03]}]}
+    assert not ladder_complete(one_rung)
+    every_rung = {
+        "trials": [
+            {"id": f"t{i}", "rung": f"competitive-{r}", "delta": [-0.01]}
+            for i, r in enumerate(PROJECTION_BASIS.rung_flops)
+        ]
+    }
+    assert ladder_complete(every_rung)
