@@ -1,0 +1,14 @@
+experiment: X0298v2
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: Bowtie widths, layer_widths=640/512/256/256/512/640
+    flags:
+    - --model-set
+    - layer_widths=640/512/256/256/512/640
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+    shared: belay-X0298v1-control
