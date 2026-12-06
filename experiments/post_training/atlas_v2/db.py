@@ -453,6 +453,16 @@ class AtlasTx(Protocol):
         reason: str,
     ) -> DeprecationEvent: ...
 
+    def record_source_audit_event(
+        self,
+        *,
+        event_type: str,
+        source_id: str,
+        previous_status: str,
+        new_status: str,
+        reason: str,
+    ) -> None: ...
+
     def update_registry_digests(
         self,
         *,
@@ -844,6 +854,29 @@ class _SqlAtlasTx:
             replacement_source_id=replacement_source_id,
             reason=reason.strip(),
             created_at=now,
+        )
+
+    def record_source_audit_event(
+        self,
+        *,
+        event_type: str,
+        source_id: str,
+        previous_status: str,
+        new_status: str,
+        reason: str,
+    ) -> None:
+        audit_t = TABLES["source_audit_events"]
+        self._conn.execute(
+            insert(audit_t).values(
+                event_id=str(uuid4()),
+                event_type=event_type,
+                source_id=source_id,
+                previous_status=previous_status,
+                new_status=new_status,
+                replacement_source_id=None,
+                reason=reason.strip(),
+                created_at=_to_iso(self._now()),
+            )
         )
 
     def update_registry_digests(

@@ -29,6 +29,7 @@ Every source advances through one unified loop from its earliest missing valid s
 - `env_condense` — Forks an `Available` parent with condensed Dockerfiles, enforcing exact prompt/answer/grader subset integrity, inheriting Stages `1/2/7/8`, and running fresh `5/6/9`.
 - `grader_normalize` — Clusters duplicate graders across `Available` sources and queues targeted revocations.
 - `cross_source_overlap` — Computes cross-source MinHash/prompt overlap clusters for UI deduplication groups.
+- `qc_drop` — Prunes known-defective task rows from the stored Stage 7 QC panel of an `Available` source, joining strictly by canonical `TaskKey`, and hands off to `atlas improve`: revokes `dedup` (cascading through `commit_db`, demoting to `Pending`), records a fresh `dedup` receipt over the pruned `tasks.parquet` with full qc_drop provenance, and leaves Stages `5..9` due for the next worker pass. Prompts, answers, and graders are never edited — retained rows must be exact members of the parent `tasks.parquet` — and the prior frozen Available load keeps serving until the next release cut.
 
 ## Core Invariants
 1. **Single valid receipt per `(source_id, stage)`** enforced by a partial unique index (`WHERE revoked_at IS NULL`).
@@ -54,6 +55,15 @@ uv run python -m experiments.post_training.atlas_v2.cli run-source --source AI-M
 # Inspect status or revoke a stage with downstream cascade
 uv run python -m experiments.post_training.atlas_v2.cli status --dsn /tmp/atlas_v2.db
 uv run python -m experiments.post_training.atlas_v2.cli revoke --dsn /tmp/atlas_v2.db --source AI-MO:numina_math --stage convert --reason "converter update"
+
+# Revoke from a stage (selective cascade) and re-queue a source through its remaining stages.
+# Against PostgreSQL the revocation stands and the due stages are picked up by the next
+# iris-worker pass; against a local SQLite DSN the due stages also execute locally.
+uv run python -m experiments.post_training.atlas_v2.cli improve --dsn /tmp/atlas_v2.db --source AI-MO:numina_math --from-stage build_env --reason "qc_drop re-run"
+
+# Prune known-defective task rows from the stored Stage 7 QC panel (verdicts bad/some_issues
+# by default) and hand off to atlas-improve; --apply-improve also re-runs the due stages.
+uv run python -m experiments.post_training.atlas_v2.cli qc-drop --dsn /tmp/atlas_v2.db --source Marin:thoughtcrime
 
 # Verify 100% status/exclusion parity against live Atlas (read-only SELECT -> isolated local SQLite)
 uv run python -m experiments.post_training.atlas_v2.cli verify-parity

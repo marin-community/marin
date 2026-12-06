@@ -39,12 +39,17 @@ from experiments.post_training.atlas_v2.clean_room import (
 )
 from experiments.post_training.atlas_v2.db import (
     POSTGRES_DSN_PREFIXES,
+    AtlasDb,
     LocalAtlasDb,
     deprecate_source,
     open_atlas_db,
     revoke_source,
 )
 from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import compute_cross_source_overlap
+from experiments.post_training.atlas_v2.enrichment.qc_drop import (
+    DEFAULT_DROP_VERDICTS,
+    run_qc_drop,
+)
 from experiments.post_training.atlas_v2.iris_worker import (
     NoopEnvBuilder,
     NoopQcJudge,
@@ -54,6 +59,8 @@ from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ControlMode,
+    RLSource,
+    RunVerb,
     SourceFormat,
     StageName,
     TaskSpec,
@@ -71,6 +78,7 @@ from experiments.post_training.atlas_v2.runner import (
     format_infra_action_list,
     group_action_items,
     run_batch_pipeline,
+    run_source_pipeline,
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
@@ -78,7 +86,7 @@ from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCor
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
-from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -122,6 +130,219 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
             sort_keys=True,
         )
     )
+
+
+def _open_cli_store(storage_root: str) -> ObjectStore:
+    if storage_root.startswith(("s3://", "gs://")):
+        return S3ObjectStore()
+    return LocalObjectStore(Path(storage_root))
+
+
+def _build_local_source_deps(
+    *,
+    source_id: str,
+    fixture_dir: Path | None,
+    store: ObjectStore,
+    storage_root: str,
+    scratch_dir: Path,
+) -> tuple[PerSourceDeps, RLSource]:
+    """Build run-source-style deps for a local improve re-run of one real origin/main source."""
+    raw_map = all_sources()
+    if source_id not in raw_map:
+        raise click.ClickException(f"Unknown origin/main source_id: {source_id!r}")
+    raw_source = raw_map[source_id]
+    git_sha = current_git_sha()
+    spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
+    use_main_recipe = isinstance(raw_source.config, CurationRecipe)
+    use_real_grader = use_main_recipe and (fixture_dir is not None or source_id == "AI-MO:numina_math")
+    effective_fixture = (
+        fixture_dir
+        if fixture_dir is not None
+        else _write_sample_fixture(
+            scratch_dir / "fixture",
+            source_id=source_id,
+            source_format=spec.converter.source_format,
+            use_numina_schema=use_main_recipe and source_id == "AI-MO:numina_math",
+        )
+    )
+    deps = PerSourceDeps(
+        store=store,
+        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: extract_declaration_spdx_licenses(raw_source)}),
+        upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
+        env_builder=NoopEnvBuilder(),
+        runtime_runner=(
+            TaskCompendiumControlExecutor(
+                controls_by_source=(
+                    {source_id: raw_source.config.controls}
+                    if isinstance(raw_source.config, CurationRecipe) and raw_source.config.controls is not None
+                    else None
+                )
+            )
+            if use_real_grader
+            else _CleanRoomRuntimeRunner()
+        ),
+        triage_judge=NoopTriageJudge(),
+        qc_judge=NoopQcJudge(),
+        benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+        git_ancestor_fn=lambda a, b: True,
+        row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
+        storage_root=storage_root,
+    )
+    return deps, spec
+
+
+def _improve_local_or_report(
+    *,
+    db: AtlasDb,
+    dsn: str,
+    source_id: str,
+    fixture_dir: Path | None,
+    storage_root: str,
+) -> dict[str, Any]:
+    """Execute the due improve stages locally (SQLite only) or report them for the next worker pass."""
+    if dsn.startswith(POSTGRES_DSN_PREFIXES):
+        valid = db.get_valid_receipts(source_id)
+        due = [s.value for s in PER_SOURCE_STAGES if s not in valid]
+        return {"due_stages": due, "executed_stages": [], "note": "next iris-worker pass re-runs the due stages"}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        store = _open_cli_store(storage_root)
+        deps, spec = _build_local_source_deps(
+            source_id=source_id,
+            fixture_dir=fixture_dir,
+            store=store,
+            storage_root=storage_root,
+            scratch_dir=Path(tmp_dir),
+        )
+        outcome = run_source_pipeline(
+            db=db,
+            deps=deps,
+            source=spec,
+            verb=RunVerb.IMPROVE,
+            stage_commit_sha=current_git_sha(),
+            main_commit_sha=current_git_sha(),
+            on_main=True,
+        )
+    return {
+        "due_stages": [],
+        "executed_stages": [s.value for s in outcome.executed_stages],
+        "final_status": outcome.final_status.value,
+    }
+
+
+@cli.command(name="improve")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option("--source", "source_id", required=True, help="Source ID to improve.")
+@click.option(
+    "--from-stage",
+    "from_stage",
+    type=click.Choice([s.value for s in StageName]),
+    required=True,
+    help="Earliest stage to revoke (cascades to dependent downstream stages).",
+)
+@click.option("--reason", required=True, help="Mandatory audit reason for the revocation.")
+@click.option(
+    "--storage-root",
+    default=DEFAULT_STORAGE_ROOT,
+    show_default=True,
+    help="Object storage root holding stage outputs (local execution only).",
+)
+@click.option(
+    "--fixture-dir",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+    help="Optional local raw fixture directory for the local re-run.",
+)
+def improve_cmd(
+    dsn: str, source_id: str, from_stage: str, reason: str, storage_root: str, fixture_dir: Path | None
+) -> None:
+    """Revoke from --from-stage (selective downstream cascade) and re-queue the source through its remaining stages.
+
+    The prior frozen Available load keeps serving until the next release cut. Against a
+    PostgreSQL DSN the revocation stands and the due stages are picked up by the next
+    iris-worker pass; against a local SQLite DSN the due stages also execute locally.
+    """
+    db = _open_db(dsn)
+    event = revoke_source(
+        db, source_id=source_id, stage=StageName(from_stage), reason=reason, revoked_by_stage="atlas-improve"
+    )
+    improve = _improve_local_or_report(
+        db=db, dsn=dsn, source_id=source_id, fixture_dir=fixture_dir, storage_root=storage_root
+    )
+    click.echo(
+        json.dumps(
+            {
+                "source_id": source_id,
+                "revoked_stages": [s.value for s in event.revoked_stages],
+                "reasons": event.reasons,
+                "demoted_from_available": event.demoted_from_available,
+                **improve,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="qc-drop")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option("--source", "source_id", required=True, help="Available source ID to prune.")
+@click.option(
+    "--drop-verdicts",
+    default=",".join(DEFAULT_DROP_VERDICTS),
+    show_default=True,
+    help="Comma-separated QC panel verdicts whose task rows are dropped.",
+)
+@click.option(
+    "--apply-improve",
+    is_flag=True,
+    default=False,
+    help="Re-run the due stages 5..9 after pruning (local SQLite DSNs execute; Postgres stays queued).",
+)
+@click.option(
+    "--storage-root",
+    default=DEFAULT_STORAGE_ROOT,
+    show_default=True,
+    help="Object storage root holding the QC panel and tasks.parquet.",
+)
+@click.option(
+    "--fixture-dir",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+    help="Optional local raw fixture directory for the --apply-improve re-run.",
+)
+def qc_drop_cmd(
+    dsn: str,
+    source_id: str,
+    drop_verdicts: str,
+    apply_improve: bool,
+    storage_root: str,
+    fixture_dir: Path | None,
+) -> None:
+    """Prune known-defective task rows from the stored Stage 7 QC panel and hand off to atlas-improve."""
+    db = _open_db(dsn)
+    store = _open_cli_store(storage_root)
+    result = run_qc_drop(
+        db=db,
+        store=store,
+        source_id=source_id,
+        stage_commit_sha=current_git_sha(),
+        drop_verdicts=tuple(v.strip() for v in drop_verdicts.split(",") if v.strip()),
+        storage_root=storage_root,
+    )
+    payload: dict[str, Any] = {
+        "source_id": source_id,
+        "dropped_task_keys": result.dropped_task_keys,
+        "dropped_count": len(result.dropped_task_keys),
+        "retained_tasks": result.retained_tasks,
+        "parent_tasks": result.parent_tasks,
+        "drop_list_uri": result.drop_list_uri,
+        "drop_list_sha256": result.drop_list_sha256,
+        "revoked_stages": [s.value for s in result.revocation_event.revoked_stages],
+    }
+    if apply_improve:
+        payload |= _improve_local_or_report(
+            db=db, dsn=dsn, source_id=source_id, fixture_dir=fixture_dir, storage_root=storage_root
+        )
+    click.echo(json.dumps(payload, sort_keys=True))
 
 
 @cli.command(name="deprecate")
