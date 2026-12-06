@@ -26,10 +26,13 @@ Note that the Marin framework is agnostic to these choices and we can support ot
 
 Where possible, we use the same data formats as [Dolma](https://github.com/allenai/dolma). Where not possible, we try to use "natural" extensions that stick to the spirit of the format.
 
-The [Integration test](https://github.com/marin-community/marin/blob/main/tests/integration_test.py) provides a mini-version of
-all the steps.  To run the integration test (which should finish in less than 10
-minutes, and doesn't require a GPU/TPU), run:
+The CPU integration test converts and normalizes HTML fixtures, removes exact duplicates,
+tokenizes the remaining text, and trains a tiny model. The
+[pytest wrapper](https://github.com/marin-community/marin/blob/main/tests/test_integration_test.py)
+starts a local Iris cluster when `IRIS_CONTROLLER_URL` is unset. Leave
+`MARIN_CI_S3_PREFIX` unset to use the local fixtures and a temporary output directory.
 
 ```bash
-JAX_TRACEBACK_FILTERING=off PYTHONPATH=. python tests/integration_test.py --prefix var
+HF_HUB_OFFLINE=1 uv run --all-packages --extra cpu --extra dedup --no-default-groups --group dev \
+  pytest -o addopts= -m integration tests/test_integration_test.py
 ```
