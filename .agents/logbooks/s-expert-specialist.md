@@ -78,3 +78,17 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
   from copies at `s3://marin-us-east-02a/tmp/ttl=14d/sexpert-resume/`), hard mask with 5% / 10% probe. Then:
   S-only routing for a random fraction of all tokens (needs code).
 - Artifact: https://claude.ai/artifact/ELppB7FNXZM5L2aUyFmTWL
+
+### 2026-12-06 23:55 - Separability of the midtrain mix (`routing_analysis.py`, report `.../sexpert/analysis/routing_v1.json`)
+- Command: `python -m experiments.sexpert.routing_analysis s3://marin-us-east-02a/marin/tmp/ttl=30d/sexpert/analysis/routing_v1.json
+  sx003-e384-r2:2424,606,1212,1818 sx004-mask-r2:2424 sx001-e96-r2:2424` (H100x8, dropless local, ~196k tokens per category).
+- Composition (zst bytes): Dolma 73% web / 21% sci PDF / 4% code / 1% math; Dolmino 28% HQ web / 21% math / 17% code /
+  17% synth QA / 5% sci PDF / 4% STEM crawl / 4% reasoning.
+- Routing (free, sx003@2424): Dolmino's own top-96 experts take 0.32-0.36 of its selections per layer (0.33-0.40 over
+  steps 606-2424; mask run same); all-8-in-top-96 0.4-4%. Usage JS vs Dolma per layer 0.017-0.051; per category (L4):
+  code 0.28, reasoning 0.20, math 0.11, synth QA 0.11, sci PDF 0.09, HQ web 0.04 (Dolma code 0.32).
+- Untrained restriction cost (sx003@2424): any 96 experts ~+0.8 nats per category; Dolmino-top-96 helps only code
+  (+0.29 vs +0.75 random). S and random 96 are equivalent.
+- Interpretation: Dolmino is a broad mix (a third routes like pretrain web); QB spreads every topic over all experts, so
+  no subset holds it. Favors training S as a standalone general sub-model (s-only, remap) over topic steering.
+- Caveats: analysis docs lacked BOS; first text classifier undertrained (0.67 acc), not used.
