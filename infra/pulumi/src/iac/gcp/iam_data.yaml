@@ -1054,6 +1054,7 @@ project_grants:
   - serviceAccount:service-748532799086@gcp-sa-cloudscheduler.iam.gserviceaccount.com
 - role: roles/cloudsql.client
   members:
+  - serviceAccount:iris-worker@hai-gcp-models.iam.gserviceaccount.com
   - serviceAccount:marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com
   - serviceAccount:ravwojdyla@rav-openathena.iam.gserviceaccount.com
 - role: roles/cloudsql.instanceUser
