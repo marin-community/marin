@@ -1317,11 +1317,9 @@ def test_released_source_with_source_id_admits_on_atlas_available_status(tmp_pat
     assert counts[release.uri].selected == 2
     assert len(read_tasks(destination)) == 2
 
-    # Fails closed when Atlas does not report the source_id as Available.
     with pytest.raises(ValueError, match="not Available in Atlas: AI-MO:numina_math"):
         write_training(config, (), (), tmp_path / "blocked.parquet", atlas_available=lambda ids, lid: frozenset())
 
-    # Without source_id, the existing admission probe-attempts requirement is preserved unchanged.
     no_source_id = release.model_copy(update={"source_id": None})
     no_sid_config = SelectionConfig(
         sources=(),
