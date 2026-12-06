@@ -396,8 +396,9 @@ def _synthesize_available_v2_source(
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
     if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
         qc_tier = "SAMPLE"
-    qc_verdict_raw = str(qc_ref.get("verdict") or "GOOD").upper().replace(" ", "_")
-    qc_result = qc_verdict_raw if qc_verdict_raw in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"} else "GOOD"
+    # Only advertise a QC verdict or "complete" assessment link when a real served assessment exists.
+    # Synthesized v2 rows do not have an atlas_assessments row backing /api/assessment, so they must
+    # honestly display "Not assessed" (result=None, issue_rate=None, assessment.status="pending").
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     return {
         "id": source_id,
@@ -425,8 +426,8 @@ def _synthesize_available_v2_source(
         "quality": qc_tier,
         "quality_review_status": None,
         "review_scope": qc_tier,
-        "result": qc_result,
-        "issue_rate": 0.0,
+        "result": None,
+        "issue_rate": None,
         "contamination_status": contam_status,
         "grader_type": primary_grader,
         "grader_type_counts": grader_counts or ({primary_grader: task_count} if primary_grader else {}),
@@ -443,7 +444,7 @@ def _synthesize_available_v2_source(
         "final_tasks_uri": v2["final_tasks_uri"],
         "final_tasks_sha256": v2["final_tasks_sha256"],
         "updated_at": updated_at,
-        "assessment": {"status": "complete"},
+        "assessment": {"status": "pending"},
     }
 
 

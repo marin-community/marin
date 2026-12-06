@@ -1221,11 +1221,15 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
     assert forge["grader_type"] in valid_graders
     assert forge["grading_environment"]["required_counts"] == {"separate": 4000}
     assert forge["quality"] != "QUICK"
-    assert forge["result"] != "BAD"
+    assert forge["result"] is None
+    assert forge["issue_rate"] is None
+    assert forge["assessment"]["status"] != "complete"
 
     numina = next(row for row in served_sources["sources"] if row["id"] == "project-numina:NuminaMath-LEAN")
     assert numina["filtration"]["state"] == "complete"
     assert numina["grader_type"] == "script"
     assert numina["grader_type"] in valid_graders
     assert numina["grading_environment"]["required_counts"] == {"separate": 4030}
+    assert numina["result"] is None
+    assert numina["assessment"]["status"] != "complete"
 
