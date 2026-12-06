@@ -605,7 +605,8 @@ def run_spec(
         evaluation_tasks = evaluation_source(
             evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
         )
-        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
+        # A holdout publishes at run time from the training rows, whose grader kind the
+        # preset's own invariants already gate; its summary does not exist yet.
         if holdout is None:
             _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
         tasks_for_evaluation = evaluation_tasks

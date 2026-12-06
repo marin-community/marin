@@ -36,6 +36,7 @@ from rigging.provenance import Provenance
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
+from experiments.post_training import rl_presets
 from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests.fixtures import (
@@ -362,6 +363,14 @@ def test_training_admits_remote_judges_only_when_the_preset_declares_it(selectio
     admitting = replace(learning, admits_judged_training=True)
     experiment = snowball.build_experiment(admitting, table=snowball_model.SNOWBALL)
     assert len(experiment.runs) == 1
+
+
+def test_admitting_judged_training_refuses_a_training_holdout(selection):
+    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
+    with pytest.raises(ValueError, match="training holdout cannot admit judge-graded"):
+        rl_presets.curriculum_preset(
+            replace(learning, admits_judged_training=True), name="judged", holdout=10, every=2, window=3
+        )
 
 
 @pytest.mark.parametrize("retry_budget", [None, 0, 3], ids=["default-retry", "disabled-retry", "custom-retry"])

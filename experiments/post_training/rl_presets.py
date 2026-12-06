@@ -461,6 +461,9 @@ class Preset:
             primary = self.evaluations[0] if len(self.evaluations) == 1 else None
             if primary is None or (primary.source, primary.file, primary.sample) != ("tasks", _HOLDOUT_FILE, None):
                 raise ValueError(f"a training holdout requires exactly one unsampled tasks/{_HOLDOUT_FILE} evaluation")
+            if self.admits_judged_training:
+                # The holdout panel publishes from the training rows and never re-checks grader kind.
+                raise ValueError("a training holdout cannot admit judge-graded training tasks")
         if self.export not in ("none", self.checkpoints):
             raise ValueError("export must be none or match checkpoints")
         if isinstance(self.recipe.layout.workload, Generation) and self.checkpoints != "none":
