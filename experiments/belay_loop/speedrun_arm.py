@@ -1778,6 +1778,26 @@ def norm_replay_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...
     return (*extra, f"radial_norm_replay={name}"), f"-nrp{stem}"
 
 
+SPARROW_SCOPE_ENV = "MUON_SPARROW_SCOPE"
+
+
+def sparrow_scope_extras(extra: tuple[str, ...], sparrow_on: bool, env=None) -> tuple[tuple[str, ...], str]:
+    """Node sparrow: MUON_SPARROW_SCOPE picks the Sparrow matrices (``up``, ``up_g`` default, ``up_g_attn``); it needs
+    MUON_SPARROW=1. The default adds nothing, so default-scope labels match r14008's."""
+    from experiments.grug.fast_track.grugmuon_stacked import SPARROW_SCOPES
+
+    scope = (os.environ if env is None else env).get(SPARROW_SCOPE_ENV) or ""
+    if not scope:
+        return extra, ""
+    if scope not in SPARROW_SCOPES:
+        raise ValueError(f"{SPARROW_SCOPE_ENV} must be one of {SPARROW_SCOPES}, got {scope!r}")
+    if not sparrow_on:
+        raise ValueError(f"{SPARROW_SCOPE_ENV}={scope} needs MUON_SPARROW=1")
+    if scope == "up_g":
+        return extra, ""
+    return (*extra, f"muon_sparrow_scope={scope}"), f"-sps{scope.replace('_', '')}"
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1941,6 +1961,8 @@ def ladder(args) -> None:
     if sparrow == "1":
         # Operator node sparrow (arXiv 2611.31513): the Sparrow direction on the MuonH groups (optimizer.muon_sparrow).
         extra, label = (*extra, "muon_sparrow=true"), label + "-sparrow"
+    extra, suffix = sparrow_scope_extras(extra, sparrow == "1")
+    label += suffix
     extra, suffix = adam_align_extras(extra)
     label += suffix
     extra, suffix = norm_replay_extras(extra)
