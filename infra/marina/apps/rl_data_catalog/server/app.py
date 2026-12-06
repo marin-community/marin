@@ -23,6 +23,7 @@ from .atlas_v2_bridge import (
     apply_atlas_v2_schema,
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
+    overlay_v2_taxonomy,
     v2_assessment_response,
     v2_source_response,
     v2_status_counts,
@@ -484,7 +485,11 @@ def create_api(services: AppletServices) -> FastAPI:
         own. The production backend and backend-blocker tables render the
         Backend Evidence page from the same canonical source.
         """
-        return taxonomy_tables(requirement_values=[requirement.value for requirement in Requirement])
+        tables = taxonomy_tables(requirement_values=[requirement.value for requirement in Requirement])
+        with engine.connect() as connection:
+            if active_v2_load(connection) is not None:
+                tables = overlay_v2_taxonomy(connection, tables)
+        return tables
 
     @api.get("/source-statuses")
     def source_statuses() -> dict[str, Any]:

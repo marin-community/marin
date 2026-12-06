@@ -772,6 +772,76 @@ def _synthesize_available_v2_source(
     }
 
 
+def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every Atlas v2 stage label and blocker/exclusion reason is typed in /api/taxonomy."""
+    stages = dict(tables.get("stage") or {})
+    stages.setdefault(
+        "Blocked on infra fixes",
+        {
+            "label": "Blocked on infra fixes",
+            "meaning": "Stage 6 runtime checks hit an infrastructure or harness failure (UnresolvableSourceInfraBlock); Stages 1-5 receipts remain intact.",
+            "clears": "Fix the underlying runner/sandbox/grader infra block and re-run Stage 6.",
+        },
+    )
+    reasons = dict(tables.get("reason") or {})
+    v2_defaults = {
+        "infra-block": (
+            "Infra block",
+            "Stage 6 runtime execution failed due to an infrastructure or harness integration error.",
+            "Resolve the infra block and re-run Stage 6.",
+        ),
+        "converter-format-mismatch": (
+            "Converter format mismatch",
+            "Raw archive files did not match the expected converter format.",
+            "Fix or add the matching converter and re-run Stage 3.",
+        ),
+        "empty-source": (
+            "Empty source",
+            "The raw archive contained zero convertible task files for the configured format.",
+            "Verify the upstream dataset format/converter and re-run Stage 3.",
+        ),
+        "archive-integrity-failed": (
+            "Archive integrity failed",
+            "Upstream raw archive failed SHA-256 or archive integrity verification.",
+            "Re-archive from a valid upstream revision.",
+        ),
+    }
+    for key, (label, meaning, clears) in v2_defaults.items():
+        reasons.setdefault(
+            key,
+            {"label": label, "meaning": meaning, "clears": clears, "owner": "atlas-v2", "pipeline_order": 50},
+        )
+    if _table_exists(connection, "atlas_v2_ingest_action_items"):
+        sigs = connection.execute(
+            text("SELECT DISTINCT signature FROM atlas_v2_ingest_action_items WHERE resolved_at IS NULL")
+        ).scalars()
+        for sig in sigs:
+            sig_str = str(sig or "").strip()
+            if sig_str and sig_str not in reasons:
+                reasons[sig_str] = {
+                    "label": sig_str.replace("_", " ").replace(":", " · "),
+                    "meaning": f"Atlas v2 unresolved infra action item ({sig_str}).",
+                    "clears": "Resolve the infra block and re-run Stage 6.",
+                    "owner": "atlas-v2",
+                    "pipeline_order": 60,
+                }
+    if _table_exists(connection, "atlas_v2_load_sources"):
+        excs = connection.execute(
+            text("SELECT DISTINCT exclusion_reason FROM atlas_v2_load_sources WHERE exclusion_reason IS NOT NULL")
+        ).scalars()
+        for exc in excs:
+            exc_str = str(exc or "").strip()
+            if exc_str and exc_str not in reasons:
+                reasons[exc_str] = {
+                    "label": exc_str.replace("-", " ").replace("_", " ").capitalize(),
+                    "meaning": f"Atlas v2 deterministic exclusion ({exc_str}).",
+                    "clears": "Resolve the underlying stage blocker and re-ingest.",
+                    "owner": "atlas-v2",
+                    "pipeline_order": 50,
+                }
+    return {**tables, "stage": stages, "reason": reasons}
+
+
 def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
     return {
         "Available": int(v2_load["available_sources"]),
