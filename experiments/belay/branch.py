@@ -129,6 +129,11 @@ def run_git(repo: Path, args: list[str], *, dry_run: bool) -> None:
         git(repo, *args)
 
 
+# The cut's cherry-picks skip the checkout's git hooks: a pre-commit hook that reformats a file fails the pick with no
+# conflict, which reads as a port that cannot be done. The cut's own gates lint everything carried.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+
+
 @dataclasses.dataclass
 class Rollover:
     """A weekly cut in progress: the commits to carry (with the idea each belongs to), how many are on the branch,
@@ -314,7 +319,8 @@ def carry(repo: Path, rollover: Rollover) -> str | None:
     the rollover saved, for a port (``finish_port``); returns it. Returns None once every commit is on the branch."""
     for commit in rollover.commits[rollover.carried :]:
         print(f"carrying {git(repo, 'log', '-1', '--format=%h %s', commit)}")
-        if subprocess.run(["git", "cherry-pick", "-x", commit], cwd=repo, capture_output=True).returncode != 0:
+        picked = subprocess.run(["git", *NO_HOOKS, "cherry-pick", "-x", commit], cwd=repo, capture_output=True)
+        if picked.returncode != 0:
             save_rollover(repo, rollover)
             return commit
         rollover.carried += 1
@@ -347,7 +353,7 @@ def finish_port(repo: Path, rollover: Rollover) -> str:
     if marked:
         raise SystemExit(f"refusing: conflict markers remain in {', '.join(marked)}.\nnext: remove them, git add")
     original = rollover.commits[rollover.carried]
-    git(repo, "-c", "core.editor=true", "cherry-pick", "--continue")
+    git(repo, *NO_HOOKS, "-c", "core.editor=true", "cherry-pick", "--continue")
     ported = git(repo, "rev-parse", "HEAD")
     rollover.ports[original] = ported
     rollover.carried += 1
