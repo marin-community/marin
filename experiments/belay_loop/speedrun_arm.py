@@ -317,6 +317,25 @@ def write_json(url: str, value) -> None:
 SINGLE_NODE_D1280 = ("--nodes", "1", "--grad-accum", "4")
 
 
+def hlw_setting(variant: str) -> str | None:
+    """The hlw_law setting whose head constant ``variant``'s model carries, or None for a variant without one."""
+    return HLW_RUNG_VARIANTS.get(variant) or SOFTCAP_HLW_VARIANTS.get(variant)
+
+
+def hlw_model_sets(variant: str, num_steps: int) -> tuple[str, ...]:
+    """``variant``'s model settings at ``num_steps`` updates. An hlw variant's ``logit_mult`` is its setting's
+    closed-form head constant at that horizon (hlw_law.training_c_at): unchanged at the setting's own step count, the
+    law's value for an equal-wall-clock arm that runs fewer steps (operator-optimizer, 2026-12-06)."""
+    model_sets = VARIANTS[variant][1]
+    setting = hlw_setting(variant)
+    if setting is None or int(num_steps) == _hlw_law.SETTINGS[setting][3]:
+        return model_sets
+    c = _hlw_law.training_c_at(setting, int(num_steps))
+    if sum(m.startswith("logit_mult=") for m in model_sets) != 1:
+        raise ValueError(f"{variant} should carry exactly one logit_mult, got {model_sets}")
+    return tuple(f"logit_mult={c!r}" if m.startswith("logit_mult=") else m for m in model_sets)
+
+
 def recipe_args(
     variant: str,
     seed: int,
@@ -338,7 +357,7 @@ def recipe_args(
         # q0160: a TPU host (or a same-layout reference smoke) splits the same global batch into microbatches.
         args += ["--grad-accum", str(grad_accum)]
     args += ["--run-id", run_id, "--seed", str(seed)]
-    opt_sets, model_sets = VARIANTS[variant]
+    opt_sets, model_sets = VARIANTS[variant][0], hlw_model_sets(variant, num_steps)
     for setting in (*opt_sets, *extra_opt):
         args += ["--opt-set", setting]
     for setting in model_sets:
@@ -1807,9 +1826,9 @@ def ladder(args) -> None:
     rung_steps = belay_s7.RUNGS[args.rung][1]
     steps = args.num_steps or rung_steps
     head_lr_mult = getattr(args, "head_lr_mult", 1.0)
-    if args.variant in HLW_RUNG_VARIANTS and (HLW_RUNG_VARIANTS[args.variant] != args.rung or steps != rung_steps):
-        raise SystemExit(f"{args.variant} carries the law c of {HLW_RUNG_VARIANTS[args.variant]} at its full step count; "
-                         f"got rung {args.rung} with {steps} steps")
+    if args.variant in HLW_RUNG_VARIANTS and HLW_RUNG_VARIANTS[args.variant] != args.rung:
+        raise SystemExit(f"{args.variant} carries the law c of {HLW_RUNG_VARIANTS[args.variant]}; got rung {args.rung}")
+    # Another step count (an equal-wall-clock arm): the head constant follows the horizon (hlw_model_sets).
     radial_lr_mult, rho_lr_mult = getattr(args, "radial_lr_mult", 1.0), getattr(args, "rho_lr_mult", 1.0)
     r0_mult = getattr(args, "r0_mult", 1.0)
     label, extra = ladder_label(
@@ -2022,7 +2041,7 @@ def ladder(args) -> None:
     metrics["adam_lr_mult"] = adam_mult  # node alr
     metrics["radial_muonh_cap"] = float(radial_cap if radial_cap is not None
                                         else 2.0 if "radial_muonh=softcap" in VARIANTS[args.variant][0] else 0.0)
-    metrics["logit_mult"] = float(next((float(m.split("=", 1)[1]) for m in VARIANTS[args.variant][1]
+    metrics["logit_mult"] = float(next((float(m.split("=", 1)[1]) for m in hlw_model_sets(args.variant, steps)
                                         if m.startswith("logit_mult=")), 1.0))  # node scr: hlw constant logged
     metrics["embed_lr_mult"] = 1.0 if embed_mult is None else embed_mult  # proposer j13431
     metrics["first_copy_in_index"] = float(index_url == f"{LAD_INDEX}/{tag}.json")
