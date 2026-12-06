@@ -10,10 +10,10 @@ Three samples land under ``RAW_ROOT`` in marin-us-east-02a:
 * ``midtrain/``: the same kind of sample of Dolma 3 Dolmino Mix (``allenai/dolma3_dolmino_mix-100B-1125``),
   with a held-out ``val`` split.
 * ``probe/{train,val}``: documents from the Dolmino pool (``allenai/dolma3_dolmino_pool``) that are not in
-  the Dolmino mix. Pool shards are drawn in proportion to their ingredient's share of the mix. A pool shard
-  whose ``(ingredient, file name)`` also appears in the mix is skipped (mix shards are subsamples of their
-  same-named pool shard); remaining documents are dropped if their id or exact text appears in the staged
-  midtrain sample. Each document goes to ``val`` with probability ``PROBE_VAL_FRACTION`` by a hash of its id.
+  the Dolmino mix. Pool shards are drawn in proportion to their ingredient's share of the mix. A pool document
+  is dropped when its id or exact text appears in a same-named mix shard (mix shards are drawn from their
+  same-named pool shard; ``stats.json`` records the overlap) or in the staged midtrain sample. Each document
+  goes to ``val`` with probability ``PROBE_VAL_FRACTION`` by a hash of its id.
 
 Usage: ``python -m experiments.sexpert.stage_olmo3 --part {pretrain,midtrain,probe}`` (probe needs midtrain). Run it
 with ``HF_HUB_DISABLE_XET=1`` (threaded Xet downloads hung the first midtrain staging). Copies are resumable.
@@ -125,7 +125,7 @@ def text_hash(text: str) -> bytes:
 def write_jsonl_gz(path: str, docs: list[dict]) -> None:
     with fsspec.open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as gz:
         for d in docs:
-            gz.write((json.dumps({"id": d["id"], "text": d["text"], "source": d.get("source", "")}) + "\n").encode())
+            gz.write((json.dumps({"id": d.get("id"), "text": d["text"], "source": d.get("source", "")}) + "\n").encode())
 
 
 def stage_midtrain(rng: random.Random) -> None:
@@ -139,36 +139,46 @@ def stage_midtrain(rng: random.Random) -> None:
         json.dump({"val": files[:n_val], "train": files[n_val:]}, fh)
 
 
+def doc_keys(doc: dict) -> tuple[str | None, bytes]:
+    return doc.get("id"), text_hash(doc["text"])
+
+
 def midtrain_keys() -> tuple[set[str], set[bytes]]:
     ids, hashes = set(), set()
     fs = fsspec.filesystem("s3")
-    paths = fs.glob(f"{RAW_ROOT}/midtrain/*/**/*.jsonl.zst")
+    paths = fs.glob(f"{RAW_ROOT}/midtrain/*/*/*.jsonl.zst")
     assert paths, "stage midtrain first"
     for p in paths:
         with fs.open(p, "rb") as fh:
             reader = io.TextIOWrapper(zstandard.ZstdDecompressor().stream_reader(fh), encoding="utf-8")
             for line in reader:
                 if line.strip():
-                    d = json.loads(line)
-                    ids.add(d["id"])
-                    hashes.add(text_hash(d["text"]))
-    logger.info("midtrain sample: %d documents", len(ids))
+                    doc_id, h = doc_keys(json.loads(line))
+                    if doc_id is not None:
+                        ids.add(doc_id)
+                    hashes.add(h)
+    logger.info("midtrain sample: %d documents", len(hashes))
     return ids, hashes
 
 
+def pool_ingredient(mix_path: str) -> str:
+    """The pool ingredient a mix file comes from: ``ingredient1-foo_part1`` -> ``foo-part1``."""
+    return ingredient(mix_path).split("-", 1)[1].replace("_part", "-part")
+
+
 def stage_probe(rng: random.Random) -> None:
-    mix = repo_files(DOLMINO_MIX)
+    """Pool shards drawn in proportion to their ingredient's share of the mix; each pool document is dropped when it
+    appears (by id or exact text) in a same-named mix shard or in the staged midtrain sample."""
     mix_bytes = collections.Counter()
-    mix_names = set()
-    for path, size in mix:
-        ing = ingredient(path).split("-", 1)[1].replace("_part", "-part")
+    mix_by_name = collections.defaultdict(list)
+    for path, size in repo_files(DOLMINO_MIX):
+        ing = pool_ingredient(path)
         mix_bytes[ing] += size
-        mix_names.add((ing, path.rsplit("/", 1)[1]))
+        mix_by_name[(ing, path.rsplit("/", 1)[1])].append(path)
     pool = collections.defaultdict(list)
     for path, size in repo_files(DOLMINO_POOL):
-        ing = ingredient(path)
-        if ing in mix_bytes and (ing, path.rsplit("/", 1)[1]) not in mix_names:
-            pool[ing].append((path, size))
+        if ingredient(path) in mix_bytes:
+            pool[ingredient(path)].append((path, size))
     total = sum(mix_bytes[i] for i in pool)
     plan = []
     for ing in sorted(pool):
@@ -180,39 +190,49 @@ def stage_probe(rng: random.Random) -> None:
                 break
             plan.append((ing, f, target))
             acc += f[1]
-    logger.info(
-        "probe: %d pool files from %d ingredients (%d mix ingredients lack an unshared pool shard)",
-        len(plan),
-        len(pool),
-        len(mix_bytes) - len(pool),
-    )
+    logger.info("probe: %d pool files from %d of %d mix ingredients", len(plan), len(pool), len(mix_bytes))
     ids, hashes = midtrain_keys()
 
     def one(item):
-        _, f, target = item
-        keep, dropped, nbytes = [], 0, 0
+        ing, f, target = item
+        twins = mix_by_name.get((ing, f[0].rsplit("/", 1)[1]), [])
+        twin_ids, twin_hashes = set(), set()
+        for path in twins:
+            for d in read_docs(fetch(DOLMINO_MIX, path)):
+                doc_id, h = doc_keys(d)
+                twin_ids.add(doc_id)
+                twin_hashes.add(h)
+        keep, counts, nbytes = [], collections.Counter(), 0
         for d in read_docs(fetch(DOLMINO_POOL, f[0])):
-            if d["id"] in ids or text_hash(d["text"]) in hashes:
-                dropped += 1
+            doc_id, h = doc_keys(d)
+            counts["seen"] += 1
+            if (doc_id is not None and doc_id in twin_ids) or h in twin_hashes:
+                counts["in_mix_twin"] += 1
+                continue
+            if (doc_id is not None and doc_id in ids) or h in hashes:
+                counts["in_midtrain_sample"] += 1
                 continue
             keep.append(d)
             nbytes += len(d["text"])
             if nbytes >= 3 * target:  # zst ~3x: stop once this ingredient's share of text is reached
                 break
-        return keep, dropped
+        counts["twin_files"] = len(twins)
+        counts["twin_docs"] = len(twin_hashes)
+        return keep, counts
 
     stats = collections.Counter()
     with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
-        for k, (docs, dropped) in enumerate(ex.map(one, plan)):
+        for k, (docs, counts) in enumerate(ex.map(one, plan)):
             split = {"train": [], "val": []}
             for d in docs:
-                h = int.from_bytes(hashlib.blake2b(d["id"].encode(), digest_size=8).digest(), "little")
+                key = d.get("id") or d["text"]
+                h = int.from_bytes(hashlib.blake2b(key.encode(), digest_size=8).digest(), "little")
                 split["val" if h % 10_000 < PROBE_VAL_FRACTION * 10_000 else "train"].append(d)
             for name, part in split.items():
                 if part:
                     write_jsonl_gz(f"{RAW_ROOT}/probe/{name}/{k:05d}.jsonl.gz", part)
                 stats[f"{name}_docs"] += len(part)
-            stats["dropped_overlap"] += dropped
+            stats.update(counts)
             if k % 25 == 0:
                 logger.info("probe %d/%d %s", k + 1, len(plan), dict(stats))
     with fsspec.open(f"{RAW_ROOT}/probe/stats.json", "w") as fh:
