@@ -3,11 +3,10 @@
 
 """TaskTrove Python implementation tasks graded by one hidden pytest file.
 
-Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. The agent writes
-files under ``/app``; unitsyn's agent writes the fixed solution file instead. The hidden tests run
-with the grader packages (``GRADER_PACKAGES``). The sources differ only by
-configuration and rubric. Each agent environment replays its archived Dockerfile on its pinned base;
-the grader runs separately with ``GRADER_PACKAGES``.
+Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. Agents write
+files under ``/app``. Unitsyn's agent writes the fixed solution file. Each agent environment
+replays its archived Dockerfile on its pinned base. Hidden tests run in the source's ``grader``
+environment.
 """
 
 from dataclasses import dataclass, field
@@ -16,7 +15,10 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import (
+    CURRICULUM_EASY_GRADER_PACKAGES,
+    GRADER_PACKAGES,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.code import ANSWERABILITY_CRITERIA
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
@@ -30,6 +32,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.execu
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
     convert as convert_unit_tests,
 )
+from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -194,6 +197,7 @@ class PythonTestsSource:
     rubric: str
     info: SourceInfo = field(kw_only=True)
     version: str = "5"
+    grader: Environment = GRADER_PACKAGES
 
 
 SOURCES = {
@@ -201,6 +205,7 @@ SOURCES = {
         "DCAgent__exp_rpt_curriculum-easy",
         convert_python_tests,
         CURRICULUM_EASY_RUBRIC,
+        grader=CURRICULUM_EASY_GRADER_PACKAGES,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="DCAgent__exp_rpt_curriculum-easy",
@@ -415,7 +420,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=PYTHON_TESTS_CONTROLS,
-                grader=GRADER_PACKAGES,
+                grader=source.grader,
             ),
         )
         for name, source in SOURCES.items()
