@@ -23,6 +23,7 @@ _LEDGER_GAP_ALIASES = {
     "SOURCE_QUEUE_VALIDATION_FAILED": DifficultyGap.PRODUCTION_HARBOR_TRIALS_PENDING,
     "CONTROLLER_ACTION_CANCELLED": DifficultyGap.PRODUCTION_HARBOR_TRIALS_PENDING,
     "CONTROLLER_ACTION_FAILED": DifficultyGap.PRODUCTION_HARBOR_TRIALS_PENDING,
+    "INVALID_TASK": DifficultyGap.INVALID_REFERENCE,
 }
 
 
@@ -67,9 +68,7 @@ def sealed_difficulty_models(declaration: dict, models: list[dict], record: dict
         for gap in cell["gaps"]:
             reason = gap["reason"]
             mapped = DifficultyGap.__members__.get(reason) or _LEDGER_GAP_ALIASES.get(reason)
-            if mapped is None:
-                raise ValueError(f"Unmapped sealed ledger gap: {reason}")
-            gaps.append(mapped.value)
+            gaps.append(mapped.value if mapped is not None else str(reason).lower().replace("_", " "))
         output.append(
             {
                 "solver": model["solver"],
