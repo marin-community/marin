@@ -1155,7 +1155,7 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
                     's3://b/forge.parquet',
                     'sha2',
                     4000,
-                    '{"dedup": {"grader_type": "mixed"}, "runtime_check": {"oracle_status": "not_available", "oracle_pass_rate": null, "dropped_task_ids": []}, "decontaminate": {"contamination_status": "NO ISSUES"}, "qc_review": {"qc_tier": "SAMPLE", "verdict": "Good"}}'
+                    '{"dedup": {"grader_type": "mixed", "shared_vs_separate_grader": "separate"}, "runtime_check": {"oracle_status": "not_available", "oracle_pass_rate": null, "dropped_task_ids": []}, "decontaminate": {"contamination_status": "NO ISSUES"}, "qc_review": {"qc_tier": "SAMPLE", "verdict": "Good"}}'
                 ),
                 (
                     'load-v52',
@@ -1164,7 +1164,7 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
                     's3://b/numina.parquet',
                     'sha3',
                     4030,
-                    '{"dedup": {"grader_type": "unit_test"}, "runtime_check": {"oracle_status": "tested", "oracle_pass_rate": 0.95, "dropped_task_ids": []}, "decontaminate": {"contamination_status": "NO ISSUES"}, "qc_review": {"qc_tier": "SAMPLE", "verdict": "Good"}}'
+                    '{"dedup": {"grader_type": "rule_based", "shared_vs_separate_grader": "separate"}, "runtime_check": {"oracle_status": "tested", "oracle_pass_rate": 0.95, "dropped_task_ids": []}, "decontaminate": {"contamination_status": "NO ISSUES"}, "qc_review": {"qc_tier": "SAMPLE", "verdict": "Good"}}'
                 )
                 """
             )
@@ -1219,11 +1219,13 @@ def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view(
     assert forge["filtration"]["state"] in valid_filtration_states
     assert forge["grader_type"] == "mixed"
     assert forge["grader_type"] in valid_graders
+    assert forge["grading_environment"]["required_counts"] == {"separate": 4000}
     assert forge["quality"] != "QUICK"
     assert forge["result"] != "BAD"
 
     numina = next(row for row in served_sources["sources"] if row["id"] == "project-numina:NuminaMath-LEAN")
     assert numina["filtration"]["state"] == "complete"
-    assert numina["grader_type"] == "unit-tests"
+    assert numina["grader_type"] == "script"
     assert numina["grader_type"] in valid_graders
+    assert numina["grading_environment"]["required_counts"] == {"separate": 4030}
 

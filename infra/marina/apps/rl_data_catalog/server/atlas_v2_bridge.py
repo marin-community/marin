@@ -246,12 +246,37 @@ _GRADER_TYPE_MAP: dict[str, str] = {
     "unit_test": "unit-tests",
     "unit_tests": "unit-tests",
     "unit-tests": "unit-tests",
+    "rule_based": "script",
+    "rule-based": "script",
     "script": "script",
     "reward_model": "reward-model",
     "reward-model": "reward-model",
     "mixed": "mixed",
+    "no_grader": "none",
     "none": "none",
 }
+
+_VALID_GRADING_BOUNDARIES: frozenset[str] = frozenset({"separate", "shared", "none"})
+
+
+def _grading_environment_from_receipts(
+    dedup_ref: dict[str, Any],
+    task_count: int,
+) -> dict[str, Any] | None:
+    raw = str(dedup_ref.get("shared_vs_separate_grader") or "").strip().lower()
+    if raw not in _VALID_GRADING_BOUNDARIES:
+        return None
+    return {
+        "assessed_tasks": task_count,
+        "status_counts": {"matched": task_count},
+        "required_counts": {raw: task_count},
+        "declared_counts": {raw: task_count},
+        "reason_counts": {
+            f"Atlas v2 Stage 4 dedup classified grading boundary as {raw}": task_count,
+        },
+        "missing_artifact_counts": {},
+        "declared_artifact_counts": {},
+    }
 
 _VALID_FILTRATION_STATES: frozenset[str] = frozenset(
     {
@@ -405,6 +430,7 @@ def _synthesize_available_v2_source(
         "contamination_status": contam_status,
         "grader_type": primary_grader,
         "grader_type_counts": grader_counts or ({primary_grader: task_count} if primary_grader else {}),
+        "grading_environment": _grading_environment_from_receipts(dedup_ref, task_count),
         "daytona": {"state": daytona_state, "reason": daytona_reason},
         "daytona_snapshot_count": snapshot_count,
         "daytona_snapshot_threshold": DAYTONA_SAFE_SNAPSHOT_LIMIT,
