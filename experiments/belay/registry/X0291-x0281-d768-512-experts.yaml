@@ -4,7 +4,7 @@ name: X0281 d768 + 512 experts
 category: Recipe stacks
 summary: 🤖 Drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: running
+status: done
 track: competitive-d768
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7296418735
@@ -69,6 +69,13 @@ trials:
   commit: d16cb847f2
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5821
+  delta:
+  - -0.03
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: -2%
 potential:
   score: 5
   rationale: 'No result yet: launch refused (marin-iris client too old for controller) → 5'
