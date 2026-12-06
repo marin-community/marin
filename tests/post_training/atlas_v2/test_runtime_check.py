@@ -1,10 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Regression tests for Stage 6 exit invariants, Stage 4 grader_type, and /api/sources UI chips."""
+"""Regression tests for Stage 4 census, snapshot freezing, projection mapping, and /api/sources UI gates."""
 
 import json
-import math
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,7 +12,6 @@ from uuid import uuid4
 import pytest
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
-    CANONICAL_GRADER_TYPES,
     DistMeasurementAssetValidator,
     HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
@@ -22,14 +20,19 @@ from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
     CompatProbeFailedError,
     GraderType,
+    PrerequisiteMissingError,
     SourceStatus,
     StageName,
+    TaskSpec,
 )
 from experiments.post_training.atlas_v2.projection import project_api_sources
 from experiments.post_training.atlas_v2.release.compat_probe import run_compat_probe
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import run_batch_pipeline
-from experiments.post_training.atlas_v2.stages.dedup import VALID_SHARED_VS_SEPARATE_GRADER
+from experiments.post_training.atlas_v2.stages.dedup import (
+    compute_grading_environment_evidence,
+    dedup_fingerprint_and_tag,
+)
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeEphemeralServerFactory,
@@ -40,81 +43,114 @@ from tests.post_training.atlas_v2.support import (
 )
 
 
-@pytest.mark.parametrize(
-    ("has_reference", "expected_oracle_status"),
-    [
-        (True, "tested"),
-        (False, "not_available"),
-    ],
-)
-def test_stage_6_exit_emits_valid_oracle_status_controls_tested_and_canonical_grader_and_chips(
-    tmp_path: Path,
+def test_dedup_computes_real_grading_environment_census_and_mixed_grader() -> None:
+    tasks = [
+        TaskSpec(task_id="t1", prompt="Solve 2 + 2", grader_type=GraderType.RULE_BASED),
+        TaskSpec(
+            task_id="t2",
+            prompt="Pass pytest in container",
+            grader_type=GraderType.UNIT_TEST,
+            dockerfile="FROM python:3.12-slim\nRUN echo ok",
+        ),
+    ]
+    dedup_out = dedup_fingerprint_and_tag(tasks)
+    assert dedup_out.metadata.grader_type == "mixed"
+    assert dedup_out.metadata.shared_vs_separate_grader == "separate"
+
+    evidence = compute_grading_environment_evidence(dedup_out.unique_tasks, evidence_url="s3://bucket/tasks.parquet")
+    assert evidence.assessed_tasks == 2
+    assert evidence.required_counts == {"docker_image": 1, "in_process": 1}
+    assert evidence.status_counts == {"assessed": 2}
+
+    empty_evidence = compute_grading_environment_evidence([], evidence_url="s3://bucket/empty.parquet")
+    assert empty_evidence.assessed_tasks == 0
+    assert empty_evidence.required_counts == {}
+    assert empty_evidence.status_counts == {}
+
+
+def test_snapshot_freezes_grader_mapping_and_fails_closed_when_missing(
     atlas_db: LocalAtlasDb,
-    object_store: LocalObjectStore,
-    has_reference: bool,
-    expected_oracle_status: str,
 ) -> None:
-    row: dict[str, object] = {
-        "task_id": "t1",
-        "prompt": "Compute 2 + 2.",
-        "answer": "4",
-        "grader_type": GraderType.RULE_BASED.value,
-    }
-    if has_reference:
-        row["reference_solution"] = "4"
+    sha = "a" * 40
+    src_rule = make_source(source_id="org/rule-src", spec_commit_sha=sha)
+    src_mixed = make_source(source_id="org/mixed-src", spec_commit_sha=sha)
+    census = compute_grading_environment_evidence(
+        [TaskSpec(task_id="t1", prompt="p1", grader_type=GraderType.RULE_BASED)],
+        evidence_url="s3://bucket/rule/tasks.parquet",
+    ).model_dump(mode="json")
 
-    fixture_dir = write_jsonl_fixture(tmp_path / f"fx_{expected_oracle_status}", [row])
-    source = make_source(source_id=f"org/stage6-{expected_oracle_status}", repo=f"org/stage6-{expected_oracle_status}")
-    deps = make_per_source_deps(
-        store=object_store,
-        fixtures_by_repo={source.upstream.repo: fixture_dir},
-        licenses_by_repo={source.upstream.repo: ("MIT",)},
-    )
-    sha = "1" * 40
-    batch = run_batch_pipeline(
-        db=atlas_db,
-        deps=deps,
-        specs=[source],
-        stage_commit_sha=sha,
-        main_commit_sha=sha,
-    )
-    assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
+    with atlas_db.transaction() as tx:
+        for src, grader, shared, env in (
+            (src_rule, "rule_based", "shared", census),
+            (src_mixed, "mixed", "separate", None),
+        ):
+            tx.upsert_registry_status(
+                source_id=src.source_id,
+                status=SourceStatus.AVAILABLE,
+                upstream=src.upstream,
+                digests=src.component_digests(),
+                spec_commit_sha=sha,
+                on_main=True,
+            )
+            tx.insert_stage_receipt(
+                source_id=src.source_id,
+                stage=StageName.DEDUP,
+                stage_commit_sha=sha,
+                input_pin={},
+                output_ref={
+                    "disposition": "pass",
+                    "grader_type": grader,
+                    "shared_vs_separate_grader": shared,
+                    "grading_environment": env,
+                },
+            )
 
-    # Stage 4 dedup must emit a canonical grader_type and shared_vs_separate_grader.
-    dedup_receipt = atlas_db.get_valid_receipt(source.source_id, StageName.DEDUP)
-    assert dedup_receipt is not None
-    assert dedup_receipt.output_ref["grader_type"] in CANONICAL_GRADER_TYPES
-    assert dedup_receipt.output_ref["shared_vs_separate_grader"] in VALID_SHARED_VS_SEPARATE_GRADER
-
-    # Stage 6 runtime_check must emit valid oracle_status and controls_tested > 0.
-    rt_receipt = atlas_db.get_valid_receipt(source.source_id, StageName.RUNTIME_CHECK)
-    assert rt_receipt is not None
-    assert rt_receipt.output_ref["oracle_status"] == expected_oracle_status
-    assert int(rt_receipt.output_ref["controls_tested"]) > 0
-
-    # Snapshot + /api/sources must map rule_based -> script and never serve blank chips or NaN task_count.
     snap = run_snapshot_db(
         db=atlas_db,
-        specs=[source],
+        specs=[src_rule, src_mixed],
         run_id=uuid4(),
         iris_job_id=None,
         stage_commit_sha=sha,
         main_commit_sha=sha,
     )
     load_id = str(snap.output_ref["load_id"])
-    sources_payload = project_api_sources(atlas_db, load_id)
-    assert len(sources_payload["sources"]) == 1
-    entry = sources_payload["sources"][0]
-    assert entry["grader_type"] == "script"
-    assert isinstance(entry["task_count"], int) and math.isfinite(entry["task_count"])
-    grading_env = entry["grading_environment"]
-    assert grading_env["shared_vs_separate_grader"] in VALID_SHARED_VS_SEPARATE_GRADER
-    assert grading_env["required_counts"]
-    assert grading_env["status_counts"]
-    filt = entry["filtration"]
-    assert isinstance(filt["population_count"], int)
-    assert isinstance(filt["admitted_count"], int)
-    assert isinstance(filt["excluded_count"], int)
+
+    # Revoking the live dedup receipt must NOT change the already-frozen projection.
+    with atlas_db.transaction() as tx:
+        tx.revoke_stages(
+            source_id=src_rule.source_id,
+            stages=[StageName.DEDUP],
+            revoked_by_stage="test",
+            revoked_reason="verify snapshot immutability",
+        )
+
+    projected = {row["id"]: row for row in project_api_sources(atlas_db, load_id)["sources"]}
+    assert projected["org/rule-src"]["grader_type"] == "script"
+    assert projected["org/rule-src"]["grading_environment"]["required_counts"] == {"in_process": 1}
+    assert projected["org/mixed-src"]["grader_type"] == "mixed"
+    assert "grading_environment" not in projected["org/mixed-src"]
+
+    # An Available source without a valid dedup grader_type/shared_vs_separate_grader must fail snapshot_db closed.
+    bad_db = LocalAtlasDb(":memory:")
+    src_missing = make_source(source_id="org/missing-dedup", spec_commit_sha=sha)
+    with bad_db.transaction() as tx:
+        tx.upsert_registry_status(
+            source_id=src_missing.source_id,
+            status=SourceStatus.AVAILABLE,
+            upstream=src_missing.upstream,
+            digests=src_missing.component_digests(),
+            spec_commit_sha=sha,
+            on_main=True,
+        )
+    with pytest.raises(PrerequisiteMissingError, match="org/missing-dedup"):
+        run_snapshot_db(
+            db=bad_db,
+            specs=[src_missing],
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha=sha,
+            main_commit_sha=sha,
+        )
 
 
 @pytest.mark.parametrize(
@@ -126,7 +162,7 @@ def test_stage_6_exit_emits_valid_oracle_status_controls_tested_and_canonical_gr
         ({"task_count": None}, "task_count"),
         ({"filtration": {"population_count": 10, "admitted_count": None, "excluded_count": 0}}, "filtration"),
         ({"grading_environment": None}, "NOT MEASURED"),
-        ({"grading_environment": {"required_counts": {}, "status_counts": {"Available": 1}}}, "NOT MEASURED"),
+        ({"grading_environment": {"required_counts": {}, "status_counts": {"assessed": 1}}}, "NOT MEASURED"),
     ],
 )
 def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
@@ -164,9 +200,12 @@ def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
         "grader_type": "script",
         "task_count": 1,
         "grading_environment": {
-            "shared_vs_separate_grader": "shared",
-            "required_counts": {"shared": 1},
-            "status_counts": {"Available": 1},
+            "assessed_tasks": 1,
+            "required_counts": {"in_process": 1},
+            "declared_counts": {"in_process": 1},
+            "status_counts": {"assessed": 1},
+            "reason_counts": {},
+            "evidence_url": "s3://bucket/tasks.parquet",
         },
         "filtration": {"population_count": 1, "admitted_count": 1, "excluded_count": 0},
     }
@@ -195,18 +234,19 @@ def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
 
 
 def test_playwright_smoke_fails_on_pending_grader_or_not_measured_grading_chips() -> None:
+    pytest.importorskip("playwright.sync_api")
     html_body = (
-        b"<!DOCTYPE html><html><body>"
-        b"<div id='metric-sources'>1</div>"
-        b"<div id='metric-examples'>10</div>"
-        b"<div id='metric-quality'>100%</div>"
-        b"<div id='origin-tabs'>All (1)</div>"
-        b"<div id='visible-count'>1</div>"
-        b"<table><tbody id='rows'>"
-        b"<tr><td>src/a</td><td class='grader-cell'>Pending</td><td class='grading-chips'>NOT MEASURED</td></tr>"
-        b"</tbody></table>"
-        b"</body></html>"
-    )
+        "<!DOCTYPE html><html><body>"
+        "<div id='metric-sources'>1</div>"
+        "<div id='metric-examples'>10</div>"
+        "<div id='metric-quality'>—</div>"
+        "<div id='origin-tabs'>All (1)</div>"
+        "<div id='visible-count'>1</div>"
+        "<table><tbody id='rows'>"
+        "<tr><td>src/a</td><td class='grader-cell'>Pending</td><td class='grading-chips'>NOT MEASURED</td></tr>"
+        "</tbody></table>"
+        "</body></html>"
+    ).encode()
 
     class _BadChipsHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002

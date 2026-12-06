@@ -44,6 +44,7 @@ class EnvBuildResult:
     build_seconds: float
     startup_seconds: float
     declared_startup_timeout: float
+    snapshot_name: str | None = None
     ghcr_uri: str | None = None
     error: str | None = None
 

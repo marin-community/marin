@@ -90,20 +90,26 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                     metrics_html = (
                         f"<div id='metric-sources'>{len(avail)}</div>"
                         f"<div id='metric-examples'>{total_examples}</div>"
-                        f"<div id='metric-quality'>100%</div>"
+                        f"<div id='metric-quality'>—</div>"
                         f"<div id='origin-tabs'>All ({len(avail)})</div>"
                         f"<div id='visible-count'>{len(avail)}</div>"
                     )
                     rows_parts = []
                     for s in sources:
-                        grading_label = str((s.get("grading_environment") or {}).get("shared_vs_separate_grader", ""))
+                        grader_label = str(s.get("grader_type") or "Pending")
+                        grading_env = s.get("grading_environment")
+                        req_counts = grading_env.get("required_counts") if isinstance(grading_env, dict) else None
+                        if isinstance(req_counts, dict) and req_counts:
+                            grading_label = ", ".join(f"{k}:{v}" for k, v in sorted(req_counts.items()))
+                        else:
+                            grading_label = "NOT MEASURED"
                         rows_parts.append(
                             f"<tr><td>{html.escape(str(s['id']))}</td>"
                             f"<td>{html.escape(str(s['status']))}</td>"
-                            f"<td class='grader-cell'>{html.escape(str(s.get('grader_type') or ''))}</td>"
+                            f"<td class='grader-cell'>{html.escape(grader_label)}</td>"
                             f"<td class='grading-chips'>{html.escape(grading_label)}</td></tr>"
                         )
-                    rows_html = "".join(rows_parts) or f"<tr><td>load_id</td><td>{html.escape(load_id)}</td></tr>"
+                    rows_html = "".join(rows_parts)
                     self._send_html("RL Data Atlas", [], metrics_html=metrics_html, rows_html=rows_html)
                     return
                 if route == "/status.html":

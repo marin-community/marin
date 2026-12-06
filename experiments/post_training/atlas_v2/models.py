@@ -525,6 +525,9 @@ class SnapshotSourceInput:
     final_task_count: int | None
     commit_receipt_id: str | None
     valid_receipts: dict[str, str]
+    grader_type: str | None = None
+    shared_vs_separate_grader: str | None = None
+    grading_environment: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -662,3 +665,6 @@ class LoadSourceRecord:
     final_task_count: int | None
     commit_receipt_id: UUID | None
     receipts: dict[str, str]
+    grader_type: str | None = None
+    shared_vs_separate_grader: str | None = None
+    grading_environment: dict[str, Any] | None = None

@@ -13,8 +13,17 @@ from uuid import UUID
 
 import click
 
-from experiments.post_training.atlas_v2.adapters.daytona_env import ConcurrentRuntimeControlExecutor
+from experiments.post_training.atlas_v2.adapters.daytona_env import (
+    ConcurrentRuntimeControlExecutor,
+    DaytonaEnvBuilder,
+    DaytonaSdkBuildBackend,
+)
 from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
+from experiments.post_training.atlas_v2.adapters.llm_judges import (
+    OpenAICompatibleLlmClient,
+    QcPanelJudge,
+    RuntimeFailureTriageJudge,
+)
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
     MainTaskGraderBackend,
@@ -25,7 +34,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
     current_git_sha,
     extract_declaration_spdx_licenses,
 )
-from experiments.post_training.atlas_v2.db import AtlasDb, open_atlas_db
+from experiments.post_training.atlas_v2.db import POSTGRES_DSN_PREFIXES, AtlasDb, open_atlas_db
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
     GroupedActionItem,
@@ -41,11 +50,15 @@ from experiments.post_training.atlas_v2.runner import (
     run_batch_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher, UpstreamFetcher
-from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
+from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, EnvBuildResult, UniqueEnvSpec
 from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
-from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
-from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, TriageSummary
+from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
+from experiments.post_training.atlas_v2.stages.runtime_check import (
+    ControlFailure,
+    FailureTriageJudge,
+    TriageSummary,
+)
 from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -178,6 +191,16 @@ def _open_worker_store(storage_root: str) -> ObjectStore:
     return LocalObjectStore(Path(storage_root))
 
 
+def _make_daytona_env_builder(daytona_api_key: str) -> DaytonaEnvBuilder:
+    def _client_factory() -> Any:
+        # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
+        from daytona import AsyncDaytona, DaytonaConfig  # noqa: PLC0415  # type: ignore[import-not-found]
+
+        return AsyncDaytona(DaytonaConfig(api_key=daytona_api_key))
+
+    return DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=_client_factory))
+
+
 @click.command(name="iris-worker")
 @click.option("--source", "source_ids", multiple=True, required=True, help="origin/main source_id(s) to ingest.")
 @click.option("--dsn", default=":memory:", show_default=True, help="PostgreSQL DSN or local SQLite path.")
@@ -186,6 +209,16 @@ def _open_worker_store(storage_root: str) -> ObjectStore:
 @click.option("--fixture-dir", type=click.Path(exists=True, path_type=Path), default=None, help="Local fixture root.")
 @click.option("--report-uri", default=None, help="Optional immutable ObjectStore URI to write the worker JSON report.")
 @click.option("--on-main/--no-on-main", default=True, show_default=True, help="Whether spec_commit_sha is on main.")
+@click.option("--llm-base-url", default=None, help="OpenAI-compatible LLM endpoint URL (for triage + QC judges).")
+@click.option("--llm-api-key", default=None, help="LLM API key (falls back to OPENAI_API_KEY at CLI boundary).")
+@click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & QC judges.")
+@click.option("--daytona-api-key", default=None, help="Daytona API key (falls back to DAYTONA_API_KEY at CLI).")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Use local dry-run no-op stubs (forbidden against PostgreSQL DSNs).",
+)
 def main(
     source_ids: tuple[str, ...],
     dsn: str,
@@ -194,9 +227,43 @@ def main(
     fixture_dir: Path | None,
     report_uri: str | None,
     on_main: bool,
+    llm_base_url: str | None,
+    llm_api_key: str | None,
+    llm_model: str,
+    daytona_api_key: str | None,
+    dry_run: bool,
 ) -> None:
-    """Execute an Atlas v2 ingestion batch inside an Iris worker (or local dry run)."""
+    """Execute an Atlas v2 ingestion batch inside an Iris worker (or local --dry-run)."""
+    if dry_run and dsn.startswith(POSTGRES_DSN_PREFIXES):
+        raise click.UsageError("--dry-run cannot be used against a PostgreSQL DSN")
+
     effective_iris_job_id = iris_job_id or os.environ.get("IRIS_JOB_ID")
+    effective_llm_key = llm_api_key or os.environ.get("OPENAI_API_KEY")
+    effective_daytona_key = daytona_api_key or os.environ.get("DAYTONA_API_KEY")
+
+    env_builder: EnvBuilder
+    triage_judge: FailureTriageJudge
+    qc_judge: QcJudgeClient
+    if dry_run:
+        env_builder = NoopEnvBuilder()
+        triage_judge = NoopTriageJudge()
+        qc_judge = NoopQcJudge()
+    else:
+        if not llm_base_url or not effective_llm_key:
+            raise click.UsageError(
+                "Production iris-worker requires --llm-base-url and --llm-api-key (or OPENAI_API_KEY); "
+                "pass --dry-run for local SQLite dry runs"
+            )
+        if not effective_daytona_key:
+            raise click.UsageError(
+                "Production iris-worker requires --daytona-api-key (or DAYTONA_API_KEY); "
+                "pass --dry-run for local SQLite dry runs"
+            )
+        llm_client = OpenAICompatibleLlmClient(base_url=llm_base_url, api_key=effective_llm_key)
+        env_builder = _make_daytona_env_builder(effective_daytona_key)
+        triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
+        qc_judge = QcPanelJudge(llm_client, model_id=llm_model)
+
     git_sha = current_git_sha()
     raw_map = all_sources()
 
@@ -221,10 +288,10 @@ def main(
         store=store,
         license_fetcher=StaticLicenseFetcher(licenses_by_repo),
         upstream_fetcher=upstream_fetcher,
-        env_builder=NoopEnvBuilder(),
+        env_builder=env_builder,
         runtime_runner=ConcurrentRuntimeControlExecutor(MainTaskGraderBackend()),
-        triage_judge=NoopTriageJudge(),
-        qc_judge=NoopQcJudge(),
+        triage_judge=triage_judge,
+        qc_judge=qc_judge,
         benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
         git_ancestor_fn=lambda a, b: on_main,
         row_converter=MainRecipeRowConverter(selected_raw),

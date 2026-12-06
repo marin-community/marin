@@ -48,6 +48,7 @@ from experiments.post_training.atlas_v2.models import (
     LoadMetadata,
     LoadSourceRecord,
     LockHeldError,
+    PrerequisiteMissingError,
     ReceiptStatus,
     RegistryDigests,
     RegistryRow,
@@ -215,6 +216,9 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("final_task_count", Integer),
         Column("commit_receipt_id", String(36)),
         Column("receipts_json", Text, nullable=False),
+        Column("grader_type", Text),
+        Column("shared_vs_separate_grader", Text),
+        Column("grading_environment_json", Text),
     )
 
     release_receipts = Table(
@@ -978,6 +982,21 @@ class _SqlAtlasTx:
         t = TABLES["source_locks"]
         self._conn.execute(delete(t).where(and_(t.c.source_id == lock.source_id, t.c.run_id == str(lock.run_id))))
 
+    def _extract_dedup_grading(
+        self,
+        receipts: Mapping[StageName, StageReceipt],
+    ) -> tuple[str | None, str | None, dict[str, Any] | None]:
+        dedup = receipts.get(StageName.DEDUP)
+        if dedup is None:
+            return None, None, None
+        raw_grader = dedup.output_ref.get("grader_type")
+        raw_shared = dedup.output_ref.get("shared_vs_separate_grader")
+        raw_env = dedup.output_ref.get("grading_environment")
+        grader_type = str(raw_grader) if isinstance(raw_grader, str) and raw_grader else None
+        shared_vs_separate = str(raw_shared) if isinstance(raw_shared, str) and raw_shared else None
+        grading_env = dict(raw_env) if isinstance(raw_env, dict) else None
+        return grader_type, shared_vs_separate, grading_env
+
     def query_snapshot_inputs(self) -> list[SnapshotSourceInput]:
         reg_t = TABLES["registry"]
         rows = (
@@ -991,6 +1010,7 @@ class _SqlAtlasTx:
         for row in rows:
             sid = str(row["source_id"])
             receipts = self.get_valid_receipts(sid)
+            grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
             inputs.append(
                 SnapshotSourceInput(
                     source_id=sid,
@@ -1004,6 +1024,9 @@ class _SqlAtlasTx:
                     valid_receipts={
                         s.value: str(r.receipt_id) for s, r in sorted(receipts.items(), key=lambda kv: kv[0].value)
                     },
+                    grader_type=grader_type,
+                    shared_vs_separate_grader=shared_vs_separate,
+                    grading_environment=grading_env,
                 )
             )
         return inputs
@@ -1078,14 +1101,22 @@ class _SqlAtlasTx:
 
         for row in rows:
             sid = str(row["source_id"])
+            status_val = str(row["status"])
             receipts = self.get_valid_receipts(sid)
+            grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
+            if status_val == SourceStatus.AVAILABLE.value and (grader_type is None or shared_vs_separate is None):
+                raise PrerequisiteMissingError(
+                    f"Available source {sid!r} cannot be snapshotted without Stage 4 dedup "
+                    f"grader_type and shared_vs_separate_grader "
+                    f"(got grader_type={grader_type!r}, shared_vs_separate_grader={shared_vs_separate!r})"
+                )
             receipts_map = {s.value: str(r.receipt_id) for s, r in receipts.items()}
             dup = dup_by_source.get(sid)
             self._conn.execute(
                 insert(load_src_t).values(
                     load_id=load_id,
                     source_id=sid,
-                    status=str(row["status"]),
+                    status=status_val,
                     exclusion_reason=row["exclusion_reason"],
                     replacement_source_id=row["replacement_source_id"],
                     duplicate_group_id=str(dup["group_id"]) if dup is not None else None,
@@ -1097,6 +1128,9 @@ class _SqlAtlasTx:
                     final_task_count=row["final_task_count"],
                     commit_receipt_id=str(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
                     receipts_json=_to_json(receipts_map),
+                    grader_type=grader_type,
+                    shared_vs_separate_grader=shared_vs_separate,
+                    grading_environment_json=_to_json(grading_env) if grading_env is not None else None,
                 )
             )
 
@@ -1613,6 +1647,11 @@ class SqlAtlasDb:
                         final_task_count=r["final_task_count"],
                         commit_receipt_id=UUID(str(r["commit_receipt_id"])) if r["commit_receipt_id"] else None,
                         receipts=_from_json(r["receipts_json"]) if r["receipts_json"] else {},
+                        grader_type=r["grader_type"],
+                        shared_vs_separate_grader=r["shared_vs_separate_grader"],
+                        grading_environment=(
+                            _from_json(r["grading_environment_json"]) if r["grading_environment_json"] else None
+                        ),
                     )
                     for r in rows
                 ]

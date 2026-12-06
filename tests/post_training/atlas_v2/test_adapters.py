@@ -560,6 +560,17 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
             spec_commit_sha=sha,
             on_main=True,
         )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "grader_type": "rule_based",
+                "shared_vs_separate_grader": "shared",
+            },
+        )
     snap = run_snapshot_db(
         db=atlas_db,
         specs=[src],

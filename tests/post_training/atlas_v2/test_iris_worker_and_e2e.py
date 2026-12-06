@@ -284,6 +284,7 @@ def test_iris_worker_cli_dry_run_captures_env_job_id(tmp_path: Path) -> None:
             str(fixture_dir),
             "--report-uri",
             report_uri,
+            "--dry-run",
         ],
         env={"IRIS_JOB_ID": "iris-env-42"},
     )

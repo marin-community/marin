@@ -31,7 +31,7 @@ from experiments.post_training.atlas_v2.release.compat_probe import (
     StaticAssetValidator,
     run_compat_probe,
 )
-from experiments.post_training.atlas_v2.release.flip_live import run_flip_live
+from experiments.post_training.atlas_v2.release.flip_live import LIVE_BASE_HOST, run_flip_live
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.stages.archive import UpstreamFetcher, run_archive
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, run_build_env
@@ -88,6 +88,7 @@ class ReleaseDeps:
     server_factory: EphemeralServerFactory
     api_prober: ApiProber
     playwright: PlaywrightSmokeRunner
+    live_base_url: str | None = None
     storage_root: str = DEFAULT_STORAGE_ROOT
 
 
@@ -441,6 +442,8 @@ def run_release_pipeline(
         run_id=effective_run_id,
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
+        live_base_url=deps.live_base_url or LIVE_BASE_HOST,
+        api_prober=deps.api_prober if deps.live_base_url is not None else None,
     )
 
     return ReleaseRunOutcome(

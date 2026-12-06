@@ -109,6 +109,8 @@ class LiveSourceSnapshot:
     task_count: int = 0
     spdx_licenses: tuple[str, ...] = ("Apache-2.0",)
     grader_type: str = "rule_based"
+    shared_vs_separate_grader: str = "shared"
+    grading_environment: dict[str, Any] | None = None
     qc_verdict: str = "Good"
 
     def to_dict(self) -> dict[str, Any]:
@@ -137,6 +139,10 @@ class LiveSourceSnapshot:
             task_count=int(raw.get("task_count") or 0),
             spdx_licenses=tuple(raw.get("spdx_licenses") or ("Apache-2.0",)),
             grader_type=str(raw.get("grader_type") or "rule_based"),
+            shared_vs_separate_grader=str(raw.get("shared_vs_separate_grader") or "shared"),
+            grading_environment=(
+                dict(raw["grading_environment"]) if isinstance(raw.get("grading_environment"), dict) else None
+            ),
             qc_verdict=str(raw.get("qc_verdict") or "Good"),
         )
 
@@ -228,6 +234,7 @@ def fetch_live_catalog_reference(
                metadata->'declaration'->>'task_count' AS task_count,
                metadata->'declaration'->'tags' AS tags,
                metadata->'declaration'->>'grader_type' AS grader_type,
+               metadata->'declaration'->'grading_environment' AS grading_environment,
                metadata->'declaration'->'independent_qc'->>'verdict' AS qc_verdict
         FROM atlas_source_registry
         ORDER BY source_id ASC
@@ -242,6 +249,8 @@ def fetch_live_catalog_reference(
         pend_reasons = [str(c["reason"]) for c in pend_claims if isinstance(c, dict) and c.get("reason")]
         raw_tc = row.get("task_count")
         task_count = int(raw_tc) if raw_tc is not None and str(raw_tc).isdigit() else 0
+        mapped_grader = _map_grader_type(row.get("grader_type")).value
+        raw_grading_env = row.get("grading_environment")
         snapshots.append(
             LiveSourceSnapshot(
                 source_id=str(row["source_id"]),
@@ -257,7 +266,9 @@ def fetch_live_catalog_reference(
                 intended_use=str(row.get("intended_use") or "rl"),
                 task_count=task_count,
                 spdx_licenses=_extract_spdx_from_tags(row.get("tags")),
-                grader_type=str(row.get("grader_type") or "rule_based"),
+                grader_type=mapped_grader,
+                shared_vs_separate_grader="none" if mapped_grader == GraderType.NO_GRADER.value else "shared",
+                grading_environment=dict(raw_grading_env) if isinstance(raw_grading_env, dict) else None,
                 qc_verdict=str(row.get("qc_verdict") or "Good"),
             )
         )
@@ -378,6 +389,9 @@ def _commit_clean_room_stage_receipt(
                 "tasks_uri": tasks_uri,
                 "tasks_sha256": tasks_sha,
                 "unique_tasks": snapshot.task_count,
+                "grader_type": _map_grader_type(snapshot.grader_type).value,
+                "shared_vs_separate_grader": snapshot.shared_vs_separate_grader,
+                "grading_environment": snapshot.grading_environment,
                 "has_oracle": False,
                 "assigned_backend": "local",
             },

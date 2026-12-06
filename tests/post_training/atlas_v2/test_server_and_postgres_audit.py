@@ -53,9 +53,34 @@ def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
 ) -> None:
+    census = {
+        "assessed_tasks": 250,
+        "required_counts": {"in_process": 250},
+        "declared_counts": {"in_process": 250},
+        "status_counts": {"assessed": 250},
+        "reason_counts": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/src-avail-1/tasks.parquet",
+    }
     snapshots = [
-        LiveSourceSnapshot(source_id="src/avail-1", status=SourceStatus.AVAILABLE, task_count=250),
-        LiveSourceSnapshot(source_id="src/avail-2", status=SourceStatus.AVAILABLE, task_count=150),
+        LiveSourceSnapshot(
+            source_id="src/avail-1",
+            status=SourceStatus.AVAILABLE,
+            task_count=250,
+            grading_environment=census,
+        ),
+        LiveSourceSnapshot(
+            source_id="src/avail-2",
+            status=SourceStatus.AVAILABLE,
+            task_count=150,
+            grading_environment={
+                "assessed_tasks": 150,
+                "required_counts": {"in_process": 150},
+                "declared_counts": {"in_process": 150},
+                "status_counts": {"assessed": 150},
+                "reason_counts": {},
+                "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/src-avail-2/tasks.parquet",
+            },
+        ),
         LiveSourceSnapshot(source_id="src/excl-1", status=SourceStatus.EXCLUDED, primary_exclusion_reason="license-ban"),
         LiveSourceSnapshot(source_id="src/pend-1", status=SourceStatus.PENDING, stage_label="Intake queued"),
         LiveSourceSnapshot(
@@ -262,11 +287,34 @@ def test_flip_live_rolls_back_when_post_flip_api_sources_omits_available_source(
 ) -> None:
     sha_v1 = "1" * 40
     sha_v2 = "2" * 40
+    census_v1 = {
+        "assessed_tasks": 100,
+        "required_counts": {"in_process": 100},
+        "declared_counts": {"in_process": 100},
+        "status_counts": {"assessed": 100},
+        "reason_counts": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/src-avail-1/tasks.parquet",
+    }
+    census_v2 = {
+        "assessed_tasks": 50,
+        "required_counts": {"in_process": 50},
+        "declared_counts": {"in_process": 50},
+        "status_counts": {"assessed": 50},
+        "reason_counts": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/src-newly-promoted/tasks.parquet",
+    }
 
     # Release v1 with 1 Available source cleanly.
     v1 = recreate_catalog_clean_room(
         db=atlas_db,
-        snapshots=[LiveSourceSnapshot(source_id="src/avail-1", status=SourceStatus.AVAILABLE, task_count=100)],
+        snapshots=[
+            LiveSourceSnapshot(
+                source_id="src/avail-1",
+                status=SourceStatus.AVAILABLE,
+                task_count=100,
+                grading_environment=census_v1,
+            )
+        ],
         stage_commit_sha=sha_v1,
     )
     run_compat_probe(
@@ -296,7 +344,12 @@ def test_flip_live_rolls_back_when_post_flip_api_sources_omits_available_source(
     v2 = recreate_catalog_clean_room(
         db=atlas_db,
         snapshots=[
-            LiveSourceSnapshot(source_id="src/newly-promoted", status=SourceStatus.AVAILABLE, task_count=50),
+            LiveSourceSnapshot(
+                source_id="src/newly-promoted",
+                status=SourceStatus.AVAILABLE,
+                task_count=50,
+                grading_environment=census_v2,
+            ),
         ],
         stage_commit_sha=sha_v2,
     )
@@ -374,6 +427,7 @@ def test_compat_probe_blocks_when_available_source_has_null_filtration_fields(
 
 
 def test_playwright_smoke_fails_on_nan_or_undefined_main_view_metrics() -> None:
+    pytest.importorskip("playwright.sync_api")
     html_body = (
         b"<!DOCTYPE html><html><body>"
         b"<div id='metric-sources'>42</div>"

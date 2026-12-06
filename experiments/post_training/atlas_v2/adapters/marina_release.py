@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
-from playwright.sync_api import sync_playwright
-
 from experiments.post_training.atlas_v2.models import GraderType
 from experiments.post_training.atlas_v2.release.compat_probe import (
     ApiProbeReport,
@@ -233,6 +231,9 @@ class HeadlessPlaywrightSmokeRunner:
         error_banners: list[str] = []
         row_counts: dict[str, int] = {}
         verified: list[str] = []
+
+        # Optional dependency: playwright is installed in browser-smoke environments, not minimal unit-test images.
+        from playwright.sync_api import sync_playwright  # noqa: PLC0415
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)

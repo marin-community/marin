@@ -5,9 +5,11 @@
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass
 from uuid import UUID
 
+from finestore.rl.curation import GradingEnvironmentEvidence
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb
@@ -148,6 +150,40 @@ def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
     )
 
 
+def _task_grading_environment_kind(task: TaskSpec) -> str:
+    if task.dockerfile is not None:
+        return "docker_image"
+    if task.grader_type == GraderType.UNIT_TEST:
+        return "shellbox"
+    if task.grader_type == GraderType.NO_GRADER:
+        return "none"
+    return "in_process"
+
+
+def compute_grading_environment_evidence(
+    unique_tasks: list[TaskSpec],
+    *,
+    evidence_url: str,
+) -> GradingEnvironmentEvidence:
+    """Compute canonical GradingEnvironmentEvidence census directly over the deduplicated TaskSpecs."""
+    required_counts: Counter[str] = Counter()
+    declared_counts: Counter[str] = Counter()
+    status_counts: Counter[str] = Counter()
+    for task in unique_tasks:
+        env_kind = _task_grading_environment_kind(task)
+        required_counts[env_kind] += 1
+        declared_counts[env_kind] += 1
+        status_counts["assessed"] += 1
+    return GradingEnvironmentEvidence(
+        assessed_tasks=len(unique_tasks),
+        required_counts=dict(sorted(required_counts.items())),
+        declared_counts=dict(sorted(declared_counts.items())),
+        status_counts=dict(sorted(status_counts.items())),
+        reason_counts={},
+        evidence_url=evidence_url,
+    )
+
+
 def run_dedup(
     *,
     db: AtlasDb,
@@ -205,6 +241,7 @@ def run_dedup(
                 f"Stage 4 dedup requires shared_vs_separate_grader in "
                 f"{sorted(VALID_SHARED_VS_SEPARATE_GRADER)} for {source_id!r}, got {meta.shared_vs_separate_grader!r}"
             )
+        grading_env = compute_grading_environment_evidence(out.unique_tasks, evidence_url=tasks_uri)
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
@@ -224,6 +261,7 @@ def run_dedup(
                     "requires_image": meta.requires_image,
                     "grader_type": meta.grader_type,
                     "shared_vs_separate_grader": meta.shared_vs_separate_grader,
+                    "grading_environment": grading_env.model_dump(mode="json"),
                     "has_oracle": meta.has_oracle,
                     "backend_capabilities": meta.backend_capabilities,
                     "assigned_backend": meta.assigned_backend,

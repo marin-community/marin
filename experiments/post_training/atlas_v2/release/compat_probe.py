@@ -55,7 +55,9 @@ def validate_available_sources_consistency(
     if status_avail_set:
         missing_status = sorted(status_avail_set - sources_id_set)
         if missing_status:
-            errors.append(f"Available sources in /api/source-statuses missing from /api/sources: {missing_status}")
+            msg = f"Available sources in /api/source-statuses missing from /api/sources: {missing_status}"
+            if msg not in api_report.errors:
+                errors.append(msg)
 
     if expected_available_ids:
         if sources_id_set:

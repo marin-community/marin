@@ -134,7 +134,8 @@ class DaytonaSdkBuildBackend:
                         )
                     finally:
                         await client.delete(sandbox)
-            except RuntimeError as exc:
+            except (RuntimeError, ValueError) as exc:
+                # RuntimeError = Daytona BUILD_FAILED/ERROR; ValueError = shellbox UnsupportedMachineSpec.
                 elapsed = max(0.0, self._clock() - t0)
                 return DaytonaBuildOutcome(
                     ok=False,
@@ -173,6 +174,7 @@ class DaytonaEnvBuilder:
             build_seconds=outcome.build_seconds,
             startup_seconds=outcome.startup_seconds,
             declared_startup_timeout=env.declared_startup_timeout,
+            snapshot_name=outcome.snapshot_name,
             ghcr_uri=outcome.ghcr_uri,
             error=outcome.error,
         )

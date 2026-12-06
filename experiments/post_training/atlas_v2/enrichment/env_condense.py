@@ -32,6 +32,7 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
 )
 from experiments.post_training.atlas_v2.stages.dedup import (
     DedupOutput,
+    compute_grading_environment_evidence,
     dedup_fingerprint_and_tag,
     normalize_prompt,
 )
@@ -179,6 +180,12 @@ def _inherit_and_stage_child_receipts(
                     "requires_image": meta.requires_image,
                     "grader_type": meta.grader_type,
                     "shared_vs_separate_grader": meta.shared_vs_separate_grader,
+                    "grading_environment": (
+                        compute_grading_environment_evidence(
+                            dedup_out.unique_tasks,
+                            evidence_url=tasks_uri,
+                        ).model_dump(mode="json")
+                    ),
                     "has_oracle": meta.has_oracle,
                     "backend_capabilities": meta.backend_capabilities,
                     "assigned_backend": meta.assigned_backend,
