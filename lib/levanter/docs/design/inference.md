@@ -54,6 +54,18 @@ The inference server is built around a `GenerationService` that encapsulates:
 - Generation loop orchestration via `JitScheduler` and `DecodeState`
 - Sampling via `Sampler`
 
+### Paged KV attention
+
+Use `levanter.grug.attention.ragged_paged_attention_append` to write new keys
+and values and attend to the updated cache. Omit the keys and values to attend
+to an already populated cache. The operation takes the scheduler's
+`PageBatchInfo` and returns attention output and the resulting cache.
+
+A TPU v3 caller can enable fused writes by supplying a maximum fused query
+width or using the device limit. The new positions must form a contiguous
+suffix in private writable pages for each sequence. For other supported calls,
+the operation writes to the explicit scheduler destinations before attention.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, `seed` parameters

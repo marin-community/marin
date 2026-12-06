@@ -18,10 +18,11 @@ from haliax import NamedArray, Axis
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.utils import INVALID
-import levanter.layers.attention as attention_module
+from levanter.grug.attention import ragged_paged_attention_append
+from levanter.grug.attention import _paged as paged_dispatch
 from levanter.kernels.pallas import paged_attention as paged_kernel
 from levanter.layers.attention import AttentionConfig, AttentionBackend, Attention
-from levanter.layers.attention import AttentionMask, ragged_paged_attention, simple_attention_with_dropout
+from levanter.layers.attention import AttentionMask, simple_attention_with_dropout
 from levanter.layers.kv_cache import KvPageCache
 from levanter.testing.helpers import use_test_mesh
 
@@ -148,6 +149,22 @@ def _rpa_tol() -> float:
     return 2e-2 if any(device.platform == "tpu" for device in devices) else 1e-4
 
 
+def _attend_cached(q, pages, lengths, indices, offsets, count, **kwargs):
+    if "implementation" not in kwargs:
+        kwargs["implementation"] = "tpu" if paged_kernel.tpu_paged_attention_available() else "reference"
+    batch_info = PageBatchInfo(
+        slot_ids=hax.arange(lengths.axes[0], dtype=jnp.int32),
+        page_indices=indices,
+        seq_lens=lengths,
+        cu_q_lens=offsets,
+        num_seqs=count,
+        new_token_dests=hax.full(q.axes[0], -1, dtype=jnp.int32),
+        page_size=pages.axis_size("slot"),
+    )
+    output, _ = ragged_paged_attention_append(q.array, pages.array, batch_info, **kwargs)
+    return hax.named(output, q.axes)
+
+
 @pytest.mark.tpu
 def test_ragged_paged_attention_single_seq():
     with use_test_mesh():
@@ -155,7 +172,7 @@ def test_ragged_paged_attention_single_seq():
         seq_lens = [1]  # one sequence
         q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs = _build_random_case(rng, seq_lens)
 
-        ragged = ragged_paged_attention(q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs, sm_scale=SM_SCALE)
+        ragged = _attend_cached(q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs, sm_scale=SM_SCALE)
         ref = _reference_attention(q, kv_pages, kv_lens, page_indices, cu_q_lens, seq_lens)
 
     assert ragged.axes == ref.axes
@@ -164,7 +181,7 @@ def test_ragged_paged_attention_single_seq():
         assert_trees_all_close(ragged.array[i], ref.array[i], atol=tol, rtol=tol, custom_message=f" at index {i}")
 
 
-jit_rpa = jax.jit(ragged_paged_attention)
+jit_rpa = jax.jit(_attend_cached)
 
 
 @pytest.mark.tpu
@@ -211,7 +228,7 @@ def test_ragged_paged_attention_incremental_multi_seq():
     assert_trees_all_close(ragged.array, ref.array, atol=tol, rtol=tol)
 
 
-def test_do_tpu_ragged_paged_attention_accepts_traced_sm_scale(monkeypatch):
+def test_tpu_append_accepts_traced_sm_scale(monkeypatch):
     """Regression test for traced `sm_scale` captured as a static argument in shard_map."""
 
     def _fake_tpu_rpa(
@@ -233,13 +250,14 @@ def test_do_tpu_ragged_paged_attention_accepts_traced_sm_scale(monkeypatch):
         return q_arr * jnp.asarray(sm_scale, dtype=q_arr.dtype)
 
     monkeypatch.setattr(paged_kernel, "tpu_ragged_paged_attention", _fake_tpu_rpa)
+    monkeypatch.setattr(paged_dispatch, "tpu_paged_attention_available", lambda: True)
 
     q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs = _build_random_case(jr.PRNGKey(123), [8, 4])
 
     @jax.jit
     def _jit_do_tpu_rpa(q_, kv_pages_, kv_lens_, page_indices_, cu_q_lens_, num_seqs_):
         traced_scale = jnp.sum(q_.array[..., :1]) * 0.0 + jnp.asarray(SM_SCALE, dtype=q_.array.dtype)
-        return attention_module._do_tpu_ragged_paged_attention(
+        return _attend_cached(
             q_,
             kv_pages_,
             kv_lens_,
@@ -247,13 +265,14 @@ def test_do_tpu_ragged_paged_attention_accepts_traced_sm_scale(monkeypatch):
             cu_q_lens_,
             num_seqs_,
             sm_scale=traced_scale,
-            soft_cap=None,
+            implementation="tpu",
         )
 
     with use_test_mesh():
         out = _jit_do_tpu_rpa(q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs)
 
     assert out.axes == q.axes
+    np.testing.assert_allclose(out.array, q.array * SM_SCALE, rtol=1e-6)
 
 
 # -----------------------------------------------------------------------------
