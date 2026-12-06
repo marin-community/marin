@@ -44,3 +44,9 @@ trials:
     sublayer_gated_norm: 'false'
   commit: 7155d49d7d
   priority: interactive
+potential:
+  score: 5
+  rationale: +0.0021 at equal data (noise), 5% faster step; equal-time run pending -> 5
+  model: claude-opus-5-5
+  date: '2026-12-06'
+  inputs_digest: 6f21f18c15b2
