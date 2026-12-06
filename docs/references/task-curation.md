@@ -781,7 +781,9 @@ Sample and full modes run the reviewed procedure below.
 1. Download the pinned files once per distinct pin
    (`task-curation/download/<hash>`).
 2. Draw at most 100 raw rows with a seeded sample, convert them and run cheap
-   checks.
+   checks. For in-process math answer graders, grade the reference, eligible
+   equivalent and wrong forms, the empty reply and an echo of the last user
+   message. Reject rows when a reference form fails or a wrong reply earns credit.
 3. With a rubric, send the panel in bounded batches to the GLM reviewer. More
    than 50% known defects, over the whole panel, rejects the source; otherwise
    it is accepted. Uncertain judgments, unsupported conversions and duplicate
@@ -790,8 +792,8 @@ Sample and full modes run the reviewed procedure below.
 4. In full mode, convert and audit every row of an accepted source.
 5. Filter rows into kept, rejected and deferred.
 6. With controls, verify a seeded sample of at most 20 kept rows
-   (`--verification-sample-size`): each task's one control runs once in a fresh
-   machine, rerun up to twice more after an infrastructure error. At a 95% pass
+   (`--verification-sample-size`). Each trial runs the task's controls and
+   receives up to two retries after an infrastructure error. At a 95% pass
    fraction, unsampled tasks can skip validation. Otherwise validate every kept
    task, retaining passes, rejecting failures and deferring unavailable results.
    Remote-judge controls use the campaign's authenticated judge endpoint outside
