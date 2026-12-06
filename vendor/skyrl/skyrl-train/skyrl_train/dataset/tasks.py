@@ -280,8 +280,14 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        settings = _declared_backend_settings(config, required) if required is not None else dict(config["verifier_machine"])
-        if required is None and (grader_build.docker_image is not None or grader_build.docker_build is not None):
+        # The verifier's backend comes from the grader's own declaration, not the actor's.
+        grader_backend = grader_build.required_backend
+        settings = (
+            _declared_backend_settings(config, grader_backend)
+            if grader_backend is not None
+            else dict(config["verifier_machine"])
+        )
+        if grader_backend is None and (grader_build.docker_image is not None or grader_build.docker_build is not None):
             for field, size in config["image_verifier_resources"].items():
                 if settings[field] is None:
                     settings[field] = size
