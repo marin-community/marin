@@ -47,16 +47,28 @@ torch, not much interesting here given jetstream. focused on batch inference I t
 
 ### Service Architecture
 The inference server is built around a `GenerationService` that encapsulates:
-- Model loading and initialization via `HFCheckpointConverter`
+- Model loading and initialization via `HfLmCheckpointConverter`
 - Tokenizer management
 - JAX device mesh configuration via `TrainerConfig`
 - KV cache management via `PageTable` and `KvPageCache`
 - Generation loop orchestration via `JitScheduler` and `DecodeState`
 - Sampling via `Sampler`
 
+### Paged KV attention
+
+Use `levanter.layers.paged_attention.ragged_paged_attention_append` to write new keys
+and values and attend to the updated cache. Omit the keys and values to attend
+to an already populated cache. The operation takes the scheduler's
+`PageBatchInfo` and returns attention output and the resulting cache.
+
+The RPA v3 kernel on TPU v5p and v6e supports fused writes. Select the v3
+backend and specify a maximum fused query width or use the device limit. The new positions must form a contiguous
+suffix in private writable pages for each sequence. For other supported calls,
+the operation writes to the explicit scheduler destinations before attention.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
-- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, `seed` parameters
+- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
 - **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
 - **Error Handling**: Proper HTTP status codes and error messages
 
@@ -66,13 +78,16 @@ The inference server is built around a `GenerationService` that encapsulates:
 - **Batching**: Support for concurrent requests with `JitScheduler`
 - **Streaming**: Server-Sent Events (SSE) for real-time token streaming
 
+After the HTTP serving loop exits, shutdown gives the admission and generation workers a shared deadline. The default is 30 seconds and can be set with `InferenceServerConfig.shutdown_timeout`.
+If a worker is still active at the deadline, shutdown raises `TimeoutError`. If serving already failed, its exception propagates and the shutdown timeout is logged.
+
 ## File/Code References
 - `src/levanter/main/sample_lm.py`: `SampleLmConfig`, `_load_model`, `GenState`, `run_generation_loop`, `_one_round`, `extract_outputs`.
 - `src/levanter/inference/jit_scheduler.py`: `JitScheduler`, `DecodeState`, `SeqDecodingParams`.
 - `levanter.inference.page_table.PageTable`, `levanter.layers.kv_cache.KvPageCache`.
 - `levanter.layers.sampler.Sampler`.
 - `levanter.models.llama.LlamaLMHeadModel` and `levanter.models.lm_model.LmHeadModel`.
-- `levanter.compat.hf_checkpoints.HFCheckpointConverter`, `load_tokenizer`.
+- `levanter.compat.hf_checkpoints.HfLmCheckpointConverter`, `load_tokenizer`.
 - `levanter.trainer.TrainerConfig` and `levanter.utils.jax_utils.use_cpu_device`.
 
 ## Implementation Notes

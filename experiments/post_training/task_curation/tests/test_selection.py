@@ -18,6 +18,8 @@ from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParen
 from fray.local_backend import LocalClient
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
@@ -26,9 +28,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
     Boxed,
-    CommandSemantics,
     ConversationInput,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
@@ -910,7 +910,7 @@ def eval_lite_recipe(tmp_path: Path, benchmark: str = "mmlu") -> EvalLiteRecipe:
                         command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="tomli-w==1.2.0\n"
                     ),
                 ),
-                dataset.protocol.model_copy(update={"expected_population": 6}),
+                dataset.protocol,
                 dataset.item_builder,
                 context,
                 str(tmp_path / "questions"),

@@ -127,6 +127,7 @@ jobs:
             iris_args+=(--include 'vendor/skyrl/skyrl-train/tests/**/*')
           fi
           uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job run \
+            --tracking-category ci-testing \
             --target-cluster "$TARGET_CLUSTER" \
             --job-name "$JOB_NAME" \
             --gpu "${{ matrix.gpu }}" --enable-extra-resources \
@@ -250,7 +251,7 @@ jobs:
           set -eo pipefail
           uv run --frozen --all-packages --extra cpu --no-default-groups \
             python -m experiments.post_training.rl_nightly_controls --batch "$CONTROL_BATCH" \
-            --presets="$CONTROL_PRESETS" \
+            --presets="$CONTROL_PRESETS" ${{ github.event_name == 'schedule' && '--nightly' || '' }} \
             2>&1 | tee rl-controls.log
       - uses: actions/upload-artifact@v7
         if: always()
