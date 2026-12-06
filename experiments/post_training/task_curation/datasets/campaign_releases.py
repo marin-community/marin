@@ -13,6 +13,13 @@ image locators, absent image bytes and omitted verifier material cannot be used
 to execute tasks from the screened public release alone.
 """
 
+# Build provenance for the TaskTrove cohorts below: at 71f91c2cd0 on the unmerged atlas-env-audit
+# branch, datasets/tasktrove/code_contests_built_image_repair.py with
+# ingest_stages/configs/tasktrove-code-contests-built-image-repair.json republishes the code-contests
+# cohort, datasets/tasktrove/taco_built_image_repair.py with
+# ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
+# datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
+
 from dataclasses import dataclass, replace
 
 from finestore.rl.curation import (
@@ -919,5 +926,97 @@ def sources() -> list[RlDataSource]:
                     evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
                 ),
             )
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="code-contests-built-image",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-code-contests-taskcompendium-20261112",
+                revision="5b43c6f4c2322a5808e4dbdfaf4f0052037d3607",
+                expected_rows=8222,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-code-contests-built-image",
+                upstream_name="tasktrove-code-contests-built-image",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="competitive-programming",
+                tags=("language:python", "campaign-release", "converted", EXCLUDED_TAG),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
+                    "all 8222 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
+                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                ),
+                daytona_execution_failures=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                notes=(
+                    "Excluded: the pinned payload reads only numeric rewards and can hide verifier failures. "
+                    "8,222 tasks retain the built output of their archived environment for both actor and grader."
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="taco-built-image",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
+                revision="c96a95bc94e4824fae425811f246501f64abfadd",
+                expected_rows=5116,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-taco-built-image",
+                upstream_name="tasktrove-taco-built-image",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="competitive-programming",
+                tags=("language:python", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
+                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
+                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                ),
+                daytona_execution_failures=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                notes=(
+                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
+                    "(converter version 3; pending Stage 6 runtime verification)."
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-puzzles-qa",
+                version="2026.11.14.1",
+                repo="open-athena/tasktrove-puzzles-taskcompendium-20261114",
+                revision="adfcbd4a8ddefc9e69febc91931c08ba03372bad",
+                expected_rows=6921,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-puzzles-qa",
+                upstream_name="tasktrove-puzzles-qa",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="math-answer",
+                tags=("rlvr", "qa-format-repair", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                notes=(
+                    "QA-format repair of TaskTrove:laion__all-puzzles-v2 (6,921 retained tasks): non-agentic "
+                    "one-message conversation tasks graded in process by the pinned Verifyit exact/math grader."
+                ),
+            ),
         ),
     ]
