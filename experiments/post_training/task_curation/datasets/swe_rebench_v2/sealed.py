@@ -43,7 +43,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 tags=("license:cc-by-4.0", "repair-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "Sealed repaired SWE-rebench-V2.1 cohort (7,207 rows) from the wave campaign "
+                    f"Sealed repaired SWE-rebench-V2.1 cohort ({COUNT:,} rows) from the wave campaign "
                     "pinned to the 2026-11-26 private release."
                 ),
             ),
