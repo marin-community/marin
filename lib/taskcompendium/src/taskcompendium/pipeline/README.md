@@ -48,9 +48,12 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    only the drawn rows; its ledger has no `raw_input_sha256` for the others.
 2. **Normalize and prepare.** Convert the sample and run cheap structural checks
    (`verify_task`): resource layout, answer-format compatibility, and
-   reference/wrong-answer checks for in-process numeric, MCQ, exact and action
-   graders. The driver deduplicates the checked panel and saves its review
-   batches.
+   reference and wrong-answer checks for in-process math, numeric, MCQ, exact
+   and action graders. Each in-process math answer task checks the empty reply,
+   its reference, an equivalent form where supported, a wrong value derived
+   from eligible references, and a copy of the last user message. A failed
+   check rejects the row. The driver deduplicates the checked panel and saves
+   its review batches.
 3. **Review.** With a rubric, the GLM reviewer judges the sample. These reviews
    are the only model reviews of the source: more than 50% known defects reject
    it, and otherwise it is accepted. The fraction uses the whole panel as the
@@ -69,18 +72,22 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    `unavailable_reviews`. They make the source `incomplete` only when resolving
    them could change the quality decision.
 6. **Verify.** With controls, [source_verification.py](source_verification.py)
-   samples kept rows and grades one control submission per task through the
-   same grading path rollouts use ([controls.py](controls.py)):
+   samples kept rows and grades each task's controls through the same grading
+   path rollouts use ([controls.py](controls.py)):
    - `golden(task)`, a known-correct `Reply`, `WorkspaceFiles` or
      `OracleCommand`, which must score 1;
-   - otherwise, when the declaration has no `golden` or it returns `None`, an
-     empty submission, which shows that the grader runs. A sandbox grader runs
+   - `negative(task)` when a golden is unavailable, with an expected score of
+     zero or the recipe's `negative_reward(task)`;
+   - an empty submission when neither is available. A sandbox grader runs
      on it in a fresh machine of its image, with an empty answer file where it
      reads one, a conversation ending in an empty reply, and an empty
      workspace. The control passes when the grader scores it 0 or rejects it.
      A positive reward records a `defect`: an empty reply satisfies the task.
      The row is rejected with `check:empty`, and because the grader ran, the
      trial counts as checked and passed for the source.
+
+   Verifyit math answer tasks also run the derived math controls. Each report
+   records which submission failed or earned unexpected credit.
 
    An `OracleCommand` runs with the task's worker and oracle resources in a
    fresh machine satisfying the agent's requirements. Empty agent requirements
@@ -126,10 +133,10 @@ is admitted, otherwise `none`.
 
 Verification samples up to the configured sample size with seeded task-ID hashes
 across all shards (the driver samples at most 20 tasks by default) and runs each
-task's control in a fresh environment once per attempt (the driver makes one
+task's controls once per attempt (the driver makes one
 attempt). An attempt
 whose control hits an infrastructure error runs again, up to two more times,
-before it is recorded. A task passes when its control passes or records a defect
+before it is recorded. A task passes when all its controls pass or record a defect
 on every attempt and no earlier trial failed; a task with both a pass and a
 definite failure counts as inconsistent. The report's `counts.defective` records
 the sampled tasks with a defect. When the pass fraction meets

@@ -24,7 +24,7 @@ from shellbox.machine import (
 from shellbox.requirements import machine_spec, resource_capabilities
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
+from verifyit.spec import ExactSpec, MathSpec, McqSpec, Mode, NumericSpec, StructureClosureSpec
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -55,12 +55,12 @@ from taskcompendium.pipeline.models import (
     VerificationReport,
     WorkspaceFiles,
 )
-from taskcompendium.pipeline.verification import answer_event, control_result
+from taskcompendium.pipeline.verification import answer_event, control_result, math_answer_controls
 from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "21"
+CONTROLS_REVISION = "22"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 CONTROL_IMAGE_CPUS = 4
@@ -98,13 +98,11 @@ def reference_reply(task: TaskSpec) -> Reply | None:
     if not isinstance(grader, VerifyitGrader):
         return None
     spec = verifyit_spec(grader)
-    if isinstance(spec, MathSpec):
-        return answer_reply(task, rf"\boxed{{{spec.expected}}}")
     if isinstance(spec, NumericSpec | McqSpec):
         return answer_reply(task, spec.expected)
     if isinstance(spec, StructureClosureSpec):
         return answer_reply(task, spec.expected[len(spec.prefix) :])
-    if isinstance(spec, ExactSpec):
+    if isinstance(spec, ExactSpec | MathSpec):
         candidate = positive_candidate(spec)
         return answer_reply(task, candidate) if candidate is not None else None
     return None
@@ -127,7 +125,7 @@ def control_suite(
     deployment: ShellboxConfig | None,
     judge_connection: JudgeConnection | None = None,
 ) -> CheckSuite:
-    """Check each sampled task with a declared positive or negative submission, falling back to empty."""
+    """Check each sampled task with its declared and derived controls."""
     return CheckSuite(
         id="controls",
         revision=CONTROLS_REVISION,
@@ -227,7 +225,18 @@ async def _control_checks(
             check = await _control(
                 task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
             )
-        return VerificationReport([check])
+        checks = [check]
+        if isinstance(grader, VerifyitGrader) and grader.mode == Mode.MATH and task.answer_type in CONVERSATION_ANSWERS:
+            verifier = verifyit_spec(grader)
+            assert isinstance(verifier, MathSpec)
+            for name, answer, expected in math_answer_controls(task, verifier):
+                submission = answer_reply(task, answer)
+                if (name == "empty" and check.check == "empty") or (name == "reference" and submission == golden):
+                    continue
+                checks.append(
+                    await _control(task, name, submission, expected, machines, controls.memory_mb, judge_connection)
+                )
+        return VerificationReport(checks)
 
 
 def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:

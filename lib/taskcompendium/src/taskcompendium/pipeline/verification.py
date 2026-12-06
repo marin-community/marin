@@ -4,15 +4,28 @@
 """Apply positive and negative controls to task graders."""
 
 import json
+import re
+from collections.abc import Iterable, Iterator
 
 from verifyit.grade import negative_candidate, positive_candidate
-from verifyit.modes.extract import extract_boxed
-from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
+from verifyit.modes.extract import collapse_whitespace, extract_boxed, strip_math_delimiters
+from verifyit.modes.grade_math import math_reference_choice
+from verifyit.spec import (
+    ExactSpec,
+    JsonSchemaSpec,
+    MathProfile,
+    MathSpec,
+    MathType,
+    McqSpec,
+    NumericSpec,
+    PredictedActionSpec,
+)
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     ANSWER_FIELD,
+    CONVERSATION_ANSWERS,
     AnswerCall,
     AssistantToolCalls,
     ConversationToolCall,
@@ -34,6 +47,10 @@ MALFORMED_JSON = "[}"
 
 DIAGNOSTIC_TAIL_CHARS = 1500
 """Characters of grader stdout and stderr kept in a failed control's detail."""
+
+PLAIN_DECIMAL = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+COEFFICIENT_RADICAL = re.compile(rf"({PLAIN_DECIMAL})\s*\\sqrt\{{(?:[2-9]|[1-9][0-9]+)\}}")
+LATEX_FRACTION = re.compile(r"\\frac(?![A-Za-z])")
 
 
 def control_result(grade: GradeResult, name: str, expected_reward: float) -> CheckResult:
@@ -105,6 +122,8 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
             *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
             CheckResult(check="reference", status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"),
         ]
+    if isinstance(verifier, MathSpec) and task.answer_type in CONVERSATION_ANSWERS:
+        return answer_checks(task, math_answer_controls(task, verifier))
     if isinstance(verifier, NumericSpec):
         perturbed = negative_candidate(verifier)
         assert perturbed is not None
@@ -138,7 +157,7 @@ def _grade_control(task: TaskSpec, answer: str) -> GradeResult:
     return grade_task(task, GradingAttempt(ConversationTrace(events=events)))
 
 
-def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) -> list[CheckResult]:
+def answer_checks(task: TaskSpec, controls: Iterable[tuple[str, str, float]]) -> list[CheckResult]:
     """Grade control answers while retaining unavailable graders as unsupported."""
     results = []
     for name, answer, expected in controls:
@@ -153,6 +172,45 @@ def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) 
             status = CheckStatus.UNSUPPORTED
         results.append(CheckResult(check=name, status=status, detail=f"{result.status}: reward={result.reward}"))
     return results
+
+
+def math_answer_controls(task: TaskSpec, verifier: MathSpec) -> Iterator[tuple[str, str, float]]:
+    """Build math replies with known scores from the reference and last user message."""
+    reference = positive_candidate(verifier)
+    assert reference is not None
+    yield "empty", "", 0.0
+    yield "reference", reference, 1.0
+
+    expected = strip_math_delimiters(verifier.expected)
+    respelled = LATEX_FRACTION.sub(lambda _: r"\dfrac", expected)
+    if verifier.profile is MathProfile.ANCHORED:
+        choice = math_reference_choice(respelled)
+        value = choice[1] if choice is not None else respelled
+        yield "reference_variant", f"The answer is {collapse_whitespace(value)}.", 1.0
+    elif respelled != expected:
+        yield "reference_variant", rf"\boxed{{{respelled}}}", 1.0
+
+    perturbed = _math_perturbation(verifier, expected)
+    if perturbed is not None:
+        yield "perturbed", rf"\boxed{{{perturbed}}}", 0.0
+        if verifier.profile is MathProfile.ANCHORED:
+            yield "unboxed_perturbed", f"The answer is {perturbed}.", 0.0
+
+    for event in reversed(task.context.events):
+        if isinstance(event, TextMessage) and event.role == "user":
+            yield "prompt_echo", event.content, 0.0
+            break
+
+
+def _math_perturbation(verifier: MathSpec, expected: str) -> str | None:
+    if verifier.math_type is not MathType.SCALAR or verifier.allow_additive_constant:
+        return None
+    if re.fullmatch(PLAIN_DECIMAL, expected) and expected.strip("+-0."):
+        return rf"{expected}\sqrt{{3}}"
+    # A nonzero coefficient times a square root greater than one differs from the coefficient.
+    if (radical := COEFFICIENT_RADICAL.fullmatch(expected)) and radical[1].strip("+-0."):
+        return radical[1]
+    return None
 
 
 def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckResult]:
