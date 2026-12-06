@@ -88,6 +88,13 @@ trials:
   commit: 46e78f962b
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.6102
+  delta:
+  - -0.0019
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: +1%
 - id: t005
   variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
   rung: competitive-d1024
