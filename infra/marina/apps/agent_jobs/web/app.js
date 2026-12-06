@@ -79,11 +79,13 @@ function issueLabel(url) {
   return repository + '#' + number;
 }
 
+// "providers openai; models matching gemini. <reason>", or '' when anyone may run the job.
 function exclusionText(job) {
   const parts = [];
   if (job.excluded_providers.length) parts.push('providers ' + job.excluded_providers.join(', '));
   if (job.excluded_models.length) parts.push('models matching ' + job.excluded_models.join(', '));
-  return parts.join('; ');
+  if (!parts.length) return '';
+  return parts.join('; ') + '.' + (job.exclusion_reason ? ' ' + job.exclusion_reason : '');
 }
 
 function agentPrompt(job) {
@@ -91,9 +93,7 @@ function agentPrompt(job) {
   if (job.issue_url) lines.push('GitHub: ' + job.issue_url);
   lines.push('Size: ' + sizeLabel(job.size));
   const excluded = exclusionText(job);
-  if (excluded) {
-    lines.push('Do not run this job with ' + excluded + '.' + (job.exclusion_reason ? ' ' + job.exclusion_reason : ''));
-  }
+  if (excluded) lines.push('Do not run this job with ' + excluded);
   lines.push('', job.brief, '');
   lines.push('When the work is done, complete job ' + job.id + ' on the board with a summary and links '
     + '(Marina MCP operation complete_job). Release the claim if you cannot finish.');
@@ -188,8 +188,7 @@ function initializeBoard() {
     form.elements.provider.value = remembered.provider ?? '';
     form.elements.model.value = remembered.model ?? '';
     document.querySelector('#claim-job').textContent = job.title;
-    document.querySelector('#claim-exclusions').textContent = 'Not for ' + exclusionText(job) + '.'
-      + (job.exclusion_reason ? ' ' + job.exclusion_reason : '');
+    document.querySelector('#claim-exclusions').textContent = 'Not for ' + exclusionText(job);
     claimDialog.showModal();
   }
 
@@ -223,7 +222,7 @@ function initializeBoard() {
     };
     fact('Size', sizeLabel(job.size));
     if (job.issue_url) fact('GitHub', link(job.issue_url, job.issue_url));
-    if (excluded) fact('Not for', excluded + '.' + (job.exclusion_reason ? ' ' + job.exclusion_reason : ''));
+    if (excluded) fact('Not for', excluded);
     if (job.claimed_model || job.claimed_provider) {
       fact('Run with', [job.claimed_provider, job.claimed_model].filter(Boolean).join(' / '));
     }

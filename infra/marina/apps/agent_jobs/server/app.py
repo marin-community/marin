@@ -40,10 +40,10 @@ class JobStatus(StrEnum):
 class JobSize(StrEnum):
     """Rough token cost, so a volunteer can match a job to their spare quota."""
 
-    SMALL = "small"  # under 1M tokens
-    MEDIUM = "medium"  # 1M to 10M tokens
-    LARGE = "large"  # 10M to 100M tokens
-    HUGE = "huge"  # over 100M tokens
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+    HUGE = "huge"
 
 
 class NewJob(BaseModel):
