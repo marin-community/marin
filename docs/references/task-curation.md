@@ -145,7 +145,13 @@ For the current task-to-training recipe, see the [Snowball RL experiments](../re
 
 The recipe declares an explicit source allowlist, family quotas, heldout inputs,
 an evaluation sample size per family, and a seed. Each heldout input includes its
-URI, version, format, and expected row count. See the
+URI, version, format, and expected row count. A `released` source adds a
+pre-published task release instead of a curation artifact: its rows are pinned
+by SHA-256 and admitted either through a prior probe selection's `admission`
+record or, for a first use, the publisher's `validation_receipt`, which names a
+receipt document and the checks it must record. A release in the `lowered`
+envelope form carries one task per `[path, lowered_task_spec]` row.
+See the
 [checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
 for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
 for their dataset lineage.
@@ -164,6 +170,9 @@ Omit `--run` to print the artifact and its dependencies. Source IDs in the recip
 must all be present in the campaign or saved corpus. Optional `source_limits`
 must cover every source and sum to each family quota. Changing quotas, the seed,
 source artifacts, the source allowlist or the heldout input requires a new recipe version.
+Set a family's `family_limits` value to `null` to retain every eligible task after
+exclusions and deduplication. This mode does not combine with `source_limits`.
+The summary's `training_family_counts` records the actual written pool sizes.
 The output lives under the active artifact root at
 `rl-data/task-selection/<name>/<version>`; `--cache-dir` selects a local root.
 

@@ -17,6 +17,14 @@ See [task selection](../../../docs/references/task-curation.md#final-task-select
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
 
+The #105 loop-judge mix is pinned in
+`recipes/mochi-loop-judge-105-mix-v2.json`: six released families — calibforge
+(lowered), curriculum_easy, math_tir, polaris, reasoning_gym and swe_rebench —
+each admitted through its publisher's validation receipt, with the frozen
+`mochi-closure-115` protocol panel (64 tasks per family) excluded from the
+final mix. Every family retains its full post-exclusion pool; the training
+arms weight steps per family at rollout time rather than sampling the pool.
+
 ## EvalLite
 
 `--corpus <converted-corpus.json> --eval-lite
