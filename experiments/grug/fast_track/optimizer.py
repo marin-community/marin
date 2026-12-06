@@ -578,14 +578,23 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq)."""
     matrix_direction: str = "muon"
     """Operator node kls (2026-12-06): the direction of every MuonH sphere step. ``muon``: Newton-Schulz (the
-    recipe). ``kl_shampoo``: online KL-Shampoo (``kl_shampoo.py``) on the same momentum; the sphere step, radius and
-    angle schedule are unchanged."""
+    recipe). ``kl_shampoo``: the paper's QR KL-Shampoo (``kl_shampoo.py``) on the same momentum. ``okls``: Tilde's
+    Online KL-Shampoo (``okls.py``, fresh inverse roots every step). The sphere step, radius and angle schedule are
+    unchanged."""
     kls_beta: float = 0.95
     """Node kls: weight on the old KL-Shampoo statistics (factors and eigenvalues), the paper's 1 - beta_2."""
     kls_damping: float = 1e-3
     """Node kls: relative damping, lambda + kls_damping * mean(lambda) before every inverse root."""
     kls_freq: int = 1
     """Node kls: QR refresh of the eigenbases every ``kls_freq`` updates (1: tracked online)."""
+    okls_beta1: float = 0.9684
+    """Node okls: OKLS's Nesterov momentum EMA (the release's default)."""
+    okls_beta2: float = 0.9482
+    """Node okls: OKLS's Kronecker-factor EMA (the release's default)."""
+    okls_eps: float = 1e-9
+    """Node okls: OKLS's diagonal stability term (the release's default)."""
+    okls_norm: str = "sphere"
+    """Node okls: ``sphere`` keeps OKLS's magnitudes within a sphere; ``matrix`` rescales each matrix to Muon's norm."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
@@ -1028,6 +1037,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
         def sphere_step(lr):
             """The MuonH sphere step at ``lr``: Newton-Schulz direction, or KL-Shampoo's (node kls)."""
+            if self.matrix_direction == "okls":
+                from experiments.grug.fast_track.okls import scale_with_okls_h
+
+                return scale_with_okls_h(
+                    learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
+                    norm=self.okls_norm,
+                )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
 
@@ -1367,8 +1383,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("embed_lr_mult needs token_embed in its own group (embed_optimizer other than adam_group)")
         if not (math.isfinite(self.embed_lr_mult) and self.embed_lr_mult > 0.0):
             raise ValueError(f"embed_lr_mult must be positive and finite, got {self.embed_lr_mult!r}")
-        if self.matrix_direction not in ("muon", "kl_shampoo"):
-            raise ValueError(f"matrix_direction must be muon or kl_shampoo, got {self.matrix_direction!r}")
+        if self.matrix_direction not in ("muon", "kl_shampoo", "okls"):
+            raise ValueError(f"matrix_direction must be muon, kl_shampoo or okls, got {self.matrix_direction!r}")
+        if self.matrix_direction == "okls":
+            from experiments.grug.fast_track.okls import OKLS_NORMS
+
+            if self.muonw or self.muon_pre_norm != "none":
+                raise ValueError("matrix_direction=okls replaces MuonH's direction: no muonw or muon_pre_norm")
+            if not (0.0 <= self.okls_beta1 < 1.0 and 0.0 <= self.okls_beta2 < 1.0 and self.okls_eps >= 0.0
+                    and self.okls_norm in OKLS_NORMS):
+                raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
+                                 f"eps={self.okls_eps} norm={self.okls_norm!r}")
         if self.matrix_direction == "kl_shampoo":
             from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
 
