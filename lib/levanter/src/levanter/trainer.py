@@ -879,6 +879,14 @@ def _initialize_global_tracker(config, run_id):
     levanter.tracker.set_global_tracker(tracker)
 
 
+def _tracker_run_id(tracker: TrackerConfig | Tuple[TrackerConfig, ...]) -> str | None:
+    trackers = tracker if isinstance(tracker, tuple) else (tracker,)
+    ids = {t.id for t in trackers if isinstance(t, WandbConfig) and t.id is not None}
+    if len(ids) > 1:
+        raise ValueError(f"Tracker configs set different run ids {sorted(ids)}; set trainer.id to choose one.")
+    return next(iter(ids), None)
+
+
 @dataclass
 class TrainerConfig:
     seed: int = 0  # random seed
@@ -1137,13 +1145,13 @@ class TrainerConfig:
         seed = np.random.randint(0, 2**31 - 1)
         seed = multihost_utils.broadcast_one_to_all(jax.numpy.array(seed, dtype=np.int32)).item()
 
-        # RUN ID comes from a few places: the config, the environment, or wandb, or a random string
+        # Run id priority: trainer.id, then RUN_ID, then the tracker's id, then a random string.
         if self.id is None:
             # TODO: this doesn't work with wandb sweeps. need to reconcile when we merge
             if "RUN_ID" in os.environ:
                 self.id = os.environ["RUN_ID"]
-            elif self.wandb is not None and self.wandb.id is not None:
-                self.id = self.wandb.id
+            elif (tracker_id := _tracker_run_id(self.tracker)) is not None:
+                self.id = tracker_id
             else:
                 # wandb run ids are 8 characters [a-z0-9], which we'll emulate here
                 # we also want to ensure that all hosts have the same run id
