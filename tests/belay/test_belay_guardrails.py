@@ -377,6 +377,9 @@ def test_start_records_finished_runs_whose_event_was_lost(repo: Path, monkeypatc
     monkeypatch.setattr(belay_main, "load_entry", entries.__getitem__)
 
     assert awaiting_results(repo, runs) == ["X0001"]
+    # X0002 recorded but its idea still shows running (run-finished crashed before reporting it): record it again.
+    # X0003's idea is running for real: one of its runs is live.
+    assert awaiting_results(repo, runs, frozenset({"X0002", "X0003"})) == ["X0001", "X0002"]
 
 
 def test_a_name_the_recipe_already_defines_brings_nothing(repo: Path) -> None:

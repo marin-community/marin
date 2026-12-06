@@ -291,12 +291,15 @@ def idea_step(idea: Idea) -> str:
     return step
 
 
-def awaiting_results(repo: Path, runs: list[PageRun]) -> list[str]:
+def awaiting_results(repo: Path, runs: list[PageRun], running: frozenset[str] = frozenset()) -> list[str]:
     """Experiments on this branch whose runs all succeeded but whose trial has no result: their ``run_finished``
-    event was lost (offered to failed sessions until it ran out, or it came before this week's cut). ``start`` adds
-    them to the work, so a finished run is always recorded."""
+    event was lost (offered to failed sessions until it ran out, or it came before this week's cut). Also those whose
+    idea (registry id in ``running``) still shows running though every run of the entry has ended and every latest
+    trial has a result: a ``run_finished`` that crashed after recording, before it posted the thread and the idea.
+    ``start`` adds them to the work, so a finished run is always recorded and reported."""
     succeeded = {r.name for r in runs if r.state == "succeeded"}
     unfinished = {r.name for r in runs if r.state != "succeeded"}
+    live_entries = {r.registry_id for r in runs if not r.terminal and r.registry_id}
     pending = []
     for path in sorted((repo / SPECS).glob("X*.yaml")):
         text = path.read_text()
@@ -306,9 +309,13 @@ def awaiting_results(repo: Path, runs: list[PageRun]) -> list[str]:
         names = {run_id(spec, run) for run in spec.runs.values() if run.shared is None}
         if not names & succeeded or names & unfinished:
             continue
-        trials = load_entry(registry_of(spec.experiment)).get("trials") or []
+        registry_id = registry_of(spec.experiment)
+        trials = load_entry(registry_id).get("trials") or []
         if any(names & set(t.get("wandb") or []) and not (t.get("loss_delta") or t.get("delta")) for t in trials):
             pending.append(spec.experiment)
+        elif registry_id in running and registry_id not in live_entries:
+            if all(trial_delta(t) is not None for t in latest_by_experiment(trials).values()):
+                pending.append(spec.experiment)
     return pending
 
 
@@ -409,7 +416,8 @@ def start(events_file: Path, today: datetime.date) -> None:
             line = f'[note] section 6: {BELAY} escalate --title "Note for a maintainer" --body "<the note>"'
         if line not in todo:
             todo.append(line)
-    for experiment in awaiting_results(repo, state.runs):
+    running = frozenset(i.registry_id for i in state.ideas if i.state == "running" and i.registry_id)
+    for experiment in awaiting_results(repo, state.runs, running):
         line = f"[run_finished {experiment}] {finished_run_step(experiment, state.runs)}"
         if line not in todo:
             todo.append(line)
