@@ -35,3 +35,27 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
 ### 2026-12-06 - kickoff
 - Plan (phase 1, d512): SX-001 96-expert baseline (pretrain+midtrain, same probe tokens); SX-002 method (384 experts,
   aux, cut to S at 2424) with aux coef sweep; SX-003 384-expert uncut reference; SX-004 hard-mask probe routing then cut.
+- 2026-12-06: probe fraction default raised from 0.1% to 1% (Larry: 0.1% likely too small to steer routing);
+  5,243 probe tokens per 128x4096 batch, given to every run including the 96-expert baseline. 0.1% / 5% become ablations.
+
+### 2026-12-06 23:10 - SX phase-1 pretraining (to step 2424, 1% probe)
+- Command: scratchpad `launch_pretrain.sh all` = `belay_s7 --ladder s7n-muonc --size d512 --num-steps 3030
+  --sexpert-midtrain-start 2424 --stop-after-steps 2424 --sexpert-probe-frac 0.01 --checkpoint-keep 606 --seed 0`
+  + per-run `--model-set` (runs `sx0*-r2`, W&B marin-community/marin_moe; first attempt failed: zero-weight probe
+  component skipped by `train_sets`, fixed in train.py).
+- Result at step 2424 (pre-cut; probe-val = held-out Dolmino pool):
+
+  | run | train CE | probe-val | dolmino-val | paloma macro | probe leak L0-5 | S/probe token |
+  |---|---|---|---|---|---|---|
+  | sx001 e96 | 2.697 | 2.487 | 2.914 | 3.276 | 0 (S = all) | 8 |
+  | sx003 e384 | 2.572 | 2.444 | 2.878 | 3.252 | 1.0 | 1.6-2.5 |
+  | sx002 aux 0.01 | 2.711 | 2.514 | 2.937 | 3.296 | 0.44-0.74 | 2.3-4.8 |
+  | sx002 aux 0.1 | 2.817 | 2.588 | 3.014 | 3.364 | 0.47-0.71 | 2.4-4.4 |
+  | sx002 aux 1 | 2.819 | - | - | - | 0.69-0.80 | 1.8-2.6 |
+  | sx004 mask | 2.552 (step 2422) | | | | 0 | 8 |
+- Interpretation: the summed aux loss is 14k-40k per probe token (288 non-S experts x 6 layers) and never converges;
+  likely it fights QB (lowering non-S logits through the shared router lowers them for ordinary tokens too, and QB
+  raises those experts' biases back) while consuming the router's Adam updates -> worse LM loss at every coefficient,
+  leak only ~50%. Hard mask is free in pretraining.
+- Next: midtrains (2424->3030, no probe): sx001-e96-mid, sx003-e384-mid (uncut), sx003-e384-cut (naive cut to S),
+  sx002-aux0p01-cut, sx004-mask-cut.
