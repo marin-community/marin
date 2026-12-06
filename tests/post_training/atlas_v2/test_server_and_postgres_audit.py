@@ -468,3 +468,132 @@ def test_playwright_smoke_fails_on_nan_or_undefined_main_view_metrics() -> None:
     assert report.ok is False
     assert any("#metric-examples" in b and "NaN" in b for b in report.error_banners)
     assert any("#visible-count" in b and "undefined" in b for b in report.error_banners)
+
+
+def test_projection_never_advertises_unbacked_completed_assessment(atlas_db: LocalAtlasDb) -> None:
+    recreation = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[
+            LiveSourceSnapshot(
+                source_id="TaskTrove:tasktrove-nl2bash-rebuilt-v1",
+                status=SourceStatus.AVAILABLE,
+                task_count=42,
+            )
+        ],
+    )
+    payload = project_api_sources(atlas_db, recreation.load_id)
+    assert len(payload["sources"]) == 1
+    row = payload["sources"][0]
+    assert row["result"] is None
+    assert row["issue_rate"] is None
+    assert row["assessment"] == {"status": "pending"}
+
+
+@pytest.mark.parametrize(
+    "extra_fields",
+    [
+        {"assessment": {"status": "complete"}, "result": "GOOD", "issue_rate": 0.0},
+        {"assessment": {"status": "complete"}},
+        {"result": "GOOD", "assessment": {"status": "pending"}},
+    ],
+)
+def test_compat_probe_blocks_when_advertised_assessment_returns_404(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+    extra_fields: dict[str, object],
+) -> None:
+    sid = "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
+    recreation = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[LiveSourceSnapshot(source_id=sid, status=SourceStatus.AVAILABLE, task_count=42)],
+    )
+    requested_assessment_urls: list[str] = []
+
+    def _fake_get(url: str) -> tuple[int, bytes]:
+        if url.endswith("/api/sources"):
+            row: dict[str, object] = {
+                "id": sid,
+                "status": "Available",
+                "grader_type": "script",
+                "task_count": 42,
+                "filtration": {"population_count": 42, "admitted_count": 42, "excluded_count": 0},
+                "grading_environment": {
+                    "shared_vs_separate_grader": "shared",
+                    "required_counts": {"shared": 42},
+                    "status_counts": {"Available": 42},
+                },
+                **extra_fields,
+            }
+            return 200, json.dumps({"sources": [row]}).encode("utf-8")
+        if url.endswith("/api/source-statuses"):
+            return 200, json.dumps({"sources": [{"source_id": sid, "status": "Available"}]}).encode("utf-8")
+        if "/api/assessment?" in url:
+            requested_assessment_urls.append(url)
+            return 404, json.dumps({"error": "Assessment unavailable"}).encode("utf-8")
+        return 200, b"{}"
+
+    with pytest.raises(CompatProbeFailedError, match=r"/api/assessment\?source_id=.*HTTP 404"):
+        run_compat_probe(
+            db=atlas_db,
+            store=object_store,
+            asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+            server_factory=FakeEphemeralServerFactory(),
+            api_prober=HttpApiProber(http_get=_fake_get),
+            playwright=FakePlaywrightRunner(),
+            load_id=recreation.load_id,
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha="c" * 40,
+        )
+
+    assert len(requested_assessment_urls) == 1
+    assert "source_id=TaskTrove%3Atasktrove-nl2bash-rebuilt-v1" in requested_assessment_urls[0]
+
+
+def test_compat_probe_passes_when_advertised_assessment_returns_200(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    sid = "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
+    recreation = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[LiveSourceSnapshot(source_id=sid, status=SourceStatus.AVAILABLE, task_count=42)],
+    )
+
+    def _fake_get(url: str) -> tuple[int, bytes]:
+        if url.endswith("/api/sources"):
+            row: dict[str, object] = {
+                "id": sid,
+                "status": "Available",
+                "grader_type": "script",
+                "task_count": 42,
+                "filtration": {"population_count": 42, "admitted_count": 42, "excluded_count": 0},
+                "grading_environment": {
+                    "shared_vs_separate_grader": "shared",
+                    "required_counts": {"shared": 42},
+                    "status_counts": {"Available": 42},
+                },
+                "result": "GOOD",
+                "issue_rate": 0.0,
+                "assessment": {"status": "complete"},
+            }
+            return 200, json.dumps({"sources": [row]}).encode("utf-8")
+        if url.endswith("/api/source-statuses"):
+            return 200, json.dumps({"sources": [{"source_id": sid, "status": "Available"}]}).encode("utf-8")
+        if "/api/assessment?source_id=TaskTrove%3Atasktrove-nl2bash-rebuilt-v1" in url:
+            return 200, json.dumps({"source": sid, "report": {"scope": "admitted"}}).encode("utf-8")
+        return 200, b"{}"
+
+    receipt = run_compat_probe(
+        db=atlas_db,
+        store=object_store,
+        asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+        server_factory=FakeEphemeralServerFactory(),
+        api_prober=HttpApiProber(http_get=_fake_get),
+        playwright=FakePlaywrightRunner(),
+        load_id=recreation.load_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="d" * 40,
+    )
+    assert receipt.stage == ReleaseStageName.COMPAT_PROBE

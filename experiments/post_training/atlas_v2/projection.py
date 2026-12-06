@@ -78,6 +78,10 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
                 "admitted_count": task_count if rec.status == SourceStatus.AVAILABLE else 0,
                 "excluded_count": task_count if rec.status == SourceStatus.EXCLUDED else 0,
             },
+            # Never advertise a completed assessment or GOOD/0.0 result without a served /api/assessment payload.
+            "result": None,
+            "issue_rate": None,
+            "assessment": {"status": "pending"},
             "duplicate_group": rec.duplicate_group_id,
             "parent_source_id": rec.parent_source_id,
             "folded_children": sorted(children_by_parent.get(rec.source_id, []), key=lambda c: str(c["source_id"])),

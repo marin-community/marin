@@ -8,6 +8,8 @@ import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import urlopen
 
 from experiments.post_training.atlas_v2.models import GraderType
@@ -54,8 +56,11 @@ HttpGetFn = Callable[[str], tuple[int, bytes]]
 
 
 def _default_http_get(url: str) -> tuple[int, bytes]:
-    with urlopen(url, timeout=15) as resp:
-        return int(resp.status), resp.read()
+    try:
+        with urlopen(url, timeout=15) as resp:
+            return int(resp.status), resp.read()
+    except HTTPError as exc:
+        return int(exc.code), exc.read()
 
 
 class DistMeasurementAssetValidator:
@@ -104,6 +109,15 @@ def _extract_source_id(row: Any) -> str | None:
     return str(raw) if raw is not None else None
 
 
+def _advertises_assessment(row: dict[str, Any]) -> bool:
+    """Return True if a /api/sources row claims a completed assessment or non-null QC result."""
+    assessment = row.get("assessment")
+    if isinstance(assessment, dict) and assessment.get("status") == "complete":
+        return True
+    result = row.get("result")
+    return isinstance(result, str) and bool(result.strip())
+
+
 class HttpApiProber:
     """Probes Atlas API routes against an ephemeral server pinned to a staged load_id."""
 
@@ -122,6 +136,7 @@ class HttpApiProber:
         available_sources = 0
         sources_ids: list[str] = []
         status_available_ids: list[str] = []
+        assessment_probe_ids: list[str] = []
 
         for route in self._routes:
             url = f"{base_url.rstrip('/')}{route}"
@@ -187,8 +202,18 @@ class HttpApiProber:
                                 errors.append(
                                     f"/api/sources: Available source {sid!r} has invalid/NaN task_count: {task_count!r}"
                                 )
+                            if _advertises_assessment(row) and sid not in assessment_probe_ids:
+                                assessment_probe_ids.append(sid)
                     else:
                         available_sources = len(rows)
+                        for row in rows:
+                            if (
+                                isinstance(row, dict)
+                                and _advertises_assessment(row)
+                                and (sid := _extract_source_id(row)) is not None
+                                and sid not in assessment_probe_ids
+                            ):
+                                assessment_probe_ids.append(sid)
             elif route == "/api/source-statuses" and isinstance(payload, dict):
                 rows = payload.get("sources")
                 if isinstance(rows, list):
@@ -199,6 +224,31 @@ class HttpApiProber:
                         and row.get("status") == "Available"
                         and (sid := _extract_source_id(row)) is not None
                     ]
+
+        for sid in assessment_probe_ids:
+            assessment_route = f"/api/assessment?source_id={quote(sid, safe='')}"
+            url = f"{base_url.rstrip('/')}{assessment_route}"
+            try:
+                status, body = self._http_get(url)
+            except Exception as exc:
+                errors.append(
+                    f"{assessment_route}: request error ({exc}) for source {sid!r} advertising completed assessment"
+                )
+                continue
+            checked.append(assessment_route)
+            if status != 200:
+                errors.append(
+                    f"{assessment_route}: HTTP {status} (source {sid!r} advertised completed assessment/result "
+                    f"in /api/sources without a served assessment)"
+                )
+                continue
+            try:
+                assessment_payload: Any = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"{assessment_route}: invalid JSON response ({exc})")
+                continue
+            if not isinstance(assessment_payload, dict):
+                errors.append(f"{assessment_route}: expected JSON object for source {sid!r}")
 
         missing_from_sources = sorted(set(status_available_ids) - set(sources_ids))
         if missing_from_sources:
