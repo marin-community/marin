@@ -80,6 +80,7 @@ from experiments.post_training.task_curation.pipeline import (
     RowDecoder,
     process_rows,
 )
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
@@ -1258,7 +1259,30 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
+PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
+        name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
+        version="2026.12.04.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1",
+        revision="6642249ad2ed0a92cb9c328ee9091361624148d7",
+        expected_rows=2064,
+    ),
+}
+
+
+def _source(blend: str, path: str) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get((blend, path))
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                BLENDS[blend][path],
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=f"https://huggingface.co/datasets/{ULTRA_REPO}/tree/{ULTRA_REVISION}",
+                dataset=cohort.dataset,
+            ),
+            config=cohort,
+        )
     component = COMPONENTS[path]
     name, _, split = path.partition("/")
     select = SweRows(name, SweSplit(split)) if split else ComponentRows(name)
@@ -1289,5 +1313,5 @@ def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
     )
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource]:
     return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]
