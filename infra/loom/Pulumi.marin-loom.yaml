@@ -593,6 +593,17 @@ config:
       # Only a failed run posts.
       slackChannels:
         - C0BN20081CH
+    # Posts the open Request for Tokens jobs on Mondays and Thursdays. Disabled until an operator turns it on.
+    request-for-tokens:
+      enabled: false
+      cron: "0 10 * * 1,4"
+      timezone: America/Los_Angeles
+      runTimeoutSeconds: 1800
+      profile: ops-report
+      repo: marin-community/marin
+      promptFile: watches/request-for-tokens.md
+      slackChannels:
+        - C0AHF5KV11Q  # marin-eng
     # Disabled until an operator selects the jobs and notification destination.
     weekday-job-check:
       enabled: false
