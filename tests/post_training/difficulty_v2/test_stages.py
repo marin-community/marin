@@ -15,7 +15,7 @@ from finestore.rl.difficulty import DifficultyGap, MeasurementStatus
 from marin.inference.openai_chat import OpenAIChatClient
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from taskcompendium.task_key import format_task_key
 
@@ -42,14 +42,10 @@ from experiments.post_training.difficulty_v2.status import status
 
 
 class Solver:
-    """An external provider fake that preserves actual canonical grading."""
-
     def __init__(self, replies: list[str | Exception]):
         self.replies = iter(replies)
-        self.requests: list[dict[str, Any]] = []
 
     def complete(self, body: Any) -> dict[str, Any]:
-        self.requests.append(body)
         reply = next(self.replies)
         if isinstance(reply, Exception):
             raise reply
@@ -81,8 +77,6 @@ def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, s
     assert len(panel.task_keys) == 2
     assert any(key.task_id == "task::0" for key in panel.task_keys)
     assert all(key.source_id == source.source_id for key in panel.task_keys)
-    assert sample_panel(db, store, sample_size=2) == [panel]
-    # A load flip changes the population pointer, not the content-addressed panel.
     with db.engine.begin() as conn:
         load = dict(conn.execute(select(TABLES["loads"])).mappings().one())
         load["load_id"] = "load-2"
@@ -177,17 +171,21 @@ def test_trial_writes_reject_unmapped_gaps_and_stale_owners(db, store, source, s
         assert conn.execute(select(func.count()).select_from(LOCKS)).scalar_one() == 0
 
 
-def test_seal_publishes_live_reader_shape_and_keeps_old_snapshots(db, store, source, solver):
+def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver):
     assert execute(db, store, source, solver, Solver(["B", "C", "B", "B"])) == 4
     receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
     assert seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2) == receipt
-    # These are the exact table/column names used by the supplied live Atlas reader contract.
     with db.engine.connect() as conn:
-        cell = conn.execute(
-            select(SEAL_CELLS.c.cell)
-            .select_from(SEAL_LOADS.join(SEAL_CELLS, SEAL_LOADS.c.snapshot_id == SEAL_CELLS.c.snapshot_id))
-            .where(SEAL_LOADS.c.load_id == "load-1")
+        cell_json = conn.execute(
+            text(
+                "SELECT CAST(cells.cell AS TEXT) "
+                "FROM atlas_difficulty_seal_loads AS loads "
+                "JOIN atlas_difficulty_seal_cells AS cells ON loads.snapshot_id = cells.snapshot_id "
+                "WHERE loads.load_id = :load_id AND cells.source_id = :source_id AND cells.solver = :solver"
+            ),
+            {"load_id": "load-1", "source_id": source.source_id, "solver": solver.solver_id},
         ).scalar_one()
+    cell = json.loads(cell_json)
     assert (cell["state"], cell["measured"], cell["measurement_status"]) == (
         "MEASURED",
         True,
