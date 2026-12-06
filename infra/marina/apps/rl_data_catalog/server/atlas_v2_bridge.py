@@ -784,11 +784,17 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
         },
     )
     reasons = dict(tables.get("reason") or {})
+    pending_reasons = dict(tables.get("pending-reason") or {})
     v2_defaults = {
         "infra-block": (
             "Infra block",
             "Stage 6 runtime execution failed due to an infrastructure or harness integration error.",
             "Resolve the infra block and re-run Stage 6.",
+        ),
+        "measurements-pending": (
+            "Measurements pending",
+            "Source is awaiting Stage 6 runtime verification receipts.",
+            "Complete Stage 6 runtime checks.",
         ),
         "converter-format-mismatch": (
             "Converter format mismatch",
@@ -807,24 +813,25 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
         ),
     }
     for key, (label, meaning, clears) in v2_defaults.items():
-        reasons.setdefault(
-            key,
-            {"label": label, "meaning": meaning, "clears": clears, "owner": "atlas-v2", "pipeline_order": 50},
-        )
+        entry_val = {"label": label, "meaning": meaning, "clears": clears, "owner": "atlas-v2", "pipeline_order": 50}
+        reasons.setdefault(key, entry_val)
+        pending_reasons.setdefault(key, entry_val)
     if _table_exists(connection, "atlas_v2_ingest_action_items"):
         sigs = connection.execute(
             text("SELECT DISTINCT signature FROM atlas_v2_ingest_action_items WHERE resolved_at IS NULL")
         ).scalars()
         for sig in sigs:
             sig_str = str(sig or "").strip()
-            if sig_str and sig_str not in reasons:
-                reasons[sig_str] = {
+            if sig_str:
+                sig_entry = {
                     "label": sig_str.replace("_", " ").replace(":", " · "),
                     "meaning": f"Atlas v2 unresolved infra action item ({sig_str}).",
                     "clears": "Resolve the infra block and re-run Stage 6.",
                     "owner": "atlas-v2",
                     "pipeline_order": 60,
                 }
+                reasons.setdefault(sig_str, sig_entry)
+                pending_reasons.setdefault(sig_str, sig_entry)
     if _table_exists(connection, "atlas_v2_load_sources"):
         excs = connection.execute(
             text("SELECT DISTINCT exclusion_reason FROM atlas_v2_load_sources WHERE exclusion_reason IS NOT NULL")
@@ -839,7 +846,7 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
                     "owner": "atlas-v2",
                     "pipeline_order": 50,
                 }
-    return {**tables, "stage": stages, "reason": reasons}
+    return {**tables, "stage": stages, "reason": reasons, "pending-reason": pending_reasons}
 
 
 def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
