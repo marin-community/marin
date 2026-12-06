@@ -100,6 +100,13 @@ trials:
   commit: f4ac2a1bae
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5842
+  delta:
+  - -0.0116
+  steps: 30389
+  baseline: belay-X0281d768-seed0 2.5958 (same commit, seed 0)
+  step_time_change: 0%
 - id: t005
   variant: X0281 + muonc_init_mult start
   rung: competitive-d1024
