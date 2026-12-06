@@ -34,9 +34,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import TextIO
 
 import s3fs
 import wandb
@@ -1389,16 +1391,30 @@ def cluster_of(checkpoint: str) -> str:
     return f"cw-{bucket.removeprefix('marin-')}"
 
 
+def write_json_rows(rows: Iterable[dict], out: TextIO) -> int:
+    """Write ``rows`` to ``out`` as one JSON list, a row at a time (a long run's history does not fit in a session's
+    memory); returns how many rows were written."""
+    count = 0
+    out.write("[")
+    for row in rows:
+        out.write(("," if count else "") + json.dumps(row))
+        count += 1
+    out.write("]")
+    return count
+
+
 def upload_history(run: str, destination: str, *, dry_run: bool) -> None:
     """Copy the study run's W&B history (every logged row) next to its checkpoints, for the analysis job, which holds
-    only storage keys."""
-    rows = list(wandb.Api().run(f"{CONFIG.wandb_project}/{run}").scan_history())
-    if not rows:
+    only storage keys. The rows stream from W&B to storage."""
+    rows = wandb.Api().run(f"{CONFIG.wandb_project}/{run}").scan_history()
+    if dry_run:
+        print(f"would copy the logged rows of {run} to {destination}")
+        return
+    with coreweave_fs().open(destination.removeprefix("s3://"), "w") as f:
+        count = write_json_rows(rows, f)
+    if not count:
         raise SystemExit(f"refusing: W&B run {run} logged no history")
-    print(f"{'would copy' if dry_run else 'copying'} {len(rows)} logged rows of {run} to {destination}")
-    if not dry_run:
-        with coreweave_fs().open(destination.removeprefix("s3://"), "w") as f:
-            json.dump(rows, f)
+    print(f"copied {count} logged rows of {run} to {destination}")
 
 
 def coreweave_fs() -> s3fs.S3FileSystem:

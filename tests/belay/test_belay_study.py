@@ -4,11 +4,13 @@
 """Studies on the custom track: the approved budget bounds the runs, checkpoints stay under the study's prefix,
 the analysis script is the only code a study adds, and its thread reads as a study with no verdict."""
 
+import io
+import json
 from pathlib import Path
 
 import pytest
 
-from experiments.belay.__main__ import STUDY_JOB_RESOURCES, analysis_resources
+from experiments.belay.__main__ import STUDY_JOB_RESOURCES, analysis_resources, write_json_rows
 from experiments.belay.code_change import refuse_outside_allowed, study_change_parts
 from experiments.belay.config import TRACKS, Track
 from experiments.belay.study import (
@@ -182,3 +184,14 @@ def test_an_analysis_step_with_other_gpus_or_past_the_budget_hours_is_refused(
 ) -> None:
     with pytest.raises(SystemExit, match=refusal):
         check_study(parse_study(gpu_analysis_spec(gpus, hours)), Budget(nodes=2, hours=1))
+
+
+def test_a_long_history_is_written_as_one_json_list_a_row_at_a_time() -> None:
+    def rows():  # a generator: write_json_rows must not need the whole history at once
+        yield from ({"_step": step, "train/loss": 6.0 - step / 1000} for step in range(3))
+
+    out = io.StringIO()
+    assert write_json_rows(rows(), out) == 3
+    assert json.loads(out.getvalue())[2] == {"_step": 2, "train/loss": 5.998}
+    empty = io.StringIO()
+    assert write_json_rows(iter(()), empty) == 0 and json.loads(empty.getvalue()) == []
