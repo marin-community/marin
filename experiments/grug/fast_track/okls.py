@@ -181,16 +181,20 @@ def _local(count, g, f: OKLSFactors, *, beta1: float, beta2: float, eps: float, 
         fresh = _warm_start(g, eps, root)
         return tuple(jnp.where(start, a, b) for a, b in zip(fresh, (f.s_a, f.s_b, f.p_a, f.p_b), strict=True))
 
-    s_a, s_b, p_a, p_b = jax.lax.cond(jnp.any(start), warm, lambda: (f.s_a, f.s_b, f.p_a, f.p_b))
+    with jax.named_scope("okls_warm"):
+        s_a, s_b, p_a, p_b = jax.lax.cond(jnp.any(start), warm, lambda: (f.s_a, f.s_b, f.p_a, f.p_b))
     mom = beta1 * f.momentum.astype(jnp.float32) + (1.0 - beta1) * g
     nest = (1.0 - beta1) * g + beta1 * mom
-    gpb, pag = _mm(g, p_b), _mm(p_a, g)
-    s_a = beta2 * s_a + (1.0 - beta2) / n * _mm(gpb, _t(gpb))
-    s_a = _add_diag(0.5 * (s_a + _t(s_a)), eps)
-    s_b = beta2 * s_b + (1.0 - beta2) / m * _mm(_t(pag), pag)
-    s_b = _add_diag(0.5 * (s_b + _t(s_b)), eps)
-    p_a, p_b = root(s_a), root(s_b)
-    d = _mm(_mm(p_a, nest), p_b)
+    with jax.named_scope("okls_ema"):
+        gpb, pag = _mm(g, p_b), _mm(p_a, g)
+        s_a = beta2 * s_a + (1.0 - beta2) / n * _mm(gpb, _t(gpb))
+        s_a = _add_diag(0.5 * (s_a + _t(s_a)), eps)
+        s_b = beta2 * s_b + (1.0 - beta2) / m * _mm(_t(pag), pag)
+        s_b = _add_diag(0.5 * (s_b + _t(s_b)), eps)
+    with jax.named_scope("okls_root"):
+        p_a, p_b = root(s_a), root(s_b)
+    with jax.named_scope("okls_dir"):
+        d = _mm(_mm(p_a, nest), p_b)
     if norm == "matrix":
         target = math.sqrt(min(m, n)) * math.sqrt(max(1.0, n / m))
         d = d * (target / jnp.maximum(jnp.sqrt(jnp.sum(jnp.square(d), axis=(-2, -1), keepdims=True)), 1e-30))
