@@ -220,9 +220,9 @@ class LevanterBackend:
 
         # Levanter's own InferenceServer.serve() owns a uvicorn it never signals to stop, so serve
         # its app under the same helper the dashboard uses and keep teardown in our hands.
-        sock = bind_serving_socket(self.host, self.port)
-        port = sock.getsockname()[1]
-        try:
+        with server.shutdown_on_exit():
+            sock = bind_serving_socket(self.host, self.port)
+            port = sock.getsockname()[1]
             with serve_app_background(server.app, sock, name="levanter-inference") as background:
                 yield LevanterServedModel(
                     base_url=f"http://{self.host}:{port}",
@@ -230,8 +230,6 @@ class LevanterBackend:
                     chat_template_content=chat_template_content,
                     uvicorn=background,
                 )
-        finally:
-            server.shutdown()
 
 
 def inference_mesh(num_chips: int, tensor_parallel_size: int) -> MeshConfig:

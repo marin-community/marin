@@ -19,6 +19,7 @@ from levanter.testing.model_configs import llama_test_config
 from levanter.trainer import TrainerConfig
 
 try:
+    import uvicorn
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
     from openai.types import Completion
@@ -207,12 +208,12 @@ def test_endpoints_exist(test_client):
     assert "/v1/chat/completions" in routes
 
 
-@pytest.mark.parametrize("times_out", [False, True])
+@pytest.mark.parametrize("outcome", ["drained", "timeout", "interrupted"])
 def test_shutdown_during_generation(
-    times_out, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
+    outcome, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
 ):
     model, tokenizer = generated_model_and_tokenizer
-    config = dataclasses.replace(inference_server_config, shutdown_timeout=1 if times_out else 30)
+    config = dataclasses.replace(inference_server_config, shutdown_timeout=30 if outcome == "drained" else 1)
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
         server = InferenceServer.create(config, model, tokenizer)
 
@@ -220,6 +221,11 @@ def test_shutdown_during_generation(
     generation_started = threading.Event()
     allow_generation = threading.Event()
     original_execute = ctx._execute_batch
+    interruption = KeyboardInterrupt()
+
+    def run_server(_server):
+        if outcome == "interrupted":
+            raise interruption
 
     def blocked_execute(requests):
         generation_started.set()
@@ -237,21 +243,29 @@ def test_shutdown_during_generation(
             warmup = client.post("/v1/chat/completions", json=payload)
             assert warmup.status_code == 200, warmup.text
             monkeypatch.setattr(ctx, "_execute_batch", blocked_execute)
+            monkeypatch.setattr(uvicorn.Server, "run", run_server)
             result = executor.submit(client.post, "/v1/chat/completions", json=payload)
             try:
                 assert generation_started.wait(timeout=10)
-                stopping = executor.submit(server.shutdown)
+                stopping = executor.submit(server.serve)
                 assert ctx.shutdown_event.wait(timeout=5)
-                if times_out:
-                    stopping.result(timeout=5)
-                    assert not result.done()
-                else:
+                if outcome == "drained":
                     with pytest.raises(TimeoutError):
                         stopping.result(timeout=2)
+                elif outcome == "timeout":
+                    with pytest.raises(TimeoutError, match="generation"):
+                        stopping.result(timeout=5)
+                    assert not result.done()
+                else:
+                    with pytest.raises(KeyboardInterrupt) as error:
+                        stopping.result(timeout=5)
+                    assert error.value is interruption
+                    assert not result.done()
             finally:
                 allow_generation.set()
 
-            stopping.result(timeout=10)
+            if outcome == "drained":
+                stopping.result(timeout=10)
             assert result.result(timeout=15).status_code == 200
     finally:
         server.shutdown()
