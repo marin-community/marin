@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- ea0408f24715d3939a6b5cac04c7e8a8ee9a2035
+- 7e9056fcb6fa4a76da62d47f126b5a51abe4070a
 trials:
 - id: t001
   variant: X0281 d768 + AIR alpha K/8, lambda_t cap 0.3

@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 65eec23b796d9bcddd0a20f54ab1243f6b7f81dd
+- 6c716634667b9e8d32516ca0fa8b70f06ba4949d
 trials:
 - id: t001
   variant: X0250 with per-row AdamH token_embed, no decay

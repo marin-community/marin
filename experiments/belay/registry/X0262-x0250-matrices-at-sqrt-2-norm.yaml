@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 0179496c2e2e08e2d9399b4c58354bc444ec7c90
+- 57d48c41835057ff68e1a15d19500fa1083269b7
 trials:
 - id: t001
   variant: X0250, matrix LR x sqrt(2), lambda 0.2 -> 0.141421

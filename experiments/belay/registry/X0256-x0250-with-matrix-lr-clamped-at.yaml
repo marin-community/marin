@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 6d749e099c8f84a1091d8c38e5fa10221eae0e17
+- b166c5b26da7f7614eab4399ea131a6c661bb4a6
 trials:
 - id: t001
   variant: X0250 + late matrix LR clamped at min_lr_ratio*lr_max

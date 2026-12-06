@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 44817b8d2b661a96b8f560828cc27f4331f14af7
+- ced3a908175cb03fd1ae06901b511e5a57a84e03
 trials:
 - id: t001
   variant: MuonC 12.5 + AdamC on head, router and embed

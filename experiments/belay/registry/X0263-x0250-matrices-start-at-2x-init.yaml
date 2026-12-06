@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 7d87a68268ff5453c3a82f3240c8f3b57d648c70
+- e8bd5b7c93de4252ee62abf4c5d2a5335a809e1d
 trials:
 - id: t001
   variant: X0250, MuonC-group matrices start at 2x init

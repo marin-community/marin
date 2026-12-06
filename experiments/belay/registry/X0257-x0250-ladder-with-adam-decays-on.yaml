@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 5fb1748442347b23e63f6162b7fda5cf78f83ede
+- 85056a8cea86480283ae2310aaad9ff90e00e517
 trials:
 - id: t001
   variant: X0250 ladder + Adam decays held at adam_lr*N of d512

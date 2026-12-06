@@ -158,7 +158,7 @@ potential:
   date: '2026-11-12'
   inputs_digest: '622813326815'
 code_commits:
-- 4c9eb14358391ed4f133cf5f6f908e158d1dd4aa
+- 77df8116f0696a56579c643413c79755dd3f2868
 projection:
   delta: 0.015
   multiplier: 0.721

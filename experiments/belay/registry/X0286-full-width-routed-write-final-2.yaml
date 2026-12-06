@@ -11,8 +11,8 @@ intake:
   author: XiaoyuanWang111
   approved_by: ClassicLarry
 code_commits:
-- ae072c179cb5e0525091c6719bf46f4142a35524
-- 9f4f6b87c7f19bcce8fd41641b21f053b9d11e77
+- dc9c9907b6d87a0406f7132274d65134196c666d
+- b4fc549c598a184e699dcd4e34af7d6df89b43b2
 trials:
 - id: t001
   variant: 'final 2 layers: experts write hidden_dim, no w_latent_up'

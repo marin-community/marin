@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- dc41649838c90fa11d40569fac1c8ebab4b0163d
+- 8dd111d552ceb5db5ff7583d34ee6fadd243e6dc
 trials:
 - id: t001
   variant: X0281 d768 + token_embed Adam 4x LR, no decay

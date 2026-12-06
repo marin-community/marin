@@ -11,7 +11,7 @@ intake:
   author: WhenWen
   approved_by: WhenWen (trusted)
 code_commits:
-- 024ed2d60aea8b5c1c8a14fe3c80f719db715fd1
+- 46bde9a4fc98dc1e010c407149461a8b2cfd1dbd
 trials:
 - id: t001
   variant: softcap 2 + sqrt8 start + AIR angle + head law + embed LR x4

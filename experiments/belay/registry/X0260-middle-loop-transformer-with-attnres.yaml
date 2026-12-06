@@ -11,7 +11,7 @@ intake:
   author: ykyaol7
   approved_by: ClassicLarry
 code_commits:
-- 59774a403f3f5ce6151b48326dfbe3cbad5b3359
+- 7b07c17ae5554456383101807fe17bb89b28b3b0
 trials:
 - id: t001
   variant: 2+2 looped middle+2 layers, middle_loop=cross_x2

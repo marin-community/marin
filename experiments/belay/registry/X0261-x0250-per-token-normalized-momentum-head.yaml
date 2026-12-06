@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- c67a3e637805dafc6fd1b764877a3482e847816a
+- b9a696f922b4271610ad95cb51f927f875b57682
 trials:
 - id: t001
   variant: X0250 with per-token normalized momentum lm_head

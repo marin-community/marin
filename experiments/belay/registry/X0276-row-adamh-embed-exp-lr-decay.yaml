@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 1403e5249d3ea96d4703222cf9533d7f121b2eca
+- f64c30f386fc57ae23f6f3ff80dc8b95c39853cd
 trials:
 - id: t001
   variant: X0273 + token_embed exp LR decay tau=0.133

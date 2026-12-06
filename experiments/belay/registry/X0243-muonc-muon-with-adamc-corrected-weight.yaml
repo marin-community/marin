@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 51f3ffb5879e084f007573c318ed8e8ef3f95b52
+- 5d5c0caada795eead8cb57da715d4f162698358d
 trials:
 - id: t001
   variant: MuonC, lambda = lr_max / 2

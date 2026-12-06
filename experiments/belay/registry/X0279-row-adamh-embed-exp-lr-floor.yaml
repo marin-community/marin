@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- bc8b349849ec22a96934b47517d966caa15b9b74
+- 63fba178fb7e444462749ad7ab3a3322109d46d7
 trials:
 - id: t001
   variant: X0276 (tau 0.133) + embed exp LR floor 0.15

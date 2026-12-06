@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- 73df3256c9c8263ebb98e4359ad0450c44a6108c
+- 397e2d1704271cebf4177c05380466759ccaf208
 trials:
 - id: t001
   variant: X0271 + front-heavy MuonC matrix LR (hold 0.2, q solved)

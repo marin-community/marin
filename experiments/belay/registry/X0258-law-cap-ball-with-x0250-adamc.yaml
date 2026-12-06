@@ -11,7 +11,7 @@ intake:
   author: WhenWen
   approved_by: WhenWen (trusted)
 code_commits:
-- 61552ac542f4087c59e1742ef4075bb6c8b21d24
+- a13132cf15e98ae720e8f6cfe99ae072004adcf5
 trials:
 - id: t001
   variant: X0250 head/Adam decays + law-cap ball matrices (X0253)

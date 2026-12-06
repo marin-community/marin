@@ -11,7 +11,7 @@ intake:
   author: armorfaye
   approved_by: armorfaye (trusted)
 code_commits:
-- b0f946a5d9a0a7ef8b7aae5f98b7c7358c59fc87
+- ef8eb8824d6245581d90ccaf61f3e9f7521db84b
 trials:
 - id: t001
   variant: lm_head rows as gated value embeds in MLA
