@@ -1,0 +1,105 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""okls_stats (logging-only OKLS diagnostics): the per-matrix stats against direct float64 numpy, the W&B summary,
+the leaf-name folding and the hook's schedule. Optimizer state only (no forward pass), CPU."""
+
+import math
+import types
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from experiments.grug.fast_track.test_kl_shampoo import _matrices, _tree
+
+pytestmark = pytest.mark.timeout(600)
+
+
+def _run(exact: bool, steps: int = 3, eps: float = 1e-9, beta2: float = 0.9482):
+    from experiments.grug.fast_track.okls import scale_with_okls
+
+    tx = scale_with_okls(beta1=0.9684, beta2=beta2, eps=eps, norm="sphere", exact_root=exact)
+    params = _tree(jax.random.key(0))
+    state = tx.init(params)
+    for step in range(steps):
+        grads = jax.tree.map(lambda p: 1e-3 * jax.random.normal(jax.random.key(7 + step), p.shape), params)
+        _, state = tx.update(grads, state, params)
+    return state
+
+
+def _srank_np(d):
+    s = np.linalg.svd(d, compute_uv=False)
+    return float(np.sum(s ** 2) / (s[0] ** 2 * min(d.shape)))
+
+
+def test_matrix_stats_match_numpy():
+    from experiments.grug.fast_track.okls_stats import find_okls_factors, make_okls_stats
+
+    eps, beta2 = 1e-9, 0.9482
+    state = _run(exact=True, eps=eps, beta2=beta2)
+    found = find_okls_factors(state)
+    assert sorted(path_name for path_name, _ in found) == sorted(f"['{k}']" for k in ("m2", "m3", "m4"))
+    res = jax.device_get(make_okls_stats(eps, beta2)([f for _, f in found]))
+    for (_, f), st in zip(found, res, strict=True):
+        mats = {k: _matrices(np.asarray(getattr(f, k), np.float64)) for k in ("s_a", "s_b", "p_a", "p_b", "momentum")}
+        for i in range(len(mats["s_a"])):
+            s_a, p_a, s_b, p_b, mom = (mats[k][i] for k in ("s_a", "p_a", "s_b", "p_b", "momentum"))
+            tr = np.trace(s_a) / s_a.shape[0]
+            np.testing.assert_allclose(np.ravel(st["scale_a"])[i], tr, rtol=1e-5)
+            np.testing.assert_allclose(np.ravel(st["floor_a"])[i], eps / (1 - beta2) / tr, rtol=1e-5)
+            assert np.ravel(st["resid_a"])[i] < 1e-3 and np.ravel(st["resid_b"])[i] < 1e-3  # exact roots
+            assert 1.0 <= np.ravel(st["top_a"])[i] <= s_a.shape[0] * 1.0001  # lambda_max bound / mean eigenvalue
+            np.testing.assert_allclose(np.ravel(st["srank"])[i], _srank_np(p_a @ mom @ p_b), rtol=5e-2)
+            np.testing.assert_allclose(np.ravel(st["srank_mom"])[i], _srank_np(mom), rtol=5e-2)
+            assert np.ravel(st["unset"])[i] == 0
+
+
+def test_cans_residual_and_orthogonal_srank():
+    from experiments.grug.fast_track.okls_stats import _srank, find_okls_factors, make_okls_stats
+
+    res = jax.device_get(make_okls_stats(1e-9, 0.9482)([f for _, f in find_okls_factors(_run(exact=False))]))
+    for st in res:  # CANS roots: fp16 GEMMs, residual at the iteration's accuracy, not zero
+        assert 0 < float(np.max(st["resid_a"])) < 0.1, st["resid_a"]
+    q, _ = np.linalg.qr(np.random.default_rng(0).standard_normal((48, 32)))
+    np.testing.assert_allclose(float(_srank(jnp.asarray(q.T, jnp.float32))), 1.0, rtol=1e-3)
+    r1 = np.outer(np.arange(1.0, 9.0), np.ones(5))
+    np.testing.assert_allclose(float(_srank(jnp.asarray(r1, jnp.float32))), 1 / 5, rtol=1e-3)
+
+
+def test_summarize_and_names():
+    from experiments.grug.fast_track.okls_stats import due, path_name, summarize
+
+    assert path_name("['stacked_blocks'].stacked.mlp['w_up']") == "stacked_blocks.stacked.mlp.w_up"
+    assert path_name(".blocks[3].attn.w_o") == "blocks.3.attn.w_o"
+    one = {k: np.array([1.0, 3.0]) for k in ("scale_a", "scale_b", "floor_a", "floor_b", "top_a", "top_b",
+                                             "resid_a", "resid_b", "srank", "srank_mom")}
+    one["unset"] = np.array([0.0, 0.0])
+    other = {k: np.array([5.0]) for k in one}
+    other["unset"] = np.array([1.0])  # skipped in every stat but unset_frac
+    row = summarize(["blocks.0.w", "blocks.1.w"], [one, other])
+    assert row["okls/unset_frac"] == 1 / 3 and row["okls/fam/blocks.w/unset_frac"] == 1 / 3
+    assert row["okls/srank"] == 2.0 and row["okls/srank_min"] == 1.0 and row["okls/floor_a_max"] == 3.0
+    np.testing.assert_allclose(row["okls/log10_scale_a"], math.log10(3.0) / 2)
+    assert [d for d in range(1, 701) if due(d, 100)] == [1, 2, 5, *range(10, 301, 10), 400, 500, 600, 700]
+
+
+def test_hook_logs_and_never_raises(monkeypatch):
+    import levanter.tracker
+
+    from experiments.grug.fast_track.okls_stats import make_okls_stats_hook
+
+    logged = []
+    monkeypatch.setattr(levanter.tracker, "log", lambda row, step: logged.append((step, row)))
+    cfg = types.SimpleNamespace(okls_eps=1e-9, okls_beta2=0.9482)
+    hook = make_okls_stats_hook(cfg, every=100)
+    state = _run(exact=False)
+    info = lambda done, opt: types.SimpleNamespace(next_step=done, step=done - 1,  # noqa: E731
+                                                  state=types.SimpleNamespace(opt_state=opt))
+    hook(info(3, (None, state)))  # not due
+    hook(info(10, (None, state)))
+    assert len(logged) == 1 and logged[0][0] == 9 and np.isfinite(logged[0][1]["okls/srank"])
+    hook(info(20, {"no": "okls"}))  # an error stops the hook, training goes on
+    hook(info(30, (None, state)))
+    assert len(logged) == 1

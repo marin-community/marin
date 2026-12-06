@@ -1295,6 +1295,12 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             from experiments.grug.fast_track.update_cos import make_update_cos_hook
 
             state_callbacks.add_hook(make_update_cos_hook(config.optimizer, cbar_every), every=1)
+        # okls stage-1 step 2: logging-only OKLS factor diagnostics (scale, eps floor, CANS residual, stable rank).
+        okls_every = int(os.environ.get("LOOP_OKLS_STATS_EVERY") or 0)
+        if okls_every > 0 and getattr(config.optimizer, "matrix_direction", None) == "okls":
+            from experiments.grug.fast_track.okls_stats import make_okls_stats_hook
+
+            state_callbacks.add_hook(make_okls_stats_hook(config.optimizer, okls_every), every=1)
         # belay-wn node clg: the closed-loop ELR controller's scalars every 10 updates and its whole history file.
         if getattr(config.optimizer, "elr_clg", None) is not None:
             from experiments.grug.fast_track.elr_clg import make_clg_hook
