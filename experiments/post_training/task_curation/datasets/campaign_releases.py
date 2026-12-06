@@ -48,9 +48,7 @@ from experiments.post_training.task_curation.source import (
 )
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
-TASKTROVE_UPSTREAM_URL = (
-    "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/" "02923004846e4e73862c20962f823a6d05100e7a"
-)
+TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"

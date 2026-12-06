@@ -23,6 +23,8 @@ from verifyit.json_objects import unique_object
 DEFAULT_REWARD_KEY = "reward"
 DEFAULT_OUTPUT = "/app/answer.txt"
 DEFAULT_WORKSPACE = "/app"
+CONTRACT_FILENAME = "contract.json"
+"""The name a staged grading contract takes below ``tests/`` in the default specs."""
 
 
 class Mode(StrEnum):
@@ -459,7 +461,7 @@ class CascadeSpec:
     live in ``verifyit.modes.cascade_scorers`` and run without their HTTP server.
     """
 
-    contract: str = "contract.json"
+    contract: str = CONTRACT_FILENAME
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
@@ -472,7 +474,7 @@ class LitmusSpec:
     module is ``verifyit.modes.litmus_score``.
     """
 
-    contract: str = "contract.json"
+    contract: str = CONTRACT_FILENAME
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 

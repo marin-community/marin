@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import JsonValue, ValidationError
+from verifyit.spec import CONTRACT_FILENAME as VERIFYIT_CONTRACT_FILENAME
 from verifyit.spec import Spec
 
 from taskcompendium.chat import message_text
@@ -240,7 +241,7 @@ def blend_task(
     )
 
 
-CONTRACT_FILENAME = "contract.json"
+CONTRACT_FILENAME = VERIFYIT_CONTRACT_FILENAME
 """The name every blend converter stages a request's grading contract under ``tests/``."""
 
 

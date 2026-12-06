@@ -6,7 +6,7 @@
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.nemotron_ultra import contract_task, text_request
+from taskcompendium.convert.nemotron_ultra import CONTRACT_FILENAME, contract_task, text_request
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
@@ -103,7 +103,7 @@ def _golden_answer_text(contract: dict) -> str:
 
 def golden(task: TaskSpec) -> Reply:
     """Render the private source answer in the one wrapper its extraction contract reads."""
-    resource = next(item for item in task.resources.verifier if item.path == "contract.json")
+    resource = next(item for item in task.resources.verifier if item.path == CONTRACT_FILENAME)
     return answer_reply(task, _golden_answer_text(json.loads(resource_bytes(resource))))
 
 

@@ -68,7 +68,12 @@ def _score_mcqa(answer: str, contract: dict[str, Any]) -> float:
 
 def _score_structured_outputs(answer: str, contract: dict[str, Any]) -> float:
     server = structured_outputs.StructuredOutputsResourcesServer(SimpleNamespace(xml_coerce_types=True))
-    reward, _, _ = server.evaluate_structured_output_response(contract["schema_type"], contract["schema_str"], answer)
+    reward, error_type, _ = server.evaluate_structured_output_response(
+        contract["schema_type"], contract["schema_str"], answer
+    )
+    # A schema the contract itself cannot parse is a task defect, not a wrong answer.
+    if error_type == "schema_error":
+        raise InvalidTask(f"cascade contract carries an unparseable {contract['schema_type']} schema")
     return reward
 
 

@@ -57,6 +57,18 @@ def test_cascade_checks_a_json_schema_reply(staged):
     assert grade(CascadeSpec(), tests, workspace).reward == 0.0
 
 
+def test_cascade_reports_an_unparseable_contract_schema_as_an_invalid_task(staged):
+    tests, workspace = staged
+    staged_contract(
+        tests,
+        {"agent_ref": {"name": "structured_outputs_simple_agent"}, "schema_type": "json", "schema_str": "{not json"},
+    )
+    staged_answer(workspace, '{"count": 2}')
+    verdict = grade(CascadeSpec(), tests, workspace)
+    assert verdict.reward == 0.0
+    assert verdict.status == Status.INVALID_TASK
+
+
 def test_cascade_scores_a_boxed_math_reply(staged):
     tests, workspace = staged
     staged_contract(tests, {"agent_ref": {"name": "math_with_judge_simple_agent"}, "expected_answer": "\\frac{1}{2}"})
