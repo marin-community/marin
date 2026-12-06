@@ -21,6 +21,7 @@ import subprocess
 from dataclasses import dataclass, replace
 
 import pytest
+from rltypes.grading import GradeResult
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.context import ShellboxContext
@@ -32,7 +33,6 @@ from shellbox.machine import (
     MachineSpec,
 )
 from shellbox.requirements import apply_machine_requirements
-from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,

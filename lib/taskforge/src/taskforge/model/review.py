@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
-from taskcompendium.grading_result import GradeResult
+from rltypes.grading import GradeResult
 
 from taskforge.model.controls import Candidate, RewardBand
 

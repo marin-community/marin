@@ -13,7 +13,7 @@ from harbor import TrialHookEvent as PublicTrialHookEvent
 from harbor import TrialQueue as PublicTrialQueue
 from harbor.job import Job
 from harbor.models.job.config import JobConfig
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from harbor.models.job.result import JobResult, JobStats
 from harbor.models.trial.config import AgentConfig, TaskConfig
 from harbor.models.trial.result import AgentInfo, TrialCompletion, TrialResult

@@ -16,8 +16,8 @@ from omegaconf import OmegaConf
 from skyrlrecipe.declared import EvaluationProfile
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
-from rolloutengine.models import ModelTurn
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.rollouts import ChatMessage, ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 
@@ -29,7 +29,7 @@ from skyrl_train.evaluate import evaluate
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
     get_metrics_from_trajectory_batch,
@@ -197,15 +197,15 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     loader = StatefulDataLoader([{"input": row}], collate_fn=list)
     tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
     projection = WholeTaskProjection(config.generator, tokenizer)
+    conversation = ConversationRecord(
+        (ChatMessage("assistant", "answer"),), (1,), (2,), (1,), (-0.1,)
+    )
+    grade = GradeResult(Outcome.GRADED, 1.0)
     response = TrainingRollout(
         task_id="validation-task",
-        messages=({"role": "assistant", "content": "answer"},),
-        prompt_token_ids=(1,),
-        response_token_ids=(2,),
-        loss_mask=(1,),
-        logprobs=(-0.1,),
-        grade=GradeResult(Outcome.GRADED, 1.0),
-        stop_reason="stop",
+        graded=GradedRollout(Rollout("validation-task", (conversation,), "stop"), grade),
+        conversation=conversation,
+        grade=grade,
     )
 
     async def run(request):
@@ -243,14 +243,14 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     assert trace.task_id == named.task_id == task.id
     assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
     assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
-    assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
+    assert (trace.verification.status, trace.verification.score) == ("graded", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():
     projection_args = get_default_config().generator, SimpleNamespace(eos_token_id=2)
     inputs, rollouts = [], []
     turn = ModelTurn(
-        message={"role": "assistant", "content": "answer"},
+        message=ChatMessage("assistant", "answer"),
         prompt_token_ids=(1,),
         response_token_ids=(2,),
         logprobs=(-0.1,),
@@ -271,26 +271,19 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                 metric_class="taskcompendium" if index % 2 else "other",
             )
         )
+        steps = tuple(
+            RolloutStep(turn, Transition(done=last, reward=float(last)), i, i)
+            for i, last in enumerate((False,) * (turn_count - 1) + (True,))
+        )
+        conversation = ConversationRecord((), (1,), (2,) * turn_count, (1,) * turn_count, (-0.1,) * turn_count, steps)
+        grade = GradeResult(Outcome.GRADED, 1.0)
+        metrics = {} if duration is None else {"timing/grading": duration, "timing/setup": duration - 1}
         rollouts.append(
             TrainingRollout(
                 task_id=task.id,
-                messages=(),
-                prompt_token_ids=(1,),
-                response_token_ids=(2,) * turn_count,
-                loss_mask=(1,) * turn_count,
-                logprobs=(-0.1,) * turn_count,
-                grade=GradeResult(Outcome.GRADED, 1.0),
-                stop_reason="stop",
-                steps=tuple(
-                    TrainingStep(
-                        turn,
-                        TrainingTransition(done=last, reward=float(last)),
-                        i,
-                        i,
-                    )
-                    for i, last in enumerate((False,) * (turn_count - 1) + (True,))
-                ),
-                metrics={} if duration is None else {"timing/grading": duration, "timing/setup": duration - 1},
+                graded=GradedRollout(Rollout(task.id, (conversation,), "stop", metrics=metrics), grade),
+                conversation=conversation,
+                grade=grade,
             )
         )
     ids = tuple(TrajectoryID(str(i), 0) for i in range(len(inputs)))

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from taskcompendium.grading_result import Outcome
+from rltypes.grading import Outcome
 from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,

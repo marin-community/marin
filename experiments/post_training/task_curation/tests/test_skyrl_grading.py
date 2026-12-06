@@ -10,7 +10,7 @@ locally built grader image. See ``local_grader`` for building the image these te
 import json
 
 import pytest
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus
@@ -68,7 +68,7 @@ def test_grade_script_fails_rather_than_scoring_when_its_scorer_cannot_import(na
     task = with_verifier_file(converted_task(RECIPES[name], ROWS[name]), broken)
     result = grade(task, f"```python\n{SUM_SOLUTION}\n```", machines)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
+    assert result.process is not None and result.process.exit_code != 0
 
 
 @pytest.mark.parametrize(

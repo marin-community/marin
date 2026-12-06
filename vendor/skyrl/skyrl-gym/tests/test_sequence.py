@@ -1,5 +1,5 @@
 import pytest
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn
 from skyrl_gym.answer_tasks import grade_sequence
 from skyrl_gym.envs.sequence.reward import sequence_score
 

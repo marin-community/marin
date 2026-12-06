@@ -16,7 +16,6 @@ from openai.types.chat import ChatCompletionMessageParam
 from rigging.redaction import redact_string
 from marinskyrl.resource_locator import is_cloud_uri, join_resource_path
 from skyrl_train.metric_names import LOOP_JUDGE_METRIC_PREFIX as METRIC_PREFIX
-from skyrl_gym.verification import VerificationStatus
 from transformers import PreTrainedTokenizerBase
 from verifyit.grade import GradingInfraError, InvalidTask
 from verifyit.judge_contract import validated_judge_spec
@@ -340,7 +339,7 @@ class LoopJudgeCallback:
         for group in shaping_groups(output.get("is_last_step"), size):
             last = group[-1]
             result = verifications[last]
-            if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
+            if result is None or not result.is_scored or result.passed is True:
                 continue
             if raw[last] > 0 or any(excluded[i] for i in group) or not any(output["loss_masks"][last]):
                 continue
@@ -403,7 +402,7 @@ class LoopJudgeCallback:
             (output.get("evidence_messages") or [None] * len(output["rewards"]))[last] or [],
             self.tokenizer.decode(output["response_ids"][last]),
             (output.get("stop_reasons") or [""] * len(output["rewards"]))[last],
-            verification.reason or "",
+            verification.error or "",
             turn_texts,
         )
         messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": f"{self.prompt}\n\n{context}\nJSON:"}]
@@ -418,7 +417,7 @@ class LoopJudgeCallback:
             global_step=batch.global_step,
             phase=batch.training_phase,
             messages=messages,
-            verifier_score=verification.score,
+            verifier_score=verification.reward,
             verifier_passed=verification.passed,
             unshaped_reward=outcomes[last],
         )

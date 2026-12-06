@@ -13,7 +13,7 @@ from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
 from harbor.archive import open_archive
 from harbor.environments.base import SandboxDiskFullError
-from rigging.task_errors import RetrySettings
+from rltypes.task_errors import RetrySettings
 from harbor_config.errors import ERROR_CATEGORIES
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.models.trial.paths import TrialPaths
@@ -38,7 +38,7 @@ from harbor.utils.artifact_writer import (
     ArtifactUploadTimeoutError,
     ArtifactWriter,
 )
-from rigging.task_errors import ErrorCategory, error_category
+from rltypes.task_errors import ErrorCategory, error_category
 from harbor_config.errors import is_resume_retryable
 from harbor_config.models.job.config import ArchiveConfig
 from shellbox.backends.daytona.machine import DaytonaOutputUnavailable

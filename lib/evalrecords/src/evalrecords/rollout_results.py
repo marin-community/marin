@@ -21,7 +21,6 @@ from evalrecords.records import (
     BenchmarkMetricRef,
     EvalRunRecord,
     EvalTaskRef,
-    MetricKind,
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskCoverage,
@@ -253,12 +252,12 @@ def _task_ref(name: str, protocol: EvaluationProtocol, manifests: list[dict], co
             schema_version=1,
             task=name,
             primary_metric=protocol.primary_metric,
-            metric_kind=MetricKind(primary.kind),
+            metric_kind=primary.kind,
             metrics=tuple(
                 BenchmarkMetricRef(
                     name=metric.name,
                     source_name=metric.name,
-                    kind=MetricKind(metric.kind),
+                    kind=metric.kind,
                     higher_is_better=metric.higher_is_better,
                 )
                 for metric in protocol.metrics

@@ -34,11 +34,11 @@ from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from rltypes.grading import GradeResult, Outcome
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, NetworkPolicy
 from shellbox.requirements import machine_spec
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
@@ -150,8 +150,9 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
 
 def classify_result(task_id: str, base: str, result: GradeResult) -> LivenessResult:
     """Require a completed verifier and a structured executed-test count before qualification."""
-    exit_code = result.diagnostics.get("exit_code")
-    detail = (result.error or json.dumps(result.diagnostics, default=str))[-1500:]
+    exit_code = None if result.process is None else result.process.exit_code
+    stderr = "" if result.process is None or result.process.stderr is None else result.process.stderr.text
+    detail = (result.error or stderr or json.dumps(result.diagnostics, default=str))[-1500:]
     tests_executed = (result.detail or {}).get("total", 0)
     if not isinstance(tests_executed, int) or tests_executed < 0:
         tests_executed = 0

@@ -1,5 +1,5 @@
 import pytest
-from rolloutengine.models import ModelTurn
+from rltypes.rollouts import ModelTurn
 from skyrl_gym.answer_tasks import grade_cat_count
 
 from skyrl_gym.envs.cat_count.reward import cat_count_score

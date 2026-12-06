@@ -12,7 +12,7 @@ marin-logbooks issue #105 for the design record.
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
-from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rltypes.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 
 from experiments.post_training import rl

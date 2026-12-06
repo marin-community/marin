@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rltypes.rollouts import Rollout
 from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
 
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
-from rolloutengine.models import Rollout
 from rolloutengine.test_support import (
     ReplayEndpoint,
     ReplayMachine,

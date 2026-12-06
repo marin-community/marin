@@ -16,12 +16,12 @@ from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
-from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
+from rltypes.grading import GradeResult
+from rltypes.rollouts import GradedRollout, ModelRequest, ModelTurn, chat_messages_to_wire
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
 from shellbox.machine import Backend
-from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.arms import transitions
@@ -151,7 +151,7 @@ class Environments(EnvFactory):
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
     if request.continuation is not None or request.prompt_token_ids is not None:
         raise ValueError("GLM solver requires messages trace")
-    return model_turn(await client.complete(request.messages, sampling, request.options))
+    return model_turn(await client.complete(chat_messages_to_wire(request.messages), sampling, request.options))
 
 
 def build_resources(

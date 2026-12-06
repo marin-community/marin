@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from rltypes.rollouts import ChatMessage
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.test_support import (
@@ -34,8 +35,8 @@ TASKS = {task.id: task for task in probe_tasks(grader_environment=ENVIRONMENT, v
 FETCH_HARNESS = {SHELL: ShellHarness(command_timeout=None, tools={FETCH_ACTION_INTERFACE: FetchProvider()})}
 
 
-def reply(content: str) -> dict:
-    return {"role": "assistant", "content": content}
+def reply(content: str) -> ChatMessage:
+    return ChatMessage(role="assistant", content=content)
 
 
 TOOL_TASK = TASKS[f"{ProtocolCheck.TOOL_EXECUTION}-0"]

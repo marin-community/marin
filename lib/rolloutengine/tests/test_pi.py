@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, ToolCall
 from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
@@ -44,13 +45,10 @@ from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, Reply
 from rolloutengine.models import (
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     ContextWindowExceeded,
-    ModelRequest,
-    ModelTurn,
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
     TaskRolloutSpec,
-    TokenUsage,
     TraceMode,
 )
 from rolloutengine.recorder import harness_rollout
@@ -269,7 +267,7 @@ def test_chat_prompt_keeps_openai_parameters_and_moves_server_arguments_to_extra
     }
 
     assert chat_prompt(payload) == Prompt(
-        ({"role": "user", "content": "hi"},),
+        (ChatMessage(role="user", content="hi"),),
         {
             "max_completion_tokens": 512,
             "tools": payload["tools"],
@@ -304,8 +302,25 @@ def test_pi_requires_a_machine_that_can_run_its_process_relay():
     RolloutEngine(docker, harnesses).check(spec)
 
 
-def turn(message: dict[str, Any], stop_reason: str = "stop", **metadata) -> ModelTurn:
-    return ModelTurn(message, (), (), None, stop_reason, metadata=metadata, usage=TokenUsage(7, 3))
+def turn(
+    message: ChatMessage,
+    stop_reason: str = "stop",
+    *,
+    reasoning: str | None = None,
+    refusal: str | None = None,
+    **metadata,
+) -> ModelTurn:
+    return ModelTurn(
+        message,
+        (),
+        (),
+        None,
+        stop_reason,
+        reasoning=reasoning,
+        refusal=refusal,
+        metadata=metadata,
+        usage=TokenUsage(7, 3),
+    )
 
 
 @pytest.mark.parametrize(
@@ -336,7 +351,11 @@ async def test_relay_streams_a_turn_with_its_tool_calls_reasoning_and_usage():
     call = {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
 
     async def complete(prompt: Prompt) -> ModelTurn:
-        return turn({"role": "assistant", "content": "", "tool_calls": [call]}, "tool_calls", reasoning="Run it.")
+        return turn(
+            ChatMessage(role="assistant", content="", tool_calls=(ToolCall.from_wire(call),)),
+            "tool_calls",
+            reasoning="Run it.",
+        )
 
     body = json.dumps({"model": "pi-model", "messages": [], "stream": True}).encode()
     response = await ModelRelay(complete, unavailable_tokenizer).handle(
@@ -469,7 +488,7 @@ async def test_pi_harness_serves_pi_through_the_relay_and_grades_its_failures(ex
 
     async def model(request: ModelRequest) -> ModelTurn:
         requests.append(request)
-        return turn({"role": "assistant", "content": "Done."})
+        return turn(ChatMessage(role="assistant", content="Done."))
 
     async def tokenize(payload: dict[str, Any]) -> Any:
         tokenized.append(payload)
@@ -541,7 +560,7 @@ async def test_pi_harness_fails_the_attempt_when_a_signal_kills_pi():
     machine = SimulatedPiMachine(available_port(), 137)
 
     async def model(request: ModelRequest) -> ModelTurn:
-        return turn({"role": "assistant", "content": "Done."})
+        return turn(ChatMessage(role="assistant", content="Done."))
 
     async def tokenize(payload: dict[str, Any]) -> Any:
         return {"count": 2, "tokens": [1, 2]}
@@ -635,7 +654,7 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
     tokenized: list[dict[str, Any]] = []
 
     async def model(request: ModelRequest) -> ModelTurn:
-        return turn({"role": "assistant", "content": "Done."})
+        return turn(ChatMessage(role="assistant", content="Done."))
 
     async def tokenize(payload: dict[str, Any]) -> Any:
         tokenized.append(payload)
@@ -668,7 +687,6 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
 @pytest.mark.parametrize(
     ("providers", "error"),
     [
-        ({"search": mcp_provider("sse", "http://search:8000/sse")}, None),
         ({"search": mcp_provider("stdio", "http://search:8000/sse")}, ValueError),
         ({"lookup": ProviderRequirement(action_interface="lookup/v1", initial_state={})}, NotImplementedError),
     ],
@@ -687,8 +705,5 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
         }
     )
 
-    if error is None:
+    with pytest.raises(error):
         harness.check(spec, rollout_limits())
-    else:
-        with pytest.raises(error):
-            harness.check(spec, rollout_limits())

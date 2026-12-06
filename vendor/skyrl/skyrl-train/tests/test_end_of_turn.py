@@ -9,7 +9,7 @@ from transformers import PreTrainedTokenizerFast
 import pytest
 
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
-from rolloutengine.models import ModelRequest
+from rltypes.rollouts import ModelRequest
 from skyrl_train.rollouts.agent_backend import AgentInferenceBackend, TRIAL_HEADER
 from skyrl_train.rollouts.task_worker import _model_turn
 from skyrl_train.inference_engines.base import InferenceEngineInput

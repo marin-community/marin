@@ -10,12 +10,19 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity
+from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
+from rltypes.rollouts import (
+    ChatMessage,
+    GradedRollout,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    TokenUsage,
+)
 from shellbox.requirements import MachineRuntimeSpec
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.reasoning_markup import ReasoningViolation
 
 CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
 
@@ -32,53 +39,12 @@ BUDGET_STOP_REASON = "budget_reached"
 
 
 @dataclass(frozen=True)
-class Continuation:
-    """Tokens already served in this training record, which the next prompt must start with.
-
-    The transport keeps them unchanged, so that it never tokenizes sampled text again.
-    """
-
-    served_token_ids: tuple[int, ...]
-    """The prompt and sampled response tokens of the earlier turns, as served."""
-    assistant_message_index: int
-    """Where the served tokens end in ``messages``: the last assistant message."""
-
-
-@dataclass(frozen=True)
-class ModelRequest:
-    """One request to the model transport, of one of three kinds.
-
-    With neither ``continuation`` nor ``prompt_token_ids``, the transport renders all ``messages``. With
-    ``continuation``, it renders only the messages after the served tokens and appends their tokens. With
-    ``prompt_token_ids``, it serves those tokens unchanged, ``messages`` are only for display, and ``options``
-    are sampling settings. A request never has both.
-    """
-
-    messages: tuple[dict[str, Any], ...]
-    """The chat so far, one dict per message. New observations come last."""
-    options: dict[str, Any]
-    """Other request fields, such as tools and sampling settings. The engine does not read them."""
-    continuation: Continuation | None = None
-    """Tokens to keep unchanged. Tokenize only the messages after them."""
-    prompt_token_ids: tuple[int, ...] | None = None
-    """A full prompt that the harness pinned. Serve it unchanged."""
-
-
-@dataclass(frozen=True)
 class Prompt:
     """Messages and model options for a request; ``token_ids`` pins the exact prompt tokens to serve."""
 
-    messages: tuple[dict[str, Any], ...]
+    messages: tuple[ChatMessage, ...]
     options: dict[str, Any]
     token_ids: tuple[int, ...] | None = None
-
-
-@dataclass(frozen=True)
-class TokenUsage:
-    """Token counts that the model transport reports for one inference request."""
-
-    prompt_tokens: int
-    completion_tokens: int
 
 
 class ModelResponseError(ValueError):
@@ -108,48 +74,6 @@ class RenderedRequestFailure(ModelRequestError):
         self.error = error
         self.prompt_token_ids = prompt_token_ids
         super().__init__(str(error))
-
-
-@dataclass(frozen=True)
-class ModelTurn:
-    """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
-
-    Under ``TraceMode.MESSAGES``, the token fields can be empty and ``logprobs`` can be ``None``. The engine then
-    records the token IDs without checking them. A chat endpoint that gives no token IDs sets ``usage``, so that
-    ``RolloutLimits.max_total_tokens`` still counts its tokens.
-    """
-
-    message: dict[str, Any]
-    """The assistant message that the transport parsed, for example with tool calls. The engine adds it to the chat."""
-    prompt_token_ids: tuple[int, ...]
-    """The exact prompt tokens that the model got. They start with the served tokens, or equal a pinned prompt."""
-    response_token_ids: tuple[int, ...]
-    """The tokens that the model sampled. Training uses them as the response."""
-    logprobs: tuple[float, ...] | None
-    """The log probability of each response token when it was sampled, or ``None`` if the transport gives none."""
-    stop_reason: str
-    """Why generation stopped, for example ``"stop"`` or ``"length"``. A ``"length"`` stop refuses the next ``reply``.
-
-    It is ``"length"`` whenever generation ended on the output token budget, including a reply that a server's tool
-    parser reports as tool calls. A ``ChatModel`` with a ``context_window`` also reports ``"length"`` for a tool-call
-    reply whose prompt and completion tokens fill that window. The shell harness does not execute tool calls from
-    such a turn.
-    """
-    text: str = ""
-    """The response as plain text. A harness that reads tags in the text, not tool calls, uses it."""
-    metadata: dict[str, Any] = field(default_factory=dict)
-    """Extra data from the transport, such as top-k log probabilities. The engine passes it on unread."""
-    usage: TokenUsage | None = None
-    """Token counts that the transport reports. The token budget counts them instead of the token IDs."""
-    reasoning_violation: ReasoningViolation | None = None
-    """The malformed reasoning span that the transport found in the reply, if any."""
-
-    @property
-    def request_tokens(self) -> int:
-        """Tokens this request spent: the reported ``usage``, else the prompt and response token-ID counts."""
-        if self.usage is not None:
-            return self.usage.prompt_tokens + self.usage.completion_tokens
-        return len(self.prompt_token_ids) + len(self.response_token_ids)
 
 
 Model = Callable[[ModelRequest], Awaitable[ModelTurn]]
@@ -188,78 +112,6 @@ class GenerationLimitReached(Exception):
         super().__init__("The prompt reached the configured generation limit")
 
 
-@dataclass(frozen=True)
-class ConversationRecord:
-    """One conversation of an attempt: from a ``ModelSession.start`` to the next one, or to the end."""
-
-    messages: tuple[dict[str, Any], ...]
-    """The chat of this conversation, through its last model response. The grader reads the last one with a turn."""
-    prompt_token_ids: tuple[int, ...]
-    """The tokens of the first prompt of this conversation."""
-    response_token_ids: tuple[int, ...]
-    """All tokens after the first prompt: each sampled response and the observation tokens between them."""
-    loss_mask: tuple[int, ...]
-    """One value per response token: 1 for a sampled token, 0 for an observation. All 0 in a messages trace."""
-    logprobs: tuple[float, ...] | None
-    """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
-    steps: tuple["RolloutStep", ...] = ()
-    """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
-    unanswered_request: ModelRequest | None = None
-    """The last sent model request when the conversation ended without its response."""
-
-
-@dataclass(frozen=True)
-class Rollout:
-    """What happened in one attempt: its conversations, with their token evidence and steps, and the run outputs.
-
-    Each ``ModelSession.start`` starts a new conversation, and the rollout keeps all of them. A trainer can use
-    each conversation as a sample, or only the last one.
-    """
-
-    rollout_id: str
-    """The ID of the attempt, the same as in its events."""
-    conversations: tuple[ConversationRecord, ...]
-    """One record for each conversation that the harness started, in order."""
-    stop_reason: str
-    """Why the attempt ended, for example ``"stop"``, ``"length"``, ``"max_turns"``, or ``"budget_reached"``."""
-    metrics: dict[str, Any] = field(default_factory=dict)
-    """The last step's metrics, and engine values such as the count of undelivered events."""
-    outputs: dict[str, bytes] = field(default_factory=dict)
-    """The files under ``TaskSpec.output_paths``, by path. The engine reads them after the harness ends."""
-    failure: ErrorIdentity | None = None
-    """For an interrupted attempt: the failure identity with its exception name, category, cause,
-    operation, provider status, and retry disposition."""
-
-    rejected_request: ModelRequest | None = None
-    """The terminal rejected request when the harness could have recovered but ended instead."""
-
-
-class TaskGradeSource(StrEnum):
-    OUTPUT_CAPTURE = "output_capture"
-    SUBMISSION_VALIDATION = "submission_validation"
-    TASK_GRADING = "task_grading"
-
-
-@dataclass(frozen=True)
-class GradedRollout:
-    """One attempt of a task, and its grade."""
-
-    rollout: Rollout
-    grade: GradeResult
-    """The result of task grading or the reason the submission could not be graded."""
-    grade_source: TaskGradeSource | None = None
-    """Which part of task grading produced evidence for this attempt."""
-
-
-class RolloutOperation(StrEnum):
-    ATTEMPT = "attempt"
-    START = "start"
-    PREPARE = "prepare"
-    MODEL = "model"
-    ADVANCE = "advance"
-    GRADE = "grade"
-
-
 class RolloutInterrupted(RuntimeError):
     """An attempt that failed during ``operation``, with the rollout so far and the original exception as cause.
 
@@ -288,7 +140,7 @@ class GradedRolloutInterrupted(RolloutInterrupted):
         rollout: Rollout,
         operation: RolloutOperation,
         grade: GradeResult,
-        grade_source: TaskGradeSource | None = None,
+        grade_source: GraderSource | None = None,
     ):
         super().__init__(rollout, operation)
         self.grade = grade
@@ -314,33 +166,6 @@ class RolloutContractError(ValueError):
     """Rollout evidence violates the exact-token contract."""
 
     partial_rollout: GradedRollout | None = None
-
-
-@dataclass(frozen=True)
-class Transition:
-    """What followed one model turn: observations for the next request, or the end of the harness."""
-
-    done: bool
-    """True when the harness ended after this turn."""
-    observations: tuple[dict[str, Any], ...] = ()
-    """New messages after the model's message, for example tool results. The last step's never reach the model."""
-    token_ids: tuple[int, ...] | None = None
-    """Pins the exact tokens of the next prompt. They must start with the tokens served so far."""
-    metrics: dict[str, Any] = field(default_factory=dict)
-    """The step's metrics. ``Rollout.metrics`` starts from the metrics of the last step."""
-    data: object = None
-    """The harness's own data for the step, for example rewards for a trainer. The engine does not read it."""
-
-
-@dataclass(frozen=True)
-class RolloutStep:
-    turn: ModelTurn
-    transition: Transition
-    response_end: int
-    """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    message_index: int
-    """The index of the turn's message in the conversation's ``messages``."""
-    request_options: dict[str, Any] = field(default_factory=dict)
 
 
 class RolloutEventType(StrEnum):
@@ -385,7 +210,7 @@ class ConversationStarted:
     ``duration`` is the time from the start of the harness, or from the last model turn, to this request.
     """
 
-    messages: tuple[dict[str, Any], ...]
+    messages: tuple[ChatMessage, ...]
     options: dict[str, Any]
     duration: float
     type: RolloutEventType = field(default=RolloutEventType.CONVERSATION_STARTED, init=False)
@@ -396,7 +221,7 @@ class ModelTurnCompleted:
     """A model turn passed the token checks; ``message`` is the assistant message it produced."""
 
     turn_index: int
-    message: dict[str, Any]
+    message: ChatMessage
     stop_reason: str
     prompt_token_count: int
     response_token_count: int
@@ -430,7 +255,7 @@ class TransitionCompleted:
 
     turn_index: int
     done: bool
-    observations: tuple[dict[str, Any], ...]
+    observations: tuple[ChatMessage, ...]
     duration: float
     type: RolloutEventType = field(default=RolloutEventType.TRANSITION_COMPLETED, init=False)
 

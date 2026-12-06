@@ -8,10 +8,6 @@ from types import SimpleNamespace
 import pytest
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
-    GradeFailure,
-    GradeStatus,
-    GradeVerdict,
-    GraderSource,
     TaskInputRow,
     iter_rollout_conversations,
     iter_rollouts,
@@ -21,21 +17,24 @@ from finestore.rl.rollouts import (
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
-from rigging.task_errors import RetrySettings
-from rolloutengine.models import (
+from rltypes.task_errors import RetrySettings
+from rltypes.grading import GraderSource, GradeVerdict, GradingFailure, Outcome
+from rltypes.rollouts import (
+    ChatMessage,
     ConversationRecord,
+    GradedRollout,
     ModelRequest,
     ModelTurn,
-    Prompt,
-    RolloutContractError,
+    Rollout,
     RolloutStep,
-    TaskGradeSource,
+    TokenUsage,
+    ToolCall,
     Transition,
 )
+from rolloutengine.models import Prompt, RolloutContractError
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import PackageSpec
-from skyrl_gym.task_records import StepReward, TaskTransition
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
 from skyrl_train.evaluation_pool import EvaluationPool
@@ -48,13 +47,12 @@ from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
-    RESPONSE_POLICY_STEPS_KEY,
     TaskRequestBatch,
     TokenProvenance,
     TrajectoryID,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -166,7 +164,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
     assert (grade.status, grade.failure, grade.verdict) == (
-        GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
+        Outcome.INFRA_ERROR, GradingFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
     assert grade.score is None
     assert grade.process.exit_code == 1
@@ -193,11 +191,11 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
             pass
 
         async def prepare(self):
-            return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
+            return Prompt((ChatMessage("user", "Question"),), {}, (1,))
 
         async def advance(self, _turn):
-            return TaskTransition(
-                False, observations=({"role": "user", "content": "Follow-up"},), token_ids=pinned_prompt
+            return Transition(
+                False, observations=(ChatMessage("user", "Follow-up"),), token_ids=pinned_prompt
             )
 
         async def close(self):
@@ -310,10 +308,10 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     [chat] = record.conversations
     message = chat.messages[-1]
     assert message.message is None
-    assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
+    assert json.loads(message.invalid_message_json) == {"content": "sample response\ufffd"}
     [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.score) == (
-        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, 0.0
+        GraderSource.SUBMISSION_VALIDATION, Outcome.SUBMISSION_FAILURE, 0.0
     )
 
 
@@ -380,25 +378,33 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.attempt.grades
     assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)
-    assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
+    assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 def test_archive_round_trips_generations_and_captured_file(tmp_path):
-    prompt = {"role": "system", "content": "Follow the instructions"}
-    reply = {
-        "role": "assistant",
-        "content": "calling a tool",
-        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "calculator", "arguments": "{}"}}],
-    }
-    observation = {"role": "tool", "content": {"result": 42}, "tool_call_id": "call-1"}
-    answer = {"role": "assistant", "content": "42"}
-    followup = {"role": "user", "content": "Explain the result\ud800"}
+    prompt = ChatMessage("system", "Follow the instructions")
+    reply = ChatMessage(
+        "assistant",
+        "calling a tool",
+        tool_calls=(ToolCall(id="call-1", name="calculator", arguments="{}"),),
+    )
+    observation = ChatMessage("tool", {"result": 42}, tool_call_id="call-1")
+    answer = ChatMessage("assistant", "42")
+    followup = ChatMessage("user", "Explain the result\ud800")
     options = {"tools": [{"name": "calculator"}]}
     episode_grade = GradeResult(Outcome.GRADED, 0.25)
     first = RolloutStep(
-        ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls", text="<tool>calculator</tool>"),
+        ModelTurn(
+            reply,
+            (1,),
+            (2,),
+            (-0.1,),
+            "tool_calls",
+            text="<tool>calculator</tool>",
+            usage=TokenUsage(prompt_tokens=10, completion_tokens=3),
+        ),
         Transition(
-            done=False, observations=(observation,), data=StepReward(grade=episode_grade, task_grade=episode_grade)
+            done=False, observations=(observation,), grade=episode_grade, task_grade=episode_grade
         ),
         0,
         1,
@@ -406,8 +412,13 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     )
     second = RolloutStep(
         ModelTurn(
-            answer, (1, 2, 3), (4, 5, 6), (-0.2, -0.3, -0.4), "stop", text="42",
-            metadata={RESPONSE_POLICY_STEPS_KEY: [4, 5, UNSTAMPED_POLICY_STEP]},
+            answer,
+            (1, 2, 3),
+            (4, 5, 6),
+            (-0.2, -0.3, -0.4),
+            "stop",
+            text="42",
+            policy_steps=(4, 5, UNSTAMPED_POLICY_STEP),
         ),
         Transition(done=False, observations=(followup,)),
         4,
@@ -436,29 +447,32 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         }
     )
     verdict = GradeResult(Outcome.GRADED, 3.0, passed=True, score_min=1.0, score_max=5.0)
-    rollout = TrainingRollout(
-        task_id=task.id,
-        messages=conversation.messages,
-        prompt_token_ids=(1,),
-        response_token_ids=conversation.response_token_ids,
-        loss_mask=conversation.loss_mask,
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, 0.5),
-        task_grade=(TaskGradeSource.TASK_GRADING, verdict),
-        grade_from_group=True,
+    raw_rollout = Rollout(
+        rollout_id="rollout",
+        conversations=(conversation,),
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
-        conversations=(conversation,),
-        rollout_id="rollout",
         rejected_request=ModelRequest(
-            ({"role": "user", "content": "A terminal reset"},), {"temperature": 0.25}, prompt_token_ids=(20, 21)
+            (ChatMessage("user", "A terminal reset"),), {"temperature": 0.25}, prompt_token_ids=(20, 21)
         ),
+    )
+    rollout = TrainingRollout(
+        task_id=task.id,
+        graded=GradedRollout(raw_rollout, verdict, GraderSource.TASK_GRADING),
+        conversation=conversation,
+        grade=GradeResult(Outcome.GRADED, 0.5),
+        grade_from_group=True,
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     task_row = task_input(lowered_task(task, verifier=True))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
     peer = replace(
-        completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
+        completed,
+        rollout=replace(
+            rollout,
+            graded=replace(rollout.graded, rollout=replace(raw_rollout, rollout_id="peer", outputs={})),
+        ),
+        trajectory_id=TrajectoryID("group", 1),
     )
     try:
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
@@ -482,9 +496,11 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     system, call, tool, reply, pending = chat.messages
     [turn_grade] = call.generation.grades
     assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
-    assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
-    assert json.loads(pending.invalid_message_json) == followup
+    assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
+    assert pending.message.content == "Explain the result\ufffd"
     assert call.generation.prompt_token_ids == [1]
+    assert call.generation.usage is not None
+    assert (call.generation.usage.prompt_tokens, call.generation.usage.completion_tokens) == (10, 3)
     assert reply.generation.prompt_token_ids == [1, 2, 3]
     assert reply.generation.response_token_ids == [4, 5, 6]
     assert call.generation.response_policy_steps is None

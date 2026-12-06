@@ -27,6 +27,7 @@ from typing import Any
 
 import jinja2
 import yaml
+from rltypes.rollouts import ModelTurn, chat_messages_from_wire
 from shellbox.machine import Command, ExitReason, Machine
 from taskcompendium.models import TextMessage
 
@@ -34,7 +35,7 @@ from rolloutengine.agents.environment import EXEC_OUTPUT_LIMIT_BYTES
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt
+from rolloutengine.models import ContextWindowExceeded, Prompt
 
 logger = logging.getLogger(__name__)
 
@@ -208,19 +209,23 @@ async def query(
         return None
     try:
         return await complete(
-            Prompt(tuple(messages), {"tools": [BASH_TOOL], "max_tokens": min(options.max_output_tokens, remaining)})
+            Prompt(
+                chat_messages_from_wire(messages),
+                {"tools": [BASH_TOOL], "max_tokens": min(options.max_output_tokens, remaining)},
+            )
         )
     except ContextWindowExceeded:
         return None
 
 
 def served_message(turn: ModelTurn) -> dict[str, Any]:
-    """The assistant message as the server sent it, which mini-swe-agent keeps in its history.
-
-    ``ChatModel`` keeps the reply's ``reasoning`` and ``refusal`` as metadata.
-    """
-    restored = {key: turn.metadata[key] for key in ("reasoning", "refusal") if key in turn.metadata}
-    return {**restored, **turn.message}
+    """The assistant message as the server sent it, which mini-swe-agent keeps in its history."""
+    restored: dict[str, Any] = {}
+    if turn.reasoning is not None:
+        restored["reasoning"] = turn.reasoning
+    if turn.refusal is not None:
+        restored["refusal"] = turn.refusal
+    return {**restored, **turn.message.to_wire()}
 
 
 def toolcall_actions(tool_calls: list[dict[str, Any]]) -> list[tuple[str, str]]:

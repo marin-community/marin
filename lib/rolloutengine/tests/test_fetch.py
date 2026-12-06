@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from rltypes.rollouts import ChatMessage
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE, FETCH_TOOL, HttpPage, NetworkFailure, fetch_requirement
 from taskcompendium.models import EnvironmentRequirements
 
@@ -44,7 +45,10 @@ async def test_fetch_provider_reports_declared_failures_as_observations(page, ob
         interaction_tools=(FETCH_TOOL,),
     )
     model = ReplayModel(
-        [tool_call(FETCH_TOOL.name, {"url": PAGE_URL}, call_id="fetch"), {"role": "assistant", "content": "No answer"}]
+        [
+            tool_call(FETCH_TOOL.name, {"url": PAGE_URL}, call_id="fetch"),
+            ChatMessage(role="assistant", content="No answer"),
+        ]
     )
 
     graded = await engine(model, harnesses=FETCH_HARNESS).run_task(rollout_spec(task))
@@ -65,7 +69,7 @@ async def test_fetch_provider_answers_unknown_urls_and_bad_arguments_as_observat
             tool_call(FETCH_TOOL.name, {"address": PAGE_URL}, call_id="bad"),
             tool_call(FETCH_TOOL.name, {"url": "https://elsewhere.invalid"}, call_id="unknown"),
             tool_call(FETCH_TOOL.name, {"url": PAGE_URL}, call_id="declared"),
-            {"role": "assistant", "content": "12"},
+            ChatMessage(role="assistant", content="12"),
         ]
     )
 

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ModelTurn
 from taskcompendium.importers.evalchemy.scorers.nupa import grade_nupa_answer
 from verifyit.grade import Status
 
 from skyrl_gym.envs.nupa.answers import parse_ground_truth
-from skyrl_gym.verification import RolloutEvidence, VerificationResult
 
 
 @dataclass(frozen=True)
@@ -21,18 +22,22 @@ class NUPAVerifier:
 
     ground_truth: str
 
-    def verify(self, evidence: RolloutEvidence) -> VerificationResult:
+    def verify(self, turn: ModelTurn) -> GradeResult:
         answer, answer_format = parse_ground_truth(self.ground_truth)
         verdict = grade_nupa_answer(
-            evidence.response,
+            turn.text,
             answer,
             answer_format,
         )
         if verdict.status is not Status.SCORED:
-            return VerificationResult.error(
-                "invalid NUPA ground truth", diagnostics={"reason": verdict.detail.get("reason")}
+            return GradeResult(
+                Outcome.INFRA_ERROR,
+                None,
+                "invalid NUPA ground truth",
+                diagnostics={"reason": verdict.detail.get("reason")},
             )
-        return VerificationResult.verified(
+        return GradeResult(
+            Outcome.GRADED,
             verdict.reward,
             passed=verdict.reward > 0,
             diagnostics={"prediction": verdict.detail.get("extracted"), **verdict.detail["metrics"]},

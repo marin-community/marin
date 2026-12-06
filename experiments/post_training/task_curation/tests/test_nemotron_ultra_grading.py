@@ -7,8 +7,8 @@ See ``local_grader`` for building the image these tests run.
 """
 
 import pytest
+from rltypes.grading import Outcome
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.models import CheckStatus, Reply
@@ -130,4 +130,4 @@ def test_grade_script_fails_rather_than_scoring_when_its_scorer_cannot_import(pa
     )
     result = grade(with_verifier_file(task(path), broken), reply("\\boxed{1}"), machines, CODE_GRADER_MEMORY_MB)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
+    assert result.process is not None and result.process.exit_code != 0

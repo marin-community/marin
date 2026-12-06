@@ -10,6 +10,7 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "marin-finestore",
     "marin-rigging",
+    "marin-rltypes",
     "marin-taskcompendium",
     "pydantic>=2.0",
     "pyyaml>=6",

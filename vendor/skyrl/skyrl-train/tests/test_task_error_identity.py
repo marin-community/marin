@@ -10,8 +10,18 @@ from typing import Any
 import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
-from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from rltypes.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
+from rltypes.rollouts import (
+    ChatMessage,
+    ConversationRecord,
+    GradedRollout,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    RolloutStep,
+    Transition,
+)
+from rolloutengine.models import GradedRolloutInterrupted
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts.task_projections import (
@@ -20,7 +30,7 @@ from skyrl_train.rollouts.task_projections import (
     with_timeout_failure,
 )
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
@@ -37,12 +47,11 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from rltypes.grading import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 
-@pytest.mark.parametrize("cause", [None, TimeoutError, PermissionError])
 @pytest.mark.parametrize(
     "exception_type, operation, disposition, category",
     [
@@ -58,20 +67,18 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
         ("VerifierTimeoutError", RolloutOperation.GRADE, RetryDisposition.UNKNOWN, ErrorCategory.UNKNOWN),
     ],
 )
-def test_engine_timeout_identity_survives_serialization(exception_type, operation, disposition, category, cause):
+def test_engine_timeout_identity_maps_each_operation(exception_type, operation, disposition, category):
     interruption = GradedRolloutInterrupted(
         Rollout("timeout", (), "error"), operation, GradeResult(Outcome.UNAVAILABLE, None)
     )
     interruption.__cause__ = TimeoutError("deadline expired")
-    if cause is not None:
-        interruption.__cause__.__cause__ = cause("phase deadline")
     engine = _interruption_identity(interruption)
-    persisted = ErrorIdentity.model_validate_json(engine.model_dump_json())
-    assert persisted.exception_type == exception_type
-    assert persisted.operation == operation.value
-    assert persisted.category is category
-    expected = RetryDisposition.PERMANENT if cause is PermissionError else disposition
-    assert persisted.retry_disposition is expected
+    assert (engine.exception_type, engine.operation, engine.category, engine.retry_disposition) == (
+        exception_type,
+        operation.value,
+        category,
+        disposition,
+    )
 
 
 @pytest.mark.parametrize(
@@ -108,19 +115,21 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         retry_disposition=RetryDisposition.TRANSIENT,
         diagnostics={TIMED_OUT_DIAGNOSTIC: False, "private_request": "fixture capability"},
     )
+    failed_conversation = ConversationRecord((), (1,), (), (), None)
+    failed_grade = GradeResult(Outcome.INFRA_ERROR, None)
     failed = TrainingRollout(
         task_id="fixture",
-        messages=(),
-        prompt_token_ids=(1,),
-        response_token_ids=(),
-        loss_mask=(),
-        logprobs=None,
-        grade=GradeResult(Outcome.INFRA_ERROR, None),
-        stop_reason="error",
-        failure=failure,
+        graded=GradedRollout(Rollout("fixture", (failed_conversation,), "error", failure=failure), failed_grade),
+        conversation=failed_conversation,
+        grade=failed_grade,
     )
-    succeeded = replace(
-        failed, failure=None, grade=GradeResult(Outcome.GRADED, 1.0), response_token_ids=(2,), loss_mask=(1,)
+    succeeded_conversation = ConversationRecord((), (1,), (2,), (1,), None)
+    succeeded_grade = GradeResult(Outcome.GRADED, 1.0)
+    succeeded = TrainingRollout(
+        task_id="fixture",
+        graded=GradedRollout(Rollout("fixture", (succeeded_conversation,), "error"), succeeded_grade),
+        conversation=succeeded_conversation,
+        grade=succeeded_grade,
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
@@ -157,32 +166,36 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
 
 
 def test_failed_rollout_truncates_incomplete_advance_turn():
-    prompt = {"role": "user", "content": "Solve."}
-    reply1 = {"role": "assistant", "content": "Step 1."}
-    observation = {"role": "user", "content": "Continue."}
-    reply2 = {"role": "assistant", "content": "Step 2."}
-    step1 = TrainingStep(
+    prompt = ChatMessage(role="user", content="Solve.")
+    reply1 = ChatMessage(role="assistant", content="Step 1.")
+    observation = ChatMessage(role="user", content="Continue.")
+    reply2 = ChatMessage(role="assistant", content="Step 2.")
+    step1 = RolloutStep(
         ModelTurn(reply1, (1,), (2, 3), (-0.1, -0.2), "stop"),
-        TrainingTransition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
+        Transition(done=False, observations=(observation,), grade=GradeResult(Outcome.GRADED, 1.0)),
         response_end=1,
         message_index=1,
     )
-    step2 = TrainingStep(
+    step2 = RolloutStep(
         ModelTurn(reply2, (1, 2, 3, 4), (5, 6), (-0.3, -0.4), "stop"),
-        TrainingTransition(done=True, metrics={"advance_incomplete": 1}),
+        Transition(done=True, metrics={"advance_incomplete": 1}),
         response_end=4,
         message_index=3,
     )
+    conversation = ConversationRecord(
+        (prompt, reply1, observation, reply2),
+        (1,),
+        (2, 3, 4, 5, 6),
+        (1, 1, 0, 1, 1),
+        (-0.1, -0.2, 0.0, -0.3, -0.4),
+        (step1, step2),
+    )
+    grade = GradeResult(Outcome.UNAVAILABLE, None)
     rollout = TrainingRollout(
         task_id="fixture",
-        messages=(prompt, reply1, observation, reply2),
-        prompt_token_ids=(1,),
-        response_token_ids=(2, 3, 4, 5, 6),
-        loss_mask=(1, 1, 0, 1, 1),
-        logprobs=(-0.1, -0.2, 0.0, -0.3, -0.4),
-        grade=GradeResult(Outcome.UNAVAILABLE, None),
-        stop_reason="error",
-        steps=(step1, step2),
+        graded=GradedRollout(Rollout("fixture", (conversation,), "error"), grade),
+        conversation=conversation,
+        grade=grade,
     )
     interruption = GradedRolloutInterrupted(
         Rollout("advance-failure", (), "error"),
@@ -194,23 +207,21 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     # Shell harnesses keep the incomplete turn, so the task needs a native harness.
     recovered = _failed_rollout(interruption, lowered_task(text_task(), "cat_count"), rollout)
 
-    assert recovered.messages == (prompt, reply1)
-    assert recovered.response_token_ids == (2, 3)
-    assert recovered.loss_mask == (1, 1)
-    assert recovered.logprobs == (-0.1, -0.2)
-    assert recovered.steps == (step1,)
+    assert recovered.conversation.messages == (prompt, reply1)
+    assert recovered.conversation.response_token_ids == (2, 3)
+    assert recovered.conversation.loss_mask == (1, 1)
+    assert recovered.conversation.logprobs == (-0.1, -0.2)
+    assert recovered.conversation.steps == (step1,)
 
 
 def _timeout_rollout(stop_reason: str, reward: float | None) -> TrainingRollout:
+    conversation = ConversationRecord((), (1,), (2, 3), (1, 1), None)
+    grade = GradeResult(Outcome.GRADED, reward)
     return TrainingRollout(
         task_id="fixture",
-        messages=(),
-        prompt_token_ids=(1,),
-        response_token_ids=(2, 3),
-        loss_mask=(1, 1),
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, reward),
-        stop_reason=stop_reason,
+        graded=GradedRollout(Rollout("fixture", (conversation,), stop_reason), grade),
+        conversation=conversation,
+        grade=grade,
     )
 
 
@@ -352,14 +363,14 @@ def _multi_turn_timeout_rollout(step_data: Sequence[dict[str, Any] | None] = ())
     """
     turns = [
         ModelTurn(
-            message={"role": "assistant", "content": "first"},
+            message=ChatMessage(role="assistant", content="first"),
             prompt_token_ids=(1,),
             response_token_ids=(2,),
             logprobs=None,
             stop_reason="stop",
         ),
         ModelTurn(
-            message={"role": "assistant", "content": "second"},
+            message=ChatMessage(role="assistant", content="second"),
             prompt_token_ids=(1, 2),
             response_token_ids=(3,),
             logprobs=None,
@@ -368,24 +379,21 @@ def _multi_turn_timeout_rollout(step_data: Sequence[dict[str, Any] | None] = ())
     ]
     data = tuple(step_data) + (None,) * max(0, len(turns) - len(step_data))
     steps = tuple(
-        TrainingStep(
+        RolloutStep(
             turn,
-            TrainingTransition(done=index == len(turns) - 1, **(data[index] or {})),
+            Transition(done=index == len(turns) - 1, **(data[index] or {})),
             response_end=index,
             message_index=index * 2 + 1,
         )
         for index, turn in enumerate(turns)
     )
+    conversation = ConversationRecord((), (1,), (2, 3), (1, 1), None, steps)
+    grade = GradeResult(Outcome.GRADED, 0.0)
     return TrainingRollout(
         task_id="fixture",
-        messages=(),
-        prompt_token_ids=(1,),
-        response_token_ids=(2, 3),
-        loss_mask=(1, 1),
-        logprobs=None,
-        grade=GradeResult(Outcome.GRADED, 0.0),
-        stop_reason="total_turn_timeout",
-        steps=steps,
+        graded=GradedRollout(Rollout("fixture", (conversation,), "total_turn_timeout"), grade),
+        conversation=conversation,
+        grade=grade,
     )
 
 

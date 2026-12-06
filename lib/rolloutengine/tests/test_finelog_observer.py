@@ -10,8 +10,9 @@ from dataclasses import dataclass, field, replace
 import pytest
 from finelog.client import FlushResult, LogClient
 from finelog.embedded import require_embedded_server
+from rltypes.grading import Outcome
+from rltypes.rollouts import ChatMessage, TokenUsage, ToolCall, chat_messages_to_wire
 from shellbox.context import ShellboxContext
-from taskcompendium.grading_result import Outcome
 
 import rolloutengine.finelog_observer as finelog_observer
 from rolloutengine.engine import RolloutEngine
@@ -31,7 +32,6 @@ from rolloutengine.models import (
     Prompt,
     RolloutEvent,
     RolloutInterrupted,
-    TokenUsage,
     ToolCallCompleted,
 )
 from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spec
@@ -46,11 +46,11 @@ SCOPE = RolloutScope(
     retry_index=1,
 )
 ROLLOUT_ID = "experiment/eval/3/arithmetic_0"
-SYSTEM = {"role": "system", "content": "Answer with a number."}
-QUESTION = {"role": "user", "content": "What is six plus six? Antwort: zw\u00f6lf."}
+SYSTEM = ChatMessage(role="system", content="Answer with a number.")
+QUESTION = ChatMessage(role="user", content="What is six plus six? Antwort: zw\u00f6lf.")
 OPTIONS = {"temperature": 0.0}
-CALL = {"id": "call-1", "type": "function", "function": {"name": "calculator", "arguments": '{"a": 6, "b": 6}'}}
-OBSERVATION = {"role": "tool", "tool_call_id": "call-1", "content": "12"}
+CALL = ToolCall(id="call-1", name="calculator", arguments='{"a": 6, "b": 6}')
+OBSERVATION = ChatMessage(role="tool", tool_call_id="call-1", content="12")
 
 
 @dataclass
@@ -93,7 +93,10 @@ async def run_two_turns(
         await complete(Prompt((*first.messages, turn.message, observation), first.options))
 
     replay = ReplayModel(
-        [{"role": "assistant", "content": "", "tool_calls": [CALL]}, {"role": "assistant", "content": "12"}]
+        [
+            ChatMessage(role="assistant", content="", tool_calls=(CALL,)),
+            ChatMessage(role="assistant", content="12"),
+        ]
     )
 
     async def model(request):
@@ -198,8 +201,8 @@ async def test_rows_round_trip_through_a_finelog_server(finelog_client):
         4: 1,
         5: 1,
     }
-    transcript = tuple(json.loads(row["content"]) for row in messages if row["kind"] == ContentKind.MESSAGE)
-    assert transcript == record.rollout.conversations[-1].messages
+    transcript = [json.loads(row["content"]) for row in messages if row["kind"] == ContentKind.MESSAGE]
+    assert transcript == chat_messages_to_wire(record.rollout.conversations[-1].messages)
     assert json.loads(messages[2]["content"]) == OPTIONS
     assert [(row["role"], row["tool_call_id"]) for row in messages] == [
         ("system", None),
@@ -214,7 +217,7 @@ async def test_rows_round_trip_through_a_finelog_server(finelog_client):
 async def test_values_that_the_encoder_refuses_do_not_lose_the_other_rows(finelog_client):
     log = FinelogRolloutLog(finelog_client)
     # FineLog queues raw harness observations before grading; a rejected attempt must not lose other queued rows.
-    odd = {"role": "tool\ud800", "tool_call_id": 7, "content": "12"}
+    odd = ChatMessage(role="tool\ud800", tool_call_id=7, content="12")  # type: ignore[arg-type]
     with pytest.raises(GradedRolloutInterrupted):
         await run_two_turns(
             log,
@@ -283,7 +286,7 @@ async def test_attempts_of_one_engine_carry_their_own_retry():
         observer = FinelogObserver(log, replace(SCOPE, retry_index=retry), content_fraction=1.0)
         await engine.run_task(
             rollout_spec(arithmetic_task(), harness="agent"),
-            ReplayModel([{"role": "assistant", "content": "12"}]).complete,
+            ReplayModel([ChatMessage(role="assistant", content="12")]).complete,
             rollout_id=f"attempt-{retry}",
             observer=observer,
         )
@@ -339,7 +342,7 @@ async def test_long_message_is_cut_and_marked(monkeypatch):
 
     question = next(row for row in client.tables[MESSAGES_NAMESPACE].rows if row.role == "user")
     assert (len(question.content), question.truncated) == (20, True)
-    assert question.content_chars == len(json.dumps(QUESTION))
+    assert question.content_chars == len(json.dumps(QUESTION.to_wire()))
 
 
 async def test_a_value_that_json_cannot_hold_does_not_stop_the_events():

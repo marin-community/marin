@@ -15,6 +15,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from finestore.rl.rollouts import conversation_from_evidence, rollout_message_to_chat
+from rltypes.rollouts import ChatMessage, ToolCall
+
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 TERMINUS_HARNESS = "terminus-2"
 TERMINUS_COMMAND_TOOL = "bash_command"
@@ -58,23 +61,26 @@ REPLY_NOT_RUN = {
 }
 
 
-def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """OpenAI-style tool calls on an assistant message as ATIF tool calls."""
-    calls = []
-    for call in message.get("tool_calls") or ():
-        function = call.get("function") or {}
-        arguments = function.get("arguments") or {}
-        if isinstance(arguments, str):
-            # Chat APIs carry arguments as JSON text; text that is not an object is kept as written.
-            try:
-                parsed = json.loads(arguments)
-            except json.JSONDecodeError:
-                parsed = None
-            arguments = parsed if isinstance(parsed, dict) else {"arguments": arguments}
-        calls.append(
-            {"tool_call_id": call.get("id"), "function_name": function.get("name") or "", "arguments": arguments}
-        )
-    return calls
+def _parse_arguments(arguments: Any) -> dict[str, Any]:
+    if isinstance(arguments, str):
+        # Chat APIs carry arguments as JSON text; text that is not an object is kept as written.
+        try:
+            parsed = json.loads(arguments)
+        except json.JSONDecodeError:
+            parsed = None
+        return parsed if isinstance(parsed, dict) else {"arguments": arguments}
+    return arguments if isinstance(arguments, dict) else {"arguments": arguments}
+
+
+def _tool_calls(calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
+    return [
+        {
+            "tool_call_id": call.id,
+            "function_name": call.name,
+            "arguments": _parse_arguments(call.arguments or {}),
+        }
+        for call in calls
+    ]
 
 
 def _not_run_reason(harness: object, answer: object) -> str | None:
@@ -127,19 +133,6 @@ def _terminus_reply(content: object) -> dict[str, Any] | None:
     return step
 
 
-def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
-    """Each recorded model turn by the index of the message it produced.
-
-    Steps store ``message_index`` directly; older archived blobs repeated the conversation prefix
-    in ``messages``, where the reply is the last entry. An assistant message with no turn came
-    from the task's prompt.
-    """
-    return {
-        step["message_index"] if "message_index" in step else len(step["messages"]) - 1: step.get("turn") or {}
-        for step in conversation.get("steps") or ()
-    }
-
-
 def _step_ranges(step_ids: Sequence[int]) -> str:
     """Step numbers as ranges, such as ``steps 4-9, 12``."""
     ranges: list[list[int]] = []
@@ -151,7 +144,7 @@ def _step_ranges(step_ids: Sequence[int]) -> str:
     return "steps " + ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in ranges)
 
 
-def _digests(messages: Sequence[Mapping[str, Any]]) -> tuple[list[bytes], list[bytes]]:
+def _digests(messages: Sequence[ChatMessage]) -> tuple[list[bytes], list[bytes]]:
     """A digest of each message, and of each leading run of the messages, shortest first.
 
     A message counts by what it says, since a harness sending one back may add fields such as the
@@ -160,7 +153,12 @@ def _digests(messages: Sequence[Mapping[str, Any]]) -> tuple[list[bytes], list[b
     each, leading = [], []
     running = hashlib.blake2b(digest_size=16)
     for message in messages:
-        said = [message.get("role"), message.get("content") or "", _tool_calls(message), message.get("tool_call_id")]
+        said = [
+            message.role or "user",
+            message.content or "",
+            _tool_calls(message.tool_calls or ()),
+            message.tool_call_id,
+        ]
         each.append(hashlib.blake2b(json.dumps(said, sort_keys=True).encode(), digest_size=16).digest())
         running.update(each[-1])
         leading.append(running.digest())
@@ -183,13 +181,14 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     shown: dict[bytes, int] = {}
     # The step that last showed each message.
     said: dict[bytes, int] = {}
-    for conversation in evidence.get("conversations") or ():
-        messages = conversation.get("messages") or ()
-        turns = _turns(conversation)
+    for raw_conversation in evidence.get("conversations") or ():
+        conversation = conversation_from_evidence(raw_conversation)
+        entries = conversation.messages
+        messages = [rollout_message_to_chat(entry) for entry in entries]
         each, digests = _digests(messages)
         kept: list[int] = []
         # The messages sent before this conversation's first reply. A reply it recorded is always shown.
-        opening = min(turns, default=len(messages))
+        opening = next((index for index, entry in enumerate(entries) if entry.generation is not None), len(entries))
         restated = next((count for count in range(opening, 0, -1) if digests[count - 1] in shown), 0)
         resumed = shown[digests[restated - 1]] if restated else None
         carries_on = not steps or resumed == len(steps)
@@ -200,29 +199,30 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
             if carries_on
             else "new conversation" if resumed is None else f"resumes the conversation as of step {resumed}"
         )
-        for index, message in enumerate(messages):
+        for index, (entry, message) in enumerate(zip(entries, messages, strict=True)):
             if index < restated:
                 continue
-            role = message.get("role")
+            role = message.role or "user"
+            content = message.content
             if restated < index < opening and each[index] in said and steps:
                 # Sent after new context, as a compaction keeps recent messages after its summary.
                 shown[digests[index]] = before = said[each[index]]
                 kept.append(before)
                 steps[-1].setdefault("annotations", {})["then_sent_again"] = _step_ranges(kept)
                 continue
-            not_run = _not_run_reason(harness, message.get("content")) if role == "user" else None
+            not_run = _not_run_reason(harness, content) if role == "user" else None
             if not_run and steps and steps[-1]["source"] == "agent":
                 steps[-1].setdefault("annotations", {})["not_run"] = not_run
             # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
             if role == "tool" and before and steps[before - 1]["source"] == "agent":
                 results = steps[before - 1].setdefault("observation", {"results": []})["results"]
-                results.append({"source_call_id": message.get("tool_call_id"), "content": message.get("content")})
+                results.append({"source_call_id": message.tool_call_id, "content": content})
                 shown[digests[index]] = said[each[index]] = before
                 continue
             shown[digests[index]] = said[each[index]] = before = len(steps) + 1
             answers_reply = (
                 index > 0
-                and messages[index - 1].get("role") == "assistant"
+                and (messages[index - 1].role or "user") == "assistant"
                 and (index > restated or carries_on)
                 and bool(steps)
                 and steps[-1]["source"] == "agent"
@@ -230,26 +230,35 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
             if harness == TERMINUS_HARNESS and role == "user" and answers_reply:
                 # Terminus has no tool messages: its next prompt is the terminal after the reply's commands.
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
-                results.append({"content": message.get("content")})
+                results.append({"content": content})
                 shown[digests[index]] = said[each[index]] = before = len(steps)
                 continue
             step: dict[str, Any] = {
                 "step_id": len(steps) + 1,
-                "source": "agent" if role == "assistant" else role or "user",
-                "message": message.get("content"),
+                "source": "agent" if role == "assistant" else role,
+                "message": content,
             }
             if context is not None:
                 step["annotations"] = {"context": context}
                 context = None
             if role == "assistant":
-                if index not in turns:
+                generation = entry.generation
+                if generation is None:
                     step.setdefault("annotations", {})["origin"] = "prompt, not a model turn"
-                turn = turns.get(index, {})
-                step["reasoning_content"] = (turn.get("metadata") or {}).get("reasoning")
-                step["tool_calls"] = _tool_calls(message)
-                step["metrics"] = dict(turn.get("usage") or {})
-                if turn.get("stop_reason"):
-                    step.setdefault("annotations", {})["stop_reason"] = turn["stop_reason"]
+                usage = generation.usage if generation is not None else None
+                metrics = (
+                    {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens}
+                    if usage is not None
+                    else {}
+                )
+                reasoning = message.reasoning_content
+                if reasoning is None and generation is not None:
+                    reasoning = generation.reasoning
+                step["reasoning_content"] = reasoning
+                step["tool_calls"] = _tool_calls(message.tool_calls or ())
+                step["metrics"] = metrics
+                if generation is not None and generation.stop_reason:
+                    step.setdefault("annotations", {})["stop_reason"] = generation.stop_reason
             steps.append(step)
     if harness == TERMINUS_HARNESS:
         for step in steps:

@@ -10,12 +10,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from rltypes.rollouts import ChatMessage, ModelTurn, ToolCall
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
-from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
+from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, Prompt, RolloutEnded, RolloutLimits
 
 
 class AgentCompletion(Protocol):
@@ -45,33 +46,43 @@ class ReplyMatch(StrEnum):
     output limits, so that an agent that re-serializes its history keeps one conversation."""
 
 
-def _messages_equal(left: tuple[dict[str, Any], ...], right: tuple[dict[str, Any], ...]) -> bool:
+def _messages_equal(left: tuple[ChatMessage, ...], right: tuple[ChatMessage, ...]) -> bool:
     """Compare messages after normalizing empty fields and tool argument JSON."""
     return len(left) == len(right) and all(
         a == b or _normalized_message(a) == _normalized_message(b) for a, b in zip(left, right, strict=True)
     )
 
 
-def _normalized_message(message: dict[str, Any]) -> dict[str, Any]:
-    result = {
-        key: value
-        for key, value in message.items()
-        if value is not None and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
+def _normalized_message(message: ChatMessage) -> ChatMessage:
+    extra = {
+        key: value for key, value in message.extra.items() if value is not None and (key != "reasoning" or value != "")
     }
-    if result.get("tool_calls"):
-        result["tool_calls"] = [_normalized_tool_call(call) for call in result["tool_calls"]]
-    return result
+    tool_calls = tuple(_normalized_tool_call(call) for call in message.tool_calls) if message.tool_calls else None
+    return ChatMessage(
+        role=message.role,
+        content=None if message.content == "" else message.content,
+        reasoning_content=None if message.reasoning_content == "" else message.reasoning_content,
+        tool_calls=tool_calls,
+        tool_call_id=message.tool_call_id,
+        extra=extra,
+    )
 
 
-def _normalized_tool_call(call: dict[str, Any]) -> dict[str, Any]:
-    function = call.get("function")
-    if not isinstance(function, dict) or not isinstance(function.get("arguments"), str):
+def _normalized_tool_call(call: ToolCall) -> ToolCall:
+    if not isinstance(call.arguments, str):
         return call
     try:
-        arguments = json.dumps(json.loads(function["arguments"]), sort_keys=True)
+        arguments = json.dumps(json.loads(call.arguments), sort_keys=True)
     except json.JSONDecodeError:
         return call
-    return {**call, "function": {**function, "arguments": arguments}}
+    return ToolCall(
+        id=call.id,
+        name=call.name,
+        arguments=arguments,
+        type=call.type,
+        extra=call.extra,
+        function_extra=call.function_extra,
+    )
 
 
 async def complete_agent_prompt(

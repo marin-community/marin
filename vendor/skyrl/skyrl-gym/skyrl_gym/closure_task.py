@@ -12,13 +12,14 @@ from verifyit.closure_scoring import (
     score_closure,
     score_closure_region,
 )
-from rolloutengine.models import ModelTurn, Prompt
+from rltypes.rollouts import ModelTurn, Transition
+from rolloutengine.models import Prompt
 from rolloutengine.models import TaskRolloutSpec
 from verifyit.structure_closure import PrefixStatus
 from shellbox.machine import Machine
-from taskcompendium.grading_result import GradeResult, Outcome
+from rltypes.grading import GradeResult, Outcome
 
-from skyrl_gym.task_records import TaskTransition, episode_prompt
+from skyrl_gym.task_records import episode_prompt
 from skyrl_gym.source_task import session_parameters
 
 STRUCTURE_CLOSURE_SESSION = "structure_closure"
@@ -61,7 +62,7 @@ class ClosureReplaySession:
             options={"skip_special_tokens": False},
         )
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         content = closure_response_content(
             turn.text, stop_reason=turn.stop_reason, terminal_markers=SNOWBALL_TURN_END_MARKERS
         )
@@ -78,7 +79,7 @@ class ClosureReplaySession:
             },
         )
         metric = f"{CLOSURE_REGION_SCORER}/{self.prompt.family}/{self.prompt.control}"
-        return TaskTransition(
+        return Transition(
             done=True,
             reward=float(score.success),
             grade=self.result,

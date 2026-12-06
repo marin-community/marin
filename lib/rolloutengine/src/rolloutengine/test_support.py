@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import openai
+from rltypes.rollouts import ChatMessage, GradedRollout, ModelRequest, ModelTurn, Rollout, ToolCall
 from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
 from shellbox.machine import Machine as ShellboxMachine
@@ -32,16 +33,7 @@ from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.models import (
-    GradedRollout,
-    Model,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutLimits,
-    TaskRolloutSpec,
-    TraceMode,
-)
+from rolloutengine.models import Model, RolloutLimits, TaskRolloutSpec, TraceMode
 from rolloutengine.recorder import harness_rollout
 
 TWELVE = NumericSpec("12", tolerance_abs=0, tolerance_rel=0)
@@ -53,7 +45,7 @@ SENT_FIELDS = ("command", "user", "cwd", "env", "timeout", "upload", "content")
 
 @dataclass
 class ReplayModel:
-    messages: list[dict]
+    messages: list[ChatMessage]
     requests: list[ModelRequest] = field(default_factory=list)
 
     async def complete(self, request: ModelRequest) -> ModelTurn:
@@ -156,19 +148,18 @@ def engine(model, machine_factories=None, *, harnesses=None, observer=None) -> M
     return ModelEngine(rollout_engine, model.complete)
 
 
-def tool_call(name: str, arguments: dict, *, call_id: str) -> dict:
-    function = {"name": name, "arguments": json.dumps(arguments)}
-    return {"role": "assistant", "tool_calls": [{"id": call_id, "type": "function", "function": function}]}
+def tool_call(name: str, arguments: dict, *, call_id: str) -> ChatMessage:
+    return ChatMessage(role="assistant", tool_calls=(ToolCall(id=call_id, name=name, arguments=json.dumps(arguments)),))
 
 
-def shell_call(command: str, *, call_id: str = "write") -> dict:
+def shell_call(command: str, *, call_id: str = "write") -> ChatMessage:
     return tool_call("shell", {"command": command}, call_id=call_id)
 
 
 def tool_observations(graded: GradedRollout) -> list[dict]:
     """The JSON content of each tool message in the first conversation of ``graded``."""
     messages = graded.rollout.conversations[0].messages
-    return [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+    return [json.loads(message.content) for message in messages if message.role == "tool"]
 
 
 def replay_scenarios(path: Path) -> dict[str, dict[str, Any]]:

@@ -20,6 +20,8 @@ from finestore.rl.rl_progress import AttemptSummary, Verdict
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
+    EvaluationAnswerRow,
+    EvaluationTaskRow,
     LaunchReceipt,
     RunIndexIdentity,
     read_attempts,
@@ -29,6 +31,7 @@ from finestore.rl.run_records import (
     write_attempt,
     write_evaluations,
 )
+from finestore.rl.strata import TaskStrata
 from finestore.store import DataStore
 from fsspec.core import url_to_fs
 from marin.execution.artifact import RECORD_FILENAME, Artifact
@@ -36,6 +39,7 @@ from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.grading import Outcome
 
 from experiments.post_training import rl as runner
 from experiments.post_training import rl_compose as recipe
@@ -48,6 +52,7 @@ from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import RUN_INPUTS_FILENAME, RunInputs, lineage_gpu_hours, run_inputs
+from experiments.post_training.rl_scoring import answer_table
 from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
     cohort_from_fixtures,
@@ -826,3 +831,53 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(
     monkeypatch.setattr(rl_index, "list_attempts", read_progress_index)
     selected = gate.select_controls(control_index, service_url="http://localhost")
     assert {member.attempt_id for member in selected.attempts} == {row["attempt_id"] for row in served_controls}
+
+
+def test_rl_scoring_includes_submission_failure_and_legacy_verified_answers():
+    task = EvaluationTaskRow(
+        attempt_id="a",
+        step=0,
+        evaluation="eval/",
+        panel_name=None,
+        panel_version=None,
+        task_id="t1",
+        data_source="fixture",
+        strata=TaskStrata(),
+        score=0.5,
+        outcome=Outcome.GRADED,
+        error_type=None,
+        answers=[
+            EvaluationAnswerRow(
+                ordinal=0,
+                native_uid="0",
+                optimization_reward=1.0,
+                verifier_score=1.0,
+                raw_verifier_score=1.0,
+                score_min=0.0,
+                score_max=1.0,
+                verification_status="verified",
+                passed=True,
+                outcome=Outcome.GRADED,
+                error_type=None,
+                error_treatment=None,
+                response_token_count=10,
+            ),
+            EvaluationAnswerRow(
+                ordinal=1,
+                native_uid="1",
+                optimization_reward=0.0,
+                verifier_score=0.0,
+                raw_verifier_score=0.0,
+                score_min=0.0,
+                score_max=1.0,
+                verification_status=Outcome.SUBMISSION_FAILURE,
+                passed=False,
+                outcome=Outcome.SUBMISSION_FAILURE,
+                error_type=None,
+                error_treatment=None,
+                response_token_count=5,
+            ),
+        ],
+    )
+    rows = answer_table("eval/", [task]).to_pylist()
+    assert [(row["score"], row["scored"]) for row in rows] == [(1.0, True), (0.0, True)]

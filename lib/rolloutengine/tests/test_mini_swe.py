@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rltypes.rollouts import Rollout
 from shellbox.machine import ExitReason, Result
 
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat, MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
-from rolloutengine.models import Rollout
 from rolloutengine.test_support import (
     REPLAY_MODEL,
     ReplayEndpoint,

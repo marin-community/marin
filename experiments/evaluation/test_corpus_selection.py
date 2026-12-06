@@ -17,7 +17,8 @@ from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
-from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
+from rltypes.rollouts import ChatMessage, ModelRequest, ModelTurn, TokenUsage, chat_messages_to_wire
+from rolloutengine.models import RolloutLimits
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus
@@ -415,13 +416,13 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
 
     async def model(request: ModelRequest) -> ModelTurn:
         requests.append(request)
-        content = request.messages[-1]["content"]
+        content = request.messages[-1].content
         if match := re.search(r"nonce-\d+", content):
             answer = match.group(0) + "target"
         else:
             answer = "Final Answer: []" if content == "empty graph" else "Final Answer: [a, b]"
         return ModelTurn(
-            message={"role": "assistant", "content": answer},
+            message=ChatMessage(role="assistant", content=answer),
             prompt_token_ids=(),
             response_token_ids=(),
             logprobs=None,
@@ -429,7 +430,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
             text=answer,
             usage=TokenUsage(10, 2),
             # Graders see only the final answer, so separate reasoning cannot displace MRCR's nonce.
-            metadata={"reasoning": "Let me find the requested message."},
+            reasoning="Let me find the requested message.",
         )
 
     config = EvaluationRunConfig(
@@ -473,7 +474,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
     assert sum(row["status"] == "uninspected" for row in ledger) == 1
     assert len(requests) == 4
     graph_requests = [request for request in requests if len(request.messages) == 1]
-    assert {(request.messages[0]["content"], request.options["max_tokens"]) for request in graph_requests} == {
+    assert {(request.messages[0].content, request.options["max_tokens"]) for request in graph_requests} == {
         (graph_rows[2]["prompt"], 8200),
         (graph_rows[3]["prompt"], 8198),
     }
@@ -483,7 +484,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         messages = json.loads(mrcr_rows[index]["prompt"])
         messages[1]["reasoning_content"] = ""
         expected_messages.append(messages)
-    assert all(list(request.messages) in expected_messages for request in mrcr_requests)
+    assert all(chat_messages_to_wire(request.messages) in expected_messages for request in mrcr_requests)
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert len(samples) == 4
     assert all(sample.metrics.get("accuracy", sample.metrics.get("f1")) == 1 for sample in samples)

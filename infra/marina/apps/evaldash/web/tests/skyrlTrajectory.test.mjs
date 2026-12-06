@@ -17,7 +17,7 @@ test('an eval-dump row renders tool-carrying assistant turns, the tool reply, an
   assert.equal(trajectory.steps[4].message, '(no output)')
   const raw = trajectory.steps.at(-1)
   assert.ok(raw.message.includes('<tool_call>'))
-  assert.equal(raw.annotations['verification'], 'verified')
+  assert.equal(raw.annotations['verification'], 'graded')
   assert.equal(raw.annotations['verifier score'], '1')
   assert.equal(trajectory.schema_version, 'skyrl-eval-dump')
   assert.equal(trajectory.session_id, 'a73813cd0729')
@@ -27,7 +27,7 @@ test('a null-messages eval-dump row still renders its prompt and outcome', () =>
   const trajectory = skyrlTurnsToTrajectory(EVAL_DUMP_ROW_NULL_MESSAGES)
   assert.equal(trajectory.steps.length, 2)
   assert.equal(trajectory.steps[0].message, EVAL_DUMP_ROW_NULL_MESSAGES.input_prompt)
-  assert.equal(trajectory.steps[1].annotations['verification'], 'verified')
+  assert.equal(trajectory.steps[1].annotations['verification'], 'graded')
 })
 
 test('a retained answer includes its raw thinking and outcome in one turn', () => {
@@ -94,7 +94,7 @@ test('flat dump lists reject same-uid rows without a producer-defined trial key'
     /Ambiguous SkyRL records for doc_id "12"/,
   )
   const viewed = skyrlTurnsToTrajectory([EVAL_DUMP_ROW, EVAL_DUMP_ROW_NULL_MESSAGES], EVAL_DUMP_ROW_NULL_MESSAGES.uid)
-  assert.equal(viewed.steps.at(-1).annotations['verification'], 'verified')
+  assert.equal(viewed.steps.at(-1).annotations['verification'], 'graded')
   assert.equal(viewed.steps.length, 2)
 })
 
@@ -110,7 +110,7 @@ test('a no-evidence retention record keeps its saved prompt and shows the raw an
     response,
   ])
   assert.equal(trajectory.steps.at(-1).annotations['stop reason'], 'stop')
-  assert.equal(trajectory.steps.at(-1).annotations['verification'], 'verified')
+  assert.equal(trajectory.steps.at(-1).annotations['verification'], 'graded')
 })
 
 test('saved prompt messages already present with response metadata are not duplicated', () => {

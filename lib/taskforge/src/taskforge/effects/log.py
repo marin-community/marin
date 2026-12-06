@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import TypeAdapter
 from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.factory import open_url, url_to_fs
-from rolloutengine.models import GradedRollout
+from rltypes.rollouts import GradedRollout
 
 from taskforge.effects.events import (
     BYTES_TAG,

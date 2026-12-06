@@ -7,7 +7,7 @@ import threading
 
 import pytest
 from omegaconf import DictConfig, OmegaConf
-from skyrl_gym.verification import VerificationResult
+from rltypes.grading import GradeResult, Outcome
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
@@ -45,7 +45,7 @@ def batch(scores, *, phase="train", token_rewards=False):
         "loss_masks": [[1, 1] for _ in scores],
         "rewards": [[0.0, score] for score in scores] if token_rewards else list(scores),
         "evidence_messages": [[{"role": "assistant", "content": "answer"}] for _ in scores],
-        "verification_results": [VerificationResult.verified(score, passed=score > 0) for score in scores],
+        "verification_results": [GradeResult(Outcome.GRADED, score, passed=score > 0) for score in scores],
         "stop_reasons": ["stop" for _ in scores],
     }
     return request, output
@@ -63,7 +63,7 @@ async def test_passes_masked_and_unverified_rollouts_are_never_judged(tmp_path, 
     monkeypatch.setattr(loop_judge, "judge_reply", unexpected)
     request, output = batch([1.0, 0.0, 0.0, 0.0])
     output["exclude_from_baseline"] = [False, True, False, False]
-    output["verification_results"][2] = VerificationResult.unavailable("verifier outage")
+    output["verification_results"][2] = GradeResult(Outcome.UNAVAILABLE, None, "verifier outage")
     output["loss_masks"][3] = [0, 0]
     callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, trace_root=str(tmp_path)), Tokenizer())
     await callback.apply(request, output)

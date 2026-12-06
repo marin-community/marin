@@ -9,19 +9,15 @@ from typing import Any
 import numpy as np
 from omegaconf import DictConfig
 from transformers import PreTrainedTokenizerBase
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
+from rltypes.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
 from skyrl_gym.verification import (
     RewardResult,
     TrainingDisposition,
-    VerificationResult,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
-from skyrl_gym.task_records import grade_skipped, skipped_grade
+from rltypes.grading import GradeResult, Outcome
+from rltypes.rollouts import ConversationRecord, chat_messages_to_wire
 from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
-from skyrl_train.rollouts.training_record import (
-    REASONING_VIOLATION_TOKEN_METADATA_KEY,
-    TrainingRollout,
-)
+from skyrl_train.rollouts.training_record import TrainingRollout
 
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
@@ -44,9 +40,6 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
-    RESPONSE_POLICY_STEPS_KEY,
-    RESPONSE_SPAN_TAGS_KEY,
-    ROUTED_EXPERTS_KEY,
     TrajectoryBatch,
     TaskRequestBatch,
 )
@@ -63,28 +56,10 @@ MASKED_TOKEN_ID = 0
 
 @dataclass(frozen=True)
 class _TrainingDecision:
-    verification: VerificationResult
+    verification: GradeResult
     reward: RewardResult
     disposition: TrainingDisposition
     error_treatment: str | None
-
-
-def verification_result(grade: GradeResult) -> VerificationResult:
-    """Preserve the task verdict and its availability in the training contract."""
-    if grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}:
-        assert grade.reward is not None
-        return VerificationResult.verified(
-            grade.reward,
-            passed=grade.passed,
-            diagnostics=grade.diagnostics,
-            score_min=grade.score_min,
-            score_max=grade.score_max,
-        )
-    if grade_skipped(grade):
-        return VerificationResult.skipped(grade.error or "Verification skipped", diagnostics=grade.diagnostics)
-    if grade.status == Outcome.UNAVAILABLE:
-        return VerificationResult.unavailable(grade.error or "Verification unavailable", diagnostics=grade.diagnostics)
-    return VerificationResult.error(grade.error or grade.status.value, diagnostics=grade.diagnostics)
 
 
 def rollout_loss_eligible(
@@ -94,15 +69,15 @@ def rollout_loss_eligible(
     logprobs_required: bool,
 ) -> bool:
     """Return execution eligibility before the final grade is available."""
-    if rollout.failure is None:
+    if rollout.rollout.failure is None:
         return True
     treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
     return (
-        bool(any(rollout.loss_mask))
+        bool(any(rollout.conversation.loss_mask))
         and not treatment_excludes_from_baseline(treatment, verifier_available=graded)
         and missing_logprobs is None
-        and (not rollout.failure.diagnostics.get(TIMED_OUT_DIAGNOSTIC) or error_handling.preserve_logprobs_on_timeout)
+        and (not rollout.rollout.failure.diagnostics.get(TIMED_OUT_DIAGNOSTIC) or error_handling.preserve_logprobs_on_timeout)
     )
 
 
@@ -111,9 +86,9 @@ def _failure_policy(
     error_handling: ErrorHandlingConfig,
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
-    assert rollout.failure is not None
+    assert rollout.rollout.failure is not None
     treatment = (
-        classify_failure(rollout.failure, error_handling)
+        classify_failure(rollout.rollout.failure, error_handling)
         if error_handling.enable_error_classification
         else ErrorTreatment.MASK
     )
@@ -121,7 +96,7 @@ def _failure_policy(
         treatment,
         passthrough_logprob_error_type(
             treatment,
-            has_rollout_logprobs=rollout.logprobs is not None,
+            has_rollout_logprobs=rollout.conversation.logprobs is not None,
             rollout_logprobs_required=logprobs_required,
         ),
     )
@@ -129,15 +104,15 @@ def _failure_policy(
 
 def _rollout_rewards(rollout: TrainingRollout) -> RewardResult:
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
-    skipped = grade_skipped(rollout.grade)
+    skipped = rollout.grade.status is Outcome.SKIPPED
     token_rewards = None
     token_credit = None
     components = {}
     optimization_reward = rollout.grade.reward if graded else 0.0
-    if any(step.transition.reward is not None for step in rollout.steps):
-        rewards = [0.0] * len(rollout.response_token_ids)
+    if any(step.transition.reward is not None for step in rollout.conversation.steps):
+        rewards = [0.0] * len(rollout.conversation.response_token_ids)
         optimization_reward = 0.0
-        for step in rollout.steps:
+        for step in rollout.conversation.steps:
             if (graded or skipped) and step.transition.reward is not None:
                 optimization_reward += step.transition.reward
                 if step.transition.token_rewards is None:
@@ -148,9 +123,9 @@ def _rollout_rewards(rollout: TrainingRollout) -> RewardResult:
                 for name, value in step.transition.reward_components.items():
                     components[name] = components.get(name, 0.0) + value
         token_rewards = tuple(rewards)
-    if any(step.transition.token_credit is not None for step in rollout.steps):
-        credit = [0.0] * len(rollout.response_token_ids)
-        for step in rollout.steps:
+    if any(step.transition.token_credit is not None for step in rollout.conversation.steps):
+        credit = [0.0] * len(rollout.conversation.response_token_ids)
+        for step in rollout.conversation.steps:
             if (graded or skipped) and step.transition.token_credit is not None:
                 start = step.response_end + 1 - len(step.turn.response_token_ids)
                 credit[start : step.response_end + 1] = step.transition.token_credit
@@ -165,8 +140,8 @@ def _rollout_rewards(rollout: TrainingRollout) -> RewardResult:
 
 
 def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
-    candidates = [step.turn.metadata.get("student_topk_indices") for step in rollout.steps]
-    scores = [step.turn.metadata.get("behavior_topk_logprobs") for step in rollout.steps]
+    candidates = [step.turn.student_topk_indices for step in rollout.conversation.steps]
+    scores = [step.turn.behavior_topk_logprobs for step in rollout.conversation.steps]
     if all(value is None for value in (*candidates, *scores)):
         return None
     if any(value is None for value in (*candidates, *scores)):
@@ -174,18 +149,18 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
     generated = []
     admitted_candidates = []
     admitted_scores = []
-    for step, step_candidates, step_scores in zip(rollout.steps, candidates, scores, strict=True):
+    for step, step_candidates, step_scores in zip(rollout.conversation.steps, candidates, scores, strict=True):
         start = step.response_end + 1 - len(step.turn.response_token_ids)
         for offset, (token, ids, values) in enumerate(
             zip(step.turn.response_token_ids, step_candidates, step_scores, strict=True)
         ):
-            if rollout.loss_mask[start + offset]:
+            if rollout.conversation.loss_mask[start + offset]:
                 generated.append(token)
                 admitted_candidates.append(ids)
                 admitted_scores.append(values)
     return align_student_topk(
-        rollout.response_token_ids,
-        rollout.loss_mask,
+        rollout.conversation.response_token_ids,
+        rollout.conversation.loss_mask,
         generated,
         admitted_candidates,
         admitted_scores,
@@ -208,19 +183,25 @@ def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandling
     # stop_reason=total_turn_timeout and failure=None, so this function
     # supplies the identity error_handling classifies.
     if (
-        rollout.failure is not None
-        or rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON
+        rollout.rollout.failure is not None
+        or rollout.rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON
         or AGENT_TIMEOUT_ERROR not in (error_handling.mask_exceptions | error_handling.zero_exceptions)
     ):
         return rollout
     # A timeout that still passes final-state grading keeps its reward and
     # stays unclassified: agentic tasks can pass at the deadline.
-    graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+    graded = rollout.grade.is_scored
     if not graded or (rollout.grade.reward is None) or rollout.grade.reward > 0:
         return rollout
     return replace(
         rollout,
-        failure=ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, category=ErrorCategory.AGENT),
+        graded=replace(
+            rollout.graded,
+            rollout=replace(
+                rollout.rollout,
+                failure=ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, category=ErrorCategory.AGENT),
+            ),
+        ),
     )
 
 
@@ -230,14 +211,14 @@ def _training_decision(
     *,
     logprobs_required: bool,
 ) -> _TrainingDecision:
-    graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
-    verification = verification_result(rollout.grade)
+    graded = rollout.grade.is_scored
+    verification = rollout.grade
     if graded:
         disposition = TrainingDisposition.train()
-    elif grade_skipped(rollout.grade):
+    elif rollout.grade.status is Outcome.SKIPPED:
         disposition = (
             TrainingDisposition.train(reason="verification skipped")
-            if any(step.transition.reward is not None for step in rollout.steps)
+            if any(step.transition.reward is not None for step in rollout.conversation.steps)
             else TrainingDisposition.mask("No verifier verdict", exception_type="skipped")
         )
     else:
@@ -255,7 +236,7 @@ def _training_decision(
     # when the run opted in; the worker attached it before this projection, so
     # every projected sample classifies through error_handling like a real
     # failure.
-    failure = rollout.failure
+    failure = rollout.rollout.failure
     if failure is not None:
         treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
         disposition = TrainingDisposition(
@@ -270,7 +251,13 @@ def _training_decision(
         verification = (
             replace(verification, diagnostics=diagnostics)
             if graded
-            else VerificationResult.error(verification.reason or "Rollout execution failed", diagnostics=diagnostics)
+            else replace(
+                verification,
+                status=Outcome.INFRA_ERROR,
+                reward=None,
+                error=verification.error or "Rollout execution failed",
+                diagnostics=diagnostics,
+            )
         )
         if treatment is not ErrorTreatment.PASSTHROUGH or not graded:
             reward = replace(
@@ -298,9 +285,9 @@ class WholeTaskProjection:
         ]
         classes = [row.metadata.metric_class for row in request.rows]
         metrics = [
-            {key: value for key, value in rollout.metrics.items() if key in TASK_TIMING_KEYS}
+            {key: value for key, value in rollout.rollout.metrics.items() if key in TASK_TIMING_KEYS}
             if environment == TASKCOMPENDIUM_ENVIRONMENT
-            else dict(rollout.metrics)
+            else dict(rollout.rollout.metrics)
             for rollout, environment in zip(rollouts, classes, strict=True)
         ]
         batch = _training_batch(
@@ -342,11 +329,11 @@ class StepTaskProjection:
                 decision = _training_decision(sample, self.error_handling, logprobs_required=required)
                 if (
                     not last
-                    and not sample.steps[0].transition.done
+                    and not sample.conversation.steps[0].transition.done
                     and sample.grade.status == Outcome.UNAVAILABLE
-                    and not grade_skipped(sample.grade)
-                    and (rollout.grade.status == Outcome.GRADED or grade_skipped(rollout.grade))
-                    and rollout.failure is None
+                    and sample.grade.status is not Outcome.SKIPPED
+                    and rollout.grade.status in {Outcome.GRADED, Outcome.SKIPPED}
+                    and rollout.rollout.failure is None
                 ):
                     decision = replace(decision, disposition=TrainingDisposition.train())
                 samples.append(sample)
@@ -357,7 +344,7 @@ class StepTaskProjection:
                 final_steps.append(last)
                 classes.append(row.metadata.metric_class)
         metrics = [
-            {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
+            {key: value for key, value in sample.rollout.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
         batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
@@ -383,7 +370,7 @@ def _training_batch(
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
 ) -> TrajectoryBatch:
-    responses = [list(rollout.response_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts]
+    responses = [list(rollout.conversation.response_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts]
     rewards = [decision.reward.to_trainer_reward() for decision in decisions]
     if any(isinstance(reward, list) for reward in rewards):
         rewards = [
@@ -391,8 +378,8 @@ def _training_batch(
             for reward, response in zip(rewards, responses, strict=True)
         ]
     masks = [
-        list(rollout.loss_mask)
-        if decision.disposition.loss_eligible and rollout.response_token_ids
+        list(rollout.conversation.loss_mask)
+        if decision.disposition.loss_eligible and rollout.conversation.response_token_ids
         else [0] * len(response)
         for rollout, decision, response in zip(rollouts, decisions, responses, strict=True)
     ]
@@ -404,13 +391,13 @@ def _training_batch(
     ]
     verification = [decision.verification for decision in decisions]
     batch = TrajectoryBatch(
-        prompt_token_ids=[list(rollout.prompt_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts],
+        prompt_token_ids=[list(rollout.conversation.prompt_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts],
         response_ids=responses,
         rewards=rewards,
         verification_results=verification,
-        evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
+        evidence_messages=[chat_messages_to_wire(rollout.conversation.messages) for rollout in rollouts],
         loss_masks=masks,
-        stop_reasons=[rollout.stop_reason for rollout in rollouts],
+        stop_reasons=[rollout.rollout.stop_reason for rollout in rollouts],
         rollout_metrics={},
         rollout_logprobs=logprobs if logprobs_required else None,
         exclude_from_baseline=[not decision.disposition.baseline_eligible for decision in decisions],
@@ -432,15 +419,15 @@ def _training_batch(
 
 
 def _row_logprobs(rollout: TrainingRollout, decision: _TrainingDecision, required: bool) -> np.ndarray | None:
-    if not rollout.response_token_ids:
+    if not rollout.conversation.response_token_ids:
         return np.zeros(1, dtype=np.float32)
-    if rollout.logprobs is not None:
-        values = np.asarray(rollout.logprobs, dtype=np.float32)
-        if values.shape != (len(rollout.response_token_ids),) or not np.isfinite(values).all():
+    if rollout.conversation.logprobs is not None:
+        values = np.asarray(rollout.conversation.logprobs, dtype=np.float32)
+        if values.shape != (len(rollout.conversation.response_token_ids),) or not np.isfinite(values).all():
             raise RolloutContractError("Behavior logprobs must be finite and align with response tokens")
         return values
     if not decision.disposition.loss_eligible:
-        return np.zeros(len(rollout.response_token_ids), dtype=np.float32)
+        return np.zeros(len(rollout.conversation.response_token_ids), dtype=np.float32)
     if required:
         raise RolloutContractError("A trainable rollout is missing requested behavior logprobs")
     return None
@@ -461,7 +448,7 @@ def _attach_reward_channels(batch: TrajectoryBatch, decisions: Sequence[_Trainin
 def _attach_failure_channels(
     batch: TrajectoryBatch, decisions: Sequence[_TrainingDecision], rollouts: Sequence[TrainingRollout]
 ) -> None:
-    failures = [rollout.failure for rollout in rollouts]
+    failures = [rollout.rollout.failure for rollout in rollouts]
     if any(failure is not None for failure in failures):
         batch[ERROR_IDENTITIES_KEY] = failures
     exception_types = [decision.disposition.exception_type for decision in decisions]
@@ -508,63 +495,64 @@ def _attach_student_topk(batch: TrajectoryBatch, rollouts: Sequence[TrainingRoll
 
 def _model_channel(
     rollout: TrainingRollout,
-    key: str,
+    attr: str,
     length: int,
     trailing_shape: tuple[int, ...],
     dtype: np.dtype | type[np.generic],
     fill: int = 0,
 ) -> np.ndarray:
     values = np.full((length, *trailing_shape), fill, dtype=dtype)
-    for step in rollout.steps:
-        captured = step.turn.metadata.get(key)
+    for step in rollout.conversation.steps:
+        captured = getattr(step.turn, attr)
         if captured is None:
             continue
         if len(captured) != len(step.turn.response_token_ids):
-            raise ValueError(f"{key} must align with generated tokens")
+            raise ValueError(f"{attr} must align with generated tokens")
         values[step.response_end + 1 - len(captured) : step.response_end + 1] = captured
     return values
 
 
 def _attach_routed_experts(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    routes = [step.turn.metadata.get(ROUTED_EXPERTS_KEY) for rollout in rollouts for step in rollout.steps]
+    routes = [step.turn.routed_experts for rollout in rollouts for step in rollout.conversation.steps]
     route_template = next((value for value in routes if value is not None and len(value)), None)
     if route_template is not None:
         batch["rollout_routed_experts"] = [
-            _model_channel(rollout, ROUTED_EXPERTS_KEY, len(response), route_template.shape[1:], route_template.dtype)
+            _model_channel(rollout, "routed_experts", len(response), route_template.shape[1:], route_template.dtype)
             for rollout, response in zip(rollouts, batch["response_ids"], strict=True)
         ]
 
 
 def _token_channels(
-    batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], key: str, dtype: type[np.generic], fill: int = 0
+    batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], attr: str, dtype: type[np.generic], fill: int = 0
 ) -> list[np.ndarray] | None:
-    """One scalar per response token from each turn's ``key`` metadata, or None when no turn carries it."""
-    if all(step.turn.metadata.get(key) is None for rollout in rollouts for step in rollout.steps):
+    """One scalar per response token from each turn's ``attr``, or None when no turn carries it."""
+    if all(getattr(step.turn, attr) is None for rollout in rollouts for step in rollout.conversation.steps):
         return None
     return [
-        _model_channel(rollout, key, len(response), (), dtype, fill)
+        _model_channel(rollout, attr, len(response), (), dtype, fill)
         for rollout, response in zip(rollouts, batch["response_ids"], strict=True)
     ]
 
 
 def _attach_policy_steps(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    steps = _token_channels(batch, rollouts, RESPONSE_POLICY_STEPS_KEY, np.int32, fill=UNSTAMPED_POLICY_STEP)
+    steps = _token_channels(batch, rollouts, "policy_steps", np.int32, fill=UNSTAMPED_POLICY_STEP)
     if steps is not None:
         batch["rollout_policy_steps"] = steps
 
 
 def _attach_span_tags(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    tags = _token_channels(batch, rollouts, RESPONSE_SPAN_TAGS_KEY, np.int64)
+    tags = _token_channels(batch, rollouts, "span_tags", np.int64)
     if tags is not None:
         batch["response_span_tags"] = [row.tolist() for row in tags]
 
 
 def _response_turn_spans(rollout: TrainingRollout) -> list[tuple[int, int]]:
     """Half-open [start, end) spans of each model turn's own sampled tokens."""
-    if not rollout.steps:
-        return [(0, len(rollout.response_token_ids))] if rollout.response_token_ids else []
+    conversation = rollout.conversation
+    if not conversation.steps:
+        return [(0, len(conversation.response_token_ids))] if conversation.response_token_ids else []
     spans = []
-    for step in rollout.steps:
+    for step in conversation.steps:
         length = len(step.turn.response_token_ids)
         end = step.response_end + 1
         spans.append((end - length, end))
@@ -574,8 +562,8 @@ def _response_turn_spans(rollout: TrainingRollout) -> list[tuple[int, int]]:
 def _violation_tokens(rollout: TrainingRollout) -> list[int]:
     """Response positions of the violations located on one marker token in the optimized conversation."""
     positions = []
-    for step in rollout.steps:
-        token = step.turn.metadata.get(REASONING_VIOLATION_TOKEN_METADATA_KEY)
+    for step in rollout.conversation.steps:
+        token = step.turn.reasoning_violation_token
         if token is not None:
             positions.append(step.response_end + 1 - len(step.turn.response_token_ids) + token)
     return positions
@@ -584,10 +572,10 @@ def _violation_tokens(rollout: TrainingRollout) -> list[int]:
 def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> int:
     """Violations in the row's optimized turns, plus, on the row that ends the attempt, those in earlier
     conversations, which no row optimizes."""
-    count = sum(step.turn.reasoning_violation is not None for step in rollout.steps)
+    count = sum(step.turn.reasoning_violation is not None for step in rollout.conversation.steps)
     if not ends_attempt:
         return count
-    earlier = rollout.conversations[:-1]
+    earlier = rollout.rollout.conversations[:-1]
     return count + sum(
         step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps
     )
@@ -673,12 +661,12 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     # when its tokens keep training. Runs that do not list AgentTimeoutError
     # leave failed timeouts at failure=None, outside this count.
     metrics[f"{GENERATE_OUTCOME_METRIC_PREFIX}rollout_failure"] = float(
-        sum(rollout.failure is not None for rollout in rollouts)
+        sum(rollout.rollout.failure is not None for rollout in rollouts)
     )
     failed = [
         rollout
         for rollout in rollouts
-        if rollout.failure is not None or (rollout.grade.status != Outcome.GRADED and not grade_skipped(rollout.grade))
+        if rollout.rollout.failure is not None or rollout.grade.status not in {Outcome.GRADED, Outcome.SKIPPED}
     ]
     excluded = batch["exclude_from_baseline"]
     final_steps = batch.get("is_last_step") or [True] * len(excluded)
@@ -692,11 +680,11 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     )
     counters = {
         "tasks": len(rollouts),
-        "turns": sum(len(rollout.steps) for rollout in rollouts),
-        "multi_turn_tasks": sum(len(rollout.steps) > 1 for rollout in rollouts),
-        "tool_tasks": sum(any(step.turn.message.get("tool_calls") for step in rollout.steps) for rollout in rollouts),
-        "generated_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts),
-        "missing_logprob_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts if rollout.logprobs is None),
+        "turns": sum(len(rollout.conversation.steps) for rollout in rollouts),
+        "multi_turn_tasks": sum(len(rollout.conversation.steps) > 1 for rollout in rollouts),
+        "tool_tasks": sum(any(step.turn.message.tool_calls for step in rollout.conversation.steps) for rollout in rollouts),
+        "generated_tokens": sum(sum(rollout.conversation.loss_mask) for rollout in rollouts),
+        "missing_logprob_tokens": sum(sum(rollout.conversation.loss_mask) for rollout in rollouts if rollout.conversation.logprobs is None),
     }
     metrics.update({f"{TASK_ROLLOUT_METRIC_PREFIX}{name}": float(value) for name, value in counters.items()})
     _merge_timeout_audit(metrics, batch, excluded, final_steps)
@@ -708,40 +696,51 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     for rollout, environment in zip(rollouts, environments, strict=True):
         if environment != TASKCOMPENDIUM_ENVIRONMENT:
             continue
-        for key, value in rollout.metrics.items():
+        for key, value in rollout.rollout.metrics.items():
             if key not in TASK_TIMING_KEYS:
                 metrics[key] = metrics.get(key, 0.0) + value
 
 
 def _step_rollouts(rollout: TrainingRollout) -> list[TrainingRollout]:
     """Use exact served prompts and score each transition at its final action token."""
-    if not rollout.steps:
+    conversation = rollout.conversation
+    if not conversation.steps:
         return [rollout]
     outputs = []
-    for index, step in enumerate(rollout.steps):
-        last = index == len(rollout.steps) - 1
+    for index, step in enumerate(conversation.steps):
+        last = index == len(conversation.steps) - 1
         grade = rollout.grade
-        if grade.status == Outcome.GRADED or grade_skipped(grade):
-            grade = step.transition.grade or (grade if last else skipped_grade("No intermediate verifier"))
+        if grade.status in {Outcome.GRADED, Outcome.SKIPPED}:
+            grade = step.transition.grade or (grade if last else GradeResult(Outcome.SKIPPED, None, "No intermediate verifier"))
         reward = step.transition.reward
         if not last and reward is None:
             reward = 0.0
         transition = replace(step.transition, reward=reward, grade=grade)
         turn = step.turn
-        output = replace(
-            rollout,
-            messages=rollout.messages[: step.message_index + 1],
+        step_conversation = ConversationRecord(
+            messages=conversation.messages[: step.message_index + 1],
             prompt_token_ids=turn.prompt_token_ids,
             response_token_ids=turn.response_token_ids,
             loss_mask=(1,) * len(turn.response_token_ids),
             logprobs=turn.logprobs,
-            grade=grade,
-            stop_reason=rollout.stop_reason if last else turn.stop_reason,
             steps=(replace(step, response_end=len(turn.response_token_ids) - 1, transition=transition),),
-            metrics={
-                **step.transition.metrics,
-                **({key: value for key, value in rollout.metrics.items() if key in TASK_TIMING_KEYS} if last else {}),
-            },
+        )
+        step_metrics = {
+            **step.transition.metrics,
+            **({key: value for key, value in rollout.rollout.metrics.items() if key in TASK_TIMING_KEYS} if last else {}),
+        }
+        output = replace(
+            rollout,
+            graded=replace(
+                rollout.graded,
+                rollout=replace(
+                    rollout.rollout,
+                    stop_reason=rollout.rollout.stop_reason if last else turn.stop_reason,
+                    metrics=step_metrics,
+                ),
+            ),
+            conversation=step_conversation,
+            grade=grade,
         )
         outputs.append(output)
     return outputs

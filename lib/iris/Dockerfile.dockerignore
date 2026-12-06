@@ -38,6 +38,7 @@
 
 !lib/rigging/
 !lib/finestore/
+!lib/rltypes/
 
 # Repo-root cluster YAMLs. marin-rigging's wheel force-includes config/ as
 # rigging/clusters, so its editable build in the deps stage needs them present.

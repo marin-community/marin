@@ -6,6 +6,7 @@
 import json
 
 import pytest
+from rltypes.grading import Outcome
 from verifyit.spec import SchemaFormat
 
 from taskcompendium.convert.answers import (
@@ -18,7 +19,6 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.convert.code import python_reply
-from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.pipeline.verification import answer_event

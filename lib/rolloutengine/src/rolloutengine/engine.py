@@ -10,10 +10,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
+from rltypes.grading import GradeResult, GraderSource, GradingFailure, Outcome
+from rltypes.rollouts import ChatMessage, GradedRollout, RolloutOperation
 from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from shellbox.transfer import DownloadRejected
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.grading import Verifier
 from taskcompendium.runtime.output_capture import captured_output_files
@@ -32,14 +33,11 @@ from rolloutengine.models import (
     AttemptEnded,
     AttemptStarted,
     Graded,
-    GradedRollout,
     GradedRolloutInterrupted,
     MachineReady,
     Model,
     RolloutContractError,
     RolloutObserver,
-    RolloutOperation,
-    TaskGradeSource,
     TaskRolloutSpec,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
@@ -81,7 +79,7 @@ class _Attempt:
     verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
-    grade_source: TaskGradeSource | None = None
+    grade_source: GraderSource | None = None
 
 
 class RolloutEngine:
@@ -257,7 +255,10 @@ class RolloutEngine:
         conversation = recorder.graded_conversation()
         if conversation is None:
             # The attempt ended before the first response, so the grader sees an empty reply to the task.
-            messages = (*conversation_messages(spec.task.context.events), {"role": "assistant", "content": ""})
+            messages = (
+                *conversation_messages(spec.task.context.events),
+                ChatMessage(role="assistant", content=""),
+            )
             model_message_indices = ()
         else:
             messages = conversation.messages
@@ -267,7 +268,7 @@ class RolloutEngine:
         deadline = asyncio.timeout(spec.limits.verifier_timeout)
         try:
             async with deadline:
-                attempt.grade_source = TaskGradeSource.OUTPUT_CAPTURE
+                attempt.grade_source = GraderSource.OUTPUT_CAPTURE
                 try:
                     attempt.outputs = await _captured_outputs(spec, machine)
                 except DownloadRejected as error:
@@ -278,14 +279,14 @@ class RolloutEngine:
                         attempt.grade_source = None
                         attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
                     else:
-                        attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
+                        attempt.grade_source = GraderSource.SUBMISSION_VALIDATION
                         submission = _grading_attempt(
                             messages, model_message_indices, attempt.outputs, stop_reason=recorder.stop_reason
                         )
                         if isinstance(submission, GradeResult):
                             attempt.grade = submission
                         else:
-                            attempt.grade_source = TaskGradeSource.TASK_GRADING
+                            attempt.grade_source = GraderSource.TASK_GRADING
                             attempt.grade = await _grade_rollout(
                                 spec,
                                 submission,
@@ -316,12 +317,6 @@ class RolloutEngine:
             attempt.grading_seconds = duration
             if not isinstance(spec.task.grader, NoGrader):
                 grade = attempt.grade
-                diagnostics = {**grade.diagnostics, GRADING_DURATION_SECONDS: duration}
-                failure = failure or grade.failure
-                if failure is not None:
-                    diagnostics[GRADING_FAILURE] = failure.value
-                elif grade.status in {Outcome.INFRA_ERROR, Outcome.INVALID_TASK}:
-                    diagnostics[GRADING_FAILURE] = grade.status.value
-                attempt.grade = replace(grade, diagnostics=diagnostics)
+                attempt.grade = replace(grade, duration_seconds=duration, failure=failure or grade.failure)
         grade = attempt.grade
         attempt.events.emit(Graded(grade.status, grade.reward, grade.error, grade.failure, duration))

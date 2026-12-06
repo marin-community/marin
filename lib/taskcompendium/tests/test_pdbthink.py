@@ -9,6 +9,7 @@ import json
 
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rltypes.rollouts import chat_messages_to_wire
 from shellbox.machine import CommandSemantics
 
 from taskcompendium.evaluation.response import completion_text
@@ -45,7 +46,7 @@ def test_conversion_preserves_messages_and_keeps_grading_private(source_row):
         {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/tmp/fixture.lock")
     )
     task = pdbthink.convert_pdbthink(row, context)
-    assert conversation_messages(task.context.events) == source_row["messages"]
+    assert chat_messages_to_wire(conversation_messages(task.context.events)) == source_row["messages"]
     config = json.loads(
         resource_bytes(next(resource for resource in task.resources.verifier if resource.path == "config.json"))
     )

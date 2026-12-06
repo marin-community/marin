@@ -8,8 +8,8 @@ from asyncio import sleep
 from collections.abc import Awaitable, Callable
 
 from daytona import DaytonaError
-from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
+from rltypes.task_errors import RetryDisposition
 
 from shellbox.backends.daytona.errors import daytona_error_identity
 

@@ -283,7 +283,7 @@ def _evaluation_task_rows(
                 native_uid=uid,
                 optimization_reward=fsum(reward) if isinstance(reward, list) else float(reward),
                 verifier_score=normalized[index],
-                raw_verifier_score=verification.score if verification is not None else None,
+                raw_verifier_score=verification.reward if verification is not None else None,
                 score_min=verification.score_min if verification is not None else None,
                 score_max=verification.score_max if verification is not None else None,
                 verification_status=verification.status.value if verification is not None else None,
@@ -377,7 +377,14 @@ def _iter_evaluation_traces(
             else None,
             env_class=metadata.metric_class,
             subset_id=metadata.subset_id,
-            verification=EvaluationTraceVerification.model_validate(verification, from_attributes=True)
+            verification=EvaluationTraceVerification(
+                status=verification.status.value,
+                reason=verification.error,
+                score=verification.reward,
+                passed=verification.passed,
+                score_min=verification.score_min,
+                score_max=verification.score_max,
+            )
             if verification is not None
             else None,
             messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,

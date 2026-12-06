@@ -25,7 +25,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
         options["tools"] = [
             {"type": "function", "function": tool.model_dump(exclude_none=True)} for tool in task.final_tools
         ]
-    return Prompt(tuple(conversation_messages(task.context.events)), options)
+    return Prompt(conversation_messages(task.context.events), options)
 
 
 @dataclass(frozen=True)
@@ -49,10 +49,12 @@ class AssistantPrefixHarness(Harness):
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         turn = await session.start(assistant_prefix_prompt(context.task))
         if (
-            turn.message.get("reasoning_content")
-            or turn.message.get("reasoning")
-            or turn.metadata.get("reasoning")
-            or turn.message.get("tool_calls")
+            turn.message.reasoning_content
+            or turn.message.extra.get("reasoning")
+            or turn.message.extra.get("reasoning_content")
+            or turn.reasoning
+            or turn.message.tool_calls
+            or turn.message.extra.get("tool_calls")
         ):
             raise ValueError("The assistant-prefix continuation was parsed into another channel; use raw text output")
         session.record()

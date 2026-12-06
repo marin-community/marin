@@ -48,6 +48,8 @@ on:
       - "lib/evalrecords/pyproject.toml"
       - "lib/iris/rust/**"
       - "lib/finestore/src/**"
+      - "lib/rltypes/src/**"
+      - "lib/rltypes/pyproject.toml"
       - "rust/**"
       - "scripts/python_libs_package.py"
   pull_request:
@@ -73,6 +75,8 @@ on:
       - "lib/evalrecords/pyproject.toml"
       - "lib/iris/rust/**"
       - "lib/finestore/src/**"
+      - "lib/rltypes/src/**"
+      - "lib/rltypes/pyproject.toml"
       - "rust/**"
       - "scripts/ci/package_release.py"
       - "scripts/python_libs_package.py"
