@@ -89,14 +89,91 @@ def test_sparrow_jits():
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(out))
 
 
-def test_config_excludes_sparrow_with_other_directions_and_reads_env(monkeypatch):
-    """opt-lead integration (Sparrow on the ladder-pin line): Sparrow is a Muon-direction variant, so the config
-    refuses it beside OKLS / KL-Shampoo and beside muon_pre_norm."""
+def test_scope_modes():
+    from experiments.grug.fast_track.grugmuon_stacked import SPARROW_SCOPES
+
+    up, g, q = ("x.mlp.expert_mlp.w_up", (2, 3, 16, 24)), ("kda_blocks.stacked.attn.w_g", (2, 32, 48)), ("x.attn.w_q", (2, 32, 32))
+    want = {"up": ("rowspec", "spectral", "spectral"), "up_g": ("rowspec", "row", "spectral"),
+            "up_g_attn": ("rowspec", "row", "rowspec")}
+    assert set(want) == set(SPARROW_SCOPES)
+    for scope, modes in want.items():
+        assert tuple(sparrow_mode(n, s, scope) for n, s in (up, g, q)) == modes, scope
+    assert sparrow_mode("x.attn.w_o", (2, 32, 32), "up_g_attn") == "spectral"
+    assert sparrow_mode("x.attn.w_dkv", (2, 32, 16), "up_g_attn") == "rowspec"
+    with pytest.raises(ValueError, match="scope"):
+        sparrow_mode(*up, "attn")
+    with pytest.raises(ValueError, match="sparrow_scope"):
+        _grug_scale_with_muon(sparrow=True, sparrow_scope="all")
+
+
+def test_scope_up_keeps_gate_on_muon_and_attn_row_normalizes_q():
+    grads = _tree()
+    muon = _step(False, grads)
+    opt = lambda scope: _grug_scale_with_muon(momentum=0.0, nesterov=False, steps=5, sparrow=True, sparrow_scope=scope)
+    run = lambda scope: opt(scope).update(grads, opt(scope).init(grads), grads)[0]
+    up, attn, default = run("up"), run("up_g_attn"), _step(True, grads)
+    k = lambda d: d["kda_blocks"]["stacked"]["attn"]
+    e = lambda d: d["stacked_blocks"]["stacked"]["mlp"]["expert_mlp"]["w_up"]
+    assert np.array_equal(np.asarray(k(up)["w_g"]), np.asarray(k(muon)["w_g"]))
+    assert np.array_equal(np.asarray(e(up)), np.asarray(e(default)))
+    assert np.array_equal(np.asarray(k(attn)["w_g"]), np.asarray(k(default)["w_g"]))
+    gq = k(grads)["w_q"]
+    row = gq / jnp.sqrt(jnp.sum(jnp.square(gq), axis=-2, keepdims=True))
+    ref = _step(False, {"x": row})["x"]  # square: the clip is slack, Muon(Row(G))
+    assert np.allclose(np.asarray(k(attn)["w_q"]), np.asarray(ref), atol=1e-4)
+    assert not np.allclose(np.asarray(k(attn)["w_q"]), np.asarray(k(muon)["w_q"]), atol=1e-3)
+
+
+def test_scope_on_the_recipe_model():
+    """The recipe's tiny model (MLA global, KDA local, latent MoE with a tall expert w_up as at d512: latent 256 ->
+    384): every leaf a scope changes is on a MuonH sphere group, and the scopes nest as documented."""
+    import dataclasses
+
+    import equinox as eqx
+    from jax.sharding import AxisType, Mesh
+
+    from experiments.grug.fast_track.grugmuon_stacked import _is_matrix_stack, _leaf_name
+    from experiments.grug.fast_track.model import Transformer
+    from experiments.grug.fast_track.test_radial_muonh import _MUONH_LABELS, _config, _optimizer
+
+    cfg = dataclasses.replace(_config(), intermediate_dim=48, shared_expert_intermediate_dim=48)
+    mesh = Mesh(np.array(jax.devices()[:1], dtype=object).reshape((1, 1, 1, 1)),
+                ("replica_dcn", "data", "expert", "model"), axis_types=(AxisType.Explicit,) * 4)
+    with jax.set_mesh(mesh):
+        params = eqx.filter(Transformer.init(cfg, key=jax.random.key(0)), eqx.is_array)
+    labels = {_leaf_name(p): v for p, v in jax.tree_util.tree_flatten_with_path(_optimizer().create_mask(params))[0]}
+    leaves = {_leaf_name(p): x for p, x in jax.tree_util.tree_flatten_with_path(params)[0]}
+    modes = {sc: {n: sparrow_mode(n, x.shape, sc) for n, x in leaves.items()
+                  if _is_matrix_stack(x) and sparrow_mode(n, x.shape, sc) != "spectral"}
+             for sc in ("up", "up_g", "up_g_attn")}
+    print({sc: sorted(m.items()) for sc, m in modes.items()})
+    assert modes["up"] and all(n.endswith("expert_mlp.w_up") and m == "rowspec" for n, m in modes["up"].items())
+    g = {n: m for n, m in modes["up_g"].items() if n not in modes["up"]}
+    assert g and all(n.endswith("attn.w_g") and m == "row" for n, m in g.items())
+    a = {n: m for n, m in modes["up_g_attn"].items() if n not in modes["up_g"]}
+    assert any(".w_dkv" in n for n in a) and any("kda" in n and n.endswith(".w_k") for n in a)
+    assert all(m == "rowspec" for m in a.values())
+    for n in modes["up_g_attn"]:
+        assert labels[n] in _MUONH_LABELS, (n, labels[n])
+
+
+def test_scope_env_and_config():
+    from experiments.belay_loop.speedrun_arm import sparrow_scope_extras
+
+    assert sparrow_scope_extras(("a",), True, {}) == (("a",), "")
+    assert sparrow_scope_extras(("a",), True, {"MUON_SPARROW_SCOPE": "up_g"}) == (("a",), "")
+    assert sparrow_scope_extras(("a",), True, {"MUON_SPARROW_SCOPE": "up"}) == (("a", "muon_sparrow_scope=up"), "-spsup")
+    assert sparrow_scope_extras((), True, {"MUON_SPARROW_SCOPE": "up_g_attn"})[1] == "-spsupgattn"
+    with pytest.raises(ValueError, match="MUON_SPARROW=1"):
+        sparrow_scope_extras((), False, {"MUON_SPARROW_SCOPE": "up"})
+    with pytest.raises(ValueError, match="must be one of"):
+        sparrow_scope_extras((), True, {"MUON_SPARROW_SCOPE": "attn"})
+
+    import dataclasses
+
     from experiments.grug.fast_track.test_radial_muonh import _optimizer
 
-    assert _optimizer(muon_sparrow=True).muon_sparrow
-    for direction in ("okls", "kl_shampoo"):
-        with pytest.raises(ValueError, match="muon_sparrow"):
-            _optimizer(muon_sparrow=True, matrix_direction=direction)
-    with pytest.raises(ValueError, match="muon_sparrow"):
-        _optimizer(muon_sparrow=True, muon_pre_norm="out")
+    with pytest.raises(ValueError, match="needs muon_sparrow"):
+        dataclasses.replace(_optimizer(), muon_sparrow_scope="up").build(10)
+    with pytest.raises(ValueError, match="matrix_direction"):
+        dataclasses.replace(_optimizer(), muon_sparrow=True, matrix_direction="okls").build(10)
