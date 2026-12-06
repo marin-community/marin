@@ -379,7 +379,13 @@ section 6 and stops.
    - tags the new tip `belay-ckpt-<YYYY-MM-DD>`, named "Belay Ckpt <Mon DD YYYY>";
    - pushes both.
 2. Set `recipe_tag` in `experiments/belay/config.py` to the new tag, then commit and push.
-3. The next weekly rollover cuts the new week's branch from the new recipe.
+3. Mark every idea whose code and settings the new recipe now holds as adopted for the new tag (an `adopted`
+   event with `checkpoint: <tag>` on its registry entry), so no cut carries code the recipe already has.
+4. **Run:** `B weekly-rollover --recut`. This week's branch cannot take a recipe that changed the code its ideas
+   change, and every session's `start` would refuse until it does. The re-cut archives the week's branch as
+   `marin_belay_v1_archive/<week>-before-<tag>`, cuts the week again from the new recipe, carrying the ideas still
+   in play and the run specs awaiting results from the archived branch, and replaces the week's branch. Port
+   conflicts as in section 4.
 
 ## 6. escalate (any mismatch, refusal or judgment call)
 

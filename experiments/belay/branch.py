@@ -70,6 +70,14 @@ def enter_week(repo: Path, week: str) -> bool:
     return True
 
 
+ARCHIVE_PREFIX = "marin_belay_v1_archive/"
+"""Where a re-cut keeps the week branch it replaces: outside the week-branch names, so no session runs on it."""
+
+
+def archive_branch(week: str, recipe_tag: str) -> str:
+    return f"{ARCHIVE_PREFIX}{week}-before-{recipe_tag}"
+
+
 def latest_week(repo: Path, before: str) -> str | None:
     """The newest weekly branch on origin older than the week ``before``: where sessions work while ``before`` waits
     for its cut."""
@@ -135,6 +143,10 @@ class Rollover:
     dropped: list[str] = dataclasses.field(default_factory=list)
     recorded: dict[str, str] = dataclasses.field(default_factory=dict)
     """Carried copy -> the older commit the registry records for it (``last_weeks_copies``)."""
+    previous: str | None = None
+    """The branch the cut carries copies and run specs from: last week's, or for a re-cut the archived week."""
+    replaces: str | None = None
+    """For a re-cut, the commit the existing week branch points at, which the push replaces."""
 
 
 ROLLOVER_FILE = "belay-rollover.json"

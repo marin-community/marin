@@ -47,6 +47,7 @@ from experiments.belay.analysis import Header, fetch_series, report_dir, report_
 from experiments.belay.branch import (
     Rollover,
     abort_rollover,
+    archive_branch,
     carry,
     clear_rollover_blocked,
     conflicted_paths,
@@ -2203,14 +2204,30 @@ def gate_carried(repo: Path, entries: dict[str, dict]) -> None:
     run_precommit(repo, paths)
 
 
-def weekly_rollover(today: datetime.date, *, extra: list[str], drop: list[str], dry_run: bool) -> None:
+def weekly_rollover(
+    today: datetime.date, *, extra: list[str], drop: list[str], dry_run: bool, recut: bool = False
+) -> None:
     """Cut this week's branch fresh from the recipe and carry only the code of ideas still in play, with the code
     they need from ideas left behind. ``extra`` carries more ideas (code a carried idea needs that the scan missed);
-    ``drop`` leaves ideas behind (code that cannot be carried), so one idea never blocks the week."""
+    ``drop`` leaves ideas behind (code that cannot be carried), so one idea never blocks the week. ``recut`` (after a
+    recipe change) replaces this week's existing branch: it is archived first and is what the cut carries from."""
     repo = repo_root()
     target = CONFIG.week_branch(today)
+    previous, replaces = latest_week(repo, target), None
     if remote_branch_exists(repo, target):
-        raise SystemExit(f"refusing: {target} already exists; check it out and run start again")
+        if not recut:
+            raise SystemExit(
+                f"refusing: {target} already exists; check it out and run start again (after a recipe change: "
+                f"{BELAY} weekly-rollover --recut)"
+            )
+        git(repo, "fetch", "--quiet", "origin", target)
+        replaces = git(repo, "rev-parse", f"origin/{target}")
+        archive = archive_branch(target, CONFIG.recipe_tag)
+        print(f"archiving {target} ({replaces[:10]}) as {archive}")
+        run_git(repo, ["push", "--quiet", "origin", f"{replaces}:refs/heads/{archive}"], dry_run=dry_run)
+        previous = target if dry_run else archive  # a dry run pushes no archive, so it reads the week itself
+    elif recut:
+        raise SystemExit(f"refusing: {target} does not exist yet; run weekly-rollover without --recut")
     if rollover_path(repo).exists():
         raise SystemExit(f"refusing: a cut waits for a port.\nnext: {BELAY} weekly-rollover --continue (or --abort)")
     require_registry_checkout()
@@ -2228,14 +2245,14 @@ def weekly_rollover(today: datetime.date, *, extra: list[str], drop: list[str], 
         for c in e.get("code_commits") or []
     }
     commits, owners, needed_by = with_dependencies(repo, chosen, others, f"origin/{CONFIG.base_branch}")
-    commits, recorded = last_weeks_copies(repo, commits, latest_week(repo, target))
+    commits, recorded = last_weeks_copies(repo, commits, previous)
     owners |= {copy: owners[old] for copy, old in recorded.items()}
     print(f"carrying {len(carried)} idea(s): {', '.join(carried) or 'none'}")
     for idea, needer in needed_by.items():
         print(f"carrying {idea} as code {needer} needs (its flag stays off)")
     for idea in drop:
         print(f"leaving {idea} behind (--drop): its code stays on last week's branch")
-    rollover = Rollover(target, commits, owners, dropped=drop, recorded=recorded)
+    rollover = Rollover(target, commits, owners, dropped=drop, recorded=recorded, previous=previous, replaces=replaces)
     conflict = cut_fresh_week(repo, rollover, dry_run=dry_run)
     if conflict is not None:
         ask_for_port(repo, rollover, conflict)
@@ -2343,13 +2360,15 @@ def finish_rollover(repo: Path, rollover: Rollover, *, dry_run: bool) -> None:
                 '--body "<the gate output>", then start again)'
             )
             return
-    previous = latest_week(repo, rollover.target)
+    previous = rollover.previous
     specs = [] if previous is None else unrecorded_specs(repo, previous, {e["id"]: e for e in all_entries()})
     if specs:
         print(f"carrying {len(specs)} run spec(s) from {previous} whose runs have no result yet")
         run_git(repo, ["checkout", f"origin/{previous}", "--", *specs], dry_run=dry_run)
         run_git(repo, ["commit", "--quiet", "-m", f"Belay: run specs from {previous} awaiting results"], dry_run=dry_run)
-    run_git(repo, ["push", "--quiet", "-u", "origin", rollover.target], dry_run=dry_run)
+    # A re-cut replaces the week branch, only if no one pushed to it since it was archived.
+    lease = [f"--force-with-lease={rollover.target}:{rollover.replaces}"] if rollover.replaces else []
+    run_git(repo, ["push", "--quiet", *lease, "-u", "origin", rollover.target], dry_run=dry_run)
     if not dry_run:
         clear_rollover_blocked(repo)
     print(f"on {rollover.target}: origin/{CONFIG.base_branch} plus {len(rollover.commits)} carried commit(s)")
@@ -2579,6 +2598,7 @@ def main(argv: list[str]) -> None:
     step.add_argument("--abort", action="store_true", help="give up on the port; nothing is pushed")
     p.add_argument("--with", dest="extra", action="append", default=[], help="also carry this idea's code (X####)")
     p.add_argument("--drop", action="append", default=[], help="leave this idea's code behind (X####)")
+    p.add_argument("--recut", action="store_true", help="after a recipe change: archive this week's branch, cut again")
     p = command("recipe-change")
     p.add_argument("--from", dest="source", required=True, help="the branch whose tip becomes the new recipe")
     command("tracks").add_argument("--json", action="store_true", help="the table as JSON (web/tracks.json)")
@@ -2661,7 +2681,7 @@ def main(argv: list[str]) -> None:
     elif args.command == "weekly-rollover" and args.abort:
         stop_rollover()
     elif args.command == "weekly-rollover":
-        weekly_rollover(today, extra=args.extra, drop=args.drop, dry_run=args.dry_run)
+        weekly_rollover(today, extra=args.extra, drop=args.drop, dry_run=args.dry_run, recut=args.recut)
     elif args.command == "recipe-change":
         recipe_change(args.source, today, dry_run=args.dry_run)
     elif args.command == "tracks":

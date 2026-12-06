@@ -45,12 +45,14 @@ from experiments.belay.branch import (
     THEIRS_MARKER,
     Rollover,
     abort_rollover,
+    archive_branch,
     carry,
     cut_fresh_week,
     enter_week,
     finish_port,
     git,
     last_weeks_copies,
+    latest_week,
     load_rollover,
     mark_rollover_blocked,
     registry_updates,
@@ -1314,3 +1316,13 @@ def test_a_deleted_suggestion_requests_no_withdrawal_but_other_failures_raise() 
     assert not withdrawal_requested(idea, gh=gh("gh: Not Found (HTTP 404)"))
     with pytest.raises(subprocess.CalledProcessError):
         withdrawal_requested(idea, gh=gh("gh: Bad credentials (HTTP 401)"))
+
+
+def test_an_archived_week_is_never_the_week_sessions_run_on(repo: Path) -> None:
+    last_week = CONFIG.week_branch(MONDAY - datetime.timedelta(days=7))
+    week = CONFIG.week_branch(MONDAY)
+    archive = archive_branch(week, CONFIG.recipe_tag)
+    git(repo, "push", "--quiet", "origin", f"{last_week}:refs/heads/{archive}")
+
+    assert latest_week(repo, CONFIG.week_branch(MONDAY + datetime.timedelta(days=7))) == last_week
+    assert not archive.startswith(CONFIG.week_branch_prefix)
