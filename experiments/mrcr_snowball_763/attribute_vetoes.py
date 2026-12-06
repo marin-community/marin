@@ -7,6 +7,7 @@ per field, normalized, [\\W_]+ -> space, native tokens, 13-grams). Item ids: Lon
 `<file>#<row>`; Marin core jsonl `<file>#<line>`. Templates (graphwalks regexes) are listed by name.
 """
 import hashlib
+import importlib.util
 import json
 import re
 import sys
@@ -21,8 +22,11 @@ import pool
 import scan
 
 DECONTAM = pool.BASE / "decontam"
-sys.path.insert(0, str(DECONTAM))
-from shared import NATIVE, grams, normalized  # noqa: E402
+# The word index was built with decontam/shared.py; the guard already imported b2/shared.py as `shared`.
+_spec = importlib.util.spec_from_file_location("index_shared", DECONTAM / "shared.py")
+index_shared = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(index_shared)
+NATIVE, grams, normalized = index_shared.NATIVE, index_shared.grams, index_shared.normalized
 import decontam  # noqa: E402  (the guard module scan.py loaded; for WORDS, WIDTH, GRAPH)
 
 INDEX_MANIFEST = json.loads((scan.GUARD_BASE / "b2/index/manifest.json").read_text())
