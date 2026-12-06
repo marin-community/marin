@@ -27,6 +27,7 @@ from iris.cluster.controller.backend import (
     ScheduleResult,
     TaskTarget,
 )
+from iris.cluster.controller.ops.reconcile import commit_observation, prepare_observation
 from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.schema import task_attempts_table, tasks_table
@@ -42,7 +43,7 @@ from iris.testing.controller import (
     submit_direct_job,
 )
 from iris.testing.controller_state import ControllerTestState, submit_job_in_tx
-from iris.testing.transitions import commit_dispatch_updates, commit_observed_dispatch_updates
+from iris.testing.transitions import commit_dispatch_updates, commit_task_observations
 from rigging.timing import RateLimiter, Timestamp
 from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
@@ -823,7 +824,7 @@ def test_apply_ignores_stale_attempt(state):
 
     # Apply with wrong attempt_id.
     with state._db.transaction() as cur:
-        commit_observed_dispatch_updates(
+        commit_task_observations(
             cur,
             [
                 TaskUpdate(
@@ -839,6 +840,31 @@ def test_apply_ignores_stale_attempt(state):
     task = query_task(state, task_id)
     # Should still be ASSIGNED (the update was skipped).
     assert task.state == job_pb2.TASK_STATE_ASSIGNED
+
+
+def test_reconcile_preserves_cancellation_written_in_its_transaction(state):
+    [task_id] = submit_direct_job(state, "canceled-before-observation")
+    with state._db.transaction() as cur:
+        (attempt,) = dispatch.drain_for_dispatch(cur).tasks_to_run
+    observation = ReconcileObservation(
+        task_updates=[
+            TaskUpdate(
+                task_id=task_id,
+                attempt_id=attempt.attempt_id,
+                attempt_uid=AttemptUid(attempt.attempt_uid),
+                new_state=job_pb2.TASK_STATE_RUNNING,
+            )
+        ]
+    )
+    prepared, _ = prepare_observation(state._db, observation, state._health, now=Timestamp.now())
+    assert prepared is not None
+
+    with state._db.transaction() as cur:
+        ops.job.cancel(cur, job_id=task_id.require_task()[0], reason="Terminated by user")
+        commit_observation(cur, prepared)
+
+    assert query_task(state, task_id).state == job_pb2.TASK_STATE_KILLED
+    assert query_attempt(state, task_id, attempt.attempt_id).state == job_pb2.TASK_STATE_KILLED
 
 
 def test_apply_ignores_observation_from_recreated_job(state):
@@ -857,7 +883,7 @@ def test_apply_ignores_observation_from_recreated_job(state):
     assert replacement.attempt_uid != original.attempt_uid
 
     with state._db.transaction() as cur:
-        commit_observed_dispatch_updates(
+        commit_task_observations(
             cur,
             [
                 TaskUpdate(
