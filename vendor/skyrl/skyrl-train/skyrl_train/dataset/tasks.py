@@ -268,10 +268,11 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
+    required = task.environment_requirements.required_backend
     task_machine = None
     if task_machine_reason(task) is not None:
-        settings = dict(config["task_machine"])
-        if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+        settings = _declared_backend_settings(config, required) if required is not None else dict(config["task_machine"])
+        if required is None and task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
             for field, size in config.get("linux_task_resources", {}).items():
                 if settings[field] is None:
                     settings[field] = size
@@ -279,14 +280,28 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        settings = dict(config["verifier_machine"])
-        if grader_build.docker_image is not None or grader_build.docker_build is not None:
+        # The verifier's backend comes from the grader's own declaration, not the actor's.
+        grader_backend = grader_build.required_backend
+        settings = (
+            _declared_backend_settings(config, grader_backend)
+            if grader_backend is not None
+            else dict(config["verifier_machine"])
+        )
+        if grader_backend is None and (grader_build.docker_image is not None or grader_build.docker_build is not None):
             for field, size in config["image_verifier_resources"].items():
                 if settings[field] is None:
                     settings[field] = size
         verifier = MachineRuntimeSpec.model_validate(settings)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
+    """The machine settings a task's declared backend pins, refusing an unknown template."""
+    machine = config.get("task_machine_by_backend", {}).get(backend)
+    if machine is None:
+        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
+    return dict(machine)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:

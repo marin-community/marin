@@ -650,6 +650,7 @@ class IrisMachineFactory(MachineFactory):
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.PERSISTENT_PROCESS,
             image_reference=source.reference,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> IrisMachine:

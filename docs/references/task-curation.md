@@ -147,10 +147,9 @@ The recipe declares an explicit source allowlist, family quotas, heldout inputs,
 an evaluation sample size per family, and a seed. Each heldout input includes its
 URI, version, format, and expected row count. A `released` source adds a
 pre-published task release instead of a curation artifact: its rows are pinned
-by SHA-256 and admitted either through a prior probe selection's `admission`
-record or, for a first use, the publisher's `validation_receipt`, which names a
-receipt document and the checks it must record; the two admission inputs are
-mutually exclusive. A release in the `lowered`
+by SHA-256 and admitted through the `admission` evidence the base stack defines —
+a probe-selection attempts record or the release's own fail-closed validation
+receipt. A release in the `lowered`
 envelope form carries one task per `[path, lowered_task_spec]` row.
 See the
 [checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)

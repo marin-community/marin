@@ -160,8 +160,14 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 `--release FILE` clears entries for tasks whose content has changed.
 Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
 Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
-Released inputs also pin an attempts record. The probe selection must use the same input digest,
-and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
+Released inputs pin admission evidence on their `admission` field, which carries
+either form. An attempts record is a Parquet file: the probe selection must use the
+same input digest, and at least 90% of 50 or more distinct probed tasks must have a
+graded attempt. A validation receipt is a JSON document pinned by SHA-256: it must
+name the release's SHA-256 under `release_sha256`, name at least one check, and
+record a passing outcome for every check it names. A receipt documents a first-use
+release whose publisher-shipped evidence stands in for a probe record; the attempts
+path remains the requirement for releases that have one.
 
 ## The loop
 
