@@ -142,9 +142,15 @@ Delete or rewrite tests with negative value:
 - Shellsim guest interpreter or ports acceptance tests. Keep that coverage in Shellsim;
   Marin CI should exercise caller contracts with shell-only fixtures or existing machine fakes.
 - Registration tests: Tests that check that specific items are registered in global registries.
-- Configuration projections: assertions that a lowered or constructed field equals the same value
-  supplied by the test or checked-in config. Test validation, merge conflicts, observable behavior,
-  or a real external wire translation instead.
+- Configuration projections and input-echoing stubs: assertions that a lowered
+  or constructed field equals the same value supplied by the test or checked-in
+  config. Crossing a process or I/O boundary with a stub that merely records
+  inputs and echoes them back does not turn a plumbing check into a behavior
+  test. Test validation, merge conflicts, observable downstream behavior, or a
+  real external wire translation instead.
+- Third-party framework mechanics and static types: tests that only exercise
+  library option parsing, serialization boilerplate, dataclass assignment, or
+  type checks that `pyrefly` already proves statically.
 - Permanently skipped tests or empty test files.
 - Screenshot-only tests without behavioral assertions.
 - "Does not raise" tests without a comment explaining why that is the contract.
@@ -245,6 +251,11 @@ When reviewing tests, flag the test if the answer to any question is "yes":
   oracle or observable behavior?
 - Does it only mirror a scalar or config guard without a reported regression or
   compatibility-critical public contract?
+- Does it only verify that test-supplied inputs survive plumbing (including
+  through a stub that records and echoes inputs), check static types `pyrefly`
+  already proves, or test third-party library mechanics?
+- Does it create a separate `test_*.py` file when an existing test module
+  already covers that subsystem?
 - Does it pin an exact dependency version, default, or serialized config detail
   instead of the compatibility behavior that matters?
 - Is the mock inside the system under test rather than at an external boundary?

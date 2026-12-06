@@ -265,6 +265,7 @@ lanes:
   - ml-stale-inline-comment
   - ml-docstring-contradicts-impl
   - ml-rotting-historical-ref
+  - ml-doc-impl-bloat
 - name: meta
   prompt: |-
     # Marin lint rules — Meta lane
@@ -300,6 +301,8 @@ lanes:
   min_diff_lines: 100
   rules:
   - ml-there-must-be-a-better-way
+  - ml-conflated-pr-scope
+  - ml-concept-sprawl
   - ml-data-clump-threaded
   - ml-shotgun-surgery
   - ml-echo-across-files
