@@ -239,9 +239,30 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=7,
+                daytona_count_basis=(
+                    "production snapshot_identity over the V3 lowered task specs at the pinned revision: "
+                    "1,347 specs, seven distinct identities, zero snapshot-build failures (release README)"
+                ),
+                daytona_execution_failures=0,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                oversight=OversightEvidence(
+                    campaign="Snowball Smartie RL",
+                    recipe_revision="calibforge_rebuild.py (importer_revision 5)",
+                    verification=(
+                        "Release README qualification: 50 stratified untouched workspaces graded through the "
+                        "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
+                        "recorded through the artifact path, zero pristine 1.0s; the policy leg produced "
+                        "graded 1.0s with tool calls and byte-diffed workspaces. Ten defect tasks excluded."
+                    ),
+                    reviewed=1347,
+                    admitted=1347,
+                    level=OversightLevel.NONE,
+                ),
                 notes=(
                     "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
-                    "updating smartie-calibforge-rebuilt-v1 in place."
+                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild replaces the ten "
+                    "defect tasks that kept V1 excluded."
                 ),
             ),
         ),
@@ -1216,8 +1237,13 @@ def sources() -> list[RlDataSource]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "51,767 POLARIS-Project/Polaris-Dataset-53K math tasks (2026-12-04 contracts v7 "
-                    "canonical TaskSpec release). Canonical tasks.parquet minted by "
-                    "scripts/release_mint.py @ 71f91c2cd0 on the unmerged atlas-env-audit branch."
+                    "canonical TaskSpec release). The canonical tasks.parquet is minted by "
+                    "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                    "71f91c2cd0a184350d1686f5ef4efd130ad60a5f from the converter in "
+                    "experiments/post_training/task_curation/datasets/polaris/tasks.py on the "
+                    "atlas-env-audit branch. This declaration owns the "
+                    "POLARIS-Project:Polaris-Dataset-53K source id; the unmerged atlas-env-audit "
+                    "converter still declares its own polaris-53k source and must drop it before landing."
                 ),
             ),
         ),

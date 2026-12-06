@@ -225,7 +225,9 @@ SOURCES = {
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
                 "failed every task. Kept with the kata tag. The 2026-12-04 canonical release is "
-                "minted by scripts/release_mint.py @ 71f91c2cd0 on the unmerged atlas-env-audit branch."
+                "minted by experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),

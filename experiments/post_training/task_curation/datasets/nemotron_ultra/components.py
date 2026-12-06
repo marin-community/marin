@@ -939,8 +939,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
             notes=(
-                "The 2026-12-04 canonical release is minted by scripts/release_mint.py @ 71f91c2cd0 "
-                "on the unmerged atlas-env-audit branch."
+                "The 2026-12-04 canonical release is minted by "
+                "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
             ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
