@@ -305,11 +305,31 @@ def _filtration_from_receipts(
     }
 
 
+def _v2_valid_stage_receipts_by_source(connection: Connection) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load valid per-stage output_ref dicts keyed by source_id -> stage."""
+    if not _table_exists(connection, "atlas_v2_stage_receipts"):
+        return {}
+    rows = connection.execute(
+        text(
+            """
+        SELECT source_id, stage, output_ref
+        FROM atlas_v2_stage_receipts
+        WHERE status = 'valid'
+    """
+        )
+    ).mappings()
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(str(r["source_id"]), {})[str(r["stage"])] = _parse_json_obj(r["output_ref"])
+    return out
+
+
 def _synthesize_available_v2_source(
     source_id: str,
     v2: dict[str, Any],
     v2_load: dict[str, Any],
     lifecycle_row: dict[str, Any] | None,
+    stage_receipts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Synthesize a main-view /sources row for a source newly promoted to Available by Atlas v2."""
     lc = lifecycle_row or {}
@@ -317,7 +337,13 @@ def _synthesize_available_v2_source(
     upstream = upstream or source_id
     display_name = str(lc.get("display_name") or (f"{origin} · {upstream}" if ":" in source_id else source_id))
     task_count = int(v2["final_task_count"] or 0)
-    receipts = _parse_json_obj(v2.get("receipts_json"))
+    raw_receipts = _parse_json_obj(v2.get("receipts_json"))
+    receipts: dict[str, Any] = {
+        k: v for k, v in raw_receipts.items() if isinstance(v, dict)
+    }
+    if stage_receipts:
+        for stage_name, ref in stage_receipts.items():
+            receipts.setdefault(stage_name, ref)
     archive_ref = _parse_json_obj(receipts.get("archive"))
     convert_ref = _parse_json_obj(receipts.get("convert"))
     dedup_ref = _parse_json_obj(receipts.get("dedup"))
@@ -492,10 +518,15 @@ def overlay_v2_sources_payload(
             patched["lifecycle"] = lc
         patched_sources.append(patched)
 
+    stage_receipts_by_source = _v2_valid_stage_receipts_by_source(connection)
     for sid, v2 in by_id.items():
         if sid in seen_ids or str(v2["status"]) != "Available":
             continue
-        patched_sources.append(_synthesize_available_v2_source(sid, v2, v2_load, lc_map.get(sid)))
+        patched_sources.append(
+            _synthesize_available_v2_source(
+                sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid)
+            )
+        )
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
 
