@@ -65,9 +65,15 @@ def verify(ids, w, layout, docs, eos):
     assert int(w.sum()) == sum(int(d[2].sum()) for d in docs)
 
 
+# Answer-side scan hits are reported, not gated: 7 of the 8 Pillar 2 hits are topical ("juice" in a wrestling chat, a
+# game's "system message", a Minecraft "registration system asks"). This one is a model-identity "my knowledge cutoff"
+# line in the supervised answer, the term #684 v4 dropped rows for.
+ANSWER_SIDE_DROP = {"p2-run4:B-17111"}
+
+
 def flagged(scans):
-    """Names the scans flag: phantom terms in the final reasoning, or a decontamination veto."""
-    out = set()
+    """Names to drop: phantom terms in the final reasoning, a decontamination veto, a duplicate, ANSWER_SIDE_DROP."""
+    out = set(ANSWER_SIDE_DROP)
     for path in scans:
         s = json.loads(Path(path).read_text())
         out |= {name for name, _ in s["phantom_reasoning"]} | set(s["decontam"]) | {b for _, b in s["duplicates"]}
