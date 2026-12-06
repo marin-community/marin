@@ -1,0 +1,20 @@
+experiment: X0292
+kind: study
+track: custom
+question: When a d1024 MoE is trained with each token randomly using 0, 4 or 8 routed experts, which tokens, documents and data categories benefit most from the full 8 at inference, and when during training does that sensitivity emerge?
+runs:
+  random048:
+    track: competitive-d1024
+    seed: 0
+    variant: s7n d1024 recipe with each token randomly using 0, 4 or 8 of its top-8 routed experts; checkpoints kept at ~25/50/75/100% (steps 9803, 19606, 29409, 39210)
+    flags:
+      - --model-set
+      - random_active_experts=true
+      - --checkpoint-keep
+      - "9803"
+    hours: 22
+analysis:
+  - script: experiments/belay/studies/X0292.py
+    input: random048
+    gpus: 8
+    hours: 24
