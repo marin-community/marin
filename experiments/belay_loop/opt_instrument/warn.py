@@ -7,8 +7,8 @@ From W&B history it computes:
   2. grad norm relative to a reference run (X0281 at the same rung by default; --ref RID) at the same training fraction.
   3. per-family radius growth: d log|W| / d(training fraction) per quarter of training, for each family total
      (hidden/norm/<family>) and for the fastest-growing slice of each family (wnorm/slice/<family>/<i>). Under the
-     family pin the family totals are fixed, so the slice rates carry the signal. "accelerating" = last-quarter rate
-     > 1.5x the previous quarter's and > 0.2.
+     family pin the family totals are fixed, so the slice rates carry the signal. "accelerating" = above its first
+     logged size, with last-quarter rate > 1.5x the previous quarter's and > 0.2.
 
 Usage (tiger6): /scr/kaiyue/byte-belay-env/bin/python -I $OPT/tools/warn.py r14100 [--ref r13831] [--json]
 """
@@ -28,8 +28,9 @@ import numpy as np  # noqa: E402
 import wbread  # noqa: E402
 from calc import flag_jumps, growth_rates, ratio_at_fraction  # noqa: E402
 
-# X0281 reference runs by rung (grad-norm comparison). Only d1536 exists in the campaign project so far.
-X0281_REF = {"d1536": "r13831"}
+# X0281 reference runs by rung (grad-norm comparison): marin-community/marin_moe holds d512-d1280, the campaign d1536.
+X0281_REF = {f"d{w}": f"marin-community/marin_moe/belay-X0281d{w}-seed0" for w in (512, 768, 1024, 1280)}
+X0281_REF["d1536"] = "r13831"
 ACCEL_FACTOR, ACCEL_MIN = 1.5, 0.2
 
 
@@ -59,7 +60,8 @@ def radius_report(rid: str, runs, total: int) -> dict:
             fams.setdefault(fam, {})["total_rates"] = rates
             fams[fam]["total_end_over_start"] = float(v[-1] / v[0]) if v[0] > 0 else None
         else:
-            fam, idx = k[len("wnorm/slice/"):].rsplit("/", 1)
+            name = k[len("wnorm/slice/"):]
+            fam, idx = name.rsplit("/", 1) if re.search(r"/\d+$", name) else (name, "-")  # 2-D leaf: one slice
             d = fams.setdefault(fam, {})
             e = float(v[-1] / v[0]) if v[0] > 0 else None
             last = rates[-1] if rates[-1] is not None else -np.inf
@@ -70,8 +72,10 @@ def radius_report(rid: str, runs, total: int) -> dict:
     for fam, d in fams.items():
         d.pop("_slice_last_rate", None)
         acc = []
-        for name in ("total_rates", "slice_fastest_rates"):
+        for name, size in (("total_rates", "total_end_over_start"), ("slice_fastest_rates", "slice_max_end_over_start")):
             r = d.get(name)
+            if (d.get(size) or 0) <= 1.0:  # recovering from a shrink is not runaway growth
+                continue
             if r and len(r) >= 2 and r[-1] is not None and r[-2] is not None:
                 if r[-1] > ACCEL_MIN and r[-1] > ACCEL_FACTOR * max(r[-2], 0.0):
                     acc.append(name.replace("_rates", ""))
@@ -140,11 +144,12 @@ def show(o: dict, top: int = 5) -> str:
         L.append(f"  radius growth (d log|W| / d fraction, per quarter): {len(fams)} families; accelerating: "
                  + (", ".join(f"{f} [{'+'.join(a)}]" for f, a in acc.items()) if acc else "none"))
         rows = sorted(fams.items(), key=lambda kv: -(kv[1].get("slice_max_end_over_start") or kv[1].get("total_end_over_start") or 0))
-        for f, d in rows[:top + 3]:
+        rows = [kv for kv in rows if kv[0] in acc] + [kv for kv in rows if kv[0] not in acc][:top]
+        for f, d in rows:
             tr = d.get("total_rates") or []
             sr = d.get("slice_fastest_rates") or []
             fmt = lambda r: "/".join("—" if x is None else f"{x:+.2f}" for x in r)  # noqa: E731
-            L.append(f"    {f}: total x{d.get('total_end_over_start') or float('nan'):.3f} rates {fmt(tr)}; "
+            L.append(f"    {f}{' [ACCEL]' if f in acc else ''}: total x{d.get('total_end_over_start') or float('nan'):.3f} rates {fmt(tr)}; "
                      f"max slice x{d.get('slice_max_end_over_start') or float('nan'):.3f} (#{d.get('slice_max_idx')}), "
                      f"fastest-slice rates {fmt(sr)}")
     return "\n".join(L)

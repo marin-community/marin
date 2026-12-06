@@ -61,8 +61,21 @@ def _url_path(url: str) -> str | None:
     return f"{m.group(1)}/{m.group(2)}/{m.group(3)}" if m else None
 
 
+def predecessor(rid: str) -> str | None:
+    """The arm whose checkpoint `rid` resumed from: ledger checkpoints_of, else BELAY_PAIR_PREDECESSOR=...-r<id>."""
+    row = ledger().get(rid, {})
+    if row.get("checkpoints_of"):
+        return row["checkpoints_of"]
+    m = re.search(r"BELAY_PAIR_PREDECESSOR=\S*?-(r\d+)\b", row.get("command") or "")
+    return m.group(1) if m else None
+
+
 def wandb_runs(rid: str, follow_predecessors: bool = True) -> list:
-    """All W&B runs that hold steps of arm `rid` (and its checkpoints_of predecessors), oldest first."""
+    """All W&B runs that hold steps of arm `rid` (and its checkpoints_of predecessors), oldest first.
+
+    `rid` may also be a W&B run path (entity/project/id), e.g. a reference run outside the loop's ledger."""
+    if "/" in rid:
+        return [api().run(rid)]
     paths: list[str] = []
     row = ledger().get(rid, {})
     for url in [row.get("tracking_url")] + [(p.get("metrics") or {}).get("tracking_url") for p in progress_rows(rid)]:
@@ -85,7 +98,7 @@ def wandb_runs(rid: str, follow_predecessors: bool = True) -> list:
         except Exception:  # noqa: BLE001
             pass
     out = sorted(runs.values(), key=lambda r: r.created_at or "")
-    pred = row.get("checkpoints_of")
+    pred = predecessor(rid)
     if follow_predecessors and pred and pred != rid:
         out = wandb_runs(pred, True) + out
     return out
@@ -109,13 +122,20 @@ def series(rid: str, key: str, runs=None) -> tuple[list[int], list[float]]:
 
 
 def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[int, dict]:
-    """Down-sampled history for many keys at once (norm logs), stitched like history()."""
+    """Down-sampled history for many keys (norm logs), stitched like history().
+
+    W&B's sampled history returns only rows holding every requested key, and different loggers write at different
+    steps (hidden/norm at 10k-1, wnorm/slice at 10k), so keys are queried in groups by their first two path parts."""
     runs = wandb_runs(rid) if runs is None else runs
+    groups: dict[str, list[str]] = {}
+    for k in keys:
+        groups.setdefault("/".join(k.split("/")[:2]), []).append(k)
     merged: dict[int, dict] = {}
     for r in runs:
-        for row in r.history(keys=list(keys), samples=samples, pandas=False):
-            s = int(row["_step"])
-            merged.setdefault(s, {}).update({k: row[k] for k in keys if row.get(k) is not None})
+        for gkeys in groups.values():
+            for row in r.history(keys=gkeys, samples=samples, pandas=False):
+                s = int(row["_step"])
+                merged.setdefault(s, {}).update({k: row[k] for k in gkeys if row.get(k) is not None})
     return merged
 
 
@@ -126,7 +146,7 @@ def _num_steps_from_command(cmd: str) -> int | None:
 
 def meta(rid: str, runs=None) -> dict:
     """Status, total steps, progress, step time, anneal start and final Paloma for arm `rid`."""
-    row = ledger().get(rid, {})
+    row = ledger().get(rid, {}) if "/" not in rid else {}
     m = row.get("metrics") or {}
     out = {"rid": rid, "status": row.get("status"), "command": row.get("command", ""), "metrics": m}
     total = m.get("steps")
@@ -141,6 +161,10 @@ def meta(rid: str, runs=None) -> dict:
                 break
     if total is None:
         total = _num_steps_from_command(out["command"])
+    if total is None and "/" in rid:
+        runs = wandb_runs(rid) if runs is None else runs
+        last = runs[-1].summary.get("_step") if runs else None
+        total = int(last) + 1 if last is not None and runs[-1].state == "finished" else None
     if total is None:
         prog = [p for p in progress_rows(rid) if (p.get("fraction") or 0) > 0.05]
         if prog:

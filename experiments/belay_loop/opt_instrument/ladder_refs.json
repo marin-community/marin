@@ -1,0 +1,10 @@
+{
+ "_source": "final eval/paloma/macro_loss from W&B summaries. X0250/X0281/X0287v2 d512-d1280: marin-community/marin_moe runs belay-<recipe>d<rung>-seed0 (X0287v2 d768: belay-X0287v2-seed0); X0287v2 d512/d1024/d1280 and X0281/X0287v2 d1536: understanding-sam/research-loop-belay-wn r13836/r13834/r13835/r13831/r13861. compute = throughput/total_gflops*1e9 (3 x analytic forward FLOPs/token x tokens; excludes input embedding, includes output head). Found 2026-12-06 by instrument.",
+ "compute": {"d512": 1.3854e18, "d768": 9.3880e18, "d1024": 5.7405e19, "d1280": 2.2954e20, "d1536": 7.0639e20},
+ "paloma": {
+  "X0250": {"d512": 2.85033, "d768": 2.59903, "d1024": 2.39920, "d1280": 2.25997},
+  "X0281": {"d512": 2.85047, "d768": 2.59577, "d1024": 2.39423, "d1280": 2.25391, "d1536": 2.15848},
+  "X0287v2": {"d512": 2.84224, "d768": 2.58257, "d1024": 2.38626, "d1280": 2.25244, "d1536": 2.15595}
+ },
+ "default_v1_runs": {"d512": "r14006", "d768": "r13944", "d1024": "r13945", "d1280": "r13946", "d1536": "r13947"}
+}
