@@ -76,7 +76,8 @@ trials:
   batch: X0302
   date: '2026-12-06'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0302
-  wandb: []
+  wandb:
+  - belay-X0302v1-seed0-t
   settings:
     bigram_sparse_rows: '2097152'
   commit: e4de30f9cc
