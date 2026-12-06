@@ -224,7 +224,8 @@ SOURCES = {
             tags=("agentic", "multi-turn", "language:python"),
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
-                "failed every task. Kept with the kata tag."
+                "failed every task. Kept with the kata tag. The 2026-12-04 canonical release is "
+                "minted by scripts/release_mint.py @ 71f91c2cd0 on the unmerged atlas-env-audit branch."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),

@@ -3087,7 +3087,9 @@ reasoning-gym = [
 ]
 schema = [
     { name = "jsonschema" },
+    { name = "openapi-schema-validator" },
     { name = "pyyaml" },
+    { name = "xmltodict" },
 ]
 
 [package.metadata]
@@ -3096,8 +3098,10 @@ requires-dist = [
     { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
     { name = "math-verify", marker = "extra == 'math'", specifier = ">=0.9" },
     { name = "openai", marker = "extra == 'judge'", specifier = ">=1.59.9" },
+    { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
     { name = "pyyaml", marker = "extra == 'schema'", specifier = ">=6.0" },
     { name = "reasoning-gym", marker = "extra == 'reasoning-gym'", specifier = ">=0.1.25" },
+    { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
     { name = "sympy", marker = "extra == 'math'", specifier = ">=1.12" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
     { name = "tomli-w", specifier = ">=1.2" },

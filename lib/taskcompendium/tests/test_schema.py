@@ -460,6 +460,21 @@ def test_only_schema_0_30_upgrades():
         TaskSpec.model_validate(payload)
 
 
+def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail():
+    """Sibling-schema publishers serialize fields this schema never defined as explicit nulls."""
+    payload = json.loads(TASK_SPEC_0_30.read_text())[0]
+    payload["integrity_contract"] = None
+    payload["execution_requirements"] = None
+    payload["verifier_execution_requirements"] = None
+    payload["completion_protocol"] = None
+    baseline = TaskSpec.model_validate(json.loads(TASK_SPEC_0_30.read_text())[0])
+    assert TaskSpec.model_validate(payload) == baseline
+
+    payload["execution_requirements"] = {"agent_timeout_sec": 60}
+    with pytest.raises(ValidationError, match=r"execution_requirements\s+Extra inputs"):
+        TaskSpec.model_validate(payload)
+
+
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():
     """A model can reply with nothing mid-episode; the trace records it, while task context must not hold one."""
     events = (

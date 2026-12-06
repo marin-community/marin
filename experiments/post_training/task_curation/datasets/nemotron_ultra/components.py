@@ -938,6 +938,10 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            notes=(
+                "The 2026-12-04 canonical release is minted by scripts/release_mint.py @ 71f91c2cd0 "
+                "on the unmerged atlas-env-audit branch."
+            ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
