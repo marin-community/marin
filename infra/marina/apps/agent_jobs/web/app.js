@@ -1,5 +1,17 @@
 const jsonMediaType = 'application/json';
 const openStatus = 'open';
+const viewKey = 'request-for-tokens:view';
+const agentKey = 'request-for-tokens:agent';
+const boardUrl = new URL('.', document.baseURI).href;
+// Order matters: a job's size is drawn as this many coins.
+const sizes = [
+  ['small', 'Small', 'under 1M tokens'],
+  ['medium', 'Medium', '1M to 10M tokens'],
+  ['large', 'Large', '10M to 100M tokens'],
+  ['huge', 'Huge', 'over 100M tokens'],
+];
+const commonProviders = ['anthropic', 'openai', 'google', 'xai', 'meta', 'mistral', 'deepseek', 'zhipu'];
+const tillStackLimit = 12;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -12,6 +24,14 @@ function button(label, action, className) {
   const node = element('button', label, className);
   node.type = 'button';
   node.addEventListener('click', () => action(node));
+  return node;
+}
+
+function link(label, url, className) {
+  const node = element('a', label, className);
+  node.href = url;
+  node.target = '_blank';
+  node.rel = 'noopener noreferrer';
   return node;
 }
 
@@ -34,17 +54,59 @@ function write(path, data) {
   });
 }
 
+function names(text) {
+  return text.split(',').map((name) => name.trim()).filter(Boolean);
+}
+
+function sizeLabel(size) {
+  const [, label, range] = sizes.find(([key]) => key === size);
+  return label + ', ' + range;
+}
+
+function coins(size) {
+  const count = sizes.findIndex(([key]) => key === size) + 1;
+  const row = element('span', null, 'coins');
+  row.title = sizeLabel(size);
+  row.setAttribute('role', 'img');
+  row.setAttribute('aria-label', 'Size: ' + sizeLabel(size));
+  for (const [index] of sizes.entries()) row.append(element('i', null, index < count ? 'coin' : 'coin slot'));
+  return row;
+}
+
+// "https://github.com/marin-community/marin/issues/12" reads as "marin#12".
+function issueLabel(url) {
+  const [, repository, , number] = new URL(url).pathname.split('/').slice(1);
+  return repository + '#' + number;
+}
+
+function exclusionText(job) {
+  const parts = [];
+  if (job.excluded_providers.length) parts.push('providers ' + job.excluded_providers.join(', '));
+  if (job.excluded_models.length) parts.push('models matching ' + job.excluded_models.join(', '));
+  return parts.join('; ');
+}
+
+function agentPrompt(job) {
+  const lines = ['Request for Tokens job ' + job.id + ': ' + job.title, 'Board: ' + boardUrl + '#job-' + job.id];
+  if (job.issue_url) lines.push('GitHub: ' + job.issue_url);
+  lines.push('Size: ' + sizeLabel(job.size));
+  const excluded = exclusionText(job);
+  if (excluded) {
+    lines.push('Do not run this job with ' + excluded + '.' + (job.exclusion_reason ? ' ' + job.exclusion_reason : ''));
+  }
+  lines.push('', job.brief, '');
+  lines.push('When the work is done, complete job ' + job.id + ' on the board with a summary and links '
+    + '(Marina MCP operation complete_job). Release the claim if you cannot finish.');
+  return lines.join('\n');
+}
+
 function jobParagraph(content) {
   const paragraph = element('p', null, 'job-text');
   const parts = content.split(/(https?:\/\/[^\s<>]+)/g);
   for (const [index, part] of parts.entries()) {
     if (index % 2) {
       const url = part.replace(/[.,;!?)\]]+$/, '');
-      const link = element('a', url);
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      paragraph.append(link, part.slice(url.length));
+      paragraph.append(link(url, url), part.slice(url.length));
     } else {
       paragraph.append(part);
     }
@@ -58,10 +120,12 @@ function initializeBoard() {
   const pagination = document.querySelector('#pagination');
   const previous = document.querySelector('#previous');
   const next = document.querySelector('#next');
-  const refresh = document.querySelector('#refresh');
+  const search = document.querySelector('#search');
+  const till = document.querySelector('#till');
   const postDialog = document.querySelector('#post-dialog');
+  const claimDialog = document.querySelector('#claim-dialog');
   const resultDialog = document.querySelector('#result-dialog');
-  const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+  const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   const filterOptions = {
     [openStatus]: ['Open', 'No open jobs. Post a job to get started.'],
     mine: ['My claims', 'You have no active claims.'],
@@ -70,12 +134,14 @@ function initializeBoard() {
   };
   const jobsPath = 'api/jobs';
   const filterButtons = new Map();
+  const viewButtons = document.querySelectorAll('[data-view]');
 
   let filter = openStatus;
   let cursors = [null];
   let nextCursor = null;
   let boardLoadController;
-  let completingJob;
+  let pendingJob;
+  let linkedJobId = Number(location.hash.match(/^#job-(\d+)$/)?.[1]) || null;
 
   function message(text, { tone = 'status', target = notice } = {}) {
     target.textContent = text;
@@ -83,16 +149,26 @@ function initializeBoard() {
     target.classList.toggle('error', tone === 'error');
   }
 
+  function selectView(view) {
+    jobs.dataset.view = view;
+    localStorage.setItem(viewKey, view);
+    for (const control of viewButtons) control.setAttribute('aria-pressed', control.dataset.view === view);
+  }
+
+  async function afterClaim(job) {
+    linkedJobId = job.id;
+    await selectFilter('mine');
+    if (!notice.classList.contains('error')) {
+      message('Job claimed. Copy the agent prompt to start work in your agent session.');
+    }
+  }
+
   async function changeJob(job, action, control) {
     control.disabled = true;
     try {
       await write(jobsPath + '/' + job.id + '/' + action, { revision: job.revision });
       if (action === 'claim') {
-        await selectFilter('mine');
-        document.querySelector('#job-' + job.id)?.setAttribute('open', '');
-        if (!notice.classList.contains('error')) {
-          message('Job claimed. Copy the brief to start work in your agent session.');
-        }
+        await afterClaim(job);
       } else {
         await loadBoard();
         if (!notice.classList.contains('error')) message('Job returned to the open queue.');
@@ -104,45 +180,120 @@ function initializeBoard() {
     }
   }
 
+  function startClaim(job, control) {
+    if (!job.excluded_providers.length && !job.excluded_models.length) return changeJob(job, 'claim', control);
+    pendingJob = job;
+    const form = claimDialog.querySelector('form');
+    const remembered = JSON.parse(localStorage.getItem(agentKey) ?? '{}');
+    form.elements.provider.value = remembered.provider ?? '';
+    form.elements.model.value = remembered.model ?? '';
+    document.querySelector('#claim-job').textContent = job.title;
+    document.querySelector('#claim-exclusions').textContent = 'Not for ' + exclusionText(job) + '.'
+      + (job.exclusion_reason ? ' ' + job.exclusion_reason : '');
+    claimDialog.showModal();
+  }
+
   function renderJob(job, viewer) {
     const card = element('details', null, 'job');
     card.id = 'job-' + job.id;
     const summary = element('summary');
-    summary.append(element('strong', job.title));
-    const posted = 'Posted by ' + job.poster + ' · ' + dates.format(new Date(job.created_at));
-    const assigned = job.claimant ? ' · Claimed by ' + job.claimant : '';
-    summary.append(element('span', posted + assigned, 'meta'));
-    card.append(summary);
-    card.append(element('h3', 'Job brief'), jobParagraph(job.brief));
-    if (job.result) {
-      card.append(element('h3', 'Result'), jobParagraph(job.result));
+    summary.append(coins(job.size), element('strong', job.title, 'job-title'));
+    const tags = element('span', null, 'tags');
+    if (job.issue_url) tags.append(link(issueLabel(job.issue_url), job.issue_url, 'tag issue'));
+    const excluded = exclusionText(job);
+    if (excluded) {
+      const tag = element('span', 'Model limits', 'tag limits');
+      tag.title = 'Not for ' + excluded;
+      tags.append(tag);
     }
+    summary.append(tags);
+    const meta = element('span', null, 'meta');
+    meta.append(element('span', job.poster, 'poster'), element('time', dates.format(new Date(job.created_at))));
+    if (job.claimant) meta.append(element('span', 'claimed by ' + job.claimant, 'claimant'));
+    summary.append(meta);
+    card.append(summary);
+
+    const body = element('div', null, 'job-body');
+    body.append(element('h3', 'Job brief'), jobParagraph(job.brief));
+    const facts = element('dl', null, 'facts');
+    const fact = (term, ...detail) => {
+      const description = element('dd');
+      description.append(...detail);
+      facts.append(element('dt', term), description);
+    };
+    fact('Size', sizeLabel(job.size));
+    if (job.issue_url) fact('GitHub', link(job.issue_url, job.issue_url));
+    if (excluded) fact('Not for', excluded + '.' + (job.exclusion_reason ? ' ' + job.exclusion_reason : ''));
+    if (job.claimed_model || job.claimed_provider) {
+      fact('Run with', [job.claimed_provider, job.claimed_model].filter(Boolean).join(' / '));
+    }
+    body.append(facts);
+    if (job.result) body.append(element('h3', 'Result'), jobParagraph(job.result));
 
     const actions = element('div', null, 'actions');
     if (job.status === openStatus) {
-      actions.append(button('Claim job', (control) => changeJob(job, 'claim', control), 'primary'));
+      actions.append(button('Claim job', (control) => startClaim(job, control), 'primary'));
     }
     if (job.status === 'claimed' && job.claimant === viewer) {
       actions.append(button('Complete job', () => openResultDialog(job), 'primary'));
       actions.append(button('Release claim', (control) => changeJob(job, 'release', control)));
     }
-    actions.append(button('Copy brief', () => copyBrief(job.brief)));
-    card.append(actions);
+    actions.append(button('Copy agent prompt', () => copy(agentPrompt(job), 'Agent prompt copied.')));
+    actions.append(button('Copy link', () => copy(boardUrl + '#job-' + job.id, 'Link copied.')));
+    body.append(actions);
+    card.append(body);
+    card.dataset.search = [job.title, job.brief, job.poster, job.claimant, job.issue_url].join('\n').toLowerCase();
     return card;
   }
 
   function openResultDialog(job) {
-    completingJob = job;
+    pendingJob = job;
     document.querySelector('#result-job').textContent = job.title;
     resultDialog.showModal();
   }
 
-  async function copyBrief(brief) {
+  async function copy(text, confirmation) {
     try {
-      await navigator.clipboard.writeText(brief);
-      message('Job brief copied.');
+      await navigator.clipboard.writeText(text);
+      message(confirmation);
     } catch {
-      message('Clipboard access failed. You can select the brief and copy it.', { tone: 'error' });
+      message('Clipboard access failed. Open the job and copy the text by hand.', { tone: 'error' });
+    }
+  }
+
+  function renderTill(counts) {
+    const animate = !till.childElementCount;
+    till.replaceChildren();
+    for (const [key, label] of [[openStatus, 'Open'], ['claimed', 'In progress'], ['done', 'Completed']]) {
+      const pile = element('div', null, 'pile');
+      const stack = element('dd', null, 'stack');
+      stack.setAttribute('aria-hidden', 'true');
+      const height = Math.min(counts[key], tillStackLimit);
+      for (let index = 0; index < height; index += 1) {
+        const coin = element('i', null, animate ? 'drop' : null);
+        // A fixed zigzag makes the pile look hand-stacked without changing between loads.
+        coin.style.setProperty('--shift', ((index * 5) % 7) - 3 + 'px');
+        coin.style.animationDelay = index * 45 + 'ms';
+        stack.append(coin);
+      }
+      pile.append(stack, element('dd', String(counts[key]), 'count'), element('dt', label));
+      till.append(pile);
+    }
+    for (const [key, control] of filterButtons) {
+      control.querySelector('.badge').textContent = counts[key];
+    }
+  }
+
+  function applySearch() {
+    const query = search.value.trim().toLowerCase();
+    let visible = 0;
+    for (const card of jobs.querySelectorAll('.job')) {
+      card.hidden = !card.dataset.search.includes(query);
+      visible += !card.hidden;
+    }
+    jobs.querySelector('.no-match')?.remove();
+    if (query && !visible && jobs.querySelector('.job')) {
+      jobs.append(element('p', 'No job on this page matches "' + search.value.trim() + '".', 'empty no-match'));
     }
   }
 
@@ -159,10 +310,19 @@ function initializeBoard() {
       const board = await request(jobsPath + '?' + params, { signal: controller.signal });
       if (controller.signal.aborted) return;
       document.querySelector('#viewer').textContent = board.viewer;
+      renderTill(board.counts);
       const cards = board.jobs.map((job) => renderJob(job, board.viewer));
       jobs.replaceChildren(...(cards.length ? cards : [
         element('p', cursors.length > 1 ? 'No more jobs on this page.' : filterOptions[filter][1], 'empty'),
       ]));
+      applySearch();
+      const linked = linkedJobId && document.querySelector('#job-' + linkedJobId);
+      if (linked) {
+        linked.hidden = false;
+        linked.open = true;
+        linked.scrollIntoView({ block: 'nearest' });
+      }
+      linkedJobId = null;
       nextCursor = board.next_cursor;
       previous.disabled = cursors.length === 1;
       next.disabled = nextCursor === null;
@@ -184,7 +344,7 @@ function initializeBoard() {
     return loadBoard();
   }
 
-  function handleForm(dialog, save, filterAfterSave) {
+  function handleForm(dialog, save, afterSave) {
     const form = dialog.querySelector('form');
     const errorMessage = form.querySelector('.form-error');
     const submit = form.querySelector('[type=submit]');
@@ -200,10 +360,10 @@ function initializeBoard() {
       cancel.disabled = true;
       message('', { target: errorMessage });
       try {
-        await save(Object.fromEntries(new FormData(form)));
+        await save(new FormData(form));
         form.reset();
         dialog.close();
-        await selectFilter(filterAfterSave);
+        await afterSave();
       } catch (error) {
         message(error.message, { tone: 'error', target: errorMessage });
       } finally {
@@ -213,13 +373,49 @@ function initializeBoard() {
     });
   }
 
+  function postedJob(data) {
+    return {
+      title: data.get('title'),
+      brief: data.get('brief'),
+      size: data.get('size'),
+      issue_url: data.get('issue_url').trim() || null,
+      excluded_providers: [...data.getAll('excluded_providers'), ...names(data.get('other_providers'))],
+      excluded_models: names(data.get('excluded_models')),
+      exclusion_reason: data.get('exclusion_reason').trim() || null,
+    };
+  }
+
   for (const [key, [label]] of Object.entries(filterOptions)) {
     const control = button(label, () => selectFilter(key));
+    control.append(element('span', null, 'badge'));
     control.setAttribute('aria-pressed', key === filter);
     filterButtons.set(key, control);
-    refresh.before(control);
+    document.querySelector('#filters').append(control);
   }
-  refresh.addEventListener('click', () => loadBoard());
+  for (const [key, label, range] of sizes) {
+    const option = element('label', null, 'size-option');
+    const input = element('input');
+    input.type = 'radio';
+    input.name = 'size';
+    input.value = key;
+    input.defaultChecked = key === 'medium';
+    option.append(input, coins(key), element('span', label), element('small', range));
+    document.querySelector('#size-options').append(option);
+  }
+  for (const provider of commonProviders) {
+    const option = element('label', null, 'check');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.name = 'excluded_providers';
+    input.value = provider;
+    option.append(input, provider);
+    document.querySelector('#provider-options').append(option);
+    document.querySelector('#provider-list').append(Object.assign(element('option'), { value: provider }));
+  }
+  for (const control of viewButtons) control.addEventListener('click', () => selectView(control.dataset.view));
+  selectView(localStorage.getItem(viewKey) === 'compact' ? 'compact' : 'cards');
+  search.addEventListener('input', applySearch);
+  document.querySelector('#refresh').addEventListener('click', () => loadBoard());
   document.querySelector('#new-job').addEventListener('click', () => postDialog.showModal());
   previous.addEventListener('click', () => {
     cursors.pop();
@@ -229,13 +425,31 @@ function initializeBoard() {
     cursors.push(nextCursor);
     loadBoard();
   });
-  handleForm(postDialog, (data) => write(jobsPath, data), openStatus);
-  handleForm(resultDialog, (data) => write(jobsPath + '/' + completingJob.id + '/complete', {
-    ...data,
-    revision: completingJob.revision,
-  }), 'done');
+  handleForm(postDialog, (data) => write(jobsPath, postedJob(data)), () => selectFilter(openStatus));
+  handleForm(claimDialog, async (data) => {
+    const agent = { provider: data.get('provider'), model: data.get('model') };
+    await write(jobsPath + '/' + pendingJob.id + '/claim', { ...agent, revision: pendingJob.revision });
+    localStorage.setItem(agentKey, JSON.stringify(agent));
+  }, () => afterClaim(pendingJob));
+  handleForm(resultDialog, (data) => write(jobsPath + '/' + pendingJob.id + '/complete', {
+    result: data.get('result'),
+    revision: pendingJob.revision,
+  }), () => selectFilter('done'));
 
-  loadBoard();
+  async function openLinkedJob() {
+    // A shared link can point at a job in any state, so find its tab first.
+    try {
+      const job = await request(jobsPath + '/' + linkedJobId);
+      await selectFilter(job.status);
+    } catch (error) {
+      linkedJobId = null;
+      await loadBoard();
+      message(error.message, { tone: 'error' });
+    }
+  }
+
+  if (linkedJobId) openLinkedJob();
+  else loadBoard();
 }
 
 initializeBoard();

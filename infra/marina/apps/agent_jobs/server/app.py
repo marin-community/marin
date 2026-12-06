@@ -3,6 +3,7 @@
 
 """A shared queue for jobs that people run in their own agent sessions."""
 
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
@@ -11,13 +12,23 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from marina.applets import AppletServices
 from marina.apps import RegisteredApi, registered_api
 from marina.mcp import OperationRisk, operation_extension
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from rigging.server_auth import get_verified_identity
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 PAGE_SIZE = 30
 JobText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
+GITHUB_ISSUE_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/(issues|pull)/\d+")
+# Provider and model names compare in lowercase so "OpenAI" and "openai" are one entry.
+AgentName = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=80)]
+ExclusionList = Annotated[list[AgentName], Field(max_length=20), AfterValidator(lambda names: sorted(set(names)))]
+
+
+def github_issue_url(url: str) -> str:
+    if not GITHUB_ISSUE_URL.fullmatch(url):
+        raise ValueError("Use a GitHub issue or pull request URL, such as https://github.com/OWNER/REPO/issues/123.")
+    return url
 
 
 class JobStatus(StrEnum):
@@ -26,33 +37,100 @@ class JobStatus(StrEnum):
     DONE = "done"
 
 
+class JobSize(StrEnum):
+    """Rough token cost, so a volunteer can match a job to their spare quota."""
+
+    SMALL = "small"  # under 1M tokens
+    MEDIUM = "medium"  # 1M to 10M tokens
+    LARGE = "large"  # 10M to 100M tokens
+    HUGE = "huge"  # over 100M tokens
+
+
 class NewJob(BaseModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     brief: JobText
+    size: Annotated[
+        JobSize,
+        Field(description="Rough token cost: small is under 1M, medium 1M-10M, large 10M-100M, huge over 100M."),
+    ] = JobSize.MEDIUM
+    issue_url: Annotated[
+        Annotated[str, AfterValidator(github_issue_url)] | None,
+        Field(description="GitHub issue or pull request that this job belongs to."),
+    ] = None
+    excluded_providers: Annotated[
+        ExclusionList,
+        Field(description="Model providers that must not run this job, such as openai or google."),
+    ] = []
+    excluded_models: Annotated[
+        ExclusionList,
+        Field(description="Models that must not run this job. An entry matches any model name that contains it."),
+    ] = []
+    exclusion_reason: Annotated[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] | None,
+        Field(description="Why the exclusions apply, such as a term of service or a data licence."),
+    ] = None
 
 
 class Job(NewJob):
     id: int
     poster: str
     claimant: str | None
+    claimed_provider: str | None
+    claimed_model: str | None
     status: JobStatus
     revision: int
     created_at: datetime
     result: str | None
 
 
+class BoardCounts(BaseModel):
+    open: int
+    mine: int
+    claimed: int
+    done: int
+
+
 class Board(BaseModel):
     viewer: str
     jobs: list[Job]
     next_cursor: int | None
+    counts: BoardCounts
 
 
 class JobRevision(BaseModel):
     revision: Annotated[int, Field(ge=1, description="Revision returned by the latest job read or write.")]
 
 
+class Claim(JobRevision):
+    provider: Annotated[
+        AgentName | None,
+        Field(description="Provider of the model that will do the work. Required when the job excludes providers."),
+    ] = None
+    model: Annotated[
+        AgentName | None,
+        Field(description="Model that will do the work. Required when the job excludes models."),
+    ] = None
+
+
 class Completion(JobRevision):
     result: JobText
+
+
+def exclusion_violation(job: Job, claim: Claim) -> str | None:
+    """Explain why the claim's provider or model may not run the job, if it may not."""
+    reason = f" Reason: {job.exclusion_reason}" if job.exclusion_reason else ""
+    if job.excluded_providers:
+        if claim.provider is None:
+            return "This job excludes some providers. Name the provider of the model that will do the work."
+        if claim.provider in job.excluded_providers:
+            return f"This job excludes the provider {claim.provider}.{reason}"
+    if job.excluded_models:
+        if claim.model is None:
+            return "This job excludes some models. Name the model that will do the work."
+        blocked = next((name for name in job.excluded_models if name in claim.model), None)
+        if blocked is not None:
+            return f"This job excludes models matching {blocked}.{reason}"
+    return None
 
 
 def migrate(connection: Connection) -> None:
@@ -76,6 +154,20 @@ def migrate(connection: Connection) -> None:
                     OR (status = 'done' AND claimant IS NOT NULL AND result IS NOT NULL)
                 )
             )
+        """
+        )
+    )
+    connection.execute(
+        text(
+            """
+            ALTER TABLE agent_jobs
+                ADD COLUMN IF NOT EXISTS size TEXT NOT NULL DEFAULT 'medium',
+                ADD COLUMN IF NOT EXISTS issue_url TEXT,
+                ADD COLUMN IF NOT EXISTS excluded_providers TEXT[] NOT NULL DEFAULT '{}',
+                ADD COLUMN IF NOT EXISTS excluded_models TEXT[] NOT NULL DEFAULT '{}',
+                ADD COLUMN IF NOT EXISTS exclusion_reason TEXT,
+                ADD COLUMN IF NOT EXISTS claimed_provider TEXT,
+                ADD COLUMN IF NOT EXISTS claimed_model TEXT
         """
         )
     )
@@ -135,8 +227,24 @@ def create_api(services: AppletServices) -> RegisteredApi:
                 },
             ).mappings()
             jobs = [Job.model_validate(row) for row in rows]
+            counts = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT count(*) FILTER (WHERE status = 'open') AS open,
+                               count(*) FILTER (WHERE status = 'claimed' AND claimant = :user) AS mine,
+                               count(*) FILTER (WHERE status = 'claimed') AS claimed,
+                               count(*) FILTER (WHERE status = 'done') AS done
+                        FROM agent_jobs
+                    """
+                    ),
+                    {"user": user},
+                )
+                .mappings()
+                .one()
+            )
         cursor = jobs[PAGE_SIZE - 1].id if len(jobs) > PAGE_SIZE else None
-        return Board(viewer=user, jobs=jobs[:PAGE_SIZE], next_cursor=cursor)
+        return Board(viewer=user, jobs=jobs[:PAGE_SIZE], next_cursor=cursor, counts=BoardCounts.model_validate(counts))
 
     @api.get(
         "/jobs/{job_id}",
@@ -161,15 +269,27 @@ def create_api(services: AppletServices) -> RegisteredApi:
         status_code=201,
         dependencies=write_dependencies,
         operation_id="post_job",
-        description="Post a Request for Tokens job. Include the inputs and expected deliverable in the brief.",
+        description="Post a Request for Tokens job. Include the inputs and expected deliverable in the brief. "
+        "Set size to the rough token cost, link the GitHub issue, and list any providers or models that must "
+        "not run the job.",
         openapi_extra=operation_extension(OperationRisk.WRITE),
     )
     def post_job(job: NewJob, user: Annotated[str, Depends(viewer)]) -> Job:
         with engine.begin() as connection:
             row = (
                 connection.execute(
-                    text("INSERT INTO agent_jobs (title, brief, poster) VALUES (:title, :brief, :user) RETURNING *"),
-                    {"title": job.title, "brief": job.brief, "user": user},
+                    text(
+                        """
+                        INSERT INTO agent_jobs (
+                            title, brief, poster, size, issue_url,
+                            excluded_providers, excluded_models, exclusion_reason
+                        ) VALUES (
+                            :title, :brief, :poster, :size, :issue_url,
+                            CAST(:excluded_providers AS TEXT[]), CAST(:excluded_models AS TEXT[]), :exclusion_reason
+                        ) RETURNING *
+                    """
+                    ),
+                    {**job.model_dump(), "poster": user},
                 )
                 .mappings()
                 .one()
@@ -183,6 +303,7 @@ def create_api(services: AppletServices) -> RegisteredApi:
         current: JobStatus,
         target: JobStatus,
         result: str | None = None,
+        claim: Claim | None = None,
     ) -> Job:
         # The revision also protects against a stale action after a release and re-claim.
         with engine.begin() as connection:
@@ -191,7 +312,11 @@ def create_api(services: AppletServices) -> RegisteredApi:
                     text(
                         """
                     UPDATE agent_jobs
-                    SET status = :target, claimant = :claimant, result = :result, revision = revision + 1
+                    SET status = :target, claimant = :claimant, result = :result, revision = revision + 1,
+                        claimed_provider = CASE WHEN :target = :open THEN NULL
+                                                ELSE COALESCE(:provider, claimed_provider) END,
+                        claimed_model = CASE WHEN :target = :open THEN NULL
+                                             ELSE COALESCE(:model, claimed_model) END
                     WHERE id = :id AND status = :current AND revision = :revision
                       AND (status = :open OR claimant = :user)
                     RETURNING *
@@ -206,6 +331,8 @@ def create_api(services: AppletServices) -> RegisteredApi:
                         "target": target,
                         "claimant": None if target == JobStatus.OPEN else user,
                         "result": result,
+                        "provider": claim.provider if claim else None,
+                        "model": claim.model if claim else None,
                     },
                 )
                 .mappings()
@@ -221,11 +348,17 @@ def create_api(services: AppletServices) -> RegisteredApi:
         "/jobs/{job_id}/claim",
         dependencies=write_dependencies,
         operation_id="claim_job",
-        description="Claim an open Request for Tokens job using its current revision.",
+        description="Claim an open Request for Tokens job using its current revision. If the job lists "
+        "excluded providers or models, name the provider and model that will do the work. Do not claim a "
+        "job your model is excluded from.",
         openapi_extra=operation_extension(OperationRisk.WRITE),
     )
-    def claim(job_id: int, job: JobRevision, user: Annotated[str, Depends(viewer)]) -> Job:
-        return update_job(job_id, job.revision, user, JobStatus.OPEN, JobStatus.CLAIMED)
+    def claim(job_id: int, claim: Claim, user: Annotated[str, Depends(viewer)]) -> Job:
+        # Exclusions never change after posting, so this read cannot go stale before the guarded update.
+        violation = exclusion_violation(get_job(job_id), claim)
+        if violation is not None:
+            raise HTTPException(403, violation)
+        return update_job(job_id, claim.revision, user, JobStatus.OPEN, JobStatus.CLAIMED, claim=claim)
 
     @api.post(
         "/jobs/{job_id}/release",
