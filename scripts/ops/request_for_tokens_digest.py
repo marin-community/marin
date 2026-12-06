@@ -18,7 +18,6 @@ BOARD = APPLETS_ORIGIN + BOARD_PATH
 # Smallest first: a job's size is shown as its position here, in coins.
 SIZES = ("small", "medium", "large", "huge")
 DIGEST_JOBS = 5
-# Far more open jobs than the board should ever hold; stops a paging fault from looping.
 MAX_PAGES = 20
 
 
@@ -63,7 +62,7 @@ def read_board() -> Board:
 
 
 def occurrence_index(as_of: datetime) -> int:
-    """Count half-weeks, so each run of a schedule of up to two posts a week gets the next number."""
+    """Index half-weeks starting on Monday and Thursday."""
     day = as_of.date()
     return (day.toordinal() - day.weekday()) // 7 * 2 + (day.weekday() >= 3)
 
