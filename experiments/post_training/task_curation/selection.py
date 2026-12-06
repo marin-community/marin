@@ -65,6 +65,7 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
+from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -385,8 +386,9 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
 
 
 def _parse_task_spec(raw: str, column: str) -> TaskSpec:
-    document = json.loads(raw, object_pairs_hook=unique_object)
-    return TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
+    if column != LOWERED_TASK_SPEC_COLUMN:
+        return TaskSpec.model_validate_json(raw)
+    return LoweredSpec.from_document(json.loads(raw, object_pairs_hook=unique_object)).task
 
 
 def _panel_source_tasks(
@@ -404,11 +406,6 @@ def _panel_source_tasks(
         tasks = (TaskSpec.model_validate_json(value) for value in raw if value is not None)
     elif source.format == PanelFormat.HISTORICAL:
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
-    elif source.format == PanelFormat.LOWERED:
-        tasks = (
-            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], LOWERED_TASK_SPEC_COLUMN)
-            for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
-        )
     else:
         tasks = (TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]) for row in _parquet_rows(root, TASK_SPEC_COLUMN))
     for task in tasks:
