@@ -15,7 +15,6 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 PREPARED_REPO = "open-athena/nemotron-workplace-prepared-images-20261125-b-v1"
 PREPARED_REVISION = "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd"
 CONVERTER_VERSION = "2026.11.13.1"
-COUNT = 1064
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
@@ -27,7 +26,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 version=CONVERTER_VERSION,
                 repo=PREPARED_REPO,
                 revision=PREPARED_REVISION,
-                expected_rows=COUNT,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

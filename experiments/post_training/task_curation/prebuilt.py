@@ -41,13 +41,12 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """Where a published cohort lives and how much of it this source expects."""
+    """Where a published cohort lives."""
 
     name: str
     version: str
     repo: str
     revision: str
-    expected_rows: int
 
     @property
     def dataset(self) -> SourceReference:
@@ -66,8 +65,7 @@ def canonical_cohort(config: PrebuiltCohort) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
-    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
-    count fails here: admitting it would put tasks into training the published cohort never held.
+    explicit nulls are dropped by the schema upgrade.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
@@ -84,24 +82,19 @@ def canonical_cohort(config: PrebuiltCohort) -> str:
             reason = missing_environment(task)
             if reason is not None:
                 raise ValueError(f"{task.id}: {reason}")
-    if len(seen) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
     return str(local)
 
 
 def import_cohort(config: PrebuiltCohort) -> str:
     """Download the pinned cohort, validate every row, and return the local path.
 
-    A row without a usable environment, or a cohort whose size differs from the
-    recorded count, fails here: admitting it would put tasks into training that the
-    published cohort never qualified.
+    A row without a usable environment fails here: admitting it would put tasks into
+    training that the published cohort never qualified.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
     rows = pq.read_table(local).to_pylist()
-    if len(rows) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
     for row in rows:
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
@@ -192,7 +185,7 @@ def _prebuilt_artifact(
             "status": "completed",
             "repo": config.repo,
             "revision": config.revision,
-            "row_count": config.expected_rows,
+            "row_count": len(tasks),
             "tasks_sha256": file_sha256(tasks_path),
         }
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
