@@ -18,9 +18,10 @@ nonzero gradient and returns D = 0 until then.
 Speed knobs (both change no math at their defaults):
 - ``mm``: precision of the fp32 GEMMs of the factor update and the direction. ``highest`` (the release's fp32) or
   ``bf16x3`` (three bf16 tensor-core passes, ~fp32 accuracy).
-- ``refresh_every`` k > 1: each step recomputes the roots of only a rolling 1/k of the batch (rows
-  [(t mod k) c, (t mod k) c + c), c = ceil(B / k)); the others keep the previous step's roots. Every root is then at
-  most k - 1 steps old, and the per-step root cost is 1/k. This changes the algorithm.
+- ``refresh_every`` k > 1: the roots are recomputed on updates t with t mod k == 0 and kept otherwise (the factors
+  still update every step), so every root is at most k - 1 steps old and the root cost per step is 1/k on average.
+  This changes the algorithm. (A rolling 1/k of the rows per step would smooth the step time, but which rows are
+  fresh would then depend on how the rows are split over devices.)
 """
 
 from __future__ import annotations
@@ -73,13 +74,9 @@ def warm_start(g, eps: float, root, mm):
     return Factors(s_a, s_b, root(s_a), root(s_b))
 
 
-def _refresh(count, s, p, root, k: int):
-    """Roots of the rolling chunk of rows (count mod k), previous roots elsewhere."""
-    rows = s.shape[0]
-    chunk = -(-rows // k)
-    start = jnp.minimum((count % k) * chunk, rows - chunk).astype(jnp.int32)
-    fresh = root(jax.lax.dynamic_slice_in_dim(s, start, chunk, axis=0))
-    return jax.lax.dynamic_update_slice_in_dim(p, fresh.astype(p.dtype), start, axis=0)
+def _refresh(count, s_a, s_b, p_a, p_b, root, k: int):
+    """Fresh roots on updates with count mod k == 0, the previous ones otherwise."""
+    return jax.lax.cond(count % k == 0, lambda: (root(s_a), root(s_b)), lambda: (p_a, p_b))
 
 
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
@@ -112,8 +109,8 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
         if refresh_every == 1:
             p_a, p_b = root(s_a), root(s_b)
         else:
-            # a matrix that warm-started this step keeps its warm-start roots (of S_0) until its chunk comes round
-            p_a, p_b = _refresh(count, s_a, f.p_a, root, refresh_every), _refresh(count, s_b, f.p_b, root, refresh_every)
+            # a matrix that warm-started this step keeps its warm-start roots (of S_0) until the next refresh
+            p_a, p_b = _refresh(count, s_a, s_b, f.p_a, f.p_b, root, refresh_every)
     with jax.named_scope("okls_dir"):
         d = dot(dot(p_a, nest), p_b)
     wait = unset & ~start  # no nonzero gradient yet: keep the factors unset

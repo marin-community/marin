@@ -601,7 +601,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     okls_mm: str = "highest"
     """okls kernel: precision of OKLS's fp32 GEMMs (``highest``, or ``bf16x3``; ``okls_impl=kernel`` only)."""
     okls_refresh_every: int = 1
-    """okls kernel: recompute a rolling 1/k of the inverse roots each step (k = 1: all, the release; kernel only)."""
+    """okls kernel: recompute the inverse roots on every k-th update only (k = 1: every update, the release; kernel
+    only). Changes the algorithm."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
