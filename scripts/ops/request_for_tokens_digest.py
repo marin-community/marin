@@ -36,7 +36,7 @@ class Board(NamedTuple):
     completed: int
 
 
-def open_board() -> Board:
+def read_board() -> Board:
     """Read every open job and the board's counts."""
     provider = marina_token_provider()
     jobs: list[Job] = []
@@ -113,4 +113,4 @@ def messages(board: Board, as_of: datetime) -> list[str]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--as-of", required=True, type=datetime.fromisoformat, help="Loom scheduled_at with UTC offset")
-    print(json.dumps(messages(open_board(), parser.parse_args().as_of)))
+    print(json.dumps(messages(read_board(), parser.parse_args().as_of)))
