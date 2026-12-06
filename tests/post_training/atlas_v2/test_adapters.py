@@ -29,6 +29,7 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
 )
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainTaskGraderBackend,
+    TaskCompendiumControlExecutor,
     convert_raw_rows_with_main_recipe,
 )
 from experiments.post_training.atlas_v2.adapters.marina_release import (
@@ -477,6 +478,25 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
     assert ctrl.oracle_tested == 1
     assert ctrl.oracle_pass_rate == 1.0
     assert ctrl.failures == []
+
+    # Verify TaskCompendiumControlExecutor delegates directly to taskcompendium.pipeline.controls.run_controls.
+    tc_executor = TaskCompendiumControlExecutor(
+        controls_by_source=(
+            {numina_source.info.id: numina_source.config.controls} if numina_source.config.controls is not None else None
+        ),
+    )
+    tc_ctrl = tc_executor.run_controls(
+        tasks=converted.tasks,
+        env_output={},
+        backend="local",
+        control_mode=ControlMode.NOOP_AND_ORACLE,
+        max_concurrency=2,
+    )
+    assert tc_ctrl.controls_tested == 1
+    assert tc_ctrl.noop_false_positives == 0
+    assert tc_ctrl.oracle_tested == 1
+    assert tc_ctrl.oracle_pass_rate == 1.0
+    assert tc_ctrl.failures == []
 
 
 class _FakeDaytonaClient:

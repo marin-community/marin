@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 4: dedup (format-agnostic within-source dedup, fingerprints, and static Atlas metadata)."""
+"""Stage 4: dedup (within-source dedup via taskcompendium.pipeline.fingerprints and static metadata)."""
 
 import hashlib
 import re
@@ -11,11 +11,24 @@ from uuid import UUID
 
 from finestore.rl.curation import GradingEnvironmentEvidence
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    Source,
+    TextMessage,
+)
+from taskcompendium.models import TaskSpec as TaskCompendiumSpec
+from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_digest
+from taskcompendium.source_fingerprints import SourceFingerprint
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
+    TASKCOMPENDIUM_SPEC_KEY,
     BackendType,
     GraderType,
     PrerequisiteMissingError,
@@ -24,6 +37,7 @@ from experiments.post_training.atlas_v2.models import (
     TaskFingerprint,
     TaskSpec,
     sha256_bytes,
+    sha256_json,
     slug,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
@@ -119,25 +133,42 @@ def derive_static_metadata(unique_tasks: list[TaskSpec]) -> StaticAtlasMetadata:
     )
 
 
+def _to_taskcompendium_spec(task: TaskSpec) -> TaskCompendiumSpec:
+    """Resolve the canonical taskcompendium TaskSpec for deduplication_key / semantic_digest."""
+    embedded = task.grader_config.get(TASKCOMPENDIUM_SPEC_KEY)
+    if isinstance(embedded, dict):
+        return TaskCompendiumSpec.model_validate(embedded)
+    return TaskCompendiumSpec(
+        id=task.task_id,
+        source=Source(dataset="atlas_v2", revision="0" * 40, row=task.task_id, importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content=normalize_prompt(task.prompt)),)),
+        grader=NoGrader(reason="atlas_v2_dedup_projection"),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+    )
+
+
 def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
-    """Deduplicate tasks by normalized prompt SHA-256, build fingerprints, and derive static metadata."""
-    seen_hashes: set[str] = set()
+    """Deduplicate tasks via taskcompendium.pipeline.fingerprints, build fingerprints, and derive static metadata."""
+    seen_keys: set[str] = set()
     unique_tasks: list[TaskSpec] = []
     fingerprints: list[TaskFingerprint] = []
     duplicate_count = 0
 
     for task in tasks:
-        norm = normalize_prompt(task.prompt)
-        prompt_sha = sha256_bytes(norm.encode("utf-8"))
-        if prompt_sha in seen_hashes:
+        tc_spec = _to_taskcompendium_spec(task)
+        dedup_key = deduplication_key(tc_spec)
+        if dedup_key in seen_keys:
             duplicate_count += 1
             continue
-        seen_hashes.add(prompt_sha)
+        seen_keys.add(dedup_key)
         unique_tasks.append(task)
+        norm = normalize_prompt(task.prompt)
         fingerprints.append(
             TaskFingerprint(
                 task_id=task.task_id,
-                prompt_sha256=prompt_sha,
+                prompt_sha256=semantic_digest(tc_spec, include_reference=False),
                 minhash=compute_minhash_signature(norm),
             )
         )
@@ -147,6 +178,33 @@ def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
         fingerprints=fingerprints,
         duplicate_count=duplicate_count,
         metadata=derive_static_metadata(unique_tasks),
+    )
+
+
+def build_source_fingerprint(dedup_out: DedupOutput, *, inputs: dict[str, str] | None = None) -> SourceFingerprint:
+    """Build canonical taskcompendium.source_fingerprints.SourceFingerprint from Stage 4 output."""
+    instruction_hashes = sorted({fp.prompt_sha256 for fp in dedup_out.fingerprints})
+    task_id_hashes = sorted({sha256_bytes(fp.task_id.encode("utf-8")) for fp in dedup_out.fingerprints})
+    combined_minhash: list[int] = []
+    if dedup_out.fingerprints and dedup_out.fingerprints[0].minhash:
+        width = len(dedup_out.fingerprints[0].minhash)
+        combined_minhash = [
+            min(fp.minhash[i] for fp in dedup_out.fingerprints if len(fp.minhash) > i) for i in range(width)
+        ]
+    return SourceFingerprint(
+        seed=0,
+        task_count=len(dedup_out.unique_tasks),
+        within_source_duplicates=dedup_out.duplicate_count,
+        sample_sha256=sha256_json(instruction_hashes),
+        sample=[],
+        instruction_minhash=combined_minhash,
+        instruction_hashes=instruction_hashes,
+        reference_hashes=[],
+        test_hashes=[],
+        task_id_hashes=task_id_hashes,
+        url_hashes=[],
+        lineage=[],
+        inputs=dict(inputs or {}),
     )
 
 
@@ -242,6 +300,7 @@ def run_dedup(
                 f"{sorted(VALID_SHARED_VS_SEPARATE_GRADER)} for {source_id!r}, got {meta.shared_vs_separate_grader!r}"
             )
         grading_env = compute_grading_environment_evidence(out.unique_tasks, evidence_url=tasks_uri)
+        source_fp = build_source_fingerprint(out, inputs={"tasks_sha256": tasks_sha256})
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
@@ -254,6 +313,7 @@ def run_dedup(
                     "tasks_sha256": tasks_sha256,
                     "fingerprints_uri": fp_uri,
                     "fingerprints_sha256": fp_sha256,
+                    "source_fingerprint_sha256": source_fp.sample_sha256,
                     "input_tasks": len(tasks),
                     "unique_tasks": len(out.unique_tasks),
                     "within_source_duplicates": out.duplicate_count,

@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from uuid import UUID
 
 _T = TypeVar("_T")
+TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 
 
 class SourceStatus(StrEnum):

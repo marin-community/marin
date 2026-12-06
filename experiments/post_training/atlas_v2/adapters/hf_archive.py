@@ -1,14 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Concrete Stage 2 UpstreamFetcher adapter backed by huggingface_hub.HfApi."""
+"""Concrete Stage 2 UpstreamFetcher adapter reusing task_curation.pipeline downloads."""
 
 import re
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub import HfApi, hf_hub_download, hf_hub_url
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.models import (
     IntegrityError,
@@ -17,6 +19,7 @@ from experiments.post_training.atlas_v2.models import (
     sha256_bytes,
 )
 from experiments.post_training.atlas_v2.stages.archive import RemoteFile
+from experiments.post_training.task_curation.pipeline import download_verified
 
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _DEFAULT_SKIP_FILENAMES: frozenset[str] = frozenset({".gitattributes", ".DS_Store"})
@@ -66,7 +69,14 @@ class HfApiClient(Protocol):
     ) -> HfDatasetInfo: ...
 
 
-def _default_hf_downloader(repo_id: str, filename: str, revision: str) -> bytes:
+def _download_hf_file(repo_id: str, filename: str, revision: str, *, expected_sha256: str | None) -> bytes:
+    """Download one HF dataset file, delegating verified streaming to task_curation.pipeline.download_verified."""
+    if expected_sha256 is not None:
+        url = hf_hub_url(repo_id=repo_id, filename=filename, revision=revision, repo_type="dataset")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dest = Path(tmp_dir) / Path(filename).name
+            download_verified(url, expected_sha256, StoragePath.parse(str(dest)))
+            return dest.read_bytes()
     local_path = hf_hub_download(
         repo_id=repo_id,
         filename=filename,
@@ -101,7 +111,7 @@ class HuggingFaceUpstreamFetcher:
         allowed_extensions: Sequence[str] | None = None,
     ) -> None:
         self._api: HfApiClient = api if api is not None else HfApi()
-        self._downloader: FileDownloader = downloader if downloader is not None else _default_hf_downloader
+        self._downloader: FileDownloader | None = downloader
         self._max_files = max_files
         self._allowed_extensions = tuple(ext.lower() for ext in allowed_extensions) if allowed_extensions else None
 
@@ -138,9 +148,13 @@ class HuggingFaceUpstreamFetcher:
         for sibling in selected:
             rfilename = sibling.rfilename
             relpath = rfilename[len(subpath_prefix) :] if subpath_prefix is not None else rfilename
-            data = self._downloader(upstream.repo, rfilename, resolved_sha)
+            lfs_sha = _extract_lfs_sha256(sibling.lfs)
+            if self._downloader is not None:
+                data = self._downloader(upstream.repo, rfilename, resolved_sha)
+            else:
+                data = _download_hf_file(upstream.repo, rfilename, resolved_sha, expected_sha256=lfs_sha)
 
-            expected_sha = _extract_lfs_sha256(sibling.lfs) or sha256_bytes(data)
+            expected_sha = lfs_sha or sha256_bytes(data)
             expected_size = sibling.size if sibling.size is not None else len(data)
 
             files.append(

@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Async enrichment: cross_source_overlap over Stage 4 fingerprints.parquet."""
+"""Async enrichment: cross_source_overlap reusing taskcompendium.source_fingerprints."""
 
 from dataclasses import dataclass
+
+from taskcompendium.source_fingerprints import DuplicateLabel, PairVerdict
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -22,6 +24,26 @@ class PairwiseOverlap:
     exact_containment: float
     minhash_jaccard: float
     shared_exact_prompts: int
+    verdict: PairVerdict
+
+
+def _classify_pair_verdict(
+    *,
+    exact_containment: float,
+    minhash_jaccard: float,
+    size_a: int,
+    size_b: int,
+) -> PairVerdict:
+    overlap = max(exact_containment, minhash_jaccard)
+    if overlap >= 0.95 and min(size_a, size_b) >= 0.9 * max(size_a, size_b, 1):
+        label = DuplicateLabel.DUPLICATE
+    else:
+        label = DuplicateLabel.PARTIAL_OVERLAP
+    return PairVerdict(
+        label=label,
+        overlap_fraction=min(1.0, max(0.0, overlap)),
+        reason=f"exact_containment={exact_containment:.3f}, minhash_jaccard={minhash_jaccard:.3f}",
+    )
 
 
 def _minhash_jaccard(sigs_a: list[tuple[int, ...]], sigs_b: list[tuple[int, ...]]) -> float:
@@ -76,6 +98,12 @@ def compute_cross_source_overlap(
             mh_jacc = _minhash_jaccard(minhash_sigs[sid_a], minhash_sigs[sid_b])
 
             if exact_cont >= exact_threshold or mh_jacc >= jaccard_threshold:
+                verdict = _classify_pair_verdict(
+                    exact_containment=exact_cont,
+                    minhash_jaccard=mh_jacc,
+                    size_a=len(set_a),
+                    size_b=len(set_b),
+                )
                 overlaps.append(
                     PairwiseOverlap(
                         source_a=sid_a,
@@ -83,6 +111,7 @@ def compute_cross_source_overlap(
                         exact_containment=exact_cont,
                         minhash_jaccard=mh_jacc,
                         shared_exact_prompts=shared,
+                        verdict=verdict,
                     )
                 )
                 adjacency[sid_a].add(sid_b)

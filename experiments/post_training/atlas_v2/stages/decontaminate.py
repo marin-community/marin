@@ -1,12 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 8: decontaminate (per-source lexical n-gram scan against pinned eval benchmarks)."""
+"""Stage 8: decontaminate (bloom-filter paragraph-overlap decontamination via marin.datakit.decon)."""
 
-import re
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from marin.datakit import decon as datakit_decon
+from marin.datakit.decon import (
+    DEFAULT_PARAGRAPH_DELIMITER,
+    NGramConfig,
+)
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -23,23 +27,35 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DECONTAM_LEASE_TTL = 1200
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+DEFAULT_BLOOM_FPR = 1e-9
 
 
-def _extract_ngrams(text: str, n: int) -> set[str]:
-    tokens = _TOKEN_RE.findall(text.lower())
-    if len(tokens) < n:
-        return {" ".join(tokens)} if tokens else set()
-    return {" ".join(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
+def _normalize_for_decon(text: str) -> str:
+    return text.strip().lower()
+
+
+def _iter_bloom_features(text: str, ngram: NGramConfig) -> list[int]:
+    """Extract canonical marin.datakit.decon bloom feature hashes over paragraphs."""
+    hashes: list[int] = []
+    for paragraph in datakit_decon._iter_paragraphs(_normalize_for_decon(text), DEFAULT_PARAGRAPH_DELIMITER):
+        tokens = paragraph.split()
+        short_exact = datakit_decon._short_exact_feature_from_tokens(tokens, ngram.ngram_length)
+        if short_exact is not None:
+            hashes.append(datakit_decon._bloom_hash(short_exact))
+            continue
+        for feature in datakit_decon._extract_token_ngrams(tokens, ngram.ngram_length, ngram.stride):
+            hashes.append(datakit_decon._bloom_hash(feature))
+    return hashes
 
 
 @dataclass(frozen=True)
 class BenchmarkCorpusPin:
-    """Pinned eval benchmark texts for lexical n-gram decontamination."""
+    """Pinned eval benchmark corpus backed by marin.datakit.decon bloom filters."""
 
     name: str
     benchmarks: dict[str, tuple[str, ...]]
     ngram_size: int = 8
+    overlap_threshold: float = 0.0
 
     @property
     def sha256(self) -> str:
@@ -47,17 +63,34 @@ class BenchmarkCorpusPin:
             {
                 "name": self.name,
                 "ngram_size": self.ngram_size,
+                "overlap_threshold": self.overlap_threshold,
                 "benchmarks": {k: list(v) for k, v in sorted(self.benchmarks.items())},
             }
         )
 
-    def build_index(self) -> dict[str, set[str]]:
-        index: dict[str, set[str]] = {}
+    def ngram_config(self) -> NGramConfig:
+        return NGramConfig(
+            ngram_length=self.ngram_size,
+            overlap_threshold=self.overlap_threshold,
+            stride=1,
+            min_matched_features=1,
+        )
+
+    def build_blooms(self) -> dict[str, datakit_decon.dupekit.Bloom]:
+        """Build one marin.datakit.decon dupekit.Bloom per pinned benchmark."""
+        ngram = self.ngram_config()
+        blooms: dict[str, datakit_decon.dupekit.Bloom] = {}
         for bench_name, texts in self.benchmarks.items():
+            feature_hashes: list[int] = []
             for sample_text in texts:
-                for gram in _extract_ngrams(sample_text, self.ngram_size):
-                    index.setdefault(gram, set()).add(bench_name)
-        return index
+                feature_hashes.extend(_iter_bloom_features(sample_text, ngram))
+            if not feature_hashes:
+                continue
+            bf = datakit_decon.dupekit.Bloom(max(len(feature_hashes), 16), DEFAULT_BLOOM_FPR)
+            for h in feature_hashes:
+                bf.add(h)
+            blooms[bench_name] = bf
+        return blooms
 
 
 @dataclass(frozen=True)
@@ -68,35 +101,38 @@ class DecontaminationHits:
 
 
 def scan_lexical_contamination(tasks: list[TaskSpec], corpus: BenchmarkCorpusPin) -> DecontaminationHits:
-    """Scan retained tasks against the pinned benchmark corpus n-gram index."""
-    index = corpus.build_index()
-    if not index:
+    """Scan retained tasks against pinned benchmark bloom filters via marin.datakit.decon."""
+    blooms = corpus.build_blooms()
+    if not blooms:
         return DecontaminationHits()
 
+    ngram = corpus.ngram_config()
     contaminated_ids: set[str] = set()
     per_benchmark: dict[str, int] = {}
     matches_sample: list[dict[str, str]] = []
 
     for task in tasks:
-        grams = _extract_ngrams(task.prompt, corpus.ngram_size)
+        paragraphs = list(datakit_decon._iter_paragraphs(_normalize_for_decon(task.prompt), DEFAULT_PARAGRAPH_DELIMITER))
         matched_benchmarks: set[str] = set()
-        first_gram: str | None = None
-        for gram in grams:
-            benches = index.get(gram)
-            if benches:
-                matched_benchmarks.update(benches)
-                if first_gram is None:
-                    first_gram = gram
+        max_overlap = 0.0
+        for bench_name, bf in blooms.items():
+            for paragraph in paragraphs:
+                ov = datakit_decon._paragraph_overlap_matches_and_presence(paragraph, bf, ngram)
+                is_hit = ov.score > 0.0 if corpus.overlap_threshold <= 0.0 else ov.score >= corpus.overlap_threshold
+                if is_hit:
+                    matched_benchmarks.add(bench_name)
+                    max_overlap = max(max_overlap, ov.score)
+                    break
         if matched_benchmarks:
             contaminated_ids.add(task.task_id)
             for b in matched_benchmarks:
                 per_benchmark[b] = per_benchmark.get(b, 0) + 1
-            if len(matches_sample) < 25 and first_gram is not None:
+            if len(matches_sample) < 25:
                 matches_sample.append(
                     {
                         "task_id": task.task_id,
                         "benchmarks": ",".join(sorted(matched_benchmarks)),
-                        "matched_ngram": first_gram,
+                        "overlap": f"{max_overlap:.4f}",
                     }
                 )
 

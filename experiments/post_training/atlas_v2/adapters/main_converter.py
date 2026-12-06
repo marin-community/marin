@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationTrace,
@@ -18,16 +19,28 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
+from taskcompendium.pipeline.controls import (
+    _empty_submission,
+    reference_reply,
+    run_controls,
+)
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.models import CheckStatus, Controls, ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.source_verification import REJECTING_CHECK_STATUSES
 from taskcompendium.runtime.task_grading import grade_answer
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import GradeExecutionResult
-from experiments.post_training.atlas_v2.models import GraderType, RLSource, TaskSpec
+from experiments.post_training.atlas_v2.models import (
+    TASKCOMPENDIUM_SPEC_KEY,
+    ControlMode,
+    GraderType,
+    RLSource,
+    TaskSpec,
+)
+from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
-
-TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 
 
 @dataclass(frozen=True)
@@ -179,4 +192,116 @@ class MainTaskGraderBackend:
             reward=None,
             exit_code=1,
             stderr=str(result.error or f"Unexpected grading outcome: {result.status.value}"),
+        )
+
+
+class TaskCompendiumControlExecutor:
+    """Stage 6 RuntimeControlExecutor delegating directly to taskcompendium.pipeline.controls.run_controls.
+
+    Executes both in-process and shellbox/container-placed graders via origin/main's canonical
+    control runner, translating VerificationReport checks into Atlas v2 ControlRunResult so Stage 6's
+    mandatory LLM failure triage and UnresolvableSourceInfraBlock gate operate on top of it.
+    """
+
+    def __init__(
+        self,
+        *,
+        controls_by_source: Mapping[str, Controls] | None = None,
+        machines: ShellboxContext | None = None,
+        judge_connection: JudgeConnection | None = None,
+    ) -> None:
+        self._controls_by_source = dict(controls_by_source or {})
+        self._machines = machines
+        self._judge_connection = judge_connection
+
+    def run_controls(
+        self,
+        *,
+        tasks: list[TaskSpec],
+        env_output: dict[str, Any],
+        backend: str,
+        control_mode: ControlMode,
+        max_concurrency: int,
+    ) -> ControlRunResult:
+        _ = (env_output, backend, max_concurrency)
+        noop_fp = 0
+        oracle_attempted = 0
+        oracle_passed = 0
+        failures: list[ControlFailure] = []
+
+        for task in tasks:
+            raw_spec = task.grader_config.get(TASKCOMPENDIUM_SPEC_KEY)
+            if not isinstance(raw_spec, dict):
+                failures.append(
+                    ControlFailure(
+                        task_id=task.task_id,
+                        control_kind="infra",
+                        reward=None,
+                        exit_code=1,
+                        stderr=f"Task {task.task_id!r} missing {TASKCOMPENDIUM_SPEC_KEY!r} for run_controls",
+                    )
+                )
+                continue
+
+            tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
+            source_id = str(task.metadata.get("source_id") or "")
+            controls = self._controls_by_source.get(source_id) or Controls(
+                golden=reference_reply if task.reference_solution is not None else None,
+                negative=_empty_submission,
+            )
+
+            report = run_controls(
+                tc_spec,
+                controls=controls,
+                machines=self._machines,
+                judge_connection=self._judge_connection,
+            )
+            for check in report.checks:
+                if check.status == CheckStatus.INFRA_ERROR:
+                    failures.append(
+                        ControlFailure(
+                            task_id=task.task_id,
+                            control_kind="infra",
+                            reward=None,
+                            exit_code=1,
+                            stderr=check.detail or f"{check.check} infra_error",
+                        )
+                    )
+                    continue
+                if check.check == "negative":
+                    if check.status in REJECTING_CHECK_STATUSES:
+                        noop_fp += 1
+                        failures.append(
+                            ControlFailure(
+                                task_id=task.task_id,
+                                control_kind="noop",
+                                reward=1.0,
+                                exit_code=0,
+                                stderr=check.detail or "negative control failed",
+                            )
+                        )
+                elif check.check == "golden" and control_mode == ControlMode.NOOP_AND_ORACLE:
+                    if check.status == CheckStatus.SKIPPED:
+                        continue
+                    oracle_attempted += 1
+                    if check.status == CheckStatus.PASS:
+                        oracle_passed += 1
+                    else:
+                        failures.append(
+                            ControlFailure(
+                                task_id=task.task_id,
+                                control_kind="oracle",
+                                reward=0.0,
+                                exit_code=1,
+                                stderr=check.detail or f"golden control {check.status.value}",
+                            )
+                        )
+
+        oracle_pass_rate = (oracle_passed / oracle_attempted) if oracle_attempted > 0 else None
+        return ControlRunResult(
+            controls_tested=len(tasks),
+            noop_false_positives=noop_fp,
+            oracle_tested=oracle_attempted,
+            oracle_pass_rate=oracle_pass_rate,
+            failures=failures,
         )

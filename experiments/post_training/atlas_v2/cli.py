@@ -14,10 +14,9 @@ from uuid import uuid4
 
 import click
 
-from experiments.post_training.atlas_v2.adapters.daytona_env import ConcurrentRuntimeControlExecutor
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
-    MainTaskGraderBackend,
+    TaskCompendiumControlExecutor,
 )
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -439,7 +438,13 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
             upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
             env_builder=NoopEnvBuilder(),
             runtime_runner=(
-                ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
+                TaskCompendiumControlExecutor(
+                    controls_by_source=(
+                        {source_id: raw_source.config.controls}
+                        if isinstance(raw_source.config, CurationRecipe) and raw_source.config.controls is not None
+                        else None
+                    )
+                )
                 if use_real_grader
                 else _CleanRoomRuntimeRunner()
             ),

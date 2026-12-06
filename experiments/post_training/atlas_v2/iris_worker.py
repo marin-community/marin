@@ -15,7 +15,6 @@ import click
 from marin.inference.openai_chat import OpenAIChatClient
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
-    ConcurrentRuntimeControlExecutor,
     DaytonaEnvBuilder,
     DaytonaSdkBuildBackend,
 )
@@ -27,7 +26,7 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
 )
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
-    MainTaskGraderBackend,
+    TaskCompendiumControlExecutor,
 )
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
@@ -62,6 +61,7 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT
+from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
 _REMOTE_STORAGE_PREFIXES = ("s3://", "gs://", "r2://")
@@ -291,12 +291,17 @@ def main(
         if fixture_dir is not None
         else HuggingFaceUpstreamFetcher()
     )
+    controls_by_source = {
+        sid: src.config.controls
+        for sid, src in selected_raw.items()
+        if isinstance(src.config, CurationRecipe) and src.config.controls is not None
+    }
     deps = PerSourceDeps(
         store=store,
         license_fetcher=StaticLicenseFetcher(licenses_by_repo),
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
-        runtime_runner=ConcurrentRuntimeControlExecutor(MainTaskGraderBackend()),
+        runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),

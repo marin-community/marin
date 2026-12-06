@@ -1,10 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 5: build_env (targeted Dockerfile checks + Daytona build & startup timeout validation)."""
+"""Stage 5: build_env (Dockerfile validation via task_curation.environment + Daytona timing)."""
 
 import math
-import re
 from dataclasses import asdict, dataclass
 from typing import Protocol
 from uuid import UUID
@@ -24,10 +23,14 @@ from experiments.post_training.atlas_v2.models import (
     slug,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
+from experiments.post_training.task_curation.environment import (
+    dockerfile_instructions,
+    dockerfile_lines,
+)
+from experiments.post_training.task_curation.environment_fidelity import FROM as DOCKERFILE_FROM_RE
 
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
-_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<image>\S+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -59,21 +62,29 @@ class EnvBuilder(Protocol):
 
 
 def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
-    """Check a Dockerfile for non-empty content, pinned FROM base images, no --privileged, and positive timeout.
+    """Reject empty Dockerfiles, missing/unpinned/:latest FROM images, --privileged, or non-positive startup timeout."""
+    try:
+        lines = dockerfile_lines(env.dockerfile)
+        instructions = dockerfile_instructions(env.dockerfile)
+    except ValueError as exc:
+        return str(exc)
 
-    Returns an error string if a targeted rule fails, or None if all targeted checks pass.
-    """
-    lines = [line.strip() for line in env.dockerfile.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not lines:
         return "empty Dockerfile"
 
     from_images: list[str] = []
-    for line in lines:
+    for line, keyword in zip(lines, instructions, strict=True):
         if "--privileged" in line:
             return "forbidden --privileged flag in Dockerfile"
-        match = _FROM_RE.match(line)
-        if match:
-            from_images.append(match.group("image"))
+        if keyword != "FROM":
+            continue
+        tokens = line.split()[1:]
+        while tokens and tokens[0].startswith("--"):
+            tokens.pop(0)
+        if tokens:
+            from_images.append(tokens[0])
+        elif match := DOCKERFILE_FROM_RE.match(line):
+            from_images.append(match.group(1))
 
     if not from_images:
         return "Dockerfile missing FROM instruction"

@@ -10,7 +10,6 @@ Stage 7 QC delegates directly to the existing origin/main assessment pipeline:
 """
 
 import json
-import os
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -37,7 +36,7 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
     FailureTriageDecision,
     TriageSummary,
 )
-from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT, resolve_glm_base_url
+from experiments.post_training.glm import GLM_REQUEST_TIMEOUT, resolve_glm_base_url
 
 TRIAGE_SYSTEM_PROMPT = (
     "You are an RL dataset runtime failure-triage judge. For each failed task, classify the root cause "
@@ -202,10 +201,10 @@ def run_taskcompendium_assessment(
     cache_root: str,
     sampling: AssessmentSampling,
     model: AssessmentModel,
+    token: str,
     rubric: str = ASSESSMENT_RUBRIC,
     base_url: str | None = None,
     relay_job: str | None = None,
-    token: str | None = None,
     max_concurrent: int = 8,
 ) -> None:
     """Run origin/main's exact prepare_assessment + grade_assessment pipeline over OpenAIChatClient."""
@@ -216,10 +215,9 @@ def run_taskcompendium_assessment(
         output_root=inputs_root,
     )
     resolved_base_url = base_url or resolve_glm_base_url(relay_job)
-    resolved_token = token or os.environ[GLM_BULK_TOKEN_ENV]
     submit = partial(
         chat_output,
-        OpenAIChatClient(resolved_base_url, resolved_token, timeout=GLM_REQUEST_TIMEOUT),
+        OpenAIChatClient(resolved_base_url, token, timeout=GLM_REQUEST_TIMEOUT),
         max_concurrent=max_concurrent,
     )
     grade_assessment(
