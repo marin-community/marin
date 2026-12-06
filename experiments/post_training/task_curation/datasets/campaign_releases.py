@@ -4,9 +4,9 @@
 """Published campaign cohorts and runnable rebuilt releases.
 
 Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
-Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
-admit their published tasks without repeating conversion. Their qualification
-evidence and oversight levels describe the checks behind admission.
+The prebuilt importers validate and admit tasks published as lowered envelopes
+or canonical task specs without repeating conversion. Each cohort's qualification
+evidence and oversight level describe the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
@@ -129,7 +129,6 @@ def _rebuilt_cohort(
 
 
 def _canonical_cohort(config: PrebuiltCohort, info: SourceInfo) -> RlDataSource[PrebuiltCohort]:
-    """A cohort published as canonical task specs rather than lowered envelopes."""
     return _cohort(import_canonical_prebuilt, config, info)
 
 

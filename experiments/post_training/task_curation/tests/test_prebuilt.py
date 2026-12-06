@@ -71,7 +71,6 @@ def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, .
 
 
 def _canonical_row(task_id: str) -> dict:
-    """A canonical ``task_spec`` row serialized from a valid task fixture."""
     spec = _task(task_id)["lowered_task_spec"]
     document = json.loads(spec)["task"]
     serialized = json.dumps(document)

@@ -64,10 +64,9 @@ TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
 
 def import_canonical_cohort(config: PrebuiltCohort) -> str:
-    """Download a cohort published as canonical task specs, validating every row.
+    """Download and validate a pinned canonical cohort, then return its local path.
 
-    A cohort whose size differs from the recorded count, or whose rows fail schema or hash
-    validation, fails here: admitting it would put tasks into training the published cohort never held.
+    Each row's SHA-256 digest covers the stored task spec JSON string.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
@@ -131,7 +130,6 @@ class PrebuiltImport:
 
 
 def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     return [
         (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row[TASK_PATH_COLUMN])
         for row in _table_rows(local)
@@ -139,7 +137,6 @@ def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """Parse canonical task specs from a validated parquet file."""
     return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row[TASK_PATH_COLUMN]) for row in _table_rows(local)]
 
 
@@ -152,14 +149,14 @@ CANONICAL_FORMAT = _PublishedFormat(import_canonical_cohort, _canonical_rows)
 
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
-    """Read a published lowered cohort back and admit its tasks."""
+    """Admit tasks from a cohort published as lowered envelopes."""
     return _prebuilt_artifact(source, options, LOWERED_FORMAT)
 
 
 def import_canonical_prebuilt(
     source: RlDataSource[PrebuiltCohort], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
-    """Read a cohort published as canonical task specs back and admit its tasks."""
+    """Admit tasks from a cohort published as canonical task specs."""
     return _prebuilt_artifact(source, options, CANONICAL_FORMAT)
 
 
@@ -168,7 +165,6 @@ def _prebuilt_artifact(
     options: PipelineOptions,
     published_format: _PublishedFormat,
 ) -> ArtifactStep[CampaignArtifact]:
-    """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
         raise ValueError(f"Published cohort is excluded pending qualification: {source.name}")
     config = source.config
