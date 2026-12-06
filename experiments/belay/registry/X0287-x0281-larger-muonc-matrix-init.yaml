@@ -107,6 +107,19 @@ trials:
   commit: adb8dcc332
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t006
+  variant: X0281 + muonc_init_mult start
+  rung: competitive-d1280
+  protocol: equal_steps
+  batch: X0287
+  date: '2026-12-06'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0287
+  wandb: []
+  settings:
+    muonc_init_mult: '2.828'
+  commit: d00229d1c0
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 7
   rationale: -0.0295 (v2) / -0.0261 (v1) at competitive-d768 only; equal time, full ladder and MFU not run -> 7
