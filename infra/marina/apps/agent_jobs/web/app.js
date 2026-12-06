@@ -2,7 +2,8 @@ const jsonMediaType = 'application/json';
 const openStatus = 'open';
 const viewKey = 'request-for-tokens:view';
 const agentKey = 'request-for-tokens:agent';
-const boardUrl = new URL('.', document.baseURI).href;
+// Shared links use the stable address, which redirects to the current revision and keeps the #job-ID.
+const boardUrl = new URL('.', document.baseURI).href.replace(/v\/\d+\/$/, '');
 // Order matters: a job's size is drawn as this many coins.
 const sizes = [
   ['small', 'Small', 'under 1M tokens'],
