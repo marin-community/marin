@@ -22,6 +22,8 @@ from experiments.tool_conversion.kernel import kernel_command
 HEADER = re.compile(r"<\|start_header_id\|>(system|user|assistant|tool|ipython)<\|end_header_id\|>")
 CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 THOUGHT = re.compile(r"<\|start_think\|>(.*?)<\|end_think\|>", re.DOTALL)
+# A declaration block sits on its own lines; the template sentence "within <tools> </tools> tags" is prose.
+TOOLS_BLOCK = re.compile(r"^<tools>\n(.*?)\n</tools>$", re.DOTALL | re.MULTILINE)
 RESULT = re.compile(r'(\s*<tool_response(?: name="([^"]+)")?>)(.*)(</tool_response>\s*)', re.DOTALL)
 KERNEL_ARGUMENTS = {
     "stateful_python_code_exec": "code",
@@ -165,7 +167,7 @@ def tool_definitions(turns: list[Turn]) -> dict[str, dict]:
     for turn in turns:
         if turn.role != "system":
             continue
-        for block in re.findall(r"<tools>(.*?)</tools>", turn.body, re.DOTALL):
+        for block in TOOLS_BLOCK.findall(turn.body):
             remaining = block.strip()
             while remaining:
                 tool, end = decoder.raw_decode(remaining)
@@ -443,11 +445,9 @@ def _rewrite_declarations(
         if turn.role == "system":
             if "think-to-assistant-v1" in rules:
                 turn.body = turn.body.replace("Reasoning: /nothink", "Reasoning: /think")
-            turn.body = re.sub(
-                r"<tools>.*?</tools>",
+            turn.body = TOOLS_BLOCK.sub(
                 lambda _: "<tools>\n" + "\n".join(json.dumps(t, ensure_ascii=False) for t in tools) + "\n</tools>",
                 turn.body,
-                flags=re.DOTALL,
             )
     return tools
 
