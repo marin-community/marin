@@ -353,13 +353,19 @@ def _with_probe_tokens(
     batch_size = batch_schedule.batch_size_at_step(0)
     if any(segment.value != batch_size for segment in batch_schedule.segments):
         raise ValueError("probe tokens need a constant batch size")
-    _, shuffle_key = jax.random.split(key)
-    sets = data_config.train_sets(Axis("position", max_seq_len), key=shuffle_key, initial_batch_size=batch_size)
-    if PROBE_COMPONENT not in sets:
+    if PROBE_COMPONENT not in data_config.components:
         raise ValueError(f"probe_tokens_per_batch needs a {PROBE_COMPONENT!r} data component")
+    # train_sets skips zero-weight components, so read the probe set from a config where it is the only one.
+    probe_config = dataclasses.replace(
+        data_config,
+        components={PROBE_COMPONENT: data_config.components[PROBE_COMPONENT]},
+        train_weights={PROBE_COMPONENT: 1.0},
+    )
+    _, shuffle_key = jax.random.split(key)
+    probe = probe_config.train_sets(Axis("position", max_seq_len), key=shuffle_key, initial_batch_size=batch_size)
     return ProbeInjectedDataset(
         train_dataset,
-        sets[PROBE_COMPONENT].map(_with_segment_ids),
+        probe[PROBE_COMPONENT].map(_with_segment_ids),
         batch_size=batch_size,
         seq_len=max_seq_len,
         tokens_per_batch=tokens_per_batch,
