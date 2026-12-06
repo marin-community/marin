@@ -403,9 +403,9 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
     )
 
 
-def _parse_task_spec(raw: str, column: str) -> TaskSpec:
+def _parse_task_spec(raw: str, *, lowered: bool) -> TaskSpec:
     document = json.loads(raw, object_pairs_hook=unique_object)
-    return TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
+    return TaskSpec.model_validate(document["task"] if lowered else document)
 
 
 def _panel_source_tasks(
@@ -425,7 +425,7 @@ def _panel_source_tasks(
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
     elif source.format == PanelFormat.LOWERED:
         tasks = (
-            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], LOWERED_TASK_SPEC_COLUMN)
+            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], lowered=True)
             for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
         )
     else:
@@ -494,7 +494,7 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     receipt = source.validation_receipt
     if receipt is not None:
-        return _validation_receipt_attempts(source, receipt)
+        return _validated_first_use_attempts(source, receipt)
     admission = source.admission
     if admission is None:
         raise ValueError(f"Released source requires admission evidence: {source.uri}")
@@ -521,13 +521,11 @@ def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     return attempts
 
 
-def _validation_receipt_attempts(source: ReleasedSource, receipt: ValidationReceipt) -> list[dict[str, Any]]:
-    """Admit a first-use release through its publisher's validation receipt.
+def _validated_first_use_attempts(source: ReleasedSource, receipt: ValidationReceipt) -> list[dict[str, Any]]:
+    """Read a first-use receipt, refusing a stale digest or missing named checks.
 
-    The receipt is read and pinned by SHA-256; when it names checks, each must appear
-    in the document. The selection's summary records the receipt URI, digest and
-    checks, so a first-use admission cites published validation evidence instead of
-    prior training attempts.
+    Returns no attempts: a first-use release has no prior probe history, so the
+    receipt itself is the admission evidence the selection records.
     """
     contents = StoragePath(receipt.uri).read_bytes()
     if hashlib.sha256(contents).hexdigest() != receipt.sha256:
@@ -593,7 +591,7 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
     released = set()
     for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            task = _parse_task_spec(raw, column)
+            task = _parse_task_spec(raw, lowered=source.format == PanelFormat.LOWERED)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
@@ -821,12 +819,10 @@ def prepare(config: SelectionConfig) -> None:
             yield from annotations
             for batch in pq.ParquetFile(directory / TRAIN_FILENAME).iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 for value in batch.to_pylist():
-                    task = TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN])
-                    tags = TaskStrata.model_validate({key: value[key] for key in TaskStrata.model_fields})
-                    training_family_counts[tags.family] += 1
-                    row = _selection_row(task, tags, state=MembershipState.ACTIVE)
+                    training_family_counts[value["family"]] += 1
+                    row = _active_selection_row(value)
                     if row.grader_kind == GraderKind.HARNESS:
-                        harness_datasets.add(task.source.dataset)
+                        harness_datasets.add(TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN]).source.dataset)
                     yield row.model_dump(mode="json")
 
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
