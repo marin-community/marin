@@ -11,7 +11,7 @@ from typing import Any
 
 from finestore.rl.difficulty import DifficultyGap, MeasurementStatus, _wilson_interval
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.task_key import TaskKey
+from taskcompendium.task_key import TaskKey, format_task_key, parse_task_key
 
 
 class TrialStatus(StrEnum):
@@ -42,6 +42,8 @@ class Panel:
             raise ValueError("A panel must contain between one and sample_size tasks")
         if len(set(self.task_keys)) != len(self.task_keys):
             raise ValueError("Duplicate panel task identity")
+        if any(parse_task_key(format_task_key(key.source_id, key.task_id)) != key for key in self.task_keys):
+            raise ValueError("Panel task identity must round-trip through the canonical TaskKey encoding")
         if any(key.source_id != self.source_id for key in self.task_keys):
             raise ValueError("Panel keys must belong to its source")
 

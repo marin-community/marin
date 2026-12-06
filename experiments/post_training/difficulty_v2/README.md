@@ -24,8 +24,9 @@ a new panel.
 ## Execution and resume
 
 Run D1 and D2 on an Iris worker in the same region as the task and trace bucket.
-The CLI rejects these commands on macOS. The operator supplies an Iris job ID;
-the module does not launch jobs or move artifacts between regions.
+The CLI requires Linux and canonical Iris job metadata matching `--region`.
+The operator must declare the actual bucket region; the CLI does not discover
+bucket locations. The module does not launch jobs or move artifacts between regions.
 
 D2 acquires a `(panel_id, solver_id)` SQL lease with an atomic conditional
 upsert. Another worker cannot claim a live lease, including with the same run ID.
@@ -93,8 +94,7 @@ reconstruction of earlier seals.
 
 ## Commands
 
-Initialize against an Atlas v2 database. `schema.sql` mirrors the SQLAlchemy
-metadata and includes the existing seal tables with `IF NOT EXISTS`.
+Initialize against an Atlas v2 database. `schema.sql` is generated from the SQLAlchemy metadata and includes the existing seal tables with `IF NOT EXISTS`.
 Initialization does not alter or migrate existing tables.
 
 ```bash
@@ -111,9 +111,9 @@ Inside the regional Iris worker, with task and output buckets in that region:
 
 ```bash
 uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" sample_panel \
-  --iris-job-id "$IRIS_JOB_ID" --sample-size 100 --seed 0
+  --region "$REGION" --sample-size 100 --seed 0
 uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" run_trials \
-  --iris-job-id "$IRIS_JOB_ID" --panel-id "$PANEL_ID" --solvers solvers.json \
+  --region "$REGION" --panel-id "$PANEL_ID" --solvers solvers.json \
   --base-url "$SOLVER_URL" --token-env SOLVER_TOKEN --timeout 600 \
   --shellbox-config shellbox.json --trace-root "$REGIONAL_TRACE_ROOT"
 ```
@@ -135,6 +135,8 @@ uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" 
 uv run pytest tests/post_training/difficulty_v2/ -q
 uv run pytest tests/post_training/difficulty_v2/ -q \
   --difficulty-postgres-dsn postgresql+psycopg2://localhost/difficulty_test
+uv run python -m experiments.post_training.difficulty_v2.db > /tmp/difficulty-schema.sql
+diff -u experiments/post_training/difficulty_v2/schema.sql /tmp/difficulty-schema.sql
 uv run pyrefly check
 uv run pyrefly check experiments/post_training/difficulty_v2/*.py
 ./infra/pre-commit.py --all-files --fix

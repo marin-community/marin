@@ -22,7 +22,7 @@ from experiments.post_training.difficulty_v2.models import Panel, SourcePin
 
 
 def read_tasks(store: ObjectStore, source: SourcePin) -> dict[str, TaskSpec]:
-    """Verify the pinned parquet and decode #12948's canonical TaskCompendium payloads."""
+    """Verify the pinned parquet and decode Atlas v2's canonical TaskCompendium payloads."""
     rows = store.read_parquet_verified(source.tasks_uri, source.tasks_sha256)
     tasks: dict[str, TaskSpec] = {}
     for row in rows:

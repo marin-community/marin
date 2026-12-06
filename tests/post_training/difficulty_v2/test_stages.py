@@ -7,6 +7,7 @@ import io
 import json
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,7 +24,16 @@ from experiments.post_training.atlas_v2.models import IntegrityError as ObjectIn
 from experiments.post_training.atlas_v2.models import LockHeldError
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.difficulty_v2.cli import main
-from experiments.post_training.difficulty_v2.db import LOCKS, SEAL_CELLS, SEAL_LOADS, SEALS, TRIALS, DifficultyDb
+from experiments.post_training.difficulty_v2.db import (
+    LOCKS,
+    PANELS,
+    SEAL_CELLS,
+    SEAL_LOADS,
+    SEALS,
+    TRIALS,
+    DifficultyDb,
+    postgres_schema,
+)
 from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin, Trial, TrialStatus
 from experiments.post_training.difficulty_v2.run_trials import RuntimeGrader, run_trials, run_with_runtime
 from experiments.post_training.difficulty_v2.sample_panel import panel_id, read_tasks, sample_panel
@@ -66,7 +76,7 @@ def execute(
     )
 
 
-def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, source, tasks, tmp_path):
+def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, source, tmp_path):
     panel = sample_panel(db, store, sample_size=2)[0]
     assert len(panel.task_keys) == 2
     assert any(key.task_id == "task::0" for key in panel.task_keys)
@@ -370,3 +380,16 @@ def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source,
     assert report["cells"][0]["pass_rate"] == 1.0
     with db.engine.connect() as conn:
         assert conn.execute(select(func.sum(TRIALS.c.prompt_tokens))).scalar_one() == 14
+
+
+def test_deployment_ddl_matches_the_writer_and_gap_taxonomy():
+    assert Path("experiments/post_training/difficulty_v2/schema.sql").read_text() == postgres_schema()
+
+
+def test_sampling_rejects_non_roundtripping_task_identity_before_persistence(db, store, source):
+    with db.engine.begin() as conn:
+        conn.execute(update(TABLES["load_sources"]).values(source_id="source:"))
+    with pytest.raises(ValueError, match="source"):
+        sample_panel(db, store, sample_size=1)
+    with db.engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0

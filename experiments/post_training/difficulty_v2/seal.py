@@ -6,6 +6,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+from rigging.filesystem.storage_path import StoragePath
 from sqlalchemy import select
 from taskcompendium.identity import canonical_sha256
 
@@ -42,7 +43,9 @@ def seal(
             "cells": [cell.to_json(load_id) for cell in cells],
         }
         snapshot_id = canonical_sha256(manifest)
-        uri, digest = store.write_json_immutable(f"{manifest_root.rstrip('/')}/{snapshot_id}/manifest.json", manifest)
+        uri, digest = store.write_json_immutable(
+            str(StoragePath.parse(manifest_root) / snapshot_id / "manifest.json"), manifest
+        )
         conn.execute(
             db.conflict_insert(conn, SEALS)
             .values(snapshot_id=snapshot_id, manifest_uri=uri, manifest_sha256=digest, created_at=db.now())
@@ -51,16 +54,13 @@ def seal(
         existing = conn.execute(select(SEALS).where(SEALS.c.snapshot_id == snapshot_id)).mappings().one()
         if (existing["manifest_uri"], existing["manifest_sha256"]) != (uri, digest):
             raise ValueError("Immutable seal manifest conflict")
-        for cell in manifest["cells"]:
+        if manifest["cells"]:
             conn.execute(
-                db.conflict_insert(conn, SEAL_CELLS)
-                .values(
-                    snapshot_id=snapshot_id,
-                    source_id=cell["source_id"],
-                    solver=cell["solver"],
-                    cell=cell,
-                )
-                .on_conflict_do_nothing()
+                db.conflict_insert(conn, SEAL_CELLS).on_conflict_do_nothing(),
+                [
+                    {"snapshot_id": snapshot_id, "source_id": cell["source_id"], "solver": cell["solver"], "cell": cell}
+                    for cell in manifest["cells"]
+                ],
             )
         binding = db.conflict_insert(conn, SEAL_LOADS).values(load_id=load_id, snapshot_id=snapshot_id)
         conn.execute(
