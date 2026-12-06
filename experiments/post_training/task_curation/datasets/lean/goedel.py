@@ -7,9 +7,9 @@ The dataset (Goedel-LM/RL_dataset_V2) carries multi-turn chat transcripts: the u
 provides incomplete or incorrect Lean 4 code, the assistant produces a proof attempt,
 and the user provides compiler-error feedback. Two subpopulations by ``subset``:
 ``lean4_revision`` (revise an incorrect proof) and ``lean4_completion`` (complete a
-partial proof). The proofs are model-generated attempts, not verified golden proofs —
-the recipe declares ``oracle_solutions=False``. The Lean kernel-replay grader
-(``lean/lean_grade.py``) fails closed: a proof that doesn't kernel-check scores 0.
+partial proof). The proofs are model-generated attempts, not verified golden proofs.
+The Lean kernel-replay grader (``lean/lean_grade.py``) fails closed: a proof that
+doesn't kernel-check scores 0.
 """
 
 import re
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
@@ -35,33 +36,25 @@ GOEDEL_FILES = (
 GOEDEL_GRADER = LEAN_KERNEL_GRADER_PACKAGES
 
 
-def _reject(kind: str, reason: str) -> ImportRejection:
-    return unsupported(kind, reason)
-
-
-def convert_goedel(row: RawRow, context) -> TaskSpec | ImportRejection:
-    """Convert one Goedel-Lean row into a Lean proof TaskSpec.
-
-    Parses the first user message's ``lean4`` block into prefix + formal_statement,
-    and calls ``proof_task`` with the surrounding prompt as the informal description.
-    """
+def convert_goedel(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Convert one Goedel-Lean row into a Lean proof TaskSpec."""
     data = row.data
     subset = data.get("subset", "")
     messages = data.get("messages", [])
     if subset not in ("lean4_revision", "lean4_completion"):
-        return _reject("unsupported_subset", f"Unknown subset: {subset}")
+        return unsupported("unsupported_subset", f"Unknown subset: {subset}")
 
     first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), None)
     if not first_user:
-        return _reject("missing_user_message", "No user message in the transcript")
+        return unsupported("missing_user_message", "No user message in the transcript")
 
     marker = "```lean4\n"
     code_start = first_user.find(marker)
     if code_start < 0:
-        return _reject("missing_lean_block", "No ```lean4 fenced block in the user message")
+        return unsupported("missing_lean_block", "No ```lean4 fenced block in the user message")
     code_end = first_user.find("```", code_start + len(marker))
     if code_end < 0:
-        return _reject("unterminated_lean_block", "The ```lean4 block is not closed")
+        return unsupported("unterminated_lean_block", "The ```lean4 block is not closed")
     lean_code = first_user[code_start + len(marker) : code_end].strip()
 
     lines = lean_code.split("\n")
@@ -70,13 +63,13 @@ def convert_goedel(row: RawRow, context) -> TaskSpec | ImportRejection:
         None,
     )
     if statement_start is None:
-        return _reject("no_theorem", "No theorem declaration found in the Lean code")
+        return unsupported("no_theorem", "No theorem declaration found in the Lean code")
     prefix = "\n".join(lines[:statement_start]).strip()
     formal_statement = "\n".join(lines[statement_start:]).strip()
 
     name_match = re.search(r"(?:theorem|lemma)\s+(\S+)", formal_statement)
     if not name_match:
-        return _reject("no_theorem_name", "Cannot extract the theorem name from the formal statement")
+        return unsupported("no_theorem_name", "Cannot extract the theorem name from the formal statement")
     target = name_match.group(1).rstrip(":")
 
     contract = statement_contract(prefix, formal_statement, target)
@@ -115,7 +108,7 @@ def sources() -> list[RlDataSource]:
             pipeline=process_rows,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                origin=SourceOrigin.GOED_LM,
+                origin=SourceOrigin.GOEDEL_LM,
                 upstream_dataset="RL_dataset_V2",
                 upstream_name=f"Goedel-LM/RL_dataset_V2 · {subset.subset}",
                 build_path="Lean kernel replay",

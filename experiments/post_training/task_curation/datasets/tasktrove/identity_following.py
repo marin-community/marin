@@ -6,6 +6,7 @@
 from finestore.rl.curation import DatasetRelease, OracleValidation
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -17,7 +18,6 @@ REPAIRED_TASK_COUNT = 21_660
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
-    """Return the repaired identity-following cohort declaration."""
     return [
         RlDataSource(
             pipeline=import_prebuilt,
@@ -35,10 +35,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 upstream_name=CONFIG,
                 variant="repaired-20261123",
                 build_path="TaskTrove identity repair",
-                upstream_url=(
-                    "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/"
-                    "02923004846e4e73862c20962f823a6d05100e7a"
-                ),
+                upstream_url=f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
                 family="llm-judge-freeform",
                 tags=("judge", "rubric", "no-reference", "identity", "repair-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,

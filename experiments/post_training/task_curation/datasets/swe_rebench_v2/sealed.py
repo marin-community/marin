@@ -10,8 +10,8 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
 RELEASE_REVISION = "adaba5629b54ca31f8e6055ae2ae680d5555fd49"
-UPSTREAM_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
-UPSTREAM_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
+SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
+SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
 RECIPE_VERSION = "2026.11.20.2"
 COUNT = 7484
 
@@ -34,7 +34,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 upstream_name="ibragim-bad/SWE-rebench-V2.1",
                 variant="sealed-20261124",
                 build_path="Repair Lane",
-                upstream_url=f"https://huggingface.co/datasets/{UPSTREAM_REPO}/tree/{UPSTREAM_REVISION}",
+                upstream_url=f"https://huggingface.co/datasets/{SOURCE_RELEASE_REPO}/tree/{SOURCE_RELEASE_REVISION}",
                 family="swe-repo",
                 tags=("license:cc-by-4.0", "repair-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,

@@ -24,7 +24,6 @@ MIMO_COUNT = 2509
 
 
 def sources() -> list[RlDataSource]:
-    """Return the FWeindel/validated-tasks Stage 6 source declarations."""
     return [
         RlDataSource(
             info=SourceInfo(
