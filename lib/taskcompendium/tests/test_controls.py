@@ -327,13 +327,17 @@ def test_lock_backed_oracle_rejects_image_only_provider_before_acquisition():
     assert images.created == []
 
 
-def _collecting_workspace_task(*, script: bytes = b'test "$(cat /collected/state.txt)" = solved\n') -> TaskSpec:
+def _collecting_workspace_task(
+    *,
+    script: bytes = b'test "$(cat /collected/state.txt)" = solved\n',
+    setup_commands: tuple[str, ...] = ("cp /data/initial.txt /workspace/state.txt",),
+) -> TaskSpec:
     """A workspace task whose separate grader collects a state file generated on the agent machine."""
     agent_env = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=AGENT_IMAGE,
         working_directory="/workspace",
-        setup_commands=("cp /data/initial.txt /workspace/state.txt",),
+        setup_commands=setup_commands,
     )
     grader_env = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
@@ -411,6 +415,11 @@ def test_static_workspace_and_negative_controls_collect_from_task_machine():
         Controls(negative=lambda _: answer_reply(task, "no-op")),
         ShellboxContext((ShellSimImages(),)),
     ) == {"negative": PASS}
+
+
+def test_collecting_empty_control_reports_broken_task_setup_as_failure():
+    task = _collecting_workspace_task(setup_commands=("exit 1",))
+    assert checks(task, Controls(), ShellboxContext((RecordingImages(),))) == {"empty": FAIL}
 
 
 def test_collecting_empty_control_reports_unavailable_task_machine_as_infra_error():

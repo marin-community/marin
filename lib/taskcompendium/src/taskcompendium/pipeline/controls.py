@@ -227,8 +227,12 @@ async def _control_checks(
             expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
             check = await _control(task, "negative", negative, expected, machines, controls.memory_mb, judge_connection)
         elif machines is not None:
-            grade = await _grade_in_sandbox_control(task, None, machines, controls.memory_mb, judge_connection)
-            check = control_result(grade, "empty", 0.0)
+            try:
+                grade = await _grade_in_sandbox_control(task, None, machines, controls.memory_mb, judge_connection)
+            except _TaskSetupFailed as error:
+                check = CheckResult(check="empty", status=CheckStatus.FAIL, detail=str(error))
+            else:
+                check = control_result(grade, "empty", 0.0)
         else:
             check = await _control(
                 task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
@@ -276,7 +280,7 @@ async def _grade_in_sandbox_control(
             return await _sandbox_grade(
                 task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine.machine
             )
-    except (_TaskSetupFailed, RuntimeError, OSError) as error:
+    except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))
 
 
@@ -329,9 +333,12 @@ async def _control(
             grade = grade_task(task, attempt, judge_connection=judge_connection)
         else:
             workspace_files = submission.files if isinstance(submission, WorkspaceFiles) else None
-            grade = await _grade_in_sandbox_control(
-                task, attempt, machines, memory_mb, judge_connection, workspace_files=workspace_files
-            )
+            try:
+                grade = await _grade_in_sandbox_control(
+                    task, attempt, machines, memory_mb, judge_connection, workspace_files=workspace_files
+                )
+            except _TaskSetupFailed as error:
+                return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
