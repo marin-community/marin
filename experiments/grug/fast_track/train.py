@@ -76,6 +76,7 @@ from experiments.grug.fast_track.model import (
     Transformer,
     forward_flops_per_token,
 )
+from experiments.grug.fast_track.probe_injection import PROBE_COMPONENT, ProbeInjectedDataset, probe_token_mask
 
 # This file intentionally mirrors `experiments/grug/base/train.py` with
 # variant-specific model/loss/FLOP wiring, per the grug copy-first workflow in
@@ -245,6 +246,9 @@ class GrugTrainerConfig:
     # average their gradients: the same update with 1/k of the activation memory, at some speed cost. MoE
     # capacity and routing statistics then apply per microbatch. 1: off.
     grad_accum_microbatches: int = 1
+    # S-expert study: the last this-many token positions of every training batch are probe tokens from the data
+    # config's ``PROBE_COMPONENT`` (``probe_injection``), marked for the model's probe routing. 0: off.
+    probe_tokens_per_batch: int = 0
 
     # Grug builds its own compact (replica_dcn, data, expert, model) mesh instead of using
     # the Trainer's logical axis mapping; `data` absorbs whatever these two leave free.
@@ -332,6 +336,33 @@ def build_train_dataset(
         stop_strategy=data_config.stop_strategy,
         key=mix_key,
         block_size=data_config.mixture_block_size,
+    )
+
+
+def _with_probe_tokens(
+    train_dataset: MixtureDataset[GrugLmExample],
+    data_config: LmDataConfig,
+    *,
+    max_seq_len: int,
+    batch_schedule: BatchSchedule,
+    key: PRNGKeyArray,
+    tokens_per_batch: int,
+) -> ProbeInjectedDataset:
+    """``train_dataset`` with the S-expert study's probe tokens at the end of every batch, read from the data
+    config's ``PROBE_COMPONENT`` (which carries zero mixture weight)."""
+    batch_size = batch_schedule.batch_size_at_step(0)
+    if any(segment.value != batch_size for segment in batch_schedule.segments):
+        raise ValueError("probe tokens need a constant batch size")
+    _, shuffle_key = jax.random.split(key)
+    sets = data_config.train_sets(Axis("position", max_seq_len), key=shuffle_key, initial_batch_size=batch_size)
+    if PROBE_COMPONENT not in sets:
+        raise ValueError(f"probe_tokens_per_batch needs a {PROBE_COMPONENT!r} data component")
+    return ProbeInjectedDataset(
+        train_dataset,
+        sets[PROBE_COMPONENT].map(_with_segment_ids),
+        batch_size=batch_size,
+        seq_len=max_seq_len,
+        tokens_per_batch=tokens_per_batch,
     )
 
 
@@ -878,8 +909,10 @@ def _loss_and_grads(
     extra_mlp_active: jax.Array | bool = True,
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
+    probe_mask: jax.Array | None = None,
 ):
-    """With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
+    """``probe_mask`` (``[B, S]``) marks the S-expert study's probe tokens.
+    With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
     back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params."""
 
     def loss_fn(model, probes):
@@ -897,6 +930,7 @@ def _loss_and_grads(
             extra_mlp_active=extra_mlp_active,
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
+            probe_mask=probe_mask,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -958,8 +992,10 @@ def _make_train_step(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     token_embed_stats: bool = False,
+    probe_tokens_per_batch: int = 0,
 ):
-    """``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
+    """``probe_tokens_per_batch``: the S-expert study's probe tokens at the end of every batch (``probe_injection``).
+    ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
     ``token_embed_stats`` the ``_token_embed_stats``.
     ``grad_accum_microbatches`` > 1 averages gradients over that many microbatches
@@ -968,6 +1004,8 @@ def _make_train_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
     if lm_head_grad_probe_site is not None and grad_accum_microbatches > 1:
         raise ValueError("lm_head_grad_probe does not support gradient accumulation")
+    if probe_tokens_per_batch and grad_accum_microbatches > 1:
+        raise ValueError("probe tokens sit at the end of the whole batch, so they need grad_accum_microbatches=1")
     if watch_config is not None:
         if isinstance(watch_config.watch_targets, str):
             watch_targets = tuple(t.strip() for t in watch_config.watch_targets.split(","))
@@ -988,8 +1026,19 @@ def _make_train_step(
                 grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
             )
         else:
+            probe_mask = None
+            if probe_tokens_per_batch:
+                probe_mask = jnp.asarray(probe_token_mask(*batch.tokens.shape, probe_tokens_per_batch))
             (loss, summarized_metrics), grads = _loss_and_grads(
-                qb_params, batch, mp, z_loss, layer_skip, extra_active, lm_head_grad_probe_site, lm_head_grad_clip
+                qb_params,
+                batch,
+                mp,
+                z_loss,
+                layer_skip,
+                extra_active,
+                lm_head_grad_probe_site,
+                lm_head_grad_clip,
+                probe_mask,
             )
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
@@ -1154,8 +1203,18 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             batch_schedule=batch_schedule,
             key=data_key,
         )
+        loader_dataset: AsyncDataset[GrugLmExample] = train_dataset
+        if config.trainer.probe_tokens_per_batch:
+            loader_dataset = _with_probe_tokens(
+                train_dataset,
+                config.data,
+                max_seq_len=config.model.max_seq_len,
+                batch_schedule=batch_schedule,
+                key=data_key,
+                tokens_per_batch=config.trainer.probe_tokens_per_batch,
+            )
         train_loader = build_train_loader(
-            train_dataset,
+            loader_dataset,
             batch_schedule=batch_schedule,
             mesh=mesh,
             max_buffered_batches=config.trainer.loader_buffer_batches,
@@ -1597,6 +1656,7 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         lm_head_grad_probe_site=config.model.lm_head_grad_probe_site if config.model.lm_head_grad_probe else None,
         lm_head_grad_clip=config.model.lm_head_grad_clip,
         token_embed_stats=config.model.token_embed_stats,
+        probe_tokens_per_batch=config.trainer.probe_tokens_per_batch,
     )
 
 

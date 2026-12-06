@@ -10,6 +10,7 @@ data-matches or compute-matches it (``--match``, default data), or sets ``--batc
 """
 
 import dataclasses
+import json
 import math
 import os
 import shlex
@@ -22,6 +23,7 @@ from enum import StrEnum
 from typing import Any
 
 import click
+import fsspec
 import jmp
 from fray.cluster import ResourceConfig
 from levanter.callbacks.profiler import ProfilerConfig
@@ -50,6 +52,7 @@ from experiments.grug.fast_track.model import (
     GrugModelConfig,
     LocalMixer,
 )
+from experiments.grug.fast_track.probe_injection import PROBE_COMPONENT
 from experiments.grug.fast_track.train import (
     TRAIN_LOADER_BUFFER_SIZE,
     GrugEvalConfig,
@@ -61,6 +64,7 @@ from experiments.grug.fast_track.train import (
     run_grug,
 )
 from experiments.grug.moe.launch_datakit_moe_mix import _val_component
+from experiments.sexpert import data as sexpert_data
 
 # Run defaults.
 LADDER_SIZES = ("d512", "d768", "d1024", "d1280")
@@ -310,6 +314,48 @@ def _active_params(cfg: GrugModelConfig) -> int:
     return cfg.num_layers * (attn + router + routed + latent_proj + shared)
 
 
+@dataclasses.dataclass(frozen=True)
+class SExpertData:
+    """The S-expert study's data: an OLMo 3 Dolma 3 Mix sample, switching to a Dolmino Mix sample at
+    ``midtrain_start_step``, with ``probe_tokens_per_batch`` probe tokens (Dolmino pool documents not in the mix)
+    at the end of every batch. A midtraining relaunch keeps the same data and passes 0 probe tokens."""
+
+    midtrain_start_step: int
+    probe_tokens_per_batch: int
+
+
+_SEXPERT_TRAIN = (sexpert_data.PRETRAIN, sexpert_data.MIDTRAIN, sexpert_data.PROBE)
+_SEXPERT_VALIDATION = (sexpert_data.PROBE_VAL, sexpert_data.MIDTRAIN_VAL)
+
+
+def _sexpert_data_config(
+    *, ctx: StepContext, validation, tokenizer: str, sexpert: SExpertData, batch_size: int
+) -> LmDataConfig:
+    """Pretrain on the Dolma 3 sample, then midtrain on the Dolmino sample from ``sexpert.midtrain_start_step``; the
+    probe set rides along at zero weight for ``ProbeInjectedDataset``."""
+    pretrain, midtrain, probe = _SEXPERT_TRAIN
+
+    def component(item):
+        return _val_component(ctx.artifact_path(item)) if ctx.is_fingerprint else ctx.resolved(item).as_component()
+
+    components = {"pretrain": component(pretrain), "midtrain": component(midtrain), PROBE_COMPONENT: component(probe)}
+    val_components = {item.name: component(item) for item in validation}
+    if collisions := components.keys() & val_components.keys():
+        raise ValueError(f"validation components collide with the training components: {sorted(collisions)}")
+    zeros = {name: 0.0 for name in (*components, *val_components)}
+    return LmDataConfig(
+        tokenizer=tokenizer,
+        cache_dir=None,
+        components={**components, **val_components},
+        train_weights=[
+            (0, {**zeros, "pretrain": 1.0}),
+            (sexpert.midtrain_start_step, {**zeros, "midtrain": 1.0}),
+        ],
+        auto_build_caches=False,
+        mixture_block_size=batch_size,  # stage boundaries fall on whole batches
+    )
+
+
 def _flat_cache_data_config(
     *,
     ctx: StepContext,
@@ -390,6 +436,7 @@ def build_h100_ladder_run(
     nodes: int | None = None,
     expert_axis_size: int | None = None,
     output_path: str | None = None,
+    sexpert: SExpertData | None = None,
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -403,6 +450,7 @@ def build_h100_ladder_run(
     ``nodes`` overrides the rung's node count. ``expert_axis_size`` (default: every device) shards the experts over
     that many devices and replicates them (data parallel, ``replica_dcn``) over the rest, e.g. 8 for expert
     parallelism within each H100 node over NVLink and data parallelism across nodes.
+    ``sexpert`` swaps the training data for the S-expert study's (``SExpertData``) and adds its validation sets.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -479,6 +527,7 @@ def build_h100_ladder_run(
         expert_axis_size=expert_axis_size,
         replica_axis_size=replica_axis_size,
         grad_accum_microbatches=grad_accum_microbatches,
+        probe_tokens_per_batch=0 if sexpert is None else sexpert.probe_tokens_per_batch,
     )
     train_resources = ResourceConfig.with_gpu(
         "H100", count=rung.gpus_per_task, cpu=H100_CPU, ram=H100_RAM, disk=H100_DISK, replicas=rung.nodes
@@ -491,6 +540,7 @@ def build_h100_ladder_run(
         *paloma_datasets(
             tokenizer=tokenizer, tag=eval_tag, raw_prefix=_PALOMA_DETOK_RAW, version=PALOMA_DETOK_VERSION
         ).values(),
+        *(() if sexpert is None else _SEXPERT_VALIDATION),
     ]
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
@@ -544,9 +594,14 @@ def build_h100_ladder_run(
                 keep_last_temporary_checkpoints=1,
             ),
         )
-        data = _flat_cache_data_config(
-            ctx=ctx, validation=validation, tokenizer=tokenizer, train_cache_dir=train_cache_dir
-        )
+        if sexpert is None:
+            data = _flat_cache_data_config(
+                ctx=ctx, validation=validation, tokenizer=tokenizer, train_cache_dir=train_cache_dir
+            )
+        else:
+            data = _sexpert_data_config(
+                ctx=ctx, validation=validation, tokenizer=tokenizer, sexpert=sexpert, batch_size=batch_size
+            )
         return GrugRunConfig(
             model=model,
             data=data,
@@ -591,7 +646,7 @@ def build_h100_ladder_run(
         artifact_type=ThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(*validation,),
+        deps=(*validation, *(() if sexpert is None else _SEXPERT_TRAIN)),
         runtime_args={"train_resources": train_resources},
         override_path=output_path,
     )
@@ -827,6 +882,24 @@ def _layer_skip_rule(
     help="Nodes for the run (default: the rung's; H100 rungs use one 8-GPU node).",
 )
 @click.option(
+    "--sexpert-midtrain-start",
+    type=click.IntRange(min=1),
+    default=None,
+    help="S-expert study: train on its OLMo 3 data, switching from Dolma 3 to Dolmino at this step.",
+)
+@click.option(
+    "--sexpert-probe-frac",
+    type=click.FloatRange(min=0.0, max=0.5),
+    default=0.0,
+    show_default=True,
+    help="S-expert study: fraction of every batch's tokens taken from the probe set (0 for midtraining).",
+)
+@click.option(
+    "--expert-keep-file",
+    default=None,
+    help="JSON list of per-layer expert-id lists: restrict routing to them (model setting expert_keep).",
+)
+@click.option(
     "--output-path",
     default=None,
     help="Write the run under this path (relative to the cluster prefix) instead of grug/<run-id>/<version>.",
@@ -921,6 +994,9 @@ def main(
     nodes: int | None,
     expert_axis_size: int | None,
     train_cache: str,
+    sexpert_midtrain_start: int | None,
+    sexpert_probe_frac: float,
+    expert_keep_file: str | None,
     output_path: str | None,
     model_set: tuple[str, ...],
     opt_set: tuple[str, ...],
@@ -931,6 +1007,17 @@ def main(
 ) -> ArtifactStep[ThroughputResult]:
     if submit:
         _submit_to_cluster(run_id, target_cluster, priority, job_env)  # re-execs iris; never returns
+    sexpert = None
+    if sexpert_midtrain_start is not None:
+        tokens_per_batch = round(sexpert_probe_frac * (batch_size or _h100_ladder_rung(size).baseline_batch) * SEQ_LEN)
+        sexpert = SExpertData(midtrain_start_step=sexpert_midtrain_start, probe_tokens_per_batch=tokens_per_batch)
+    elif sexpert_probe_frac:
+        raise click.UsageError("--sexpert-probe-frac needs --sexpert-midtrain-start")
+    model_settings = _parse_settings(model_set)
+    if expert_keep_file is not None:
+        with fsspec.open(expert_keep_file) as fh:
+            per_layer = json.load(fh)
+        model_settings["expert_keep"] = ",".join(str(e) for layer in per_layer for e in layer)
     return build_h100_ladder_run(
         run_id=run_id,
         size=size,
@@ -957,7 +1044,7 @@ def main(
         xla_memory_report=xla_memory_report,
         loader_buffer_batches=loader_buffer_batches,
         max_retries_failure=max_retries,
-        model_settings=_parse_settings(model_set),
+        model_settings=model_settings,
         optimizer_settings=_parse_settings(opt_set),
         z_loss_weight=z_loss_weight,
         ragged_transport=RaggedTransport(ragged_transport),
@@ -969,6 +1056,7 @@ def main(
         expert_axis_size=expert_axis_size,
         train_cache_dir=train_cache,
         output_path=output_path,
+        sexpert=sexpert,
     )
 
 

@@ -23,10 +23,12 @@ def bincount_upper_quantile(
     hi: jax.Array,
     target_rank: float | jax.Array,
     batch_axes: tuple[str, ...],
+    token_weight: jax.Array | None = None,
 ) -> jax.Array:
     """Per-expert (1-K/E) upper quantile of ``s_local`` via one fused bincount over ``[lo, hi]``.
 
     ``target_rank`` is the number of tokens at or above each expert's threshold: a scalar, or one per expert.
+    ``token_weight`` (``[T_local]``, 0 or 1) leaves the zero-weight tokens out of the histogram.
 
     Runs inside a ``shard_map``: a single ``jnp.bincount`` over an expert-major flat index
     (``expert*n_bins + bin``, clip-to-edge) builds the local per-expert histogram, one integer ``psum``
@@ -36,8 +38,13 @@ def bincount_upper_quantile(
     expert_ids = jnp.arange(num_experts, dtype=jnp.int32)[None, :]
     idx = jnp.clip(((s_local - lo) / bin_width).astype(jnp.int32), 0, n_bins - 1)
     flat = (expert_ids * n_bins + idx).reshape(-1)
-    local_counts = jnp.bincount(flat, length=num_experts * n_bins).reshape(num_experts, n_bins)
-    counts = jax.lax.psum(local_counts, axis_name=batch_axes).astype(jnp.float32)
+    if token_weight is None:
+        local_counts = jnp.bincount(flat, length=num_experts * n_bins).reshape(num_experts, n_bins)
+        counts = jax.lax.psum(local_counts, axis_name=batch_axes).astype(jnp.float32)
+    else:
+        weights = jnp.broadcast_to(token_weight.astype(jnp.float32)[:, None], s_local.shape).reshape(-1)
+        local_counts = jnp.bincount(flat, weights=weights, length=num_experts * n_bins).reshape(num_experts, n_bins)
+        counts = jax.lax.psum(local_counts, axis_name=batch_axes)
     cum_from_top = jnp.cumsum(counts[:, ::-1], axis=-1)[:, ::-1]  # #{margins in bins >= b}
     target_rank = jnp.broadcast_to(jnp.asarray(target_rank, jnp.float32), (num_experts,))
     bstar = jnp.clip(jnp.sum((cum_from_top >= target_rank[:, None]).astype(jnp.int32), axis=-1) - 1, 0, n_bins - 1)
@@ -55,6 +62,7 @@ def qb_beta_hist(
     num_experts: int,
     n_bins: int,
     batch_axes: tuple[str, ...],
+    token_weight: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Global (1-K/E)-quantile of the logit margins over the live ``[min, max]`` grid (this step's).
 
@@ -62,30 +70,38 @@ def qb_beta_hist(
     ``bincount_upper_quantile`` reads the per-expert threshold. Replaces the per-device ``top_k`` +
     ``pmean`` estimate with a smoother global quantile at the cost of the per-expert count reduction.
     ``target_share`` is the fraction of tokens each expert should take (``K/E``), or one per expert.
+    ``token_weight`` (``[T]``, 0 or 1, sharded like ``s_ma``'s rows) leaves the zero-weight tokens out of the
+    quantile; ``target_share`` then applies to the weighted token count.
 
     Returns ``(beta, margin_min, margin_max)``: the per-expert threshold plus the live margin range
     (the grid ``lo``/``hi``), surfaced for logging.
     """
-    # Tokens at/above beta per expert.
-    target_rank = jnp.broadcast_to(jnp.asarray(float(s_ma.shape[0]) * target_share, jnp.float32), (num_experts,))
+    share = reshard(jnp.broadcast_to(jnp.asarray(target_share, jnp.float32), (num_experts,)), P())
+    weighted = token_weight is not None
+    weight = reshard(
+        (token_weight if weighted else jnp.ones((s_ma.shape[0],), jnp.float32)).astype(jnp.float32), P(batch_axes)
+    )
 
-    def _fn(s_local: jax.Array, target_rank: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+    def _fn(s_local: jax.Array, share: jax.Array, w_local: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
         # pmin/pmax have no autodiff rule and the range is a control quantity, so detach their inputs;
         # the bincount path drops tangents at the integer bin cast, so it needs none downstream either.
         lo = jax.lax.pmin(jax.lax.stop_gradient(jnp.min(s_local)), axis_name=batch_axes)
         hi = jax.lax.pmax(jax.lax.stop_gradient(jnp.max(s_local)), axis_name=batch_axes)
         hi_grid = jnp.maximum(hi, lo + 1e-6)  # guard a degenerate all-equal range
+        # Tokens at/above beta per expert.
+        total = jax.lax.psum(jnp.sum(w_local), axis_name=batch_axes) if weighted else float(s_ma.shape[0])
         beta = bincount_upper_quantile(
             s_local,
             num_experts=num_experts,
             n_bins=n_bins,
             lo=lo,
             hi=hi_grid,
-            target_rank=target_rank,
+            target_rank=total * share,
             batch_axes=batch_axes,
+            token_weight=w_local if weighted else None,
         )
         return beta, lo, hi  # surface the live margin range for logging
 
-    return shard_map(_fn, mesh=mesh, in_specs=(P(batch_axes, None), P()), out_specs=(P(), P(), P()))(
-        s_ma, reshard(target_rank, P())
+    return shard_map(_fn, mesh=mesh, in_specs=(P(batch_axes, None), P(), P(batch_axes)), out_specs=(P(), P(), P()))(
+        s_ma, share, weight
     )
