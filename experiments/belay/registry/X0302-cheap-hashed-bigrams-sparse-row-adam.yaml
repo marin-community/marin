@@ -7,7 +7,7 @@ summary: '**Title:** Re-introduce and optimize bi-grams (cheap X0009) **Track:**
   `track_1_short/ngram_table.py`, minus sharding): 1. bf16 table; Adam with beta1 = 0 and one fp32 second moment per row (X0174''s
   math). 2. Gradient w.r.t. the…'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433972921
@@ -29,6 +29,13 @@ trials:
     bigram_sparse_rows: '2097152'
   commit: c4f9d603fb
   priority: interactive
+  loss:
+  - 3.0067
+  delta:
+  - -0.0213
+  steps: 3030
+  baseline: belay-X0302v1-control 3.0279 (same commit, seed 0)
+  step_time_change: +17%
 - id: t002
   variant: Sparse bigram table, bigram_sparse_rows=8388608
   rung: speedrun
