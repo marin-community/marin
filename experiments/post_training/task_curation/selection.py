@@ -6,8 +6,10 @@
 import hashlib
 import io
 import json
+import os
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -35,6 +37,7 @@ from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
+from sqlalchemy import bindparam, create_engine, text
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
@@ -158,6 +161,19 @@ class ReleasedSource(HeldoutSource):
     agentic: bool
     license: str
     admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
+    source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+def _released_source_fingerprint(source: ReleasedSource) -> dict[str, Any]:
+    """Keep the serialized shape of published ReleasedSource entries that omit source_id."""
+    fields = vars(source).copy()
+    if source.source_id is None:
+        fields.pop("source_id")
+    source_type = type(source)
+    return {"__repr__": f"{source_type.__module__}.{source_type.__qualname__}", "vars": fields}
+
+
+register_fingerprint(ReleasedSource, _released_source_fingerprint)
 
 
 class SelectionRecipe(BaseModel):
@@ -176,6 +192,7 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    atlas_load_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
@@ -185,6 +202,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if recipe.atlas_load_id is None:
+        fields.pop("atlas_load_id")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -457,6 +476,51 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
+ATLAS_DATABASE_URL_ENV_VARS: tuple[str, ...] = (
+    "ATLAS_V2_DATABASE_URL",
+    "MARINA_DATABASE_URL",
+    "DATABASE_URL",
+)
+type AtlasAvailabilityLookup = Callable[[Sequence[str], str | None], AbstractSet[str]]
+
+
+def atlas_available_sources(
+    source_ids: Sequence[str],
+    *,
+    load_id: str | None = None,
+    database_url: str | None = None,
+) -> frozenset[str]:
+    """Return the subset of ``source_ids`` with status ``Available`` in the target Atlas load.
+
+    Uses ``load_id`` when provided, otherwise the active load in ``atlas_v2_current``.
+    Uses ``database_url`` when provided, otherwise the first set variable in
+    ``ATLAS_DATABASE_URL_ENV_VARS``, raising ``ValueError`` if none is configured.
+    """
+    unique_ids = list(dict.fromkeys(source_ids))
+    if not unique_ids:
+        return frozenset()
+    url = database_url or next((os.environ.get(var) for var in ATLAS_DATABASE_URL_ENV_VARS if os.environ.get(var)), None)
+    if not url:
+        env_names = ", ".join(ATLAS_DATABASE_URL_ENV_VARS)
+        raise ValueError(f"Atlas availability check requires database_url or one of: {env_names}")
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url.removeprefix("postgres://")
+
+    stmt = text(
+        "SELECT source_id FROM atlas_v2_load_sources "
+        "WHERE load_id = COALESCE(:load_id, (SELECT load_id FROM atlas_v2_current LIMIT 1)) "
+        "AND status = 'Available' "
+        "AND source_id IN :source_ids"
+    ).bindparams(bindparam("source_ids", expanding=True))
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(stmt, {"load_id": load_id, "source_ids": unique_ids}).all()
+        return frozenset(str(row[0]) for row in rows)
+    finally:
+        engine.dispose()
+
+
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     admission = source.admission
     if admission is None:
@@ -508,7 +572,7 @@ def with_agentic_tag(task: TaskSpec) -> TaskSpec:
     return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
 
 
-def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]] | None) -> Iterator[tuple[TaskSpec, str]]:
     contents = StoragePath(source.uri).read_bytes()
     if hashlib.sha256(contents).hexdigest() != source.sha256:
         raise ValueError(f"Released source SHA-256 mismatch: {source.uri}")
@@ -525,7 +589,8 @@ def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) ->
             published = with_agentic_tag(task) if source.agentic else task
             released.add((published.id, canonical_sha256(published.model_dump(mode="json"))))
             yield task, published.model_dump_json()
-    _check_release_admission(source, released, attempts)
+    if attempts is not None:
+        _check_release_admission(source, released, attempts)
 
 
 def _heldout_catalog_ids() -> dict[str, str]:
@@ -603,6 +668,26 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
+def _admit_released_sources(
+    releases: Mapping[str, ReleasedSource],
+    *,
+    atlas_load_id: str | None,
+    atlas_available: AtlasAvailabilityLookup | None,
+) -> dict[str, list[dict[str, Any]] | None]:
+    """Admit released sources via Atlas Available lookup (source_id without admission) or probe attempts."""
+    atlas_uris: set[str] = {
+        uri for uri, source in releases.items() if source.source_id is not None and source.admission is None
+    }
+    if atlas_uris:
+        lookup = atlas_available or (lambda ids, load_id: atlas_available_sources(ids, load_id=load_id))
+        requested_ids = [releases[uri].source_id for uri in atlas_uris if releases[uri].source_id is not None]
+        available_ids = lookup(requested_ids, atlas_load_id)
+        missing = sorted({sid for sid in requested_ids if sid not in available_ids})
+        if missing:
+            raise ValueError(f"Released source(s) not Available in Atlas: {', '.join(missing)}")
+    return {uri: None if uri in atlas_uris else _release_admission_attempts(source) for uri, source in releases.items()}
+
+
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -610,6 +695,7 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
+    atlas_available: AtlasAvailabilityLookup | None = None,
 ) -> dict[str, SourceCounts]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
@@ -617,7 +703,11 @@ def write_training(
     selected_ids: set[str] = set()
     selected_contracts: set[str] = set()
     releases = {source.uri: source for source in config.recipe.released}
-    attempts = {uri: _release_admission_attempts(source) for uri, source in releases.items()}
+    attempts = _admit_released_sources(
+        releases,
+        atlas_load_id=config.recipe.atlas_load_id,
+        atlas_available=atlas_available,
+    )
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
@@ -707,7 +797,7 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
     return row.model_copy(update={"task_digest": canonical_sha256(json.loads(raw))})
 
 
-def prepare(config: SelectionConfig) -> None:
+def prepare(config: SelectionConfig, *, atlas_available: AtlasAvailabilityLookup | None = None) -> None:
     """Publish selected training TaskSpecs and the fixed and complete heldout panels."""
     environments = _grader_environments(config.sources)
     heldout = tuple(task for source in config.heldout for task in _panel_source_tasks(source, environments))
@@ -725,7 +815,12 @@ def prepare(config: SelectionConfig) -> None:
             else:
                 excluded.extend(tasks)
         counts = write_training(
-            config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
+            config,
+            selection.full,
+            tuple(excluded),
+            directory / TRAIN_FILENAME,
+            excluded_digests=frozenset(digests),
+            atlas_available=atlas_available,
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {

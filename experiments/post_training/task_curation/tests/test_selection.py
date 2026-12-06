@@ -3,8 +3,9 @@
 
 import hashlib
 import json
+import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -73,10 +74,13 @@ from experiments.post_training.task_curation.selection import (
     PanelFormat,
     ReleaseAdmission,
     ReleasedSource,
+    SelectionConfig,
     SelectionRecipe,
+    atlas_available_sources,
     eval_lite_step,
     task_selection_step,
     validation_task,
+    write_training,
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -1248,3 +1252,83 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         edit_tool_call(tmp_path, lambda task: task.model_copy(update={"id": excluded.id}))
     with pytest.raises(PanelRefused, match=cause):
         publish_eval_lite(settings, tmp_path)
+
+
+def test_atlas_available_sources_queries_current_and_pinned_load(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "atlas_v2.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("CREATE TABLE atlas_v2_current (load_id TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE atlas_v2_load_sources (load_id TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO atlas_v2_current (load_id) VALUES ('load-current')")
+        conn.executemany(
+            "INSERT INTO atlas_v2_load_sources (load_id, source_id, status) VALUES (?, ?, ?)",
+            [
+                ("load-current", "AI-MO:numina_math", "Available"),
+                ("load-current", "demo/pending", "Pending"),
+                ("load-pinned", "demo/pinned-only", "Available"),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    url = f"sqlite:///{db_path}"
+    assert atlas_available_sources(["AI-MO:numina_math", "demo/pending"], database_url=url) == frozenset(
+        {"AI-MO:numina_math"}
+    )
+    assert atlas_available_sources(
+        ["AI-MO:numina_math", "demo/pinned-only"], load_id="load-pinned", database_url=url
+    ) == frozenset({"demo/pinned-only"})
+    assert atlas_available_sources([], database_url=url) == frozenset()
+
+    for var in ("ATLAS_V2_DATABASE_URL", "MARINA_DATABASE_URL", "DATABASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(ValueError, match="Atlas availability check requires"):
+        atlas_available_sources(["AI-MO:numina_math"])
+
+
+def test_released_source_with_source_id_admits_on_atlas_available_status(tmp_path: Path) -> None:
+    tasks = tuple(source_task(f"atlas-task-{i}") for i in range(3))
+    base_release = released_training(tmp_path / "released.parquet", *tasks)
+    release = ReleasedSource.model_validate(
+        {**base_release.model_dump(mode="json"), "source_id": "AI-MO:numina_math", "agentic": False}
+    )
+
+    recipe = released_recipe(
+        release,
+        admitted_graders=LOCAL_GRADERS,
+        family_limits={release.family: 2},
+        atlas_load_id="load-pinned-123",
+    )
+    config = SelectionConfig(sources=(), recipe=recipe, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
+
+    calls: list[tuple[tuple[str, ...], str | None]] = []
+
+    def _lookup_available(source_ids: Sequence[str], load_id: str | None) -> frozenset[str]:
+        calls.append((tuple(source_ids), load_id))
+        return frozenset({"AI-MO:numina_math"})
+
+    destination = tmp_path / "train.parquet"
+    counts = write_training(config, (), (), destination, atlas_available=_lookup_available)
+    assert calls == [(("AI-MO:numina_math",), "load-pinned-123")]
+    assert counts[release.uri].selected == 2
+    assert len(read_tasks(destination)) == 2
+
+    # Fails closed when Atlas does not report the source_id as Available.
+    with pytest.raises(ValueError, match="not Available in Atlas: AI-MO:numina_math"):
+        write_training(config, (), (), tmp_path / "blocked.parquet", atlas_available=lambda ids, lid: frozenset())
+
+    # Without source_id, the existing admission probe-attempts requirement is preserved unchanged.
+    no_source_id = release.model_copy(update={"source_id": None})
+    no_sid_config = SelectionConfig(
+        sources=(),
+        recipe=released_recipe(no_source_id, admitted_graders=LOCAL_GRADERS, family_limits={release.family: 2}),
+        heldout=(),
+        output_path=str(tmp_path / "out2"),
+        exclusions=(),
+    )
+    with pytest.raises(ValueError, match="Released source requires admission evidence"):
+        write_training(no_sid_config, (), (), tmp_path / "no_sid.parquet")
