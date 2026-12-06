@@ -38,7 +38,8 @@ trials:
   batch: X0300
   date: '2026-12-06'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0300
-  wandb: []
+  wandb:
+  - belay-X0300-seed0-t
   settings:
     sublayer_gated_norm: 'false'
   commit: 7155d49d7d
