@@ -5,15 +5,18 @@
 
 import argparse
 import json
+import tomllib
 from datetime import datetime
 from html import escape
+from pathlib import Path
 from textwrap import shorten
 from typing import NamedTuple
 
 from marina.client import marina_request, marina_token_provider
 
 APPLETS_ORIGIN = "https://applets.marina.oa.dev"
-BOARD_PATH = "/a/c0826f3b-56fd-4794-b920-1910bd44b9fc/"
+APPLET_ID = tomllib.loads(Path(__file__).with_name("applet.toml").read_text())["applet_id"]
+BOARD_PATH = f"/a/{APPLET_ID}/"
 BOARD = APPLETS_ORIGIN + BOARD_PATH
 # Smallest first: a job's size is shown as its position here, in coins.
 SIZES = ("small", "medium", "large", "huge")
@@ -62,7 +65,10 @@ def read_board() -> Board:
 
 
 def occurrence_index(as_of: datetime) -> int:
-    """Index half-weeks starting on Monday and Thursday."""
+    """Index half-weeks starting on Monday and Thursday, the days the watch runs.
+
+    Two runs inside one half-week get the same index, so a different schedule needs a different index.
+    """
     day = as_of.date()
     return (day.toordinal() - day.weekday()) // 7 * 2 + (day.weekday() >= 3)
 
@@ -70,9 +76,9 @@ def occurrence_index(as_of: datetime) -> int:
 def digest_jobs(open_jobs: list[Job], as_of: datetime) -> list[Job]:
     """Choose the jobs to show, smallest first.
 
-    Each occurrence shows the next window of the oldest-first list, so a board
-    with more jobs than fit does not repeat the same ones every time. The
-    window always includes a small job when one is open.
+    Each occurrence starts its window further along the oldest-first list, so
+    a board with more jobs than fit shows different ones over time. A small
+    job, when one is open, takes the last place of a window that has none.
     """
     if len(open_jobs) <= DIGEST_JOBS:
         chosen = list(open_jobs)

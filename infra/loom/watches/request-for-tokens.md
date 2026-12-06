@@ -1,5 +1,5 @@
 In the marin-community/marin checkout, run
-`uv run python scripts/ops/request_for_tokens_digest.py --as-of <scheduled_at>`
+`uv run --package marin-marina python infra/marina/apps/agent_jobs/slack_digest.py --as-of <scheduled_at>`
 with the timestamp from the scheduled watch context.
 
 On success, stdout is a JSON array of formatted Slack messages: the open

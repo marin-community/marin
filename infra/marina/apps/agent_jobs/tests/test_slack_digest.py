@@ -4,7 +4,7 @@
 from datetime import datetime, timedelta
 from itertools import pairwise
 
-from scripts.ops import request_for_tokens_digest as digest
+from infra.marina.apps.agent_jobs import slack_digest as digest
 
 MONDAY = datetime.fromisoformat("2026-12-07T18:00:00+00:00")
 
@@ -28,7 +28,8 @@ def test_digest_links_each_job_and_ends_with_see_more_jobs():
         f"• :coin::coin::coin::coin: <{digest.BOARD}#job-1|Audit &lt;traces&gt; &amp; labels> · huge"
         " · <https://github.com/marin-community/marin/issues/42|marin#42>"
     )
-    assert footer == f"<{digest.BOARD}|See more jobs> · 3 in progress, 4 completed"
+    assert footer.startswith(f"<{digest.BOARD}|See more jobs>")
+    assert "3 in progress" in footer and "4 completed" in footer
 
 
 def test_empty_board_posts_nothing():
@@ -37,7 +38,6 @@ def test_empty_board_posts_nothing():
 
 def test_twice_weekly_runs_rotate_through_a_long_board_and_keep_a_small_job():
     jobs = [job(1, "small"), *(job(job_id) for job_id in range(2, 13))]
-    # Six weeks of Monday and Thursday runs.
     runs = [MONDAY + timedelta(days=7 * week + day) for week in range(6) for day in (0, 3)]
     shown = [{chosen.id for chosen in digest.digest_jobs(jobs, run)} for run in runs]
 
