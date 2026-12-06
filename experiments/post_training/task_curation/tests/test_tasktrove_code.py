@@ -3,6 +3,7 @@
 
 """TaskTrove executable, structured-output and repository sources turn archives into graded tasks."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -32,7 +33,12 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     unpack_task_binary,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import solve_script
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import OUTPUT_PATH
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import (
+    APPEND_PATH,
+    APPEND_TASK,
+    DATA_NAME,
+    OUTPUT_PATH,
+)
 from experiments.post_training.task_curation.images.build import BASE_IMAGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tasktrove.harbor_export import (
@@ -44,6 +50,7 @@ from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
     converted_task,
     fixture_context,
+    nl2bash_reference_row,
     tasktrove_row,
 )
 
@@ -100,17 +107,23 @@ def stdio_dirs(inputs: list[str], outputs: list[str]) -> dict[str, bytes]:
     return files
 
 
-def nl2bash_row(verifier_data: dict | None) -> dict:
-    files = {
-        "setup_files/setup_seeds.sh": SEED_SCRIPT,
-        "tests/setup_files/setup_seeds.sh": SEED_SCRIPT,
-        SOLVE_SH: f"#!/bin/bash\nbash /tests/setup_seeds.sh\ncd /workspace && ls > {OUTPUT_PATH} 2>&1\n".encode(),
-    }
-    if verifier_data is not None:
-        files["tests/verifier_data.json"] = json.dumps(verifier_data).encode()
-    return archive(
-        f"Run `bash /setup_files/setup_seeds.sh`, then list /workspace and save the output to `{OUTPUT_PATH}`.",
-        files,
+def nl2bash_row(
+    *, source_path: str = "fixture-task", instruction: str = "Search .txt files for the word needle."
+) -> dict:
+    return tasktrove_row(
+        {
+            "instruction.md": (
+                (
+                    instruction + "\n- From `/workspace`, assemble any missing fixtures using standard shell utilities "
+                    "before running your command.\n"
+                ).encode()
+            ),
+            "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /workspace\n",
+            "setup_files/setup_seeds.sh": SEED_SCRIPT,
+            "tests/verifier_data.json": b'{"expected_output": "stale reference"}',
+            SOLVE_SH: f"#!/bin/bash\nbash /tests/setup_seeds.sh\ngrep -r needle . > {OUTPUT_PATH} 2>&1\n".encode(),
+        },
+        path=source_path,
     )
 
 
@@ -127,7 +140,7 @@ ROWS: dict[str, dict] = {
     "tasktrove-taco": archive(
         SUM_PROMPT, {**stdio_dirs(SUM_CASES["inputs"], SUM_CASES["outputs"]), "solution/solution.py": SUM_SOLUTION}
     ),
-    "tasktrove-nl2bash": nl2bash_row({"expected_output": "notes.txt\n"}),
+    "tasktrove-nl2bash": nl2bash_reference_row(nl2bash_row(), "notes.txt:needle\n"),
     "tasktrove-e2egit": python_row(),
     "tasktrove-pymethods": python_row(),
     "tasktrove-unitsyn": python_row(),
@@ -300,9 +313,15 @@ def test_codeforces_source_runner_and_converted_grader_agree_on_exit_status(tmp_
 
 @pytest.mark.parametrize(
     "capture, reward",
-    [("notes.txt\n", 1.0), ("./notes.txt\nextra.log\n", 1.0), ("unexpected error: missing input\n", 0.0)],
+    [
+        ("./notes.txt:needle\n", 1.0),
+        ("/workspace/notes.txt:needle\n", 1.0),
+        ("notes.txt:needle\nother.txt:needle\n", 0.0),
+        ("notes.txt:/workspace/needle\n", 0.0),
+        ("notes.txt:needle\nnotes.txt:needle\n", 0.0),
+    ],
 )
-def test_nl2bash_checker_grades_the_captured_output(tmp_path, capture, reward):
+def test_nl2bash_checker_requires_matching_grep_records(tmp_path, capture, reward):
     task = converted_task(RECIPES["tasktrove-nl2bash"], ROWS["tasktrove-nl2bash"])
     write_verifier(task, tmp_path / "tests")
     assert isinstance(task.grader, VerifyitGrader)
@@ -310,26 +329,50 @@ def test_nl2bash_checker_grades_the_captured_output(tmp_path, capture, reward):
     assert isinstance(spec, ScriptSpec)
     output = tmp_path / "capture.txt"
     output.write_text(capture)
-    local = replace(spec, args=(str(output),), workspace=str(tmp_path))
+    local = replace(spec, args=(str(output),))
     assert grade(local, tmp_path / "tests", tmp_path).reward == reward
 
 
-def test_nl2bash_oracle_seeds_from_the_mounted_oracle_script():
-    task = converted_task(RECIPES["tasktrove-nl2bash"], ROWS["tasktrove-nl2bash"])
-    oracle = resource_map(task.resources.oracle)
-    assert "bash /tests/setup_files/setup_seeds.sh" in oracle[SOLVE_SH].decode()
-    assert oracle["tests/setup_files/setup_seeds.sh"] == SEED_SCRIPT
-    assert resource_map(task.resources.worker) == {"setup_files/setup_seeds.sh": SEED_SCRIPT}
+def test_nl2bash_silent_append_requires_the_capture_and_final_file(tmp_path):
+    final = b"existing\ndev-3.2.4\n"
+    row = nl2bash_reference_row(
+        nl2bash_row(source_path=APPEND_TASK, instruction="Append dev-3.2.4 to fake_unbind.txt."),
+        "",
+        {APPEND_PATH: hashlib.sha256(final).hexdigest()},
+    )
+    task = converted_task(RECIPES["tasktrove-nl2bash"], row)
+    assert APPEND_PATH in task.output_paths
+    tests = tmp_path / "tests"
+    write_verifier(task, tests)
+    output = tmp_path / "capture.txt"
+    changed_file = tmp_path / "fake_unbind.txt"
+    config = json.loads((tests / DATA_NAME).read_bytes())
+    config["file_sha256"][str(changed_file)] = config["file_sha256"].pop(APPEND_PATH)
+    (tests / DATA_NAME).write_text(json.dumps(config))
+    assert isinstance(task.grader, VerifyitGrader)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, ScriptSpec)
+    local = replace(spec, args=(str(output),))
+    output.touch()
+    changed_file.write_bytes(b"existing\n")
+    assert grade(local, tests, tmp_path).reward == 0
+    changed_file.write_bytes(final)
+    assert grade(local, tests, tmp_path).reward == 1
+    output.unlink()
+    assert grade(local, tests, tmp_path).reward == 0
 
 
-@pytest.mark.parametrize(
-    "verifier_data, kind",
-    [({"expected_output": None}, ImportFailureKind.SOURCE_DEFECT), (None, ImportFailureKind.CONVERTER_ERROR)],
-)
-def test_nl2bash_without_expected_output_is_rejected(verifier_data, kind):
-    rejection = convert_row(RECIPES["tasktrove-nl2bash"], nl2bash_row(verifier_data))
-    assert isinstance(rejection, ImportRejection)
-    assert rejection.kind is kind and rejection.detail
+def test_nl2bash_rejects_pre_captured_reference_and_synthetic_input_request():
+    recipe = RECIPES["tasktrove-nl2bash"]
+    stale = convert_row(recipe, nl2bash_row())
+    assert isinstance(stale, ImportRejection)
+    assert stale.reason == "missing_runtime_reference"
+    requires_fixture = nl2bash_reference_row(
+        nl2bash_row(instruction="Stage dummy input so the command produces output."), "needle\n"
+    )
+    outcome = convert_row(recipe, requires_fixture)
+    assert isinstance(outcome, ImportRejection)
+    assert outcome.kind is ImportFailureKind.UNSUPPORTED
 
 
 def test_structured_outputs_ask_for_the_answer_in_the_reply():
