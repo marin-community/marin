@@ -11,9 +11,9 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity
-from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -95,6 +95,21 @@ class ModelResponseError(ValueError):
             self.response = json.loads(self.response_json, parse_constant=lambda _value: None)
 
 
+class ModelRequestError(RuntimeError):
+    """A request failure that can carry the tokens rendered by the transport."""
+
+    prompt_token_ids: tuple[int, ...] | None = None
+
+
+class RenderedRequestFailure(ModelRequestError):
+    """Carry the rendered prompt while preserving the transport's failure identity."""
+
+    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+        self.error = error
+        self.prompt_token_ids = prompt_token_ids
+        super().__init__(str(error))
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -164,8 +179,8 @@ class ContextRejected(Exception):
 class GenerationLimitReached(Exception):
     """The rendered prompt leaves no permitted generation budget.
 
-    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt without
-    rendering it. The engine records them only when no turn of the conversation completed.
+    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt
+    before rendering it.
     """
 
     def __init__(self, prompt_token_ids: tuple[int, ...]):
@@ -189,6 +204,8 @@ class ConversationRecord:
     """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
     steps: tuple["RolloutStep", ...] = ()
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
+    unanswered_request: ModelRequest | None = None
+    """The last sent model request when the conversation ended without its response."""
 
 
 @dataclass(frozen=True)
@@ -213,6 +230,15 @@ class Rollout:
     """For an interrupted attempt: the failure identity with its exception name, category, cause,
     operation, provider status, and retry disposition."""
 
+    rejected_request: ModelRequest | None = None
+    """The terminal rejected request when the harness could have recovered but ended instead."""
+
+
+class TaskGradeSource(StrEnum):
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
+
 
 @dataclass(frozen=True)
 class GradedRollout:
@@ -220,10 +246,9 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn.
-
-    Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
-    """
+    """The result of task grading or the reason the submission could not be graded."""
+    grade_source: TaskGradeSource | None = None
+    """Which part of task grading produced evidence for this attempt."""
 
 
 class RolloutOperation(StrEnum):
@@ -258,12 +283,19 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult):
+    def __init__(
+        self,
+        rollout: Rollout,
+        operation: RolloutOperation,
+        grade: GradeResult,
+        grade_source: TaskGradeSource | None = None,
+    ):
         super().__init__(rollout, operation)
         self.grade = grade
+        self.grade_source = grade_source
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade)
+        return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
 class RolloutEnded(Exception):
@@ -280,6 +312,8 @@ class LimitReached(RolloutEnded):
 
 class RolloutContractError(ValueError):
     """Rollout evidence violates the exact-token contract."""
+
+    partial_rollout: GradedRollout | None = None
 
 
 @dataclass(frozen=True)
@@ -304,8 +338,9 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
-    """The chat at this step, through the turn's message."""
+    message_index: int
+    """The index of the turn's message in the conversation's ``messages``."""
+    request_options: dict[str, Any] = field(default_factory=dict)
 
 
 class RolloutEventType(StrEnum):
@@ -486,22 +521,6 @@ TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
 
 
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    backend: str = Field(min_length=1)
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-    user: str | None
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
-
-
 class RolloutLimits(BaseModel):
     """Turn, token, and time limits for one attempt.
 
@@ -543,6 +562,29 @@ class TaskRolloutSpec(BaseModel):
     ``VERIFYIT_JUDGE_API_KEY``."""
     limits: RolloutLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
+
+    @classmethod
+    def from_artifact(cls, document: str) -> "TaskRolloutSpec":
+        """Read a lowered rollout, including published rows that carry a legacy backend and user."""
+        payload = json.loads(document)
+        for role in ("task_machine", "verifier_machine"):
+            runtime = payload.get(role)
+            if not isinstance(runtime, dict):
+                continue
+            runtime.pop("backend", None)
+            user = runtime.pop("user", None)
+            if user is None:
+                continue
+            task = payload["task"] = upgrade_task_payload(payload["task"])
+            environment = (
+                task.setdefault("environment_requirements", {})
+                if role == "task_machine"
+                else task["grader"]["placement"]["environment"]
+            )
+            if environment.get("execution_user") not in (None, user):
+                raise ValueError(f"{role} user conflicts with its declared execution user")
+            environment["execution_user"] = user
+        return cls.model_validate(payload)
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

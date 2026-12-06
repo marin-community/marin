@@ -733,9 +733,10 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
+        max_tokens = request.max_completion_tokens if request.max_completion_tokens is not None else request.max_tokens
         ctx.submit_request(
             prompt_tokens=prompt_tokens,
-            max_tokens=request.max_tokens,
+            max_tokens=max_tokens,
             temperature=request.temperature,
             top_p=request.top_p,
             stop_tokens=stop_tokens,

@@ -39,6 +39,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from levanter.checkpoint import CheckpointerConfig, load_checkpoint
+from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
@@ -170,7 +171,7 @@ def test_snowball_hf_config_does_not_initialize_jax_backend():
 
 
 def test_snowball_hf_converter_matches_config_class():
-    # This is exactly the match HFCheckpointConverter.from_hf performs (by HfConfigClass name).
+    # This is exactly the match HfLmCheckpointConverter.from_hf performs (by HfConfigClass name).
     converter = SnowballConfig().hf_checkpoint_converter()
     assert converter.HfConfigClass is GrugMoeHfConfig
 
@@ -307,19 +308,22 @@ def test_snowball_requires_explicit_mesh_axes():
 
 
 def test_snowball_load_pretrained_machinery_is_exact():
-    """Snowball survives load_pretrained's eval_shape-template + named_jit(from_state_dict) core.
-
-    HFCheckpointConverter.load_pretrained builds an abstract template with eqx.filter_eval_shape and
-    fills it inside haliax.named_jit; Snowball's explicit-mesh reshards must lower under both. This
-    guards the marin-serve load path (LevanterBackend.load_model) without an on-disk checkpoint.
-    """
+    """Snowball initialization and state-dict restore preserve exact logits inside JIT."""
     cfg = _tiny_config()
     Vocab = Axis("vocab", cfg.vocab_size)
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         src = SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(5))
-        sd = to_torch_compatible_state_dict(src)
-        template = eqx.filter_eval_shape(SnowballLMHeadModel.init, Vocab, cfg, key=jax.random.key(0))
-        loaded = hax.named_jit(lambda t, s: from_torch_compatible_state_dict(t, s))(template, sd)
+        state_dict = to_torch_compatible_state_dict(src, prefix="model")
+        # Restore donates its input buffers, so keep the source model's weights out of the state dict.
+        host_state_dict = jax.device_get(state_dict)
+        converter = SimpleNamespace(ignore_prefix="model", load_state_dict=lambda _ref, _dtype: host_state_dict)
+        loaded = _load_pretrained_model(
+            converter,
+            lambda: SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(0)),
+            ref=None,
+            axis_mapping=None,
+            dtype=None,
+        )
 
         ids = _device_batched_ids(cfg.vocab_size, 8)
         run = hax.named_jit(lambda m, x: m(x))

@@ -1,0 +1,895 @@
+{
+  "uid": "marin-serving",
+  "title": "Serving utilization",
+  "description": "Load and served volume of standing vLLM serves, compared across Iris jobs, from telemetry_v1.vllm.",
+  "tags": [
+    "marin",
+    "inference"
+  ],
+  "timezone": "utc",
+  "editable": false,
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Home",
+      "type": "link",
+      "url": "/d/marin-home"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Inference overview",
+      "type": "link",
+      "url": "/d/marin-inference-overview"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "job_filter",
+        "label": "Job filter",
+        "type": "textbox",
+        "description": "SQL LIKE pattern over root Iris job IDs, e.g. /karan/snowball-% or % for every root vLLM job.",
+        "query": "/karan/snowball-%",
+        "current": {
+          "text": "/karan/snowball-%",
+          "value": "/karan/snowball-%"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "/karan/snowball-%",
+            "value": "/karan/snowball-%"
+          }
+        ],
+        "hide": 0
+      },
+      {
+        "name": "job",
+        "label": "Job",
+        "type": "query",
+        "description": "Root Iris jobs matching the filter that reported vLLM telemetry in the range (at most 32).",
+        "datasource": {
+          "type": "yesoreyeram-infinity-datasource",
+          "uid": "finelog-marin"
+        },
+        "definition": "SELECT DISTINCT job_id AS value FROM \"telemetry_v1.vllm\" WHERE service = 'vllm' AND name = 'num_requests_running' AND timestamp_ms >= CAST(EXTRACT(EPOCH FROM {{from}}) * 1000 AS BIGINT) AND timestamp_ms < CAST(EXTRACT(EPOCH FROM {{to}}) * 1000 AS BIGINT) AND job_id LIKE ${job_filter:sqlstring} AND job_id NOT LIKE '/%/%/%' ORDER BY 1 LIMIT 32",
+        "query": {
+          "queryType": "infinity",
+          "refId": "variable-job",
+          "infinityQuery": {
+            "refId": "variable-job",
+            "type": "json",
+            "source": "url",
+            "format": "table",
+            "parser": "backend",
+            "url": "/query",
+            "url_options": {
+              "method": "GET",
+              "params": [
+                {
+                  "key": "sql",
+                  "value": "SELECT DISTINCT job_id AS value FROM \"telemetry_v1.vllm\" WHERE service = 'vllm' AND name = 'num_requests_running' AND timestamp_ms >= CAST(EXTRACT(EPOCH FROM {{from}}) * 1000 AS BIGINT) AND timestamp_ms < CAST(EXTRACT(EPOCH FROM {{to}}) * 1000 AS BIGINT) AND job_id LIKE ${job_filter:sqlstring} AND job_id NOT LIKE '/%/%/%' ORDER BY 1 LIMIT 32"
+                },
+                {
+                  "key": "from",
+                  "value": "${__from}"
+                },
+                {
+                  "key": "to",
+                  "value": "${__to}"
+                }
+              ]
+            },
+            "columns": [
+              {
+                "selector": "value",
+                "text": "value",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "includeAll": true,
+        "multi": true,
+        "refresh": 2,
+        "sort": 1,
+        "regex": "",
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Is each standing vLLM serve earning its chips?** Pick serves with **Job filter** (a SQL `LIKE` pattern over root Iris job IDs that report vLLM telemetry) and **Job**. Ranges up to seven days. The table totals the range; the charts show the same counters per bucket. A serve that is up but idle shows observed hours with near-zero busy % and tokens. For per-request latency, outcomes, and replica freshness of one serve, open [Inference overview](/d/marin-inference-overview) or [Inference diagnostics](/d/marin-inference)."
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Serve load and volume in the selected range",
+      "description": "One row per selected serve job. Held hours are the time the job's Iris task attempts held their accelerators in the range, from start to finish (an unfinished attempt counts only while it still writes Iris usage samples, as in Fleet utilization); chips are the newest submission's request (accelerators per task x tasks). Observed hours are vLLM scrape coverage, so held minus observed is time the chips were allocated while vLLM was loading, down, or not reporting. Tokens per chip-hour divide by held chip-hours. Busy % is the share of engine scrapes with at least one running request. Token and request totals are reset-aware sums of vLLM counter increments between consecutive one-minute scrapes. Scrapes are one minute apart, so a request that starts and finishes between two scrapes adds tokens but no busy time.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          },
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "busy %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 5
+                    },
+                    {
+                      "color": "green",
+                      "value": 25
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "peak KV cache %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "prefix hit %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "prompt tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "generated tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gen tok/chip-hour"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "requests"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "aborted/errored"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "chips"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "peak waiting"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sample age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 180
+                    },
+                    {
+                      "color": "red",
+                      "value": 900
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "generated tok/s"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "job"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 230
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "generated tokens",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "summary",
+          "format": "table",
+          "columns": [
+            {
+              "selector": "job",
+              "text": "job",
+              "type": "string"
+            },
+            {
+              "selector": "accelerator_type",
+              "text": "accelerator",
+              "type": "string"
+            },
+            {
+              "selector": "accelerators",
+              "text": "chips",
+              "type": "number"
+            },
+            {
+              "selector": "held_hours",
+              "text": "held h",
+              "type": "number"
+            },
+            {
+              "selector": "observed_hours",
+              "text": "observed h",
+              "type": "number"
+            },
+            {
+              "selector": "finished_requests",
+              "text": "requests",
+              "type": "number"
+            },
+            {
+              "selector": "generation_tokens",
+              "text": "generated tokens",
+              "type": "number"
+            },
+            {
+              "selector": "generation_tokens_per_chip_hour",
+              "text": "gen tok/chip-hour",
+              "type": "number"
+            },
+            {
+              "selector": "busy_percent",
+              "text": "busy %",
+              "type": "number"
+            },
+            {
+              "selector": "generation_tokens_per_second",
+              "text": "generated tok/s",
+              "type": "number"
+            },
+            {
+              "selector": "prompt_tokens",
+              "text": "prompt tokens",
+              "type": "number"
+            },
+            {
+              "selector": "failed_requests",
+              "text": "aborted/errored",
+              "type": "number"
+            },
+            {
+              "selector": "mean_running",
+              "text": "mean running",
+              "type": "number"
+            },
+            {
+              "selector": "waiting_peak",
+              "text": "peak waiting",
+              "type": "number"
+            },
+            {
+              "selector": "kv_cache_peak_percent",
+              "text": "peak KV cache %",
+              "type": "number"
+            },
+            {
+              "selector": "prefix_hit_percent",
+              "text": "prefix hit %",
+              "type": "number"
+            },
+            {
+              "selector": "sample_age_seconds",
+              "text": "sample age",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "maxDataPoints": 360,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "job": 0,
+              "accelerator": 1,
+              "chips": 2,
+              "held h": 3,
+              "observed h": 4,
+              "requests": 5,
+              "generated tokens": 6,
+              "gen tok/chip-hour": 7,
+              "busy %": 8,
+              "generated tok/s": 9,
+              "prompt tokens": 10,
+              "aborted/errored": 11,
+              "mean running": 12,
+              "peak waiting": 13,
+              "peak KV cache %": 14,
+              "prefix hit %": 15,
+              "sample age": 16
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Generated tokens/s",
+      "description": "Generation tokens per second per serve, from vLLM's cumulative counter.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "generation_tokens_per_second",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Prompt tokens/s",
+      "description": "Prompt (prefill) tokens per second per serve.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "prompt_tokens_per_second",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Finished requests/min",
+      "description": "Requests vLLM finished per minute, all finish reasons.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "requests_per_minute",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Busy %",
+      "description": "Share of engine scrapes in the bucket with at least one running request. Scrapes are one minute apart, so a request that starts and finishes between two scrapes adds tokens but no busy time.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "max": 100,
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "busy_percent",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Running requests (mean)",
+      "description": "Mean num_requests_running across the bucket's engine scrapes.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "mean_running",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Waiting requests (mean)",
+      "description": "Mean num_requests_waiting. Sustained waiting means the serve is saturated.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "mean_waiting",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "KV cache use (mean)",
+      "description": "Mean kv_cache_usage_perc across the bucket's engine scrapes.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "max": 100,
+          "displayName": "${__field.labels.series}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "targetRef": "serving",
+          "url": "/v1/serving/overview",
+          "view": "kv_cache_percent",
+          "format": "timeseries"
+        }
+      ],
+      "maxDataPoints": 360
+    }
+  ]
+}
