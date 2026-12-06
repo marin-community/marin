@@ -351,13 +351,20 @@ def test_a_cut_carries_the_specs_of_runs_still_awaiting_results(repo: Path) -> N
     (repo / "experiments/belay/runs").mkdir(parents=True)
     commit_file(repo, "experiments/belay/runs/X0001.yaml", SPEC)
     commit_file(repo, "experiments/belay/runs/X0002d1024.yaml", SPEC.replace("X0001", "X0002d1024"))
+    commit_file(repo, "experiments/belay/runs/X0003.yaml", "experiment: X0003\nkind: study\n")
+    commit_file(repo, "experiments/belay/runs/X0004.yaml", "experiment: X0004\nkind: study\n")
     git(repo, "push", "--quiet", "origin", last_week)
     entries = {
         "X0001": {"trials": [{"id": "t001", "delta": [-0.01]}]},
         "X0002": {"trials": [{"id": "t001", "delta": [-0.01]}, {"id": "t002", "rung": "competitive-d1024"}]},
+        "X0003": {"track": "custom", "status": "running"},  # a study whose analysis has not run
+        "X0004": {"track": "custom", "status": "report"},
     }
 
-    assert unrecorded_specs(repo, last_week, entries) == ["experiments/belay/runs/X0002d1024.yaml"]
+    assert unrecorded_specs(repo, last_week, entries) == [
+        "experiments/belay/runs/X0002d1024.yaml",
+        "experiments/belay/runs/X0003.yaml",
+    ]
 
 
 def test_start_records_finished_runs_whose_event_was_lost(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

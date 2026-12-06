@@ -2348,18 +2348,19 @@ def say_rollover_escalation(repo: Path, target: str, owner: str, why: str) -> No
     )
 
 
+def awaiting(entry: dict) -> bool:
+    """An entry with work left on its specs: a study without its report, or a trial without a result."""
+    if entry.get("track") == Track.CUSTOM.value:
+        return entry.get("status") != StudyStatus.REPORT
+    return any(not (t.get("loss_delta") or t.get("delta")) for t in entry.get("trials") or [])
+
+
 def unrecorded_specs(repo: Path, previous: str, entries: dict[str, dict]) -> list[str]:
-    """Run spec paths on the weekly branch ``previous`` whose registry entry still has a trial without a result: a
-    run that ends after the cut is recorded, repaired or relaunched from its spec, so the new week needs it."""
+    """Run spec paths on the weekly branch ``previous`` whose registry entry still has a trial without a result, or
+    whose study has no report yet: a run that ends after the cut is recorded, repaired or relaunched from its spec,
+    and a study's analysis reads its spec, so the new week needs it."""
     paths = git(repo, "ls-tree", "--name-only", f"origin/{previous}", f"{SPECS}/").splitlines()
-    return [
-        path
-        for path in paths
-        if any(
-            not (t.get("loss_delta") or t.get("delta"))
-            for t in entries[registry_of(Path(path).stem)].get("trials") or []
-        )
-    ]
+    return [path for path in paths if awaiting(entries[registry_of(Path(path).stem)])]
 
 
 def finish_rollover(repo: Path, rollover: Rollover, *, dry_run: bool) -> None:
