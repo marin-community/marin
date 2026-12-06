@@ -171,12 +171,25 @@ class FakeEphemeralServerFactory:
 @dataclass
 class FakeApiProber:
     ok: bool = True
+    available_sources: int | None = None
 
     def probe(self, *, base_url: str, live_counts: dict[str, int]) -> ApiProbeReport:
+        count = (
+            self.available_sources
+            if self.available_sources is not None
+            else max(1, live_counts.get("available_sources", 1))
+        )
         return ApiProbeReport(
             ok=self.ok,
-            routes_checked=["/api/sources", "/api/status", "/api/difficulty", "/api/curriculum", "/api/load-meta"],
-            available_sources=max(1, live_counts.get("available_sources", 1)),
+            routes_checked=[
+                "/api/sources",
+                "/api/status",
+                "/api/source-statuses",
+                "/api/difficulty",
+                "/api/curriculum",
+                "/api/load-meta",
+            ],
+            available_sources=count,
             errors=[] if self.ok else ["HTTP 500 on /api/sources"],
         )
 

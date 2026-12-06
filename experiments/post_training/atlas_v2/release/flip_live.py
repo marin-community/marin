@@ -16,8 +16,13 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     ReleaseReceipt,
     ReleaseStageName,
+    SourceStatus,
 )
-from experiments.post_training.atlas_v2.release.compat_probe import PlaywrightSmokeRunner
+from experiments.post_training.atlas_v2.release.compat_probe import (
+    ApiProber,
+    PlaywrightSmokeRunner,
+    validate_available_sources_consistency,
+)
 
 LIVE_BASE_HOST = "https://atlas.oa.dev"
 
@@ -43,12 +48,13 @@ def run_flip_live(
     iris_job_id: str | None,
     stage_commit_sha: str,
     live_base_url: str = LIVE_BASE_HOST,
+    api_prober: ApiProber | None = None,
 ) -> ReleaseReceipt:
     """Atomically flip atlas_v2_current to load_id, smoke-test live, and roll back on failure.
 
-    The `flip_live` receipt is committed only after live smoke succeeds, so a failed smoke
-    leaves no stale receipt blocking retries. On a first-release failure (`previous_load_id`
-    is None), the live pointer row is removed cleanly.
+    The `flip_live` receipt is committed only after live smoke (and optional live API consistency
+    probe) succeeds, so a failed smoke leaves no stale receipt blocking retries. On a first-release
+    failure (`previous_load_id` is None), the live pointer row is removed cleanly.
     """
     lock = db.acquire_release_lock(
         stage=ReleaseStageName.FLIP_LIVE,
@@ -69,6 +75,9 @@ def run_flip_live(
                 return existing
 
         prev_load_id = current.load_id if current is not None else None
+        expected_available_ids = {
+            rec.source_id for rec in db.list_load_sources(load_id) if rec.status == SourceStatus.AVAILABLE
+        }
         with db.transaction() as tx:
             tx.update_atlas_current(
                 load_id=load_id,
@@ -76,7 +85,22 @@ def run_flip_live(
                 flipped_by_run_id=run_id,
             )
 
-        live_smoke = playwright.run_smoke(base_url=live_base_url.rstrip("/"), routes=PLAYWRIGHT_ROUTES)
+        base = live_base_url.rstrip("/")
+        if api_prober is not None:
+            live_api = api_prober.probe(base_url=base, live_counts={"available_sources": len(expected_available_ids)})
+            consistency_errors = validate_available_sources_consistency(
+                expected_available_ids=expected_available_ids,
+                api_report=live_api,
+            )
+            if not live_api.ok or consistency_errors:
+                _rollback_pointer(db, prev_load_id=prev_load_id, failed_load_id=load_id, run_id=run_id)
+                all_errors = [*live_api.errors, *consistency_errors]
+                raise PostFlipSmokeFailedError(
+                    f"post-flip API consistency check failed on {live_base_url}: {all_errors}; "
+                    f"rolled back pointer to {prev_load_id or '<unset>'}"
+                )
+
+        live_smoke = playwright.run_smoke(base_url=base, routes=PLAYWRIGHT_ROUTES)
         if not live_smoke.ok:
             _rollback_pointer(db, prev_load_id=prev_load_id, failed_load_id=load_id, run_id=run_id)
             raise PostFlipSmokeFailedError(

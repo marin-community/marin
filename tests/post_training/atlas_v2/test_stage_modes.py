@@ -25,6 +25,7 @@ from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCor
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
+    FakeApiProber,
     FakeEnvBuilder,
     FakePlaywrightRunner,
     FakeQcJudge,
@@ -356,10 +357,15 @@ def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure
         stage_commit_sha="1" * 40,
         main_commit_sha="1" * 40,
     )
+    rel_deps_bad_live_2 = make_release_deps(
+        store=object_store,
+        api_prober=FakeApiProber(available_sources=2),
+        playwright=FakePlaywrightRunner(fail_on_prefix="https://atlas.oa.dev"),
+    )
     with pytest.raises(PostFlipSmokeFailedError):
         run_release_pipeline(
             db=atlas_db,
-            deps=rel_deps_bad_live,
+            deps=rel_deps_bad_live_2,
             specs=[source, source_2],
             main_commit_sha="1" * 40,
             stage_commit_sha="1" * 40,

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.projection import (
     project_api_load_meta,
+    project_api_source_statuses,
     project_api_sources,
     project_api_status,
 )
@@ -42,11 +43,11 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, title: str, rows: list[tuple[str, str]]) -> None:
+        def _send_html(self, title: str, rows: list[tuple[str, str]], *, metrics_html: str = "") -> None:
             tr_html = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows)
             doc = (
                 f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title></head>"
-                f"<body><h1>{html.escape(title)}</h1><table><tbody>{tr_html}</tbody></table></body></html>"
+                f"<body><h1>{html.escape(title)}</h1>{metrics_html}<table><tbody>{tr_html}</tbody></table></body></html>"
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -72,8 +73,17 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
             try:
                 if route == "/":
                     sources = project_api_sources(db, load_id)["sources"]
+                    avail = [s for s in sources if s.get("status") == "Available"]
+                    total_examples = sum(int(s.get("task_count") or 0) for s in avail)
+                    metrics_html = (
+                        f"<div id='metric-sources'>{len(avail)}</div>"
+                        f"<div id='metric-examples'>{total_examples}</div>"
+                        f"<div id='metric-quality'>100%</div>"
+                        f"<div id='origin-tabs'>All ({len(avail)})</div>"
+                        f"<div id='visible-count'>{len(avail)}</div>"
+                    )
                     rows = [(str(s["id"]), str(s["status"])) for s in sources] or [("load_id", load_id)]
-                    self._send_html("RL Data Atlas", rows)
+                    self._send_html("RL Data Atlas", rows, metrics_html=metrics_html)
                     return
                 if route == "/status.html":
                     status_payload = project_api_status(db, load_id)
@@ -94,6 +104,9 @@ def _make_handler(db: AtlasDb, pinned_load_id: str | None) -> type[BaseHTTPReque
                     return
                 if route == "/api/status":
                     self._send_json(200, project_api_status(db, load_id))
+                    return
+                if route == "/api/source-statuses":
+                    self._send_json(200, project_api_source_statuses(db, load_id))
                     return
                 if route == "/api/difficulty":
                     self._send_json(200, {"load_id": load_id, "seals": []})

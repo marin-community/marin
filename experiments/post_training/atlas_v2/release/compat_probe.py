@@ -19,6 +19,7 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     ReleaseReceipt,
     ReleaseStageName,
+    SourceStatus,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
@@ -35,7 +36,39 @@ class ApiProbeReport:
     ok: bool
     routes_checked: list[str] = field(default_factory=list)
     available_sources: int = 0
+    sources_ids: list[str] = field(default_factory=list)
+    status_available_ids: list[str] = field(default_factory=list)
+    missing_from_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+
+def validate_available_sources_consistency(
+    *,
+    expected_available_ids: set[str],
+    api_report: ApiProbeReport,
+) -> list[str]:
+    """Assert every Available source in the candidate load and /api/source-statuses appears in /api/sources."""
+    errors: list[str] = []
+    sources_id_set = set(api_report.sources_ids)
+    status_avail_set = set(api_report.status_available_ids)
+
+    if status_avail_set:
+        missing_status = sorted(status_avail_set - sources_id_set)
+        if missing_status:
+            errors.append(f"Available sources in /api/source-statuses missing from /api/sources: {missing_status}")
+
+    if expected_available_ids:
+        if sources_id_set:
+            missing_load = sorted(expected_available_ids - sources_id_set)
+            if missing_load:
+                errors.append(f"Available sources in candidate load missing from /api/sources: {missing_load}")
+        if api_report.available_sources < len(expected_available_ids):
+            errors.append(
+                f"/api/sources reported {api_report.available_sources} available sources, "
+                f"expected at least {len(expected_available_ids)}"
+            )
+
+    return errors
 
 
 @dataclass(frozen=True)
@@ -107,9 +140,31 @@ def run_compat_probe(
             raise CompatProbeFailedError(f"static asset validation failed: {asset_report.errors}")
 
         live_counts = db.get_current_live_counts()
+        expected_available_ids = {
+            rec.source_id for rec in db.list_load_sources(load_id) if rec.status == SourceStatus.AVAILABLE
+        }
         with server_factory.start(pinned_load_id=load_id) as base_url:
             api_report = api_prober.probe(base_url=base_url, live_counts=live_counts)
             browser_report = playwright.run_smoke(base_url=base_url, routes=PLAYWRIGHT_ROUTES)
+
+        consistency_errors = validate_available_sources_consistency(
+            expected_available_ids=expected_available_ids,
+            api_report=api_report,
+        )
+        if consistency_errors:
+            api_report = ApiProbeReport(
+                ok=False,
+                routes_checked=list(api_report.routes_checked),
+                available_sources=api_report.available_sources,
+                sources_ids=list(api_report.sources_ids),
+                status_available_ids=list(api_report.status_available_ids),
+                missing_from_sources=sorted(
+                    set(api_report.missing_from_sources)
+                    | (expected_available_ids - set(api_report.sources_ids) if api_report.sources_ids else set())
+                    | (set(api_report.status_available_ids) - set(api_report.sources_ids))
+                ),
+                errors=[*api_report.errors, *consistency_errors],
+            )
 
         report_path = str(StoragePath.parse(storage_root) / "releases" / load_id / f"compat-probe-{run_id}.json")
         report_uri, report_sha256 = store.write_json_immutable(
@@ -122,7 +177,8 @@ def run_compat_probe(
         )
 
         if not (api_report.ok and browser_report.ok):
-            raise CompatProbeFailedError(f"compat_probe failed; report={report_uri}")
+            detail = f"; errors={api_report.errors}" if api_report.errors else ""
+            raise CompatProbeFailedError(f"compat_probe failed; report={report_uri}{detail}")
 
         with db.transaction() as tx:
             receipt = tx.insert_release_receipt(

@@ -59,6 +59,11 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
             "final_tasks_uri": rec.final_tasks_uri,
             "final_tasks_sha256": rec.final_tasks_sha256,
             "task_count": rec.final_task_count or 0,
+            "filtration": {
+                "population_count": rec.final_task_count or 0,
+                "admitted_count": (rec.final_task_count or 0) if rec.status == SourceStatus.AVAILABLE else 0,
+                "excluded_count": (rec.final_task_count or 0) if rec.status == SourceStatus.EXCLUDED else 0,
+            },
             "duplicate_group": rec.duplicate_group_id,
             "parent_source_id": rec.parent_source_id,
             "folded_children": sorted(children_by_parent.get(rec.source_id, []), key=lambda c: str(c["source_id"])),
@@ -114,4 +119,27 @@ def project_api_status(db: AtlasDb, load_id: str) -> dict[str, Any]:
         "total_tasks": meta.total_tasks,
         "excluded_by_reason": dict(sorted(excl_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
         "open_action_list": [asdict(item) for item in grouped_actions],
+    }
+
+
+def project_api_source_statuses(db: AtlasDb, load_id: str) -> dict[str, Any]:
+    """Project /api/source-statuses (per-source status listing backing status.html)."""
+    meta = db.get_load_metadata(load_id)
+    if meta is None:
+        raise KeyError(f"Unknown load_id: {load_id}")
+    load_sources = db.list_load_sources(load_id)
+    rows = [
+        {
+            "source_id": rec.source_id,
+            "id": rec.source_id,
+            "status": rec.status.value,
+            "exclusion_reason": rec.exclusion_reason,
+            "replacement_source_id": rec.replacement_source_id,
+        }
+        for rec in load_sources
+    ]
+    return {
+        "load_id": load_id,
+        "count": len(rows),
+        "sources": rows,
     }

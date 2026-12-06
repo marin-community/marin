@@ -4,13 +4,17 @@
 """Tests for real localhost HTTP compat_probe, origin/main E2E, and snapshot immutability."""
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
+    HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
 )
 from experiments.post_training.atlas_v2.adapters.source_specs import convert_rl_data_source
@@ -21,10 +25,14 @@ from experiments.post_training.atlas_v2.clean_room import (
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    CompatProbeFailedError,
     PostFlipSmokeFailedError,
+    ReleaseStageName,
     SourceStatus,
 )
 from experiments.post_training.atlas_v2.projection import project_api_sources, project_api_status
+from experiments.post_training.atlas_v2.release.compat_probe import run_compat_probe
+from experiments.post_training.atlas_v2.release.flip_live import run_flip_live
 from experiments.post_training.atlas_v2.runner import (
     ReleaseDeps,
     run_batch_pipeline,
@@ -34,6 +42,7 @@ from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from tests.post_training.atlas_v2.support import (
+    FakeEphemeralServerFactory,
     FakePlaywrightRunner,
     make_per_source_deps,
     write_jsonl_fixture,
@@ -170,3 +179,228 @@ def test_cli_run_source_end_to_end() -> None:
     assert payload["final_status"] == "Available"
     assert len(payload["executed_stages"]) == 9
     assert payload["compat_probe_routes"] == ["/", "/status.html", "/difficulty.html", "/curriculum.html"]
+
+
+def _make_missing_source_http_get(
+    *,
+    sources_ids: list[str],
+    status_available_ids: list[str],
+    filtration_by_id: dict[str, dict[str, int | None] | None] | None = None,
+):
+    default_filtration = {"population_count": 100, "admitted_count": 100, "excluded_count": 0}
+
+    def _fake_get(url: str) -> tuple[int, bytes]:
+        if url.endswith("/api/sources"):
+            rows = []
+            for sid in sources_ids:
+                row: dict[str, object] = {"id": sid, "status": "Available"}
+                if filtration_by_id is not None and sid in filtration_by_id:
+                    if filtration_by_id[sid] is not None:
+                        row["filtration"] = filtration_by_id[sid]
+                else:
+                    row["filtration"] = default_filtration
+                rows.append(row)
+            return 200, json.dumps({"sources": rows}).encode("utf-8")
+        if url.endswith("/api/source-statuses"):
+            return (
+                200,
+                json.dumps(
+                    {"sources": [{"source_id": sid, "status": "Available"} for sid in status_available_ids]}
+                ).encode("utf-8"),
+            )
+        return 200, b"{}"
+
+    return _fake_get
+
+
+def test_compat_probe_blocks_release_when_available_source_missing_from_api_sources(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    snapshots = [
+        LiveSourceSnapshot(source_id="src/avail-1", status=SourceStatus.AVAILABLE, task_count=100),
+        LiveSourceSnapshot(source_id="src/newly-promoted", status=SourceStatus.AVAILABLE, task_count=50),
+    ]
+    recreation = recreate_catalog_clean_room(db=atlas_db, snapshots=snapshots)
+    load_id = recreation.load_id
+
+    buggy_prober = HttpApiProber(
+        http_get=_make_missing_source_http_get(
+            sources_ids=["src/avail-1"],
+            status_available_ids=["src/avail-1", "src/newly-promoted"],
+        )
+    )
+    with pytest.raises(CompatProbeFailedError, match="src/newly-promoted"):
+        run_compat_probe(
+            db=atlas_db,
+            store=object_store,
+            asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+            server_factory=FakeEphemeralServerFactory(),
+            api_prober=buggy_prober,
+            playwright=FakePlaywrightRunner(),
+            load_id=load_id,
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha="a" * 40,
+        )
+    assert atlas_db.get_valid_release_receipt(load_id=load_id, stage=ReleaseStageName.COMPAT_PROBE) is None
+
+
+def test_flip_live_rolls_back_when_post_flip_api_sources_omits_available_source(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    sha_v1 = "1" * 40
+    sha_v2 = "2" * 40
+
+    # Release v1 with 1 Available source cleanly.
+    v1 = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[LiveSourceSnapshot(source_id="src/avail-1", status=SourceStatus.AVAILABLE, task_count=100)],
+        stage_commit_sha=sha_v1,
+    )
+    run_compat_probe(
+        db=atlas_db,
+        store=object_store,
+        asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+        server_factory=LocalAtlasServerFactory(atlas_db),
+        api_prober=HttpApiProber(),
+        playwright=FakePlaywrightRunner(),
+        load_id=v1.load_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=sha_v1,
+    )
+    run_flip_live(
+        db=atlas_db,
+        playwright=FakePlaywrightRunner(),
+        load_id=v1.load_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=sha_v1,
+    )
+    cur = atlas_db.get_atlas_current()
+    assert cur is not None and cur.load_id == v1.load_id
+
+    # Stage v2 adding a newly promoted Available source; compat_probe passes on staged server.
+    v2 = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[
+            LiveSourceSnapshot(source_id="src/newly-promoted", status=SourceStatus.AVAILABLE, task_count=50),
+        ],
+        stage_commit_sha=sha_v2,
+    )
+    run_compat_probe(
+        db=atlas_db,
+        store=object_store,
+        asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+        server_factory=LocalAtlasServerFactory(atlas_db),
+        api_prober=HttpApiProber(),
+        playwright=FakePlaywrightRunner(),
+        load_id=v2.load_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=sha_v2,
+    )
+
+    # Post-flip live API omits src/newly-promoted from /api/sources -> must roll back to v1!
+    buggy_live_prober = HttpApiProber(
+        http_get=_make_missing_source_http_get(
+            sources_ids=["src/avail-1"],
+            status_available_ids=["src/avail-1", "src/newly-promoted"],
+        )
+    )
+    with pytest.raises(PostFlipSmokeFailedError, match="src/newly-promoted"):
+        run_flip_live(
+            db=atlas_db,
+            playwright=FakePlaywrightRunner(),
+            api_prober=buggy_live_prober,
+            load_id=v2.load_id,
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha=sha_v2,
+            live_base_url="http://127.0.0.1:9999",
+        )
+
+    rolled_back = atlas_db.get_atlas_current()
+    assert rolled_back is not None and rolled_back.load_id == v1.load_id
+    assert atlas_db.get_valid_release_receipt(load_id=v2.load_id, stage=ReleaseStageName.FLIP_LIVE) is None
+
+
+def test_compat_probe_blocks_when_available_source_has_null_filtration_fields(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    recreation = recreate_catalog_clean_room(
+        db=atlas_db,
+        snapshots=[LiveSourceSnapshot(source_id="src/avail-null-filt", status=SourceStatus.AVAILABLE, task_count=10)],
+    )
+    buggy_prober = HttpApiProber(
+        http_get=_make_missing_source_http_get(
+            sources_ids=["src/avail-null-filt"],
+            status_available_ids=["src/avail-null-filt"],
+            filtration_by_id={
+                "src/avail-null-filt": {
+                    "population_count": None,
+                    "admitted_count": 10,
+                    "excluded_count": None,
+                }
+            },
+        )
+    )
+    with pytest.raises(CompatProbeFailedError, match="filtration"):
+        run_compat_probe(
+            db=atlas_db,
+            store=object_store,
+            asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
+            server_factory=FakeEphemeralServerFactory(),
+            api_prober=buggy_prober,
+            playwright=FakePlaywrightRunner(),
+            load_id=recreation.load_id,
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha="b" * 40,
+        )
+
+
+def test_playwright_smoke_fails_on_nan_or_undefined_main_view_metrics() -> None:
+    html_body = (
+        b"<!DOCTYPE html><html><body>"
+        b"<div id='metric-sources'>42</div>"
+        b"<div id='metric-examples'>NaN</div>"
+        b"<div id='metric-quality'>100%</div>"
+        b"<div id='origin-tabs'>All (42)</div>"
+        b"<div id='visible-count'>undefined</div>"
+        b"<table><tbody><tr><td>src/a</td></tr></tbody></table>"
+        b"</body></html>"
+    )
+
+    class _BadMetricsHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_body)))
+            self.end_headers()
+            self.wfile.write(html_body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _BadMetricsHandler)
+    host, port = httpd.server_address[:2]
+    host_str = host.decode("utf-8") if isinstance(host, bytes) else str(host)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        report = HeadlessPlaywrightSmokeRunner().run_smoke(
+            base_url=f"http://{host_str}:{port}",
+            routes=["/"],
+        )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2.0)
+
+    assert report.ok is False
+    assert any("#metric-examples" in b and "NaN" in b for b in report.error_banners)
+    assert any("#visible-count" in b and "undefined" in b for b in report.error_banners)

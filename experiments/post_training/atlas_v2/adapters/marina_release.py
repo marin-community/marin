@@ -20,10 +20,27 @@ from experiments.post_training.atlas_v2.release.compat_probe import (
 DEFAULT_API_ROUTES: tuple[str, ...] = (
     "/api/sources",
     "/api/status",
+    "/api/source-statuses",
     "/api/difficulty",
     "/api/curriculum",
     "/api/load-meta",
 )
+
+REQUIRED_FILTRATION_FIELDS: tuple[str, ...] = (
+    "population_count",
+    "admitted_count",
+    "excluded_count",
+)
+
+MAIN_VIEW_METRIC_SELECTORS: tuple[str, ...] = (
+    "#metric-sources",
+    "#metric-examples",
+    "#metric-quality",
+    "#origin-tabs",
+    "#visible-count",
+)
+
+INVALID_METRIC_TOKENS: tuple[str, ...] = ("NaN", "undefined")
 
 HttpGetFn = Callable[[str], tuple[int, bytes]]
 
@@ -72,6 +89,13 @@ class DistMeasurementAssetValidator:
         return StaticAssetReport(ok=not errors, checked_files=len(json_files), errors=errors)
 
 
+def _extract_source_id(row: Any) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    raw = row.get("id") or row.get("source_id")
+    return str(raw) if raw is not None else None
+
+
 class HttpApiProber:
     """Probes Atlas API routes against an ephemeral server pinned to a staged load_id."""
 
@@ -88,6 +112,8 @@ class HttpApiProber:
         errors: list[str] = []
         checked: list[str] = []
         available_sources = 0
+        sources_ids: list[str] = []
+        status_available_ids: list[str] = []
 
         for route in self._routes:
             url = f"{base_url.rstrip('/')}{route}"
@@ -108,7 +134,43 @@ class HttpApiProber:
             if route == "/api/sources" and isinstance(payload, dict):
                 rows = payload.get("sources")
                 if isinstance(rows, list):
-                    available_sources = len(rows)
+                    sources_ids = [sid for row in rows if (sid := _extract_source_id(row)) is not None]
+                    has_status_field = any(isinstance(row, dict) and "status" in row for row in rows)
+                    if has_status_field:
+                        avail_rows = [row for row in rows if isinstance(row, dict) and row.get("status") == "Available"]
+                        available_sources = len(avail_rows)
+                        for row in avail_rows:
+                            sid = _extract_source_id(row) or "<unknown>"
+                            filtration = row.get("filtration")
+                            if not isinstance(filtration, dict):
+                                errors.append(f"/api/sources: Available source {sid!r} missing 'filtration' object")
+                                continue
+                            missing_fields = [
+                                field
+                                for field in REQUIRED_FILTRATION_FIELDS
+                                if filtration.get(field) is None or isinstance(filtration.get(field), bool)
+                            ]
+                            if missing_fields:
+                                errors.append(
+                                    f"/api/sources: Available source {sid!r} has null/missing filtration fields: "
+                                    f"{missing_fields}"
+                                )
+                    else:
+                        available_sources = len(rows)
+            elif route == "/api/source-statuses" and isinstance(payload, dict):
+                rows = payload.get("sources")
+                if isinstance(rows, list):
+                    status_available_ids = [
+                        sid
+                        for row in rows
+                        if isinstance(row, dict)
+                        and row.get("status") == "Available"
+                        and (sid := _extract_source_id(row)) is not None
+                    ]
+
+        missing_from_sources = sorted(set(status_available_ids) - set(sources_ids))
+        if missing_from_sources:
+            errors.append(f"Available sources in /api/source-statuses missing from /api/sources: {missing_from_sources}")
 
         live_avail = int(live_counts.get("available_sources", 0))
         if available_sources == 0 and live_avail > 0:
@@ -118,6 +180,9 @@ class HttpApiProber:
             ok=not errors,
             routes_checked=checked,
             available_sources=available_sources,
+            sources_ids=sources_ids,
+            status_available_ids=status_available_ids,
+            missing_from_sources=missing_from_sources,
             errors=errors,
         )
 
@@ -156,6 +221,17 @@ class HeadlessPlaywrightSmokeRunner:
                         http_errors.append(f"{resp.status if resp else 'no-response'} {url}")
                     banners = page.locator("[data-atlas-error]").all_inner_texts()
                     error_banners.extend(b.strip() for b in banners if b.strip())
+                    if route == "/":
+                        for selector in MAIN_VIEW_METRIC_SELECTORS:
+                            locator = page.locator(selector)
+                            if locator.count() > 0:
+                                text = locator.first.inner_text()
+                                for bad_token in INVALID_METRIC_TOKENS:
+                                    if bad_token in text:
+                                        error_banners.append(
+                                            f"main view metric {selector} rendered invalid token {bad_token!r}: "
+                                            f"{text!r}"
+                                        )
                     row_counts[route] = page.locator("tbody tr").count()
                     verified.append(route)
             finally:
