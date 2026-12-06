@@ -33,7 +33,8 @@ trials:
   batch: X0298
   date: '2026-12-06'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0298
-  wandb: []
+  wandb:
+  - belay-X0298v2-seed0
   settings:
     layer_widths: 640/512/256/256/512/640
   commit: 2c2953667e
