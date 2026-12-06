@@ -17,7 +17,6 @@
   "family_limits": {
     "calibforge": null,
     "curriculum_easy": null,
-    "math_tir": null,
     "polaris": null,
     "reasoning_gym": null,
     "swe_rebench": null
@@ -34,7 +33,7 @@
       "sha256": "7c27917f314aed49ddf6b69fd0136fab9d406b322c7151f5765b04d18b8cea86",
       "uri": "hf://datasets/open-athena/calibforge-v3-rebuilt-taskcompendium-20261204@41eb4e300b959ab388d6788619dcb896aa6dd79d/tasks.parquet",
       "version": "2026.12.04.2",
-      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v3"
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1"
     },
     {
       "agentic": true,
@@ -45,18 +44,7 @@
       "sha256": "aa68c5e7c05a7800d2caa1558927ab0c87bec1cae7f78cb618797cb74b59807b",
       "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-retained-1614816729be6ecc3dc49e6e269d875ebbd5f628@e8ca80f279b277e089a66ff274e2b927b8852bb8/tasks.parquet",
       "version": "2026.12.04.1",
-      "source_id": "TaskTrove:tasktrove-curriculum-easy-rebuilt-v2"
-    },
-    {
-      "agentic": true,
-      "family": "math_tir",
-      "format": "task_spec",
-      "license": "Apache-2.0",
-      "rows": 1501,
-      "sha256": "543c9aa2bed543824d55140b57d1bee352a81f4c1a4ef9e3b1b147726e741a49",
-      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1@dddb6e9278488647988ff03e27b174c2b86bda47/tasks.parquet",
-      "version": "2026.12.03.1",
-      "source_id": "Nemotron:nemotron-ultra-math-tir-boxed-v11-dedup"
+      "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
     },
     {
       "agentic": false,
@@ -67,7 +55,7 @@
       "sha256": "931c83a5737f1834db42942bb4eaf93847e6c0b5807bc36c617b47e025ebe228",
       "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1@50a68c9be84f3c208ce9000d4ac7fda99eeb60fc/tasks.parquet",
       "version": "2026.12.04.1",
-      "source_id": "POLARIS-Project:polaris-dataset-53k-contracts-v7"
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K"
     },
     {
       "agentic": true,
@@ -78,7 +66,7 @@
       "sha256": "967e290cd981789ca2c237e2ccf2ccf65248159e79fdff7829602844afd79ab2",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1@6642249ad2ed0a92cb9c328ee9091361624148d7/tasks.parquet",
       "version": "2026.12.04.1",
-      "source_id": "Nemotron:nemotron-ultra-reasoning-gym-grader-v11"
+      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym"
     },
     {
       "agentic": true,
