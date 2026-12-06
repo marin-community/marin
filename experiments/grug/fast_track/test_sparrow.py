@@ -119,7 +119,8 @@ def test_scope_up_keeps_gate_on_muon_and_attn_row_normalizes_q():
     assert np.array_equal(np.asarray(k(attn)["w_g"]), np.asarray(k(default)["w_g"]))
     gq = k(grads)["w_q"]
     row = gq / jnp.sqrt(jnp.sum(jnp.square(gq), axis=-2, keepdims=True))
-    ref = _step(False, {"x": row})["x"]  # square: the clip is slack, Muon(Row(G))
+    ref = _step(False, {"x": row})["x"]  # Muon(Row(G)); square, so only the columns Newton-Schulz leaves above 1 clip
+    ref = ref / jnp.maximum(1.0, jnp.sqrt(jnp.sum(jnp.square(ref), axis=-2, keepdims=True)))
     assert np.allclose(np.asarray(k(attn)["w_q"]), np.asarray(ref), atol=1e-4)
     assert not np.allclose(np.asarray(k(attn)["w_q"]), np.asarray(k(muon)["w_q"]), atol=1e-3)
 
