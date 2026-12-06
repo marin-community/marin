@@ -595,6 +595,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """Node okls: OKLS's diagonal stability term (the release's default)."""
     okls_norm: str = "sphere"
     """Node okls: ``sphere`` keeps OKLS's magnitudes within a sphere; ``matrix`` rescales each matrix to Muon's norm."""
+    okls_impl: str = "release"
+    """okls kernel: ``release`` is the per-leaf port; ``kernel`` the same update batched by shape and spread over the
+    devices (``okls_kernel``)."""
+    okls_mm: str = "highest"
+    """okls kernel: precision of OKLS's fp32 GEMMs (``highest``, or ``bf16x3``; ``okls_impl=kernel`` only)."""
+    okls_refresh_every: int = 1
+    """okls kernel: recompute a rolling 1/k of the inverse roots each step (k = 1: all, the release; kernel only)."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
@@ -1042,7 +1049,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
-                    norm=self.okls_norm,
+                    norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1386,14 +1393,18 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         if self.matrix_direction not in ("muon", "kl_shampoo", "okls"):
             raise ValueError(f"matrix_direction must be muon, kl_shampoo or okls, got {self.matrix_direction!r}")
         if self.matrix_direction == "okls":
-            from experiments.grug.fast_track.okls import OKLS_NORMS
+            from experiments.grug.fast_track.okls import OKLS_IMPLS, OKLS_NORMS
+            from experiments.grug.fast_track.okls_kernel import MM_MODES
 
             if self.muonw or self.muon_pre_norm != "none":
                 raise ValueError("matrix_direction=okls replaces MuonH's direction: no muonw or muon_pre_norm")
             if not (0.0 <= self.okls_beta1 < 1.0 and 0.0 <= self.okls_beta2 < 1.0 and self.okls_eps >= 0.0
-                    and self.okls_norm in OKLS_NORMS):
+                    and self.okls_norm in OKLS_NORMS and self.okls_impl in OKLS_IMPLS and self.okls_mm in MM_MODES
+                    and self.okls_refresh_every >= 1
+                    and (self.okls_impl == "kernel" or (self.okls_mm == "highest" and self.okls_refresh_every == 1))):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
-                                 f"eps={self.okls_eps} norm={self.okls_norm!r}")
+                                 f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
+                                 f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every}")
         if self.matrix_direction == "kl_shampoo":
             from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
 

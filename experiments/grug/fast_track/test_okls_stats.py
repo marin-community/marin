@@ -73,6 +73,7 @@ def test_summarize_and_names():
 
     assert path_name("['stacked_blocks'].stacked.mlp['w_up']") == "stacked_blocks.stacked.mlp.w_up"
     assert path_name(".blocks[3].attn.w_o") == "blocks.3.attn.w_o"
+    assert path_name("bucket_256x512_3") == "bucket_256x512_3"
     one = {k: np.array([1.0, 3.0]) for k in ("scale_a", "scale_b", "floor_a", "floor_b", "top_a", "top_b",
                                              "resid_a", "resid_b", "srank", "srank_mom")}
     one["unset"] = np.array([0.0, 0.0])

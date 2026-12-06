@@ -1,0 +1,124 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""One OKLS update of a batch of same-shape matrices (B, m, n): the release's ``okls_step`` direction, no sharding.
+
+Per matrix G with momentum M, factors S_a (m x m), S_b (n x n) and their inverse roots P_a, P_b:
+
+    first nonzero gradient:  S_a = sqrt(m / (n |G|^2)) G G^T + (|S_a|_F / sqrt(m) + eps) I  (likewise S_b), P = S^-1/2
+    every step:  M <- b1 M + (1 - b1) G;  N = (1 - b1) G + b1 M                                      (Nesterov)
+                 S_a <- b2 S_a + (1 - b2)/n (G P_b)(G P_b)^T + eps I
+                 S_b <- b2 S_b + (1 - b2)/m (P_a G)^T (P_a G) + eps I                 (previous roots: the KL rule)
+                 P_a, P_b <- S_a^-1/2, S_b^-1/2;   D = P_a N P_b
+
+The release warm-starts every matrix at step 0; a matrix whose first gradients are exactly zero (an expert without
+tokens) would then start from S = eps I and produce non-finite roots, so here each matrix warm-starts on its first
+nonzero gradient and returns D = 0 until then.
+
+Speed knobs (both change no math at their defaults):
+- ``mm``: precision of the fp32 GEMMs of the factor update and the direction. ``highest`` (the release's fp32) or
+  ``bf16x3`` (three bf16 tensor-core passes, ~fp32 accuracy).
+- ``refresh_every`` k > 1: each step recomputes the roots of only a rolling 1/k of the batch (rows
+  [(t mod k) c, (t mod k) c + c), c = ceil(B / k)); the others keep the previous step's roots. Every root is then at
+  most k - 1 steps old, and the per-step root cost is 1/k. This changes the algorithm.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+MM_MODES = ("highest", "bf16x3")
+
+
+class Factors(NamedTuple):
+    s_a: jax.Array
+    s_b: jax.Array
+    p_a: jax.Array
+    p_b: jax.Array
+
+
+def t(x):
+    return jnp.swapaxes(x, -1, -2)
+
+
+def matmul_fn(mode: str):
+    if mode == "highest":
+        precision = jax.lax.Precision.HIGHEST
+    elif mode == "bf16x3":
+        precision = jax.lax.DotAlgorithmPreset.BF16_BF16_F32_X3
+    else:
+        raise ValueError(f"mm must be one of {MM_MODES}, got {mode!r}")
+    return lambda a, b: jnp.matmul(a, b, precision=precision, preferred_element_type=jnp.float32)
+
+
+def add_diag(x, v):
+    eye = jnp.eye(x.shape[-1], dtype=x.dtype)
+    return x + jnp.asarray(v, x.dtype)[..., None, None] * eye if jnp.ndim(v) else x + v * eye
+
+
+def warm_start(g, eps: float, root, mm):
+    m, n = g.shape[-2:]
+    frob_sq = jnp.sum(jnp.square(g), axis=(-2, -1))[..., None, None]
+    out = []
+    for gram, d, other in ((mm(g, t(g)), m, n), (mm(t(g), g), n, m)):
+        s = jnp.sqrt(d / (other * frob_sq + eps)) * gram
+        s = 0.5 * (s + t(s))
+        k = jnp.sqrt(jnp.sum(jnp.square(s), axis=(-2, -1))) / math.sqrt(d)
+        out.append(add_diag(s, k + eps))
+    s_a, s_b = out
+    return Factors(s_a, s_b, root(s_a), root(s_b))
+
+
+def _refresh(count, s, p, root, k: int):
+    """Roots of the rolling chunk of rows (count mod k), previous roots elsewhere."""
+    rows = s.shape[0]
+    chunk = -(-rows // k)
+    start = jnp.minimum((count % k) * chunk, rows - chunk).astype(jnp.int32)
+    fresh = root(jax.lax.dynamic_slice_in_dim(s, start, chunk, axis=0))
+    return jax.lax.dynamic_update_slice_in_dim(p, fresh.astype(p.dtype), start, axis=0)
+
+
+def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
+                refresh_every: int = 1):
+    """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32."""
+    if g.ndim != 3:
+        raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
+    dot = matmul_fn(mm)
+    g = g.astype(jnp.float32)
+    m, n = g.shape[-2:]
+    frob_sq = jnp.sum(jnp.square(g), axis=(-2, -1))[..., None, None]
+    unset = (jnp.sum(jnp.square(f.s_a), axis=(-2, -1)) == 0)[..., None, None]
+    start = unset & (frob_sq > 0)
+
+    def warm():
+        fresh = warm_start(g, eps, root, dot)
+        return Factors(*(jnp.where(start, a, b) for a, b in zip(fresh, f, strict=True)))
+
+    with jax.named_scope("okls_warm"):
+        f = jax.lax.cond(jnp.any(start), warm, lambda: f)
+    mom = beta1 * mom.astype(jnp.float32) + (1.0 - beta1) * g
+    nest = (1.0 - beta1) * g + beta1 * mom
+    with jax.named_scope("okls_ema"):
+        gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
+        s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
+        s_a = add_diag(0.5 * (s_a + t(s_a)), eps)
+        s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
+        s_b = add_diag(0.5 * (s_b + t(s_b)), eps)
+    with jax.named_scope("okls_root"):
+        if refresh_every == 1:
+            p_a, p_b = root(s_a), root(s_b)
+        else:
+            # a matrix that warm-started this step keeps its warm-start roots (of S_0) until its chunk comes round
+            p_a, p_b = _refresh(count, s_a, f.p_a, root, refresh_every), _refresh(count, s_b, f.p_b, root, refresh_every)
+    with jax.named_scope("okls_dir"):
+        d = dot(dot(p_a, nest), p_b)
+    wait = unset & ~start  # no nonzero gradient yet: keep the factors unset
+    zero = lambda x: jnp.where(wait, jnp.zeros_like(x), x)  # noqa: E731
+    return zero(d), mom, Factors(zero(s_a), zero(s_b), zero(p_a), zero(p_b))
+
+
+__all__ = ["MM_MODES", "Factors", "add_diag", "matmul_fn", "okls_update", "warm_start"]

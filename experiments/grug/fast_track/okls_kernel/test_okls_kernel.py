@@ -1,0 +1,231 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""okls_kernel tests (self-contained: JAX, optax, numpy, pytest). CPU; no training.
+
+(1) the bucket plan; (2) the transform matches an independent float64 transcription of the release ``okls_step``
+over a trajectory (exact roots: tight; CANS: to the fp16 iteration's accuracy), for wide, tall, square, 3D and 4D
+leaves in one tree; (3) on 4 CPU devices, buckets spread over the devices and expert banks sharded over the expert
+axis give the unsharded result, with the state's sharding fixed across steps; (4) a zero first gradient warm-starts
+late; (5) ``refresh_every`` refreshes exactly the rolling chunk; (6) ``mm=bf16x3`` stays near ``highest``."""
+
+import math
+import os
+import subprocess
+import sys
+import textwrap
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.timeout(900)
+
+B1, B2, EPS = 0.9684, 0.9482, 1e-9
+
+
+def _tree(key):
+    k = jax.random.split(key, 5)
+    return {"wide": jax.random.normal(k[0], (6, 10)), "tall": jax.random.normal(k[1], (10, 6)),
+            "stack": jax.random.normal(k[2], (3, 10, 6)), "sq": jax.random.normal(k[3], (2, 8, 8)),
+            "bank": jax.random.normal(k[4], (2, 4, 6, 10))}
+
+
+def _matrices(x):
+    x = np.asarray(x, np.float64)
+    return x.reshape((-1, *x.shape[-2:]))
+
+
+def _inv_sqrt(s):
+    w, v = np.linalg.eigh(0.5 * (s + s.T))
+    return (v / np.sqrt(w)) @ v.T
+
+
+class _Ref:
+    """The release okls_step direction of one matrix, float64, exact roots, warm start on the first nonzero G."""
+
+    def __init__(self, m, n, b1=B1, b2=B2, eps=EPS):
+        self.m, self.n, self.b1, self.b2, self.eps = m, n, b1, b2, eps
+        self.mom = np.zeros((m, n))
+        self.started = False
+
+    def step(self, g):
+        m, n, eps = self.m, self.n, self.eps
+        if not self.started and np.sum(g * g) > 0:
+            f = np.sum(g * g)
+            self.s_a = math.sqrt(m / (n * f + eps)) * g @ g.T
+            self.s_b = math.sqrt(n / (m * f + eps)) * g.T @ g
+            self.s_a += (np.linalg.norm(self.s_a) / math.sqrt(m) + eps) * np.eye(m)
+            self.s_b += (np.linalg.norm(self.s_b) / math.sqrt(n) + eps) * np.eye(n)
+            self.p_a, self.p_b = _inv_sqrt(self.s_a), _inv_sqrt(self.s_b)
+            self.started = True
+        self.mom = self.b1 * self.mom + (1 - self.b1) * g
+        if not self.started:
+            return np.zeros((m, n))
+        nest = (1 - self.b1) * g + self.b1 * self.mom
+        gpb, pag = g @ self.p_b, self.p_a @ g
+        self.s_a = self.b2 * self.s_a + (1 - self.b2) / n * gpb @ gpb.T + eps * np.eye(m)
+        self.s_b = self.b2 * self.s_b + (1 - self.b2) / m * pag.T @ pag + eps * np.eye(n)
+        self.p_a, self.p_b = _inv_sqrt(self.s_a), _inv_sqrt(self.s_b)
+        return self.p_a @ nest @ self.p_b
+
+
+def test_plan():
+    from experiments.grug.fast_track.okls_kernel import plan
+
+    shapes = [(6, 10), (10, 6), (3, 10, 6), (2, 8, 8), (2, 4, 6, 10)]
+    buckets = plan(shapes, [False, False, False, False, True], shards=4, expert_shards=2)
+    keyed = {(b.m, b.n, b.expert): b for b in buckets}
+    assert set(keyed) == {(6, 10, False), (8, 8, False), (6, 10, True)}
+    rep = keyed[(6, 10, False)]
+    assert [(p.leaf, p.transpose, p.rows) for p in rep.pieces] == [(0, False, 1), (1, True, 1), (2, True, 3)]
+    assert (rep.rows, rep.padded) == (5, 8)
+    assert (keyed[(8, 8, False)].rows, keyed[(8, 8, False)].padded) == (2, 4)
+    ex = keyed[(6, 10, True)]
+    assert (ex.rows, ex.padded, ex.pieces[0].rows) == (4, 4, 4)  # per device: 2 layers x 2 local experts
+    with pytest.raises(ValueError):
+        plan([(2, 3, 6, 10)], [True], shards=4, expert_shards=2)
+
+
+@pytest.mark.parametrize("root", ["exact", "cans"])
+@pytest.mark.parametrize("norm", ["sphere", "matrix"])
+def test_matches_release_trajectory(root, norm):
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, norm=norm, root=root)
+    params = _tree(jax.random.key(0))
+    state = tx.init(params)
+    refs = {k: [_Ref(*v.shape[-2:]) for _ in _matrices(v)] for k, v in params.items()}
+    update = jax.jit(tx.update)
+    for step in range(8):
+        grads = jax.tree.map(lambda p: (1.0 + step) * jax.random.normal(jax.random.key(100 + step), p.shape), params)
+        dirs, state = update(grads, state, params)
+        assert int(state.count) == step + 1
+        for k in params:
+            assert dirs[k].shape == params[k].shape and dirs[k].dtype == params[k].dtype
+            for i, g in enumerate(_matrices(grads[k])):
+                want = refs[k][i].step(g)
+                if norm == "matrix":
+                    want = want * math.sqrt(g.shape[1]) / np.linalg.norm(want)
+                got = _matrices(dirs[k])[i]
+                if root == "exact":
+                    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4 * np.abs(want).max(),
+                                               err_msg=f"step {step} {k}[{i}]")
+                else:
+                    assert np.linalg.norm(got - want) / np.linalg.norm(want) < 3e-2, (step, k, i)
+
+
+def test_zero_first_gradient():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact")
+    params = _tree(jax.random.key(0))
+    state = tx.init(params)
+    refs = {k: [_Ref(*v.shape[-2:]) for _ in _matrices(v)] for k, v in params.items()}
+    for step in range(5):
+        grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(50 + step), p.shape), params)
+        if step < 2:  # all of "wide" and expert 0 of "bank" start late
+            grads["wide"] = jnp.zeros_like(grads["wide"])
+            grads["bank"] = grads["bank"].at[:, 0].set(0.0)
+        dirs, state = tx.update(grads, state, params)
+        for k in params:
+            assert np.all(np.isfinite(np.asarray(dirs[k])))
+            for i, g in enumerate(_matrices(grads[k])):
+                want, got = refs[k][i].step(g), _matrices(dirs[k])[i]
+                np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4 * max(np.abs(want).max(), 1e-30))
+
+
+def test_refresh_every_rolls_chunks():
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    rows, m, n, k = 5, 6, 10, 2
+    g0 = jax.random.normal(jax.random.key(0), (rows, m, n))
+    f = Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    mom = jnp.zeros((rows, m, n))
+    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=cans_inv_sqrt)
+    _, mom, f = okls_update(jnp.int32(1), g0, mom, f, **kw, refresh_every=k)
+    for count in (2, 3, 4):
+        g = jax.random.normal(jax.random.key(count), (rows, m, n))
+        _, mom2, f2 = okls_update(jnp.int32(count), g, mom, f, **kw, refresh_every=k)
+        chunk = -(-rows // k)
+        start = min((count % k) * chunk, rows - chunk)
+        fresh = np.zeros(rows, bool)
+        fresh[start:start + chunk] = True
+        want_fresh = np.asarray(cans_inv_sqrt(f2.s_a))
+        for r in range(rows):
+            want = want_fresh[r] if fresh[r] else np.asarray(f.p_a[r])
+            np.testing.assert_allclose(np.asarray(f2.p_a[r]), want, rtol=1e-3, atol=1e-5, err_msg=f"{count} {r}")
+        mom, f = mom2, f2
+
+
+def test_bf16x3_close_to_highest():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    params = _tree(jax.random.key(0))
+    out = {}
+    for mm in ("highest", "bf16x3"):
+        tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", mm=mm)
+        state = tx.init(params)
+        try:
+            for step in range(4):
+                grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(9 + step), p.shape), params)
+                dirs, state = jax.jit(tx.update)(grads, state, params)
+        except Exception as exc:  # noqa: BLE001
+            if mm == "bf16x3":
+                pytest.skip(f"bf16x3 dot algorithm unsupported on {jax.default_backend()}: {exc!r}"[:300])
+            raise
+        out[mm] = dirs
+    for k in params:
+        a, b = np.asarray(out["highest"][k], np.float64), np.asarray(out["bf16x3"][k], np.float64)
+        assert np.linalg.norm(a - b) / np.linalg.norm(a) < 1e-3, k
+
+
+SHARDED = textwrap.dedent('''
+    import jax, jax.numpy as jnp, numpy as np
+    from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+    from experiments.grug.fast_track.okls_kernel import test_okls_kernel as t
+    assert jax.device_count() == 4
+    mesh = Mesh(np.asarray(jax.devices()).reshape((1, 2, 2, 1)), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)
+    specs = {"wide": P(None, None), "tall": P(None, "data"), "stack": P(None, None, None), "sq": P(None, None, None),
+             "bank": P(None, "expert", None, None)}
+    for root, mm, k in (("exact", "highest", 1), ("cans", "highest", 1), ("exact", "highest", 3)):
+        tx = okls_directions(beta1=t.B1, beta2=t.B2, eps=t.EPS, root=root, mm=mm, refresh_every=k)
+        params = t._tree(jax.random.key(1))
+        ref_state = tx.init(params)
+        ref_update = jax.jit(tx.update)
+        with jax.set_mesh(mesh):
+            put = lambda tree: {kk: jax.device_put(v, NamedSharding(mesh, specs[kk])) for kk, v in tree.items()}
+            sharded = put(params)
+            state = jax.jit(tx.init)(sharded)
+            update = jax.jit(tx.update)
+            init_specs = jax.tree.map(lambda x: x.sharding.spec, state)
+            assert any(s == P(("data", "expert"), None, None) for s in jax.tree.leaves(init_specs,
+                       is_leaf=lambda x: isinstance(x, P))), init_specs
+            for step in range(1, 6):
+                grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(10 + step), p.shape), params)
+                dirs, state = update(put(grads), state, sharded)
+                assert jax.tree.map(lambda x: x.sharding.spec, state) == init_specs
+                for kk in params:
+                    assert dirs[kk].sharding.spec == specs[kk], (kk, dirs[kk].sharding)
+        # the unsharded reference, outside the mesh
+        for step in range(1, 6):
+            grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(10 + step), p.shape), params)
+            ref_dirs, ref_state = ref_update(grads, ref_state, params)
+        for kk in params:
+            got, want = np.asarray(dirs[kk], np.float64), np.asarray(ref_dirs[kk], np.float64)
+            rel = np.linalg.norm(got - want) / np.linalg.norm(want)
+            assert rel < (1e-4 if root == "exact" else 2e-2), (root, k, kk, rel)
+    print("SHARDED_OK")
+''')
+
+
+def test_sharded_matches_unsharded():
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 4))
+    env = {**os.environ, "XLA_FLAGS": "--xla_force_host_platform_device_count=4", "JAX_PLATFORMS": "cpu",
+           "PYTHONPATH": root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    proc = subprocess.run([sys.executable, "-c", SHARDED], env=env, capture_output=True, text=True, timeout=800)
+    assert "SHARDED_OK" in proc.stdout, proc.stdout[-3000:] + proc.stderr[-6000:]

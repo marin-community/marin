@@ -171,7 +171,9 @@ def check_sharded_and_optimizer() -> None:
     sched = dict(warmup=2, muonh_decay_power=0.7, lr_schedule="cosine")
     norm_ctl = dict(radial_muonh="softcap", radial_muonh_cap=2.0, radial_pin="family", radial_pin_rho=1.25)
     cfgs = {"muon": dataclasses.replace(_optimizer(**norm_ctl), **sched),
-            "okls": dataclasses.replace(_optimizer(matrix_direction="okls", **norm_ctl), **sched)}
+            "okls": dataclasses.replace(_optimizer(matrix_direction="okls", **norm_ctl), **sched),
+            "okls_kernel": dataclasses.replace(_optimizer(matrix_direction="okls", okls_impl="kernel", **norm_ctl),
+                                               **sched)}
 
     def leaves(t):
         return {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(t)[0]}
@@ -194,6 +196,8 @@ def check_sharded_and_optimizer() -> None:
                 out[n] = leaves(u)
             for k in labels:
                 if k in sphere:
+                    a, b = np.asarray(out["okls"][k], np.float64), np.asarray(out["okls_kernel"][k], np.float64)
+                    assert np.linalg.norm(a - b) <= 2e-2 * max(np.linalg.norm(a), 1e-30), (step, k)  # same OKLS
                     new = np.asarray(flat[k], np.float64) + np.asarray(out["okls"][k], np.float64)
                     assert np.all(np.isfinite(new)), k
                     if labels[k] in ("muonh", "kda_beta"):  # fixed-radius spheres keep their norm
@@ -203,6 +207,7 @@ def check_sharded_and_optimizer() -> None:
                                                    rtol=1e-4, err_msg=f"step {step} {k}")
                 else:
                     np.testing.assert_array_equal(out["okls"][k], out["muon"][k], err_msg=f"step {step} {k}")
+                    np.testing.assert_array_equal(out["okls_kernel"][k], out["muon"][k], err_msg=f"step {step} {k}")
             diff = max(diff, max(float(np.abs(np.asarray(out["okls"][k]) - np.asarray(out["muon"][k])).max())
                                  for k in sphere))
         assert diff > 0  # step 0 is at warmup LR 0; later steps differ
@@ -243,3 +248,34 @@ def test_zero_first_gradient():
         for x in jax.tree.leaves(dirs):
             assert np.all(np.isfinite(np.asarray(x)))
         np.testing.assert_allclose(np.asarray(dirs["m2"]), np.asarray(ref["m2"]), rtol=1e-3, atol=1e-4)
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_kernel_impl_matches_release(exact):
+    """okls_kernel (batched by shape) gives the per-leaf port's directions: tight with exact roots, to the fp16
+    iteration's accuracy with CANS (XLA fuses the batched roots differently)."""
+    from experiments.grug.fast_track.okls import scale_with_okls
+
+    params = _tree(jax.random.key(0))
+    txs = {impl: scale_with_okls(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere", exact_root=exact, impl=impl)
+           for impl in ("release", "kernel")}
+    states = {impl: tx.init(params) for impl, tx in txs.items()}
+    for step in range(6):
+        grads = jax.tree.map(lambda p: (1.0 + step) * jax.random.normal(jax.random.key(300 + step), p.shape), params)
+        out = {}
+        for impl, tx in txs.items():
+            out[impl], states[impl] = jax.jit(tx.update)(grads, states[impl], params)
+        for k in params:
+            a, b = np.asarray(out["release"][k], np.float64), np.asarray(out["kernel"][k], np.float64)
+            rel = np.linalg.norm(a - b) / np.linalg.norm(a)
+            assert rel < (1e-4 if exact else 2e-2), (step, k, rel)
+    with pytest.raises(ValueError):
+        scale_with_okls(beta1=0.9, beta2=0.9, eps=1e-9, norm="sphere", impl="release", refresh_every=2)
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_refresh_every=2)  # kernel-only knob
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_refresh_every=2).okls_refresh_every == 2
+    from experiments.belay_loop.speedrun_arm import okls_extras
+
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_MM": "bf16x3", "OKLS_REFRESH": "4"})
+    assert extra == ("matrix_direction=okls", "okls_impl=kernel", "okls_mm=bf16x3", "okls_refresh_every=4")
+    assert suffix == "-okls-kernel-bf16x3-k4"

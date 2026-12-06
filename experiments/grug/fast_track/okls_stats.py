@@ -102,11 +102,20 @@ def summarize(names: list[str], stats: list[dict]) -> dict:
 
 
 def find_okls_factors(opt_state) -> list[tuple[str, OKLSFactors]]:
-    """(path string, factors) of every matrix leaf inside every OKLSState of the optimizer state."""
+    """(path string, factors) of every matrix leaf inside every OKLSState of the optimizer state; for the kernel's
+    state (``okls_kernel.OKLSKernelState``), one entry per shape bucket, named ``bucket_<m>x<n>_<i>``."""
+    from experiments.grug.fast_track.okls_kernel import OKLSKernelState
+
+    kinds = (OKLSState, OKLSKernelState)
     found = []
-    states = [x for x in jax.tree_util.tree_leaves(opt_state, is_leaf=lambda x: isinstance(x, OKLSState))
-              if isinstance(x, OKLSState)]  # fmt: skip
+    states = [x for x in jax.tree_util.tree_leaves(opt_state, is_leaf=lambda x: isinstance(x, kinds))
+              if isinstance(x, kinds)]  # fmt: skip
     for state in states:
+        if isinstance(state, OKLSKernelState):
+            for i, b in enumerate(state.buckets):
+                m, n = b.momentum.shape[-2:]
+                found.append((f"bucket_{m}x{n}_{i}", OKLSFactors(b.momentum, *b.factors)))
+            continue
         flat = jax.tree_util.tree_flatten_with_path(state.factors, is_leaf=lambda x: isinstance(x, OKLSFactors))[0]
         found.extend((jax.tree_util.keystr(path), f) for path, f in flat if isinstance(f, OKLSFactors))
     return found
@@ -117,7 +126,7 @@ def path_name(path: str) -> str:
     import re
 
     parts = re.findall(r"\['([^']+)'\]|\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]", path)
-    return ".".join(next(p for p in t if p) for t in parts)
+    return ".".join(next(p for p in t if p) for t in parts) if parts else path
 
 
 def make_okls_stats(eps: float, beta2: float):
