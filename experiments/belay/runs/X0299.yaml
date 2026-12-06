@@ -1,0 +1,15 @@
+experiment: X0299
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: embed and final norms ungated
+    flags:
+    - --model-set
+    - embed_gated_norm=false
+    - --model-set
+    - final_gated_norm=false
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
