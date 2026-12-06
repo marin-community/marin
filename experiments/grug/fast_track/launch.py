@@ -322,6 +322,7 @@ class SExpertData:
 
     midtrain_start_step: int
     probe_tokens_per_batch: int
+    s_only_token_frac: float = 0.0
 
 
 _SEXPERT_TRAIN = (sexpert_data.PRETRAIN, sexpert_data.MIDTRAIN, sexpert_data.PROBE)
@@ -528,6 +529,7 @@ def build_h100_ladder_run(
         replica_axis_size=replica_axis_size,
         grad_accum_microbatches=grad_accum_microbatches,
         probe_tokens_per_batch=0 if sexpert is None else sexpert.probe_tokens_per_batch,
+        s_only_token_frac=0.0 if sexpert is None else sexpert.s_only_token_frac,
     )
     train_resources = ResourceConfig.with_gpu(
         "H100", count=rung.gpus_per_task, cpu=H100_CPU, ram=H100_RAM, disk=H100_DISK, replicas=rung.nodes
@@ -895,6 +897,13 @@ def _layer_skip_rule(
     help="S-expert study: fraction of every batch's tokens taken from the probe set (0 for midtraining).",
 )
 @click.option(
+    "--sexpert-s-only-frac",
+    type=click.FloatRange(min=0.0, max=1.0),
+    default=0.0,
+    show_default=True,
+    help="S-expert study: fraction of all other tokens, drawn per step, routed like probe tokens (mask: S only).",
+)
+@click.option(
     "--expert-keep-file",
     default=None,
     help="JSON list of per-layer expert-id lists: restrict routing to them (model setting expert_keep).",
@@ -996,6 +1005,7 @@ def main(
     train_cache: str,
     sexpert_midtrain_start: int | None,
     sexpert_probe_frac: float,
+    sexpert_s_only_frac: float,
     expert_keep_file: str | None,
     output_path: str | None,
     model_set: tuple[str, ...],
@@ -1010,7 +1020,11 @@ def main(
     sexpert = None
     if sexpert_midtrain_start is not None:
         tokens_per_batch = round(sexpert_probe_frac * (batch_size or _h100_ladder_rung(size).baseline_batch) * SEQ_LEN)
-        sexpert = SExpertData(midtrain_start_step=sexpert_midtrain_start, probe_tokens_per_batch=tokens_per_batch)
+        sexpert = SExpertData(
+            midtrain_start_step=sexpert_midtrain_start,
+            probe_tokens_per_batch=tokens_per_batch,
+            s_only_token_frac=sexpert_s_only_frac,
+        )
     elif sexpert_probe_frac:
         raise click.UsageError("--sexpert-probe-frac needs --sexpert-midtrain-start")
     model_settings = _parse_settings(model_set)

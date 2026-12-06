@@ -249,6 +249,9 @@ class GrugTrainerConfig:
     # S-expert study: the last this-many token positions of every training batch are probe tokens from the data
     # config's ``PROBE_COMPONENT`` (``probe_injection``), marked for the model's probe routing. 0: off.
     probe_tokens_per_batch: int = 0
+    # S-expert study: this fraction of the other tokens, drawn fresh every step, joins the probe tokens' routing
+    # (under sexpert_mode=mask: S experts only), so S also learns general text on its own. Needs probe tokens.
+    s_only_token_frac: float = 0.0
 
     # Grug builds its own compact (replica_dcn, data, expert, model) mesh instead of using
     # the Trainer's logical axis mapping; `data` absorbs whatever these two leave free.
@@ -386,6 +389,8 @@ def _with_segment_ids(example: GrugLmExample) -> GrugLmExample:
 
 
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
+# Seed of the per-step draw of ``GrugTrainerConfig.s_only_token_frac``'s tokens.
+_S_ONLY_SEED = 9871
 # On one GB200 tray, four-batch requests delivered the first data in 3.7s and sustained 3.4 batches/s.
 _TRAIN_LOADER_FETCH_BATCH_SIZE = 4
 
@@ -999,6 +1004,7 @@ def _make_train_step(
     lm_head_grad_clip: float | None = None,
     token_embed_stats: bool = False,
     probe_tokens_per_batch: int = 0,
+    s_only_token_frac: float = 0.0,
 ):
     """``probe_tokens_per_batch``: the S-expert study's probe tokens at the end of every batch (``probe_injection``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
@@ -1010,6 +1016,8 @@ def _make_train_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
     if lm_head_grad_probe_site is not None and grad_accum_microbatches > 1:
         raise ValueError("lm_head_grad_probe does not support gradient accumulation")
+    if s_only_token_frac and not probe_tokens_per_batch:
+        raise ValueError("s_only_token_frac rides on the probe-token routing, so it needs probe_tokens_per_batch")
     if probe_tokens_per_batch and grad_accum_microbatches > 1:
         raise ValueError("probe tokens sit at the end of the whole batch, so they need grad_accum_microbatches=1")
     if watch_config is not None:
@@ -1035,6 +1043,10 @@ def _make_train_step(
             probe_mask = None
             if probe_tokens_per_batch:
                 probe_mask = jnp.asarray(probe_token_mask(*batch.tokens.shape, probe_tokens_per_batch))
+                if s_only_token_frac:
+                    key = jax.random.fold_in(jax.random.PRNGKey(_S_ONLY_SEED), state.step)
+                    draw = jax.random.uniform(key, batch.tokens.shape, out_sharding=jax.typeof(batch.tokens).sharding)
+                    probe_mask = probe_mask | (draw < s_only_token_frac)
             (loss, summarized_metrics), grads = _loss_and_grads(
                 qb_params,
                 batch,
@@ -1663,6 +1675,7 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         lm_head_grad_clip=config.model.lm_head_grad_clip,
         token_embed_stats=config.model.token_embed_stats,
         probe_tokens_per_batch=config.trainer.probe_tokens_per_batch,
+        s_only_token_frac=config.trainer.s_only_token_frac,
     )
 
 
