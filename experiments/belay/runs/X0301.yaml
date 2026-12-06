@@ -16,6 +16,19 @@ runs:
     variant: speedrun control
     control: true
     shared: belay-X0299-control
+  seed0-t:
+    seed: 0
+    variant: all norms ungated (sublayer, embed, final)
+    flags:
+    - --model-set
+    - sublayer_gated_norm=false
+    - --model-set
+    - embed_gated_norm=false
+    - --model-set
+    - final_gated_norm=false
+    - --num-steps
+    - '3194'
+    stage: time
 launched:
   seed0: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d512 --num-steps 3030 --model-set
     sublayer_gated_norm=false --model-set embed_gated_norm=false --model-set final_gated_norm=false --seed 0 --run-id belay-X0301-seed0
