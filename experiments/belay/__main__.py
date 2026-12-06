@@ -2373,9 +2373,11 @@ def finish_rollover(repo: Path, rollover: Rollover, *, dry_run: bool) -> None:
         clear_rollover_blocked(repo)
     print(f"on {rollover.target}: origin/{CONFIG.base_branch} plus {len(rollover.commits)} carried commit(s)")
     updates = registry_updates(rollover)
-    if updates:
+    ids = ", ".join(sorted({idea for idea, _, _ in updates}))
+    if updates and dry_run:
+        print(f"would record the carried code of {ids} on the registry")
+    elif updates:
         changed = [replace_code_commit(idea, old, new) for idea, old, new in updates]
-        ids = ", ".join(sorted({idea for idea, _, _ in updates}))
         commit_and_push(changed, f"Belay registry: {ids} code as carried onto {CONFIG.recipe_tag}", dry_run=False)
     if rollover.dropped:
         ids = ", ".join(rollover.dropped)
