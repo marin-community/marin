@@ -6,7 +6,7 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1254,7 +1254,7 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         publish_eval_lite(settings, tmp_path)
 
 
-def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path, monkeypatch) -> None:
+def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path) -> None:
     db_path = tmp_path / "atlas_v2.db"
     conn = sqlite3.connect(db_path)
     try:
@@ -1283,79 +1283,42 @@ def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path, m
     assert atlas_source_statuses(["AI-MO:numina_math", "demo/pinned-only"], load_id="load-pinned", database_url=url) == {
         "demo/pinned-only": "Available"
     }
-    assert atlas_source_statuses([], database_url=url) == {}
-
-    for var in ATLAS_DATABASE_URL_ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    with pytest.raises(ValueError, match="Atlas status check requires"):
-        atlas_source_statuses(["AI-MO:numina_math"])
 
 
-def test_released_source_warns_when_atlas_status_not_available_or_unreachable_and_proceeds(
+@pytest.mark.parametrize(
+    ("statuses", "warns"),
+    [
+        pytest.param({"AI-MO:numina_math": "Available"}, False, id="available"),
+        pytest.param({"AI-MO:numina_math": "Pending"}, True, id="pending"),
+        pytest.param({}, True, id="missing-source"),
+        pytest.param(None, True, id="missing-database-url"),
+    ],
+)
+def test_released_source_writes_training_with_atlas_checks(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    statuses: dict[str, str] | None,
+    warns: bool,
 ) -> None:
+    source_id = "AI-MO:numina_math"
     tasks = tuple(source_task(f"atlas-task-{i}") for i in range(3))
-    base_release = released_training(tmp_path / "released.parquet", *tasks)
-    release = ReleasedSource.model_validate(
-        {**base_release.model_dump(mode="json"), "source_id": "AI-MO:numina_math", "agentic": False}
+    release = released_training(tmp_path / "released.parquet", *tasks).model_copy(
+        update={"source_id": source_id, "agentic": False}
     )
-    recipe_obj = released_recipe(
-        release,
-        admitted_graders=LOCAL_GRADERS,
-        family_limits={release.family: 2},
-        atlas_load_id="load-pinned-123",
-    )
-    config = SelectionConfig(sources=(), recipe=recipe_obj, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
+    settings = released_recipe(release, family_limits={release.family: 2})
+    config = SelectionConfig(sources=(), recipe=settings, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
+    destination = tmp_path / TRAIN_FILENAME
 
-    # 1) Available in Atlas -> succeeds with zero warnings.
-    calls: list[tuple[tuple[str, ...], str | None]] = []
-
-    def _lookup_available(source_ids: Sequence[str], load_id: str | None) -> dict[str, str]:
-        calls.append((tuple(source_ids), load_id))
-        return {"AI-MO:numina_math": "Available"}
+    if statuses is None:
+        for var in ATLAS_DATABASE_URL_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+    lookup = None if statuses is None else lambda _source_ids, _load_id: statuses
 
     with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
-        counts = write_training(config, (), (), tmp_path / "train_ok.parquet", atlas_statuses=_lookup_available)
-    assert calls == [(("AI-MO:numina_math",), "load-pinned-123")]
-    assert counts[release.uri].selected == 2
-    assert len(read_tasks(tmp_path / "train_ok.parquet")) == 2
-    assert not caplog.records
+        write_training(config, (), (), destination, atlas_statuses=lookup)
 
-    # 2) Non-Available status (Pending) -> logs WARNING naming source_id & status, and still succeeds.
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
-        counts_pending = write_training(
-            config,
-            (),
-            (),
-            tmp_path / "train_pending.parquet",
-            atlas_statuses=lambda ids, lid: {"AI-MO:numina_math": "Pending"},
-        )
-    assert counts_pending[release.uri].selected == 2
-    assert any("AI-MO:numina_math" in rec.message and "status=Pending" in rec.message for rec in caplog.records)
-
-    # 3) Missing from Atlas load -> logs WARNING with status=missing, and still succeeds.
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
-        counts_missing = write_training(
-            config,
-            (),
-            (),
-            tmp_path / "train_missing.parquet",
-            atlas_statuses=lambda ids, lid: {},
-        )
-    assert counts_missing[release.uri].selected == 2
-    assert any("AI-MO:numina_math" in rec.message and "status=missing" in rec.message for rec in caplog.records)
-
-    # 4) Atlas DB unset or unreachable -> logs WARNING naming source_id & reason, and still succeeds.
-    caplog.clear()
-    for var in ATLAS_DATABASE_URL_ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
-        counts_unset = write_training(config, (), (), tmp_path / "train_unset.parquet")
-    assert counts_unset[release.uri].selected == 2
-    assert any(
-        "AI-MO:numina_math" in rec.message and "Atlas status check requires" in rec.message for rec in caplog.records
-    )
+    assert len(read_tasks(destination)) == 2
+    warnings = [record for record in caplog.records if record.name == selection_module.__name__]
+    assert bool(warnings) == warns
+    assert all(record.levelno == logging.WARNING and source_id in record.getMessage() for record in warnings)

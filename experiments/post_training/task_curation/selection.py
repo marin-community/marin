@@ -167,7 +167,6 @@ class ReleasedSource(HeldoutSource):
 
 
 def _released_source_fingerprint(source: ReleasedSource) -> dict[str, Any]:
-    """Keep the serialized shape of published ReleasedSource entries that omit source_id."""
     fields = vars(source).copy()
     if source.source_id is None:
         fields.pop("source_id")
