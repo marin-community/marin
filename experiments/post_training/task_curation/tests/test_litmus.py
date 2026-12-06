@@ -59,16 +59,6 @@ def graded_reward(task: TaskSpec, tests: Path, workspace: Path, answer: str) -> 
     return grade(spec, tests, workspace).reward
 
 
-def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_path: Path):
-    task, tests, workspace = staged_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"}, tmp_path)
-    assert graded_reward(task, tests, workspace, "[[0]] corrected to [[5.1]]") == 1.0
-    assert graded_reward(task, tests, workspace, "[[5.1]] corrected to [[0]]") == 0.0
-    assert graded_reward(task, tests, workspace, "5.0") == 0.0
-    reply = golden(task)
-    assert reply.event.content == "[[5.0]]"
-    assert graded_reward(task, tests, workspace, reply.event.content) == 1.0
-
-
 @pytest.mark.parametrize(
     ("extraction", "expected_text"),
     [

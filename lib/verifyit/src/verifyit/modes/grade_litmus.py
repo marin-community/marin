@@ -10,31 +10,16 @@ extraction and reward rules: the answer is located by the row's ``output_regex``
 ``answer_type`` and compared with the row's ``match`` rule at the server's default tolerances.
 """
 
-import json
 from pathlib import Path
-from typing import Any
 
-from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_contract, read_output, scored
 from verifyit.modes import litmus_score
 from verifyit.spec import LitmusSpec
 
 
-def _load_contract(spec: LitmusSpec, tests_dir: Path) -> dict[str, Any]:
-    """The row's grading fields, staged as one finite-JSON object; anything else is a task defect."""
-    try:
-        contract = json.loads(read_text(tests_dir / spec.contract))
-        json.dumps(contract, allow_nan=False)
-    except (OSError, ValueError) as error:
-        raise InvalidTask(f"grading contract is not finite JSON: {tests_dir / spec.contract}") from error
-    if not isinstance(contract, dict):
-        raise InvalidTask(f"grading contract is not an object: {tests_dir / spec.contract}")
-    return contract
-
-
 def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:
     empty_output_policy(spec)
-    contract = _load_contract(spec, tests_dir)
+    contract = read_contract(spec, tests_dir)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")

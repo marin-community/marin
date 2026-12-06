@@ -10,14 +10,12 @@ extraction, structured outputs their strict schema transformation and format par
 primary server configuration's boxed-answer gate and disabled judge fallback.
 """
 
-import json
 import multiprocessing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_contract, read_output, scored
 from verifyit.modes.cascade_scorers import math_with_judge, mcqa, structured_outputs
 from verifyit.spec import CascadeSpec
 
@@ -29,23 +27,8 @@ STRUCTURED_OUTPUTS_AGENT = "structured_outputs_simple_agent"
 MATH_AGENT = "math_with_judge_simple_agent"
 
 
-def _load_contract(spec: CascadeSpec, tests_dir: Path) -> dict[str, Any]:
-    """The row's grading fields, staged as one finite-JSON object; anything else is a task defect."""
-    try:
-        contract = json.loads(read_text(tests_dir / spec.contract))
-        json.dumps(contract, allow_nan=False)
-    except (OSError, ValueError) as error:
-        raise InvalidTask(f"grading contract is not finite JSON: {tests_dir / spec.contract}") from error
-    if not isinstance(contract, dict):
-        raise InvalidTask(f"grading contract is not an object: {tests_dir / spec.contract}")
-    return contract
-
-
 def _mcqa_request(answer: str, contract: dict[str, Any]) -> Any:
-    """The scorer's request record: the source input fields plus the reply text.
-
-    Pydantic stays a lazy import so the mode module carries no extra dependency.
-    """
+    # Pydantic stays a lazy import so the mode module carries no extra dependency.
     from pydantic import BaseModel  # noqa: PLC0415
 
     class Reply(BaseModel):
@@ -116,7 +99,7 @@ def _score_math(answer: str, contract: dict[str, Any]) -> float:
 
 def grade(spec: CascadeSpec, tests_dir: Path, workspace: Path) -> Reward:
     empty_output_policy(spec)
-    contract = _load_contract(spec, tests_dir)
+    contract = read_contract(spec, tests_dir)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")

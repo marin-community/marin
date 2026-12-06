@@ -4,7 +4,6 @@
 """Nvidia Nemotron-RL-litmus-bench-v0.2 train split and its NeMo verification contract."""
 
 import json
-import re
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.nemotron_ultra import blend_task, text_request
@@ -14,6 +13,8 @@ from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.modes import litmus_score
+from verifyit.modes.litmus_score import DEFAULT_ANSWER_FORMAT, STRING
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -56,8 +57,6 @@ ANSWER_WRAPPERS = {
     "fmt_30": "Final Answer: {value}",
 }
 """The scorer's published output wrappers, keyed by its own ``fmt_XX`` names in its order."""
-DEFAULT_ANSWER_FORMAT = "fmt_00"
-"""The scorer's extractor falls back to double parentheses when a row declares no contract."""
 
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -72,26 +71,18 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     return blend_task(row, request, package)
 
 
-def _last_capture(text: str, pattern: re.Pattern[str]) -> str | None:
-    """The extractor's capture rule: the last match, first non-empty group, stripped."""
-    matches = pattern.findall(text)
-    if not matches:
-        return None
-    match = matches[-1]
-    if isinstance(match, tuple):
-        match = next((group for group in match if group), "")
-    return match.strip()
-
-
-def _captures_expected(capture: str | None, expected: str) -> bool:
-    if capture is None:
-        return False
-    if capture == expected:
-        return True
+def _captures_expected(text: str, wrapper: str, value: str, output_regex: str) -> bool:
+    """Whether the scorer's own extractor reads the expected answer back out of one rendered wrapper."""
     try:
-        return float(capture) == float(expected)
+        predicted = litmus_score.extract_predicted_value(text, STRING, output_regex=output_regex, answer_format=wrapper)
     except ValueError:
         return False
+    if predicted is None:
+        return False
+    try:
+        return float(predicted) == float(value)
+    except ValueError:
+        return predicted == value
 
 
 def _golden_answer_text(contract: dict) -> str:
@@ -105,12 +96,9 @@ def _golden_answer_text(contract: dict) -> str:
     value = str(contract["expected_answer"])
     output_regex = contract.get("output_regex")
     if output_regex is not None:
-        pattern = re.compile(output_regex, re.S)
-        if pattern.groups != 1:
-            raise ValueError(f"output_regex must have exactly one capture group: {output_regex!r}")
-        for template in ANSWER_WRAPPERS.values():
-            text = template.format(value=value)
-            if _captures_expected(_last_capture(text, pattern), value):
+        for wrapper in ANSWER_WRAPPERS:
+            text = ANSWER_WRAPPERS[wrapper].format(value=value)
+            if _captures_expected(text, wrapper, value, output_regex):
                 return text
         raise ValueError(f"No published wrapper satisfies output_regex={output_regex!r} for answer {value!r}")
     answer_format = contract.get("answer_format", DEFAULT_ANSWER_FORMAT)

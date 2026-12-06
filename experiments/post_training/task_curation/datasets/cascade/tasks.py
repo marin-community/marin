@@ -13,6 +13,7 @@ from taskcompendium.models import GraderMachine
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.modes.grade_cascade import MATH_AGENT, MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT
 from verifyit.spec import CascadeSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -23,7 +24,7 @@ REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
 # Atlas v49 tracks only these Cascade-2 subsets.
 ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL")
-SUPPORTED_AGENTS = ("mcqa_simple_agent", "structured_outputs_simple_agent", "math_with_judge_simple_agent")
+SUPPORTED_AGENTS = (MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT, MATH_AGENT)
 RUBRIC = """
 Assess the full public conversation against the original hidden scoring contract. Check missing inputs,
 conflicting choices, indefensible answer keys, and contradictory structural requirements. A source

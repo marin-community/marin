@@ -37,8 +37,10 @@ _FALSE_TOKENS = {"0", "0.0", "false", "no", "absent", "f", "n"}
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 # Answer-format wrapper regexes locate the answer in arbitrary wrapper text.
+DEFAULT_ANSWER_FORMAT = "fmt_00"
+"""The scorer's fallback wrapper: double parentheses when a row declares no extractor."""
 _ANSWER_FORMAT_REGEXES: dict[str, re.Pattern[str]] = {
-    "fmt_00": re.compile(r"\(\((.*?)\)\)", re.S),
+    DEFAULT_ANSWER_FORMAT: re.compile(r"\(\((.*?)\)\)", re.S),
     "fmt_01": re.compile(r"\(Answer:\s*(.+?)\)", re.S),
     "fmt_02": re.compile(r"Final answer:\s*\((.+?)\)", re.S),
     "fmt_03": re.compile(r"Answer is\s*\[(.+?)\]", re.S),
@@ -177,7 +179,7 @@ def extract_predicted_value(
     if output_regex is not None:
         raw = _capture_with_pattern(text, _compile_output_regex(output_regex))
     else:
-        fmt = answer_format or "fmt_00"
+        fmt = answer_format or DEFAULT_ANSWER_FORMAT
         raw = _raw_capture(text, fmt)
     if raw is None:
         return None

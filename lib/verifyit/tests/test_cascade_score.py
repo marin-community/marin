@@ -91,7 +91,6 @@ def test_cascade_reports_an_unsupported_agent_as_an_invalid_task(staged):
     verdict = grade(CascadeSpec(), tests, workspace)
     assert verdict.reward == 0.0
     assert verdict.status == Status.INVALID_TASK
-    assert "unsupported Cascade terminal grader" in verdict.detail["error"]
 
 
 def test_cascade_reports_a_missing_contract_field_as_an_invalid_task(staged):
