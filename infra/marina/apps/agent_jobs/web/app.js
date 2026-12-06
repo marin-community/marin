@@ -317,6 +317,11 @@ function initializeBoard() {
       ]));
       applySearch();
       const linked = linkedJobId && document.querySelector('#job-' + linkedJobId);
+      if (linkedJobId && !linked && cursors.length === 1) {
+        // The linked job is older than the first page, so start a page at it.
+        cursors.push(linkedJobId + 1);
+        return loadBoard();
+      }
       if (linked) {
         linked.hidden = false;
         linked.open = true;
