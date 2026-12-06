@@ -7,6 +7,7 @@ No training: the Muon transform alone on leaves named and shaped like the S7 rec
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, sparrow_mode
 
