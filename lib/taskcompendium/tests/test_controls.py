@@ -387,7 +387,6 @@ def test_empty_control_boots_clean_task_machine_for_collecting_grader(script, st
     task = _collecting_workspace_task(script=script)
     assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
     assert [machine.image for machine in images.created] == [AGENT_IMAGE, GRADER_IMAGE]
-    # Clean empty control must not stage oracle files onto the task machine.
     assert "/solution/solve.sh" not in images.created[0].uploads
 
 

@@ -730,13 +730,11 @@ async def grade_empty_in_sandbox(
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
-    """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
+    """Grade an empty submission in a fresh machine regardless of the empty-submission policy.
 
-    The grader receives the task's resources, its conversation ending in an empty assistant reply,
-    an empty file where it reads an answer file, and no workspace files. This runs the grader
-    regardless of the task's empty-submission policy, so its result shows whether the grader runs
-    and what it awards an empty answer. ``task_machine`` is the clean task machine when the grader
-    collects inputs or copies artifacts. Machine failures propagate.
+    Stage the task's resources, an empty assistant reply, and an empty answer file if the grader
+    reads one. Supply a clean ``task_machine`` for graders that collect inputs or artifacts.
+    Machine failures propagate.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
     request = _verifier_request(task, placement.environment, request)

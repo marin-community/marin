@@ -242,8 +242,6 @@ class _TaskSetupFailed(Exception):
 
 @dataclass(frozen=True)
 class _TaskMachine:
-    """A prepared task machine with the environment and request used to boot it."""
-
     machine: Machine
     environment: EnvironmentRequirements
     request: MachineSpec
@@ -365,8 +363,6 @@ async def _sandbox_grade(
 
 
 async def _upload_workspace_files(machine: Machine, files: Mapping[str, bytes]) -> None:
-    if not files:
-        return
     with TemporaryDirectory(prefix="taskcompendium-control-files-") as directory:
         for index, (target, content) in enumerate(files.items()):
             local = Path(directory) / f"file-{index}"
@@ -410,7 +406,6 @@ async def _run_oracle_on_machine(
     command: OracleCommand,
     task_machine: _TaskMachine,
 ) -> GradingAttempt:
-    """Execute the oracle command on a prepared task machine and capture its submission."""
     machine, environment, request = task_machine.machine, task_machine.environment, task_machine.request
     workspace = request.workdir
     result = await machine.run(
