@@ -18,7 +18,6 @@ from experiments.post_training.atlas_v2.adapters.main_converter import (
 )
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
-    extract_declaration_spdx_licenses,
 )
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
@@ -86,10 +85,7 @@ def _seed_available_source(
     """Run one source end-to-end to Available with a deterministic defective-task QC panel."""
     fixture = write_jsonl_fixture(
         tmp_path / f"fixture_{uuid4().hex[:8]}",
-        [
-            {"task_id": f"t{idx}", "prompt": f"Question number {idx}?", "answer": str(idx)}
-            for idx in range(num_tasks)
-        ],
+        [{"task_id": f"t{idx}", "prompt": f"Question number {idx}?", "answer": str(idx)} for idx in range(num_tasks)],
     )
     src = make_source(source_id=source_id, repo=source_id)
     deps = make_per_source_deps(
@@ -115,9 +111,7 @@ def test_task_key_join_and_round_trip_validation(tmp_path: Path) -> None:
         format_task_key(SRC, "t2"),
     ]
     # Custom drop policy only drops exact verdict matches.
-    assert compute_qc_drop_keys(source_id=SRC, panel_rows=rows, drop_verdicts=("bad",)) == [
-        format_task_key(SRC, "t1")
-    ]
+    assert compute_qc_drop_keys(source_id=SRC, panel_rows=rows, drop_verdicts=("bad",)) == [format_task_key(SRC, "t1")]
     # 'defective'-only rows (fake judge shape) map to bad/good.
     defective_only = [
         {"task_id": "t1", "task_key": format_task_key(SRC, "t1"), "defective": True},
@@ -157,7 +151,7 @@ def test_pruned_subset_integrity_guards() -> None:
         verify_pruned_subset_integrity(parent_tasks=parent, retained_tasks=[], dropped_task_ids={"t1", "t2"})
 
     # Retaining a dropped task leaks it back into the pruned output.
-    with pytest.raises(IntegrityError, match="retained dropped task rows"):
+    with pytest.raises(IntegrityError, match="diverges from parent minus drop list"):
         verify_pruned_subset_integrity(
             parent_tasks=parent,
             retained_tasks=[parent[0], parent[1]],
@@ -196,9 +190,7 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
 ) -> None:
     """qc_drop drops exactly the bad/some_issues rows; every retained row is an unmodified parent row."""
     # 5 tasks, 2 defective (40% >= 20% issue rate).
-    src, deps = _seed_available_source(
-        atlas_db, object_store, tmp_path, defective_task_ids=["t1", "t3"]
-    )
+    _src, _deps = _seed_available_source(atlas_db, object_store, tmp_path, defective_task_ids=["t1", "t3"])
 
     parent_dedup = atlas_db.get_valid_receipt(SRC, StageName.DEDUP)
     parent_rows = object_store.read_parquet_verified(
@@ -271,9 +263,7 @@ def test_qc_drop_hands_off_to_atlas_improve_keeping_prior_load_serving(
     object_store: LocalObjectStore,
 ) -> None:
     """After qc_drop, the improve re-run re-queues 5..9 while the prior frozen load stays intact."""
-    src, deps = _seed_available_source(
-        atlas_db, object_store, tmp_path, defective_task_ids=["t1", "t3"]
-    )
+    src, deps = _seed_available_source(atlas_db, object_store, tmp_path, defective_task_ids=["t1", "t3"])
     sha = "1" * 40
 
     # Freeze the prior Available load.
@@ -335,9 +325,7 @@ def test_qc_drop_cli_prunes_and_queues_re_run(tmp_path: Path) -> None:
     store_root = tmp_path / "store"
     db = LocalAtlasDb(db_file)
     store = LocalObjectStore(store_root)
-    src, deps = _seed_available_source(
-        db, store, tmp_path / "seed", defective_task_ids=["t1", "t3"]
-    )
+    _src, _deps = _seed_available_source(db, store, tmp_path / "seed", defective_task_ids=["t1", "t3"])
     db.close()
 
     runner = CliRunner()
@@ -358,7 +346,14 @@ def test_qc_drop_cli_prunes_and_queues_re_run(tmp_path: Path) -> None:
     assert payload["dropped_count"] == 2
     assert payload["retained_tasks"] == 3
     assert payload["parent_tasks"] == 5
-    assert payload["revoked_stages"] == ["build_env", "commit_db", "decontaminate", "dedup", "qc_review", "runtime_check"]
+    assert payload["revoked_stages"] == [
+        "build_env",
+        "commit_db",
+        "decontaminate",
+        "dedup",
+        "qc_review",
+        "runtime_check",
+    ]
     assert "final_status" not in payload  # no --apply-improve: due stages stay queued
 
     db2 = LocalAtlasDb(db_file)
@@ -487,9 +482,7 @@ def test_qc_drop_real_source_marin_thoughtcrime(tmp_path: Path) -> None:
 
     fixture = tmp_path / "thoughtcrime_fixture"
     fixture.mkdir()
-    LocalObjectStore(fixture).write_parquet_immutable(
-        "rows.parquet", [_thoughtcrime_row(idx) for idx in range(20)]
-    )
+    LocalObjectStore(fixture).write_parquet_immutable("rows.parquet", [_thoughtcrime_row(idx) for idx in range(20)])
 
     # 45% issue rate: 9 of 20 rows are defective (5 bad + 4 some_issues).
     verdicts = {str(idx): "good" for idx in range(20)}
@@ -504,9 +497,7 @@ def test_qc_drop_real_source_marin_thoughtcrime(tmp_path: Path) -> None:
         license_fetcher=StaticLicenseFetcher({_THOUGHTCRIME_REPO: ("apache-2.0",)}),
         upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: fixture}),
         env_builder=FakeEnvBuilder(),
-        runtime_runner=TaskCompendiumControlExecutor(
-            controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}
-        ),
+        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=qc_judge,
         benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
@@ -553,9 +544,7 @@ def test_qc_drop_real_source_marin_thoughtcrime(tmp_path: Path) -> None:
     pruned_rows = store.read_parquet_verified(
         new_dedup.output_ref["tasks_uri"], expected_sha256=new_dedup.output_ref["tasks_sha256"]
     )
-    assert sorted(r["task_id"] for r in pruned_rows) == sorted(
-        str(i) for i in range(20) if str(i) not in dropped_ids
-    )
+    assert sorted(r["task_id"] for r in pruned_rows) == sorted(str(i) for i in range(20) if str(i) not in dropped_ids)
 
     # atlas-improve handoff: re-run the due stages 5..9 with the real adapters.
     outcome = run_source_pipeline(
@@ -618,9 +607,7 @@ def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
         license_fetcher=StaticLicenseFetcher({_THOUGHTCRIME_REPO: ("apache-2.0",)}),
         upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: fixture}),
         env_builder=FakeEnvBuilder(),
-        runtime_runner=TaskCompendiumControlExecutor(
-            controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}
-        ),
+        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=_VerdictQcJudge(verdicts_by_task_id=verdicts),
         benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),

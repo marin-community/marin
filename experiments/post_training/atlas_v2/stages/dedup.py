@@ -7,6 +7,7 @@ import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from finestore.rl.curation import GradingEnvironmentEvidence
@@ -242,6 +243,77 @@ def compute_grading_environment_evidence(
     )
 
 
+def _validate_dedup_metadata(source_id: str | None, dedup_out: DedupOutput) -> None:
+    """Fail fast on non-canonical grader metadata before any dedup receipt is written."""
+    meta = dedup_out.metadata
+    origin = source_id or "dedup output"
+    if not meta.grader_type or meta.grader_type not in VALID_DEDUP_GRADER_TYPES:
+        raise ValueError(f"Stage 4 dedup requires canonical grader_type for {origin!r}, got {meta.grader_type!r}")
+    if meta.shared_vs_separate_grader not in VALID_SHARED_VS_SEPARATE_GRADER:
+        raise ValueError(
+            f"Stage 4 dedup requires shared_vs_separate_grader in "
+            f"{sorted(VALID_SHARED_VS_SEPARATE_GRADER)} for {origin!r}, got {meta.shared_vs_separate_grader!r}"
+        )
+
+
+def write_dedup_outputs(
+    store: ObjectStore,
+    *,
+    out_prefix: str,
+    dedup_out: DedupOutput,
+) -> tuple[str, str, str, str]:
+    """Write the canonical dedup tasks.parquet + fingerprints.parquet pair under a prefix."""
+    tasks_uri, tasks_sha256 = store.write_parquet_immutable(
+        prefix_join(out_prefix, "tasks.parquet"),
+        [t.to_row() for t in dedup_out.unique_tasks],
+    )
+    fp_uri, fp_sha256 = store.write_parquet_immutable(
+        prefix_join(out_prefix, "fingerprints.parquet"),
+        [fp.to_row() for fp in dedup_out.fingerprints],
+    )
+    return tasks_uri, tasks_sha256, fp_uri, fp_sha256
+
+
+def dedup_output_ref(
+    dedup_out: DedupOutput,
+    *,
+    source_id: str | None,
+    tasks_uri: str,
+    tasks_sha256: str,
+    fp_uri: str,
+    fp_sha256: str,
+    input_tasks: int,
+) -> dict[str, Any]:
+    """Build the canonical Stage 4 dedup receipt output_ref shared by run_dedup and its enrichments."""
+    _validate_dedup_metadata(source_id, dedup_out)
+    return {
+        "disposition": "pass",
+        "tasks_uri": tasks_uri,
+        "tasks_sha256": tasks_sha256,
+        "fingerprints_uri": fp_uri,
+        "fingerprints_sha256": fp_sha256,
+        "source_fingerprint_sha256": (
+            build_source_fingerprint(dedup_out, inputs={"tasks_sha256": tasks_sha256}).sample_sha256
+        ),
+        "input_tasks": input_tasks,
+        "unique_tasks": len(dedup_out.unique_tasks),
+        "within_source_duplicates": dedup_out.duplicate_count,
+        "shape_tags": dedup_out.metadata.shape_tags,
+        "requires_image": dedup_out.metadata.requires_image,
+        "grader_type": dedup_out.metadata.grader_type,
+        "shared_vs_separate_grader": dedup_out.metadata.shared_vs_separate_grader,
+        "grading_environment": (
+            compute_grading_environment_evidence(
+                dedup_out.unique_tasks,
+                evidence_url=tasks_uri,
+            ).model_dump(mode="json")
+        ),
+        "has_oracle": dedup_out.metadata.has_oracle,
+        "backend_capabilities": dedup_out.metadata.backend_capabilities,
+        "assigned_backend": dedup_out.metadata.assigned_backend,
+    }
+
+
 def run_dedup(
     *,
     db: AtlasDb,
@@ -282,50 +354,23 @@ def run_dedup(
             / str(conv.output_ref["converted_sha256"])[:12]
             / dedup_version.strip("/")
         )
-        tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-            prefix_join(out_prefix, "tasks.parquet"),
-            [t.to_row() for t in out.unique_tasks],
-        )
-        fp_uri, fp_sha256 = store.write_parquet_immutable(
-            prefix_join(out_prefix, "fingerprints.parquet"),
-            [fp.to_row() for fp in out.fingerprints],
-        )
+        tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=out)
 
-        meta = out.metadata
-        if not meta.grader_type or meta.grader_type not in VALID_DEDUP_GRADER_TYPES:
-            raise ValueError(f"Stage 4 dedup requires canonical grader_type for {source_id!r}, got {meta.grader_type!r}")
-        if meta.shared_vs_separate_grader not in VALID_SHARED_VS_SEPARATE_GRADER:
-            raise ValueError(
-                f"Stage 4 dedup requires shared_vs_separate_grader in "
-                f"{sorted(VALID_SHARED_VS_SEPARATE_GRADER)} for {source_id!r}, got {meta.shared_vs_separate_grader!r}"
-            )
-        grading_env = compute_grading_environment_evidence(out.unique_tasks, evidence_url=tasks_uri)
-        source_fp = build_source_fingerprint(out, inputs={"tasks_sha256": tasks_sha256})
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
                 stage=StageName.DEDUP,
                 stage_commit_sha=stage_commit_sha,
                 input_pin={"convert_receipt_id": str(conv.receipt_id), "dedup_version": dedup_version},
-                output_ref={
-                    "disposition": "pass",
-                    "tasks_uri": tasks_uri,
-                    "tasks_sha256": tasks_sha256,
-                    "fingerprints_uri": fp_uri,
-                    "fingerprints_sha256": fp_sha256,
-                    "source_fingerprint_sha256": source_fp.sample_sha256,
-                    "input_tasks": len(tasks),
-                    "unique_tasks": len(out.unique_tasks),
-                    "within_source_duplicates": out.duplicate_count,
-                    "shape_tags": meta.shape_tags,
-                    "requires_image": meta.requires_image,
-                    "grader_type": meta.grader_type,
-                    "shared_vs_separate_grader": meta.shared_vs_separate_grader,
-                    "grading_environment": grading_env.model_dump(mode="json"),
-                    "has_oracle": meta.has_oracle,
-                    "backend_capabilities": meta.backend_capabilities,
-                    "assigned_backend": meta.assigned_backend,
-                },
+                output_ref=dedup_output_ref(
+                    out,
+                    source_id=source_id,
+                    tasks_uri=tasks_uri,
+                    tasks_sha256=tasks_sha256,
+                    fp_uri=fp_uri,
+                    fp_sha256=fp_sha256,
+                    input_tasks=len(tasks),
+                ),
             )
             tx.revoke_downstream_if_output_changed(
                 source_id=source_id,

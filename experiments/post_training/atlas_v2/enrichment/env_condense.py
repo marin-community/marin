@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -32,9 +32,10 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
 )
 from experiments.post_training.atlas_v2.stages.dedup import (
     DedupOutput,
-    compute_grading_environment_evidence,
     dedup_fingerprint_and_tag,
+    dedup_output_ref,
     normalize_prompt,
+    write_dedup_outputs,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     FailureTriageJudge,
@@ -112,7 +113,6 @@ def _inherit_and_stage_child_receipts(
     git_ancestor_fn: GitAncestorFn,
 ) -> None:
     """Atomically register the derived child source and record inherited + condensed dedup receipts."""
-    meta = dedup_out.metadata
     with db.stage_lease(
         source_id=child_source.source_id,
         stage=StageName.DEDUP,
@@ -167,29 +167,15 @@ def _inherit_and_stage_child_receipts(
                 stage=StageName.DEDUP,
                 stage_commit_sha=stage_commit_sha,
                 input_pin={"derived_from_parent": parent_source_id},
-                output_ref={
-                    "disposition": "pass",
-                    "tasks_uri": tasks_uri,
-                    "tasks_sha256": tasks_sha256,
-                    "fingerprints_uri": fp_uri,
-                    "fingerprints_sha256": fp_sha256,
-                    "input_tasks": len(condensed_tasks),
-                    "unique_tasks": len(dedup_out.unique_tasks),
-                    "within_source_duplicates": dedup_out.duplicate_count,
-                    "shape_tags": meta.shape_tags,
-                    "requires_image": meta.requires_image,
-                    "grader_type": meta.grader_type,
-                    "shared_vs_separate_grader": meta.shared_vs_separate_grader,
-                    "grading_environment": (
-                        compute_grading_environment_evidence(
-                            dedup_out.unique_tasks,
-                            evidence_url=tasks_uri,
-                        ).model_dump(mode="json")
-                    ),
-                    "has_oracle": meta.has_oracle,
-                    "backend_capabilities": meta.backend_capabilities,
-                    "assigned_backend": meta.assigned_backend,
-                },
+                output_ref=dedup_output_ref(
+                    dedup_out,
+                    source_id=child_source.source_id,
+                    tasks_uri=tasks_uri,
+                    tasks_sha256=tasks_sha256,
+                    fp_uri=fp_uri,
+                    fp_sha256=fp_sha256,
+                    input_tasks=len(condensed_tasks),
+                ),
             )
             tx.release_source_lock(lock)
 
@@ -236,14 +222,7 @@ def run_env_condense(
     out_prefix = str(
         StoragePath.parse(storage_root) / "deduped" / slug(child_source.source_id) / "condensed" / str(effective_run_id)
     )
-    tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "tasks.parquet"),
-        [t.to_row() for t in dedup_out.unique_tasks],
-    )
-    fp_uri, fp_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "fingerprints.parquet"),
-        [fp.to_row() for fp in dedup_out.fingerprints],
-    )
+    tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
     _inherit_and_stage_child_receipts(
         db=db,
         parent_source_id=parent_source_id,

@@ -33,9 +33,9 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.dedup import (
     DEFAULT_DEDUP_VERSION,
-    DedupOutput,
-    compute_grading_environment_evidence,
     dedup_fingerprint_and_tag,
+    dedup_output_ref,
+    write_dedup_outputs,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
@@ -112,17 +112,27 @@ def verify_pruned_subset_integrity(
     retained_tasks: list[TaskSpec],
     dropped_task_ids: set[str],
 ) -> None:
-    """Assert every retained row's task_key + prompt/answer/grader is an exact member of the parent."""
-    if not retained_tasks:
+    """Assert retained == parent minus the dropped ids, with every row byte-identical to its parent row.
+
+    Guards both directions: no dropped row may survive in the pruned output and no retained
+    row may be a new or edited (prompt/answer/grader) row.
+    """
+    expected = [t for t in parent_tasks if t.task_id not in dropped_task_ids]
+    if not expected:
+        raise IntegrityError("qc_drop would drop 100% of the source's tasks; refusing to prune an empty retained set")
+    if [t.task_id for t in retained_tasks] != [t.task_id for t in expected]:
+        leaked = sorted({t.task_id for t in retained_tasks} & dropped_task_ids)
+        missing = sorted({t.task_id for t in expected} - {t.task_id for t in retained_tasks})
+        extra = sorted({t.task_id for t in retained_tasks} - {t.task_id for t in expected})
         raise IntegrityError(
-            "qc_drop would drop 100% of the source's tasks; refusing to prune an empty retained set"
+            f"qc_drop retained set diverges from parent minus drop list "
+            f"(leaked={leaked}, missing={missing}, extra={extra})"
         )
 
     parent_by_id = {t.task_id: t for t in parent_tasks}
     if len(parent_by_id) != len(parent_tasks):
         raise IntegrityError("Parent tasks.parquet contains duplicate task_ids")
 
-    retained_ids = {t.task_id for t in retained_tasks}
     for retained in retained_tasks:
         parent = parent_by_id[retained.task_id]
         if retained.prompt != parent.prompt:
@@ -133,48 +143,6 @@ def verify_pruned_subset_integrity(
             )
         if retained.grader_type != parent.grader_type or retained.grader_config != parent.grader_config:
             raise IntegrityError(f"Retained task {retained.task_id!r} modified grader contract (forbidden in qc_drop)")
-
-    leaked = sorted(retained_ids & dropped_task_ids)
-    if leaked:
-        raise IntegrityError(f"qc_drop retained dropped task rows: {leaked}")
-
-
-def _pruned_dedup_output_ref(
-    *,
-    dedup_out: DedupOutput,
-    tasks_uri: str,
-    tasks_sha256: str,
-    fp_uri: str,
-    fp_sha256: str,
-    parent_tasks: int,
-    dropped_count: int,
-    parent_tasks_sha256: str,
-) -> dict[str, Any]:
-    meta = dedup_out.metadata
-    return {
-        "disposition": "pass",
-        "tasks_uri": tasks_uri,
-        "tasks_sha256": tasks_sha256,
-        "fingerprints_uri": fp_uri,
-        "fingerprints_sha256": fp_sha256,
-        "input_tasks": parent_tasks - dropped_count,
-        "unique_tasks": len(dedup_out.unique_tasks),
-        "within_source_duplicates": dedup_out.duplicate_count,
-        "shape_tags": meta.shape_tags,
-        "requires_image": meta.requires_image,
-        "grader_type": meta.grader_type,
-        "shared_vs_separate_grader": meta.shared_vs_separate_grader,
-        "grading_environment": compute_grading_environment_evidence(
-            dedup_out.unique_tasks,
-            evidence_url=tasks_uri,
-        ).model_dump(mode="json"),
-        "has_oracle": meta.has_oracle,
-        "backend_capabilities": meta.backend_capabilities,
-        "assigned_backend": meta.assigned_backend,
-        "qc_drop_dropped_count": dropped_count,
-        "qc_drop_parent_tasks": parent_tasks,
-        "qc_drop_parent_tasks_sha256": parent_tasks_sha256,
-    }
 
 
 def run_qc_drop(
@@ -232,9 +200,7 @@ def run_qc_drop(
     dropped_task_ids = {parse_task_key(k).task_id for k in dropped_keys}
     unknown = sorted(dropped_task_ids - {t.task_id for t in parent_tasks})
     if unknown:
-        raise IntegrityError(
-            f"QC panel drop list references task_ids absent from parent tasks.parquet: {unknown}"
-        )
+        raise IntegrityError(f"QC panel drop list references task_ids absent from parent tasks.parquet: {unknown}")
 
     retained_tasks = [t for t in parent_tasks if t.task_id not in dropped_task_ids]
     verify_pruned_subset_integrity(
@@ -245,14 +211,7 @@ def run_qc_drop(
 
     dedup_out = dedup_fingerprint_and_tag(retained_tasks)
     out_prefix = str(StoragePath.parse(storage_root) / "qc_drop" / slug(source_id) / str(effective_run_id))
-    tasks_uri, tasks_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "tasks.parquet"),
-        [t.to_row() for t in dedup_out.unique_tasks],
-    )
-    fp_uri, fp_sha256 = store.write_parquet_immutable(
-        prefix_join(out_prefix, "fingerprints.parquet"),
-        [fp.to_row() for fp in dedup_out.fingerprints],
-    )
+    tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
     drop_list_payload = {
         "source_id": source_id,
         "drop_verdicts": list(drop_verdicts),
@@ -286,6 +245,15 @@ def run_qc_drop(
                     f"{list(drop_verdicts)} @ {stage_commit_sha[:10]}"
                 ),
             )
+            base_ref = dedup_output_ref(
+                dedup_out,
+                source_id=source_id,
+                tasks_uri=tasks_uri,
+                tasks_sha256=tasks_sha256,
+                fp_uri=fp_uri,
+                fp_sha256=fp_sha256,
+                input_tasks=len(retained_tasks),
+            )
             new_receipt = tx.insert_stage_receipt(
                 source_id=source_id,
                 stage=StageName.DEDUP,
@@ -300,16 +268,12 @@ def run_qc_drop(
                     "qc_receipt_id": str(qc_receipt.receipt_id),
                     "dedup_version": DEFAULT_DEDUP_VERSION,
                 },
-                output_ref=_pruned_dedup_output_ref(
-                    dedup_out=dedup_out,
-                    tasks_uri=tasks_uri,
-                    tasks_sha256=tasks_sha256,
-                    fp_uri=fp_uri,
-                    fp_sha256=fp_sha256,
-                    parent_tasks=len(parent_tasks),
-                    dropped_count=len(dropped_keys),
-                    parent_tasks_sha256=str(parent_receipt.output_ref["tasks_sha256"]),
-                ),
+                output_ref=base_ref
+                | {
+                    "qc_drop_dropped_count": len(dropped_keys),
+                    "qc_drop_parent_tasks": len(parent_tasks),
+                    "qc_drop_parent_tasks_sha256": str(parent_receipt.output_ref["tasks_sha256"]),
+                },
             )
             tx.record_source_audit_event(
                 event_type="qc_drop",

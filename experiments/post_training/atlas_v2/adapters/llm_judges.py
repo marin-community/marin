@@ -3,7 +3,7 @@
 
 """Concrete Stage 6 Failure-Triage Judge and Stage 7 QC Panel Judge adapters.
 
-Stage 7 QC delegates directly to the existing origin/main assessment pipeline:
+Stage 7 QC delegates directly to the canonical assessment pipeline:
 `taskcompendium.pipeline.assessment`, `taskcompendium.pipeline.assessment_review`,
 `taskcompendium.pipeline.chat_requests`, `finestore.rl.curation.SourceQualityResult`,
 `marin.inference.openai_chat.OpenAIChatClient`, and `experiments.post_training.glm`.

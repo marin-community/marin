@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bridge reusing origin/main CurationRecipe converters and taskcompendium/verifyit graders."""
+"""Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
