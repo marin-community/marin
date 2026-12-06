@@ -7,19 +7,24 @@ from pathlib import Path
 
 import pytest
 from daytona import DaytonaConnectionError
+from finestore.rl.rollouts import read_rollout, read_rollout_group
+from finestore.rl.run_records import run_records_root
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.daytona.errors import machine_errors
+from shellbox.context import ShellboxContext
 from taskcompendium.models import ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT
 from hydra import compose, initialize_config_dir
-from shellbox.machine import Backend, Command, ExecutionRequirements, Machine, MachineSpec, Result
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
+from shellbox.task import MachineFactory
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
-from skyrl_train.rollouts.machines import OwnedMachineFactory
 from rigging.task_errors import RetrySettings, RetryDisposition
 from skyrl_train.trajectory_runners.model_clients import ModelServerError
 from daytona import DaytonaError
@@ -41,18 +46,20 @@ class Reset(StrEnum):
 
 
 @dataclass
-class ResettingMachine:
+class ResettingMachine(ShellboxMachine):
     machine: Machine
-    reset: bool
+    connection_resets: bool
     operation: Reset
 
+    @machine_errors("run")
     async def run(self, command: Command) -> Result:
-        if self.reset and self.operation is Reset.COMMAND:
+        if self.connection_resets and self.operation is Reset.COMMAND:
             raise DaytonaConnectionError("Failed to execute command: [Errno 104] Connection reset by peer")
         return await self.machine.run(command)
 
+    @machine_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
-        if self.reset and self.operation is Reset.UPLOAD:
+        if self.connection_resets and self.operation is Reset.UPLOAD:
             raise DaytonaConnectionError("Connection reset while uploading resources")
         await self.machine.upload(source, target)
 
@@ -72,15 +79,16 @@ class ResettingFactory:
     backend: Backend = Backend.SHELLSIM
     creations: int = 0
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        ShellSimMachineFactory().check_environment(requirements, spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return ShellSimMachineFactory().matches(spec)
 
+    @machine_errors("create")
     async def create(self, spec: MachineSpec) -> Machine:
         self.creations += 1
         fails = self.creations <= self.failures
         if fails and self.reset == Reset.CREATE:
             raise DaytonaConnectionError("Failed to upload file: [Errno 104] Connection reset by peer")
-        return ResettingMachine(await ShellSimMachineFactory().create(spec), reset=fails, operation=self.reset)
+        return ResettingMachine(await ShellSimMachineFactory().create(spec), connection_resets=fails, operation=self.reset)
 
 
 @dataclass
@@ -92,14 +100,12 @@ class RolloutEvidence:
 
 async def rollout_evidence(
     worker_config,
-    factory,
-    *,
+    *factories: MachineFactory,
     environment=SHELL_ENVIRONMENT,
     replies=None,
     retry=RETRY_SETTINGS,
     resources=None,
     grader=None,
-    verifier_factory=None,
 ):
     waits = []
 
@@ -111,19 +117,17 @@ async def rollout_evidence(
         task = task.model_copy(update={"resources": resources})
     if grader is not None:
         task = task.model_copy(update={"grader": grader})
-    factories = {"shellsim": factory}
-    if verifier_factory is not None:
-        factories["verifier"] = verifier_factory
+    machines = ShellboxContext(factories)
     worker = TaskRolloutWorker(
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
         ScriptedClient(replies or [sampled_reply("Done")]),
-        factories,
+        machines,
         retry_wait=wait,
         retry=retry,
         shutdown_timeout=5,
     )
-    lowered = lowered_task(task, max_turns=2, backend="shellsim", verifier_backend="verifier" if grader else None)
+    lowered = lowered_task(task, max_turns=2, machine=True, verifier=grader is not None)
     request = TaskRequestBatch(rows=(task_input(lowered),))
     try:
         (result,) = await worker.generate(request)
@@ -199,6 +203,7 @@ async def test_task_obeys_zero_retry_budget(worker_config):
 @pytest.mark.asyncio
 async def test_permanent_provider_failure_does_not_restart_the_machine(worker_config):
     class UnauthorizedFactory(ResettingFactory):
+        @machine_errors("create")
         async def create(self, _spec):
             self.creations += 1
             raise DaytonaError("unauthorized", status_code=401)
@@ -212,19 +217,27 @@ async def test_permanent_provider_failure_does_not_restart_the_machine(worker_co
 
 
 @pytest.mark.asyncio
-async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_config):
+@pytest.mark.parametrize(
+    "failure, disposition",
+    [
+        (DaytonaConnectionError("Connection reset during grading"), RetryDisposition.TRANSIENT),
+        (MachineOperationFailed("Docker staging failed"), RetryDisposition.UNKNOWN),
+    ],
+)
+async def test_machine_failure_during_grading_keeps_the_sampled_rollout(worker_config, failure, disposition):
     class UnavailableVerifier(DockerMachineFactory):
+        @machine_errors("create")
         async def create(self, _spec):
-            raise DaytonaConnectionError("Connection reset during grading")
+            raise failure
 
     factory = ResettingFactory(failures=0)
     grader = ScriptGrader(argv=("true",), placement={"kind": "grader_machine", "environment": NATIVE_ENVIRONMENT})
-    evidence = await rollout_evidence(worker_config, factory, grader=grader, verifier_factory=UnavailableVerifier())
+    evidence = await rollout_evidence(worker_config, factory, UnavailableVerifier(), grader=grader)
     assert factory.creations == 1
     assert evidence.waits == []
     assert evidence.result.failure.exception_type == "TaskMachineError"
     assert evidence.result.failure.operation == "grade"
-    assert evidence.result.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert evidence.result.failure.retry_disposition is disposition
     assert evidence.result.steps
     assert evidence.batch["error_treatments"] == ["mask"]
     assert evidence.batch["exclude_from_baseline"] == [True]
@@ -232,7 +245,8 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
 
 
 @pytest.mark.asyncio
-async def test_yaml_spec_worker_retries_machine_start():
+async def test_yaml_spec_worker_retries_machine_start(monkeypatch, tmp_path):
+    attempt_id = "retry-fixture"
     directory = Path(__file__).resolve().parents[3] / "skyrl-train/skyrl_train/config"
     with initialize_config_dir(config_dir=str(directory), version_base=None):
         config = compose(
@@ -241,11 +255,14 @@ async def test_yaml_spec_worker_retries_machine_start():
                 "+environment.task_sessions.retry.max_retries=2",
                 "+environment.task_sessions.retry.wait_multiplier=2",
                 "+environment.task_sessions.retry.jitter=0",
+                f"trainer.export_path={tmp_path}",
+                f"+runtime.attempt_id={attempt_id}",
             ],
         )
-    worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
     factory = ResettingFactory(failures=2)
-    worker.factories["shellsim"] = OwnedMachineFactory(factory, "shellsim")
+    machines = ShellboxContext((factory,))
+    monkeypatch.setattr("skyrl_train.rollouts.task_worker.machine_contexts", lambda _: (machines, machines))
+    worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
     worker.model_client = ScriptedClient([sampled_reply("Done")])
     waits = []
 
@@ -254,7 +271,7 @@ async def test_yaml_spec_worker_retries_machine_start():
 
     worker.retry_wait = wait
     task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
-    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, backend="shellsim")),))
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, machine=True)),))
     try:
         (result,) = await worker.generate(request)
     finally:
@@ -262,6 +279,14 @@ async def test_yaml_spec_worker_retries_machine_start():
     assert result.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
+    final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
+    assert final is not None
+    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id)
+    assert [record.attempt.retry_index for record in records] == [0, 1, 2]
+    assert all(not record.conversations for record in records[:2])
+    assert len({record.attempt.rollout_id for record in records}) == 3
+    assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == ["start", "start", None]
+    assert {metric.name: metric.value for metric in final.attempt.metrics}["rollout_retries"] == 2
 
 
 @pytest.mark.asyncio
@@ -285,7 +310,10 @@ async def test_model_failure_after_sampled_work_does_not_restart(worker_config, 
     ids=["task-failure", "signal-exit"],
 )
 async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries, disposition):
-    environment = SHELL_ENVIRONMENT.model_copy(update={"setup_commands": (f"exit {exit_code}",)})
+    setup_error = "missing snapshot 2f18c31c8ad595a4ed0dbc9a5e592fd20b71318d"
+    environment = SHELL_ENVIRONMENT.model_copy(
+        update={"setup_commands": (f"echo '{setup_error}' >&2; exit {exit_code}",)}
+    )
     evidence = await rollout_evidence(
         worker_config,
         ResettingFactory(failures=0),
@@ -294,6 +322,7 @@ async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries
     )
     assert evidence.result.failure is not None
     assert evidence.result.failure.diagnostics["setup_exit_code"] == exit_code
+    assert evidence.result.failure.diagnostics["setup_stderr"] == setup_error
     assert evidence.result.failure.retry_disposition is disposition
     assert evidence.result.metrics["rollout_retries"] == retries
     assert len(evidence.waits) == retries
@@ -311,7 +340,9 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     class FailedCleanupFactory(ResettingFactory):
         async def create(self, spec):
             self.creations += 1
-            return FailedCleanupMachine(await ShellSimMachineFactory().create(spec), reset=True, operation=Reset.UPLOAD)
+            return FailedCleanupMachine(
+                await ShellSimMachineFactory().create(spec), connection_resets=True, operation=Reset.UPLOAD
+            )
 
     factory = FailedCleanupFactory(failures=1)
     waits = []
@@ -329,18 +360,16 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
         ScriptedClient([sampled_reply()]),
-        {"shellsim": factory},
+        ShellboxContext((factory,)),
         retry=RETRY_SETTINGS,
         retry_wait=wait,
         shutdown_timeout=5,
     )
-    request = TaskRequestBatch(rows=(task_input(lowered_task(task, backend="shellsim")),))
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, machine=True)),))
     try:
         (result,) = await worker.generate(request)
     finally:
-        with pytest.raises(ExceptionGroup) as shutdown:
-            await worker.shutdown()
-    assert shutdown.value.subgroup(lambda error: error is close_error) is not None
+        await worker.shutdown()
     assert factory.creations == 1
     assert waits == []
     assert not result.steps

@@ -24,7 +24,7 @@ from typing import Any
 from fray.client import JobHandle, JobStatus
 from fray.current_client import _current_client_var, current_client, set_current_client
 from fray.local_backend import LocalJobHandle
-from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.step_status import STATUS_DEP_FAILED, STATUS_FAILED, STATUS_SUCCESS
@@ -481,6 +481,7 @@ def _submit_iris_job(
     env_vars: dict[str, str] | None = None,
     pip_dependency_groups: list[str] | None = None,
     pip_packages: list[str] | None = None,
+    tags: JobTags | None = None,
 ) -> None:
     """Submit ``raw_fn(output_path)`` as a Fray job and block until completion.
 
@@ -507,6 +508,7 @@ def _submit_iris_job(
             pip_packages=pip_packages,
             env_vars=env_vars,
         ),
+        tags=tags,
     )
     handle = current_client().submit(request)
     handle.wait(raise_on_failure=True)
@@ -520,16 +522,24 @@ def _run_iris_job(step: StepSpec, output_path: str) -> None:
     carried by the wrapper.
     """
     assert step.resources is not None
-    raw_fn = step.fn.fn if isinstance(step.fn, RemoteCallable) else step.fn
+    remote_fn = step.fn if isinstance(step.fn, RemoteCallable) else None
+    raw_fn = remote_fn.fn if remote_fn is not None else step.fn
     assert raw_fn is not None, f"Step {step.name} has no callable"
-    _submit_iris_job(step, output_path, raw_fn, step.resources)
+    _submit_iris_job(
+        step,
+        output_path,
+        raw_fn,
+        step.resources,
+        tags=remote_fn.tags if remote_fn is not None else None,
+    )
 
 
 def _run_remote_step(step: StepSpec, output_path: str) -> None:
     """Submit the step's ``RemoteCallable`` to Fray.
 
     Carries the wrapper's ``env_vars``, ``pip_dependency_groups``, and
-    ``pip_packages`` through to the submitted job's environment.
+    ``pip_packages`` through to the submitted job's environment, and its
+    ``tags`` to the job.
     """
     assert isinstance(step.fn, RemoteCallable)
     _submit_iris_job(
@@ -540,4 +550,5 @@ def _run_remote_step(step: StepSpec, output_path: str) -> None:
         env_vars=step.fn.env_vars,
         pip_dependency_groups=step.fn.pip_dependency_groups,
         pip_packages=step.fn.pip_packages,
+        tags=step.fn.tags,
     )

@@ -20,6 +20,7 @@ guards against drift.
 """
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
@@ -39,7 +40,7 @@ from haliax import Axis, NamedArray
 from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.grug._moe.common import MoeDispatchCounts, _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS, _init_weight
 from levanter.grug.attention import (
     AttentionMask,
@@ -204,7 +205,7 @@ class SnowballConfig(HFCompatConfig):
     Only shape/size knobs are configurable; the architectural switches (QB-routed MoE, GatedNorm,
     XSA, half-RoPE on short layers, NoPE + full-causal on long layers, PKO disabled) are pinned to
     the June recipe. All fields are defaulted so the config is no-arg constructible, which the HF
-    discovery path (``HFCheckpointConverter.from_hf``) requires.
+    discovery path (``HfLmCheckpointConverter.from_hf``) requires.
     """
 
     vocab_size: int = 128256
@@ -351,9 +352,9 @@ class SnowballConfig(HFCompatConfig):
 
     def hf_checkpoint_converter(  # pyrefly: ignore[bad-override]
         self, ref_checkpoint: Optional[str] = None
-    ) -> HFCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
+    ) -> HfLmCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
         ref = self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint
-        return HFCheckpointConverter(
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref,
             HfConfigClass=GrugMoeHfConfig,
@@ -1100,6 +1101,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
+
+    def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
+        """Scale selected embedding rows and LM-head columns in the update tree."""
+        embed, head = self.transformer.token_embed, self.transformer.output_proj
+        if any(i < 0 or i >= embed.shape[0] for i in token_ids):
+            raise ValueError(f"token ids {tuple(token_ids)} must lie in the {embed.shape[0]}-token vocabulary")
+        scales = jnp.ones((embed.shape[0],), dtype=jnp.float32).at[jnp.asarray(token_ids)].set(multiplier)
+        embed = embed * scales[:, None].astype(embed.dtype)
+        head = head * scales[None, :].astype(head.dtype)
+        return eqx.tree_at(lambda m: (m.transformer.token_embed, m.transformer.output_proj), self, (embed, head))
 
     def resize_vocab(self, new_size: int, key: Optional[PRNGKeyArray] = None) -> "SnowballLMHeadModel":
         old = self._config.vocab_size
