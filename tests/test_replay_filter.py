@@ -1,0 +1,167 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import random
+import string
+
+import numpy as np
+import pytest
+from marin.processing.replay_filter import (
+    ReplayLabel,
+    ReplayRemoval,
+    ReplayTokenizer,
+    classify_replay_text,
+    kept_replay_tokens,
+    replay_removals,
+)
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+START = "<|begin_of_text|>"
+END = "<|end_of_text|>"
+CODE = "def area(width, height):\n    return width * height\n"
+JUNK = "a1BdG5/+0c=" * 200
+
+
+@pytest.fixture
+def tokenizers():
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.train_from_iterator(
+        ["Repository: team/repo\n\nFile: a.py\n" + CODE + "\n\nFile: dump.bin\n" + JUNK],
+        trainers.BpeTrainer(
+            vocab_size=256, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), special_tokens=[START, END]
+        ),
+    )
+    return tokenizer, ReplayTokenizer(tokenizer)
+
+
+def filtered(text, tokenizers):
+    tokenizer, replay = tokenizers
+    ids = np.array(tokenizer.encode(text).ids)
+    removals = list(replay_removals(ids, replay))
+    kept = kept_replay_tokens(ids, removals)
+    assert sum(span.stop - span.start for span in removals) + len(kept) == len(ids)
+    return replay.decode_bytes(kept).decode("utf-8")
+
+
+def test_preserves_code_around_a_removed_file(tokenizers):
+    header = f"{START}Repository: team/repo"
+    first = "\n\nFile: src/area.py\n" + CODE
+    last = "\n\nFile: src/other.py\n" + CODE.replace("area", "fläche")
+    dirty = header + first + "\n\nFile: dump.bin\n" + JUNK + last + END
+    assert filtered(dirty, tokenizers) == header + first + last + END
+
+
+def test_drops_empty_repository_after_dropping_every_file(tokenizers):
+    dirty = f"{START}Repository: team/repo\r\n\r\nFile: one.csv\r\n{JUNK}{END}"
+    assert filtered(dirty, tokenizers) == ""
+
+
+def test_does_not_treat_standalone_file_lines_as_headers(tokenizers):
+    text = f"{START}A note about a filename.\n\nFile: data.csv\nPlease use the notes above.{END}"
+    assert filtered(text, tokenizers) == text
+
+
+def test_keeps_mixed_file_atomically(tokenizers):
+    language = "The harbor opens early. A small team is preparing for the crossing. "
+    prose = (language + "Navigation charts show two routes. Weather determines which route we take. ") * 12
+    # The small corrupt tail is insufficient to remove the entire file.
+    text = f"{START}Repository: team/repo\n\nFile: README.md\n{prose}\x00\x00\x01{END}"
+    assert filtered(text, tokenizers) == text
+
+
+def test_removes_only_standalone_junk_and_keeps_utf8_intact(tokenizers):
+    rng = random.Random(0)
+    first = " ".join("".join(rng.choices(string.ascii_lowercase, k=6)) for _ in range(150))[:1023]
+    # The multibyte character straddles the 1,024-token boundary in the test vocabulary.
+    dirty = START + first + "界" + "\x00" * 1022 + "A final note.\n" + END
+    assert filtered(dirty, tokenizers) == START + first + "界" + "A final note.\n" + END
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("abc\x00\x01\x02", ReplayLabel.BINARY),
+        ("ccopy_reg\n_reconstructor\n", ReplayLabel.BINARY),
+        ("t0AaBbCczZ97+X/" * 11, ReplayLabel.BASE64_HEX),
+        ("0A " * 100, ReplayLabel.BASE64_HEX),
+        ("if(a){return 1;}" * 150, ReplayLabel.MINIFIED_CODE),
+        ("The node is now operating in the normal range.\n" * 80, ReplayLabel.REPETITIVE),
+        ("red,blue,black,orange,yellow\ngray,green,magenta,white,cyan\n", ReplayLabel.STRUCTURED_DUMP),
+        ("SELECT a, b FROM reading;\n" + CODE, ReplayLabel.KEEP),
+        ("日本語の文章であり、用語の中に英数字が入ってもかまいません。\n" + CODE, ReplayLabel.KEEP),
+        ("You are OpenHands agent\nThis trajectory failed", ReplayLabel.AGENT_TRACE),
+    ],
+)
+def test_audited_signals(text, label):
+    assert classify_replay_text(text) is label
+
+
+def test_keeps_coherent_chinese_prose_without_spaces():
+    text = (
+        "清晨的渡口还没有完全醒来\uff0c江面上漂着薄雾\uff0c远处的汽笛只响了一声。负责摆渡的老人沿着台阶走下去\uff0c"
+        "把缆绳从湿漉漉的木桩上解开\uff0c又用袖口擦了擦船头的铜灯。昨夜落了一场急雨\uff0c岸边新添了几道细沟\uff0c"
+        "雨水带走了石缝里的泥土\uff0c露出一小片闪着绿光的碎玻璃。等候过江的人并不多\uff0c有位年轻的护士抱着纸袋\uff0c"
+        "里面是刚从街角买来的热包子\uff0c她打算分给值夜班的同事。一个穿蓝色校服的孩子站在母亲身边\uff0c"
+        "低头研究水面上来回旋转的叶子\uff0c好奇它们为什么总在同一处打转。老人让大家先坐稳\uff0c随后松开油门\uff0c"
+        "小船缓缓离岸\uff0c几只燕子贴着水飞了过去。驶到河心的时候\uff0c太阳从对岸的楼群后面升起\uff0c"
+        "薄雾散成一缕一缕的白纱\uff0c屋顶和码头渐渐显出原来的颜色。孩子忽然看见桥墩旁边有个橘黄色的浮标\uff0c"
+        "便问那是不是留给候鸟休息的平台。母亲说浮标是用来提醒船只避开浅滩的\uff0c候鸟喜欢更安静的地方。"
+        "说话间小船已经靠岸\uff0c老人把绳子抛给守在码头上的伙计\uff0c护士提着纸袋匆匆走上坡去。"
+        "孩子没有马上跟上\uff0c他还在想着那片叶子\uff0c也许下午放学回来\uff0c他可以带一支铅笔\uff0c把河流的样子画下来。"
+    )
+    assert classify_replay_text(text) is ReplayLabel.KEEP
+
+
+def test_keeps_detecting_long_ascii_machine_text():
+    rng = random.Random(13)
+    text = "-".join("".join(rng.choices(string.ascii_lowercase, k=12)) for _ in range(60))
+    assert classify_replay_text(text) is ReplayLabel.MACHINE_OTHER
+
+
+def test_only_serialized_file_boundaries_split_a_repository(tokenizers):
+    body = CODE + "\n# The tools print this field on its own line.\nFile: sample.txt\n" + CODE
+    before = f"{START}Repository: team/repo\n\nFile: doc with spaces.txt\n{body}"
+    after = "\n\nFile: good.txt\n" + CODE + END
+    assert filtered(before + "\n\nFile: junk.dat\n" + JUNK + after, tokenizers) == before + after
+
+
+def test_large_repeated_file_is_removed_but_healthy_neighbor_survives(tokenizers):
+    header = f"{START}Repository: team/repo"
+    keep = "\n\nFile: area.py\n" + CODE + END
+    large_dump = JUNK * 60
+    dirty = header + "\n\nFile: same-bits.txt\n" + large_dump + keep
+    assert filtered(dirty, tokenizers) == header + keep
+
+
+def test_cross_boundary_token_is_kept_when_it_contains_kept_text():
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    alphabet = pre_tokenizers.ByteLevel.alphabet()
+    vocab = {char: i for i, char in enumerate(sorted(alphabet))}
+    vocab["ĊĊ"] = len(vocab)
+    vocab["ĊĊĊ"] = len(vocab)
+    tokenizer.model = models.BPE(vocab=vocab, merges=[("Ċ", "Ċ"), ("ĊĊ", "Ċ")])
+    # The delimiter begins within a token that also contains the final newline of this file.
+    before = "Repository: team/repo\n\nFile: a.py\n" + CODE
+    after = "\n\nFile: b.py\n" + CODE
+    text = before + "\n\nFile: dump.dat\n" + JUNK + after
+    retained = filtered(text, (tokenizer, ReplayTokenizer(tokenizer)))
+    assert "File: dump.dat" not in retained
+    assert retained.startswith(before)
+    assert retained.endswith(after)
+
+
+def test_unchanged_document_preserves_token_ids(tokenizers):
+    tokenizer, replay = tokenizers
+    ids = np.array(tokenizer.encode(f"{START}{CODE}{END}").ids)
+    np.testing.assert_array_equal(kept_replay_tokens(ids, replay_removals(ids, replay)), ids)
+
+
+def test_plan_rejects_overlapping_ranges(tokenizers):
+    tokenizer, _ = tokenizers
+    ids = np.array(tokenizer.encode(CODE).ids)
+    with pytest.raises(ValueError):
+        kept_replay_tokens(ids, [ReplayRemoval(0, 10), ReplayRemoval(9, 11)])
