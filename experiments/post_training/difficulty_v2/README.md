@@ -1,14 +1,13 @@
 # Difficulty v2
 
 Difficulty v2 samples the active Atlas v2 population, runs resumable trials, and
-publishes SQL aggregates into Atlas's existing Difficulty seal tables. Its only
-code dependencies are `main` and the Atlas v2 stack in PR #12948. It does not
-read any legacy Difficulty ledger or change running campaigns.
+publishes SQL aggregates into Atlas's Difficulty seal tables. The pipeline
+builds on the Atlas v2 stack in PR #12948.
 
 ## Population and identity
 
 D1 reads `atlas_v2_current` and the `Available` rows of `atlas_v2_load_sources`.
-The final parquet URI, SHA-256, and row count are verified before sampling.
+Before sampling, D1 verifies the parquet digest and row count against the source pin.
 Task payloads use #12948's `TaskSpec.from_row` and embedded
 `taskcompendium_spec`; absent or inconsistent canonical payloads fail the stage.
 Every selected identity uses `taskcompendium.task_key.TaskKey`, including task
@@ -65,28 +64,26 @@ errors stay in traces. Rewards must be finite and normalized to `[0, 1]`.
 
 D3 reads a consistent SQL snapshot and aggregates only the configured panel
 and solver fingerprint. It counts scored tasks, scored and solved attempts,
-mean reward, and missing slots. A solved attempt has reward exactly 1;
-partial-credit rewards contribute to the mean but not the solve rate. Wilson
-95% intervals reuse FineStore's implementation over scored attempts. No task
-or trace objects are read during sealing.
+mean reward, and missing slots. A solved attempt has reward exactly 1.
+All scored rewards contribute to the mean. Wilson 95% intervals reuse
+FineStore's implementation over scored attempts. Sealing reads receipts from SQL.
 
 A compact immutable manifest is uploaded before seals, cells, and the load
 binding commit together. Repeating an unchanged seal returns the same snapshot;
 progress creates a new immutable snapshot and replaces the load binding.
 A failed upload leaves the previous binding intact.
 
-The live schema contract supplied for `sealed_difficulty.py` is:
+The supplied `sealed_difficulty.py` contract names these tables.
 
 - `atlas_difficulty_seals(snapshot_id, manifest_uri, manifest_sha256, created_at)`
 - `atlas_difficulty_seal_loads(load_id, snapshot_id)`
 - `atlas_difficulty_seal_cells(snapshot_id, source_id, solver, cell JSONB)`
 
-The reader itself is absent from both `main` and #12948. Tests exercise the
-supplied table and JSON contract rather than importing code from a legacy
-branch. Cell JSON preserves `protocol_id`, `registry_revision`, coverage,
-rates, gaps, `measured`, and `state`. The persisted `measurement_status` uses
-FineStore's `MeasurementStatus`: complete coverage is `measured`; terminal
-unscored coverage is `blocked`; incomplete coverage is `pending`.
+The reader is absent from `main` and #12948. The seal test reads the published
+cells through the supplied SQL table and column names. Cell JSON preserves
+`protocol_id`, `registry_revision`, coverage, rates, gaps, `measured`, and
+`state`. The persisted `measurement_status` is `measured` for complete coverage,
+`blocked` for terminal unscored coverage, and `pending` for incomplete coverage.
 The UI states are `MEASURED`, `BLOCKED`, `PARTIAL`, and `NEEDS_ATTEMPTS`.
 
 Protocol IDs are explicit configuration. Use a distinct ID for a new request
@@ -96,8 +93,7 @@ arbitrary models or decoding settings.
 D4 uses SQL aggregates only and is safe on a Mac. `--since 24h` counts currently
 scored receipts committed during the last 24 hours, alongside total coverage,
 per-solver cell states, and top gap counts. It includes Available sources with
-no sampled panel as `NEEDS_ATTEMPTS`. This is a receipt delta, not a historical
-reconstruction of earlier seals.
+no sampled panel as `NEEDS_ATTEMPTS`.
 
 ## Commands
 
@@ -208,12 +204,6 @@ that equivalence or replay legacy qualification policies.
 uv run pytest tests/post_training/difficulty_v2/ -q
 uv run pytest tests/post_training/difficulty_v2/ -q \
   --difficulty-postgres-dsn postgresql+psycopg2://localhost/difficulty_test
-uv run python -m experiments.post_training.difficulty_v2.db > /tmp/difficulty-schema.sql
-diff -u experiments/post_training/difficulty_v2/schema.sql /tmp/difficulty-schema.sql
-uv run pyrefly check
-uv run pyrefly check experiments/post_training/difficulty_v2/*.py
-./infra/pre-commit.py --all-files --fix
-./infra/pre-commit.py --review --calling-agent=codex
 ```
 
 The PostgreSQL test option uses a fresh schema per test and drops that schema
