@@ -69,6 +69,13 @@ trials:
     bigram_sparse_rows: '8388608'
   commit: c3bc10dc98
   priority: interactive
+  loss:
+  - 3.0271
+  delta:
+  - -0.0008
+  steps: 2562
+  baseline: belay-X0302v1-control 3.0279 (same commit, seed 0)
+  step_time_change: 0%
 - id: t004
   variant: Sparse bigram table, bigram_sparse_rows=2097152
   rung: speedrun
