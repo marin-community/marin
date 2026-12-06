@@ -77,6 +77,14 @@ from experiments.grug.fast_track.model import (
     forward_flops_per_token,
 )
 from experiments.grug.fast_track.optimizer import GrugMoeMuonHConfig
+from experiments.grug.fast_track.sparse_bigram import (
+    BIGRAM_TABLE_LR_MULT,
+    SparseBigramState,
+    SparseBigramUpdate,
+    bigram_hash_ids,
+    init_sparse_bigram_state,
+    sparse_bigram_step,
+)
 
 # This file intentionally mirrors `experiments/grug/base/train.py` with
 # variant-specific model/loss/FLOP wiring, per the grug copy-first workflow in
@@ -622,6 +630,8 @@ class GrugTrainState:
     params: Transformer
     opt_state: optax.OptState
     pending_qb_betas: jax.Array
+    sparse_bigram: SparseBigramState | None = None
+    """``bigram_sparse_rows``: the bigram table's sparse optimizer state (``sparse_bigram``)."""
 
 
 def _apply_qb_betas(model: Transformer, qb_betas: jax.Array) -> Transformer:
@@ -647,16 +657,27 @@ def initial_state(
     mp: jmp.Policy,
     key: PRNGKeyArray,
     scale_initial_params: Callable[[Transformer], Transformer] | None = None,
+    batch_shape: tuple[int, int] | None = None,
 ) -> GrugTrainState:
+    """``batch_shape`` (``[B, S]`` of every train batch) sizes the ``bigram_sparse_rows`` gradient buffer."""
     params = mp.cast_to_param(Transformer.init(model_config, key=key))
     if scale_initial_params is not None:
         params = scale_initial_params(params)
+    sparse_bigram = None
+    if params.bigram_embed is not None:
+        if batch_shape is None:
+            raise ValueError("bigram_sparse_rows needs the train batch_shape")
+        # The table stays bf16 (the param policy would make it float32).
+        params = eqx.tree_at(lambda m: m.bigram_embed, params, params.bigram_embed.astype(jnp.bfloat16))
+        num_rows, dim = params.bigram_embed.shape
+        sparse_bigram = init_sparse_bigram_state(num_rows, *batch_shape, dim, _BATCH_AXES)
     opt_state = optimizer.init(params)
     return GrugTrainState(
         step=jax.sharding.reshard(jnp.array(0, dtype=jnp.int32), P()),
         params=params,
         opt_state=opt_state,
         pending_qb_betas=jnp.zeros((model_config.num_layers, model_config.num_experts)),
+        sparse_bigram=sparse_bigram,
     )
 
 
@@ -873,6 +894,10 @@ def _write_lm_head_grad_dump(dump_dir: str, step: int, metrics: dict, batch) -> 
     logger.info("Wrote the lm_head gradient dump to %s", path)
 
 
+_BIGRAM_ROW_GRADS_KEY = "bigram_row_grads"
+"""The metrics key of the ``bigram_sparse_rows`` row gradients, popped by the train step."""
+
+
 def _loss_and_grads(
     params,
     batch,
@@ -883,10 +908,13 @@ def _loss_and_grads(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     next2_alpha: jax.Array | None = None,
+    bigram_grad_probe: jax.Array | None = None,
 ):
     """``next2_alpha`` is ``next_token_loss``'s (``next2_target_alpha``). With ``lm_head_grad_probe_site`` the
     metrics also hold ``_lm_head_grad_metrics``: the per-token norms come back as the gradients of zeros probes
-    (``model.lm_head_grad_probe``) differentiated next to the params."""
+    (``model.lm_head_grad_probe``) differentiated next to the params. With ``bigram_grad_probe`` (zeros
+    ``[B, S, D]``) the metrics hold its gradient, the bigram rows' (``bigram_sparse_rows``), as
+    ``_BIGRAM_ROW_GRADS_KEY``."""
 
     def loss_fn(model, probes):
         compute_params = _cast_to_compute(mp, model)
@@ -904,19 +932,28 @@ def _loss_and_grads(
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
             next2_alpha=next2_alpha,
+            bigram_grad_probe=probes.get(_BIGRAM_ROW_GRADS_KEY),
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
         return loss, metrics
 
-    if lm_head_grad_probe_site is None:
+    if lm_head_grad_probe_site is None and bigram_grad_probe is None:
         return jax.value_and_grad(lambda model: loss_fn(model, {}), has_aux=True)(params)
-    if lm_head_grad_probe_site == GradProbeSite.BOTH:
+    if lm_head_grad_probe_site is None:
+        sites = ()
+    elif lm_head_grad_probe_site == GradProbeSite.BOTH:
         sites = (GradProbeSite.POST_NORM, GradProbeSite.PRE_NORM)
     else:
         sites = (lm_head_grad_probe_site,)
     probes = {site: jnp.zeros_like(batch.tokens, dtype=jnp.float32) for site in sites}
+    if bigram_grad_probe is not None:
+        probes[_BIGRAM_ROW_GRADS_KEY] = bigram_grad_probe
     (loss, metrics), (grads, raw_norms) = jax.value_and_grad(loss_fn, argnums=(0, 1), has_aux=True)(params, probes)
+    if bigram_grad_probe is not None:
+        metrics = {**metrics, _BIGRAM_ROW_GRADS_KEY: raw_norms.pop(_BIGRAM_ROW_GRADS_KEY)}
+    if not sites:
+        return (loss, metrics), grads
     rms_pre = metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
     probe_metrics = _lm_head_grad_metrics(raw_norms, rms_pre, batch, lm_head_grad_clip)
     if rms_pre is not None:
@@ -968,8 +1005,10 @@ def _make_train_step(
     token_embed_stats: bool = False,
     next2_target_alpha: float = 0.0,
     next2_target_end_step: int = 0,
+    sparse_bigram: SparseBigramUpdate | None = None,
 ):
-    """``next2_target_alpha`` > 0 adds the token t+2 target (``GrugModelConfig.next2_target_alpha``) at that weight,
+    """``sparse_bigram``: the ``bigram_sparse_rows`` table's update rule (``sparse_bigram_step``).
+    ``next2_target_alpha`` > 0 adds the token t+2 target (``GrugModelConfig.next2_target_alpha``) at that weight,
     decayed linearly to 0 at ``next2_target_end_step``.
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
@@ -980,6 +1019,8 @@ def _make_train_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
     if lm_head_grad_probe_site is not None and grad_accum_microbatches > 1:
         raise ValueError("lm_head_grad_probe does not support gradient accumulation")
+    if sparse_bigram is not None and grad_accum_microbatches > 1:
+        raise ValueError("bigram_sparse_rows does not support gradient accumulation")
     if watch_config is not None:
         if isinstance(watch_config.watch_targets, str):
             watch_targets = tuple(t.strip() for t in watch_config.watch_targets.split(","))
@@ -1004,6 +1045,12 @@ def _make_train_step(
                 grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active, next2_alpha
             )
         else:
+            bigram_grad_probe = None
+            if sparse_bigram is not None:
+                dim = state.params.bigram_embed.shape[-1]
+                bigram_grad_probe = jnp.zeros(
+                    (*batch.tokens.shape, dim), jnp.float32, out_sharding=P(_BATCH_AXES, None, None)
+                )
             (loss, summarized_metrics), grads = _loss_and_grads(
                 qb_params,
                 batch,
@@ -1014,12 +1061,23 @@ def _make_train_step(
                 lm_head_grad_probe_site,
                 lm_head_grad_clip,
                 next2_alpha,
+                bigram_grad_probe,
             )
+        bigram_row_grads = summarized_metrics.pop(_BIGRAM_ROW_GRADS_KEY, None)
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
             updates, opt_state = optimizer.update(grads, state.opt_state, qb_params)
         with jax.named_scope("apply_updates"):
             params = optax.apply_updates(qb_params, updates)
+        sparse_bigram_state = state.sparse_bigram
+        if sparse_bigram is not None:
+            assert bigram_row_grads is not None and sparse_bigram_state is not None
+            with jax.named_scope("sparse_bigram"):
+                ids = bigram_hash_ids(batch.tokens, _segment_ids(batch), params.bigram_embed.shape[0])
+                table, sparse_bigram_state = sparse_bigram_step(
+                    params.bigram_embed, sparse_bigram_state, state.step, ids, bigram_row_grads, sparse_bigram
+                )
+                params = eqx.tree_at(lambda m: m.bigram_embed, params, table)
         if token_embed_stats:
             metrics.update(_token_embed_stats(qb_params.token_embed, params.token_embed))
 
@@ -1046,6 +1104,7 @@ def _make_train_step(
             # Dense blocks have no router, so the forward emits no qb_beta_per_layer; keep the
             # (zeros) pending betas -- _apply_qb_betas is already a no-op for dense.
             pending_qb_betas=metrics.get("qb_beta_per_layer", state.pending_qb_betas),
+            sparse_bigram=sparse_bigram_state,
         )
         if next_state.pending_qb_betas.shape[-1] <= _LOGGED_QB_BETA_MAX_EXPERTS:
             # Few experts (the specialization study models): log every expert's QB balancing bias.
@@ -1158,6 +1217,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 mp=trainer.mp,
                 key=model_rng,
                 scale_initial_params=scale_initial_params,
+                batch_shape=(batch_schedule.batch_size_at_step(0), config.model.max_seq_len),
             )
 
         state = _init_state(model_key)
@@ -1628,6 +1688,20 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         token_embed_stats=config.model.token_embed_stats,
         next2_target_alpha=config.model.next2_target_alpha,
         next2_target_end_step=int(trainer.num_train_steps * NEXT2_TARGET_DECAY_FRAC),
+        sparse_bigram=_sparse_bigram_update(config) if config.model.bigram_sparse_rows else None,
+    )
+
+
+def _sparse_bigram_update(config: GrugRunConfig) -> SparseBigramUpdate:
+    """The bigram table's rule: ``BIGRAM_TABLE_LR_MULT`` x the Adam LR schedule, the optimizer's ``beta2``/``eps``."""
+    opt = config.optimizer
+    if not isinstance(opt, GrugMoeMuonHConfig):
+        raise ValueError("bigram_sparse_rows needs GrugMoeMuonHConfig")
+    num_steps = config.trainer.trainer.num_train_steps
+    return SparseBigramUpdate(
+        learning_rate=opt.lr_scheduler(num_steps, override_lr=opt.adam_lr * BIGRAM_TABLE_LR_MULT),
+        beta2=opt.beta2,
+        epsilon=opt.epsilon,
     )
 
 
