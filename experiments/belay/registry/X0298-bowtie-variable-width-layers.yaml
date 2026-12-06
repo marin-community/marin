@@ -4,7 +4,7 @@ name: Bowtie variable-width layers
 category: Unsorted
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7448394051
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 276fcc0d0f3ffd3ac4b312d0acf7ea2a676ebf83
+trials:
+- id: t001
+  variant: Bowtie widths, layer_widths=640/384/384/384/384/640
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0298
+  date: '2026-12-06'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0298
+  wandb: []
+  settings:
+    layer_widths: 640/384/384/384/384/640
+  commit: f9e657f91f
+  priority: interactive
