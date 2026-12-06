@@ -7,7 +7,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,9 +36,9 @@ from taskcompendium.models import (
     AgentMachine,
     ConversationTrace,
     EnvironmentRequirements,
-    GraderMachine,
     GradingAttempt,
     NoGrader,
+    TaskResource,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -61,12 +61,14 @@ from taskcompendium.pipeline.models import (
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
 from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
+from taskcompendium.runtime.grading import grader_requires_task_machine
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
 CONTROLS_REVISION = "22"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
+ORACLE_STDERR_TAIL_CHARS = 2000
 CONTROL_IMAGE_CPUS = 4
 FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
 """The final message of a file submission; the grader reads the captured files."""
@@ -225,7 +227,8 @@ async def _control_checks(
             expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
             check = await _control(task, "negative", negative, expected, machines, controls.memory_mb, judge_connection)
         elif machines is not None:
-            check = await _empty_sandbox_control(task, machines, controls.memory_mb, judge_connection)
+            grade = await _grade_in_sandbox_control(task, None, machines, controls.memory_mb, judge_connection)
+            check = control_result(grade, "empty", 0.0)
         else:
             check = await _control(
                 task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
@@ -233,12 +236,17 @@ async def _control_checks(
         return VerificationReport([check])
 
 
-def _needs_task_machine(task: TaskSpec) -> bool:
-    grader = task.grader
-    if isinstance(grader, NoGrader):
-        return False
-    placement = grader.placement
-    return isinstance(placement, GraderMachine) and bool(placement.collect or placement.artifacts)
+class _TaskSetupFailed(Exception):
+    """A task machine setup step exited non-zero."""
+
+
+@dataclass(frozen=True)
+class _TaskMachine:
+    """A prepared task machine with the environment and request used to boot it."""
+
+    machine: Machine
+    environment: EnvironmentRequirements
+    request: MachineSpec
 
 
 def _task_machine_environment(task: TaskSpec) -> EnvironmentRequirements:
@@ -251,21 +259,52 @@ def _task_machine_environment(task: TaskSpec) -> EnvironmentRequirements:
     return environment
 
 
-async def _empty_sandbox_control(
+async def _grade_in_sandbox_control(
     task: TaskSpec,
+    attempt: GradingAttempt | None,
     machines: ShellboxContext,
     memory_mb: int,
     judge_connection: JudgeConnection | None,
-) -> CheckResult:
-    if not _needs_task_machine(task):
-        grade = await _sandbox_grade(task, None, machines, memory_mb, judge_connection)
-        return control_result(grade, "empty", 0.0)
+    *,
+    workspace_files: Mapping[str, bytes] | None = None,
+) -> GradeResult:
+    if not grader_requires_task_machine(task):
+        return await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
+    resources = task.resources.all + task.resources.worker
     try:
-        async with _open_task_machine(task, machines, memory_mb) as (task_machine, _, _):
-            grade = await _sandbox_grade(task, None, machines, memory_mb, judge_connection, task_machine=task_machine)
-    except (RuntimeError, OSError) as error:
-        return CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error))
-    return control_result(grade, "empty", 0.0)
+        async with _open_task_machine(task, machines, memory_mb, resources=resources) as task_machine:
+            if workspace_files:
+                await _upload_workspace_files(task_machine.machine, workspace_files)
+            return await _sandbox_grade(
+                task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine.machine
+            )
+    except (_TaskSetupFailed, RuntimeError, OSError) as error:
+        return GradeResult(Outcome.INFRA_ERROR, None, str(error))
+
+
+async def _grade_oracle_control(
+    task: TaskSpec,
+    command: OracleCommand,
+    machines: ShellboxContext,
+    memory_mb: int,
+    judge_connection: JudgeConnection | None,
+) -> GradeResult:
+    resources = task.resources.all + task.resources.worker + task.resources.oracle
+    async with _open_task_machine(task, machines, memory_mb, resources=resources) as task_machine:
+        attempt = await _run_oracle_on_machine(task, command, task_machine)
+        if grader_requires_task_machine(task):
+            return await _sandbox_grade(
+                task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine.machine
+            )
+    return await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
+
+
+def _static_attempt(task: TaskSpec, submission: Reply | WorkspaceFiles) -> GradingAttempt:
+    if isinstance(submission, Reply):
+        return GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
+    return GradingAttempt(
+        ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
+    )
 
 
 async def _control(
@@ -277,50 +316,24 @@ async def _control(
     memory_mb: int,
     judge_connection: JudgeConnection | None,
 ) -> CheckResult:
-    needs_task_machine = _needs_task_machine(task)
     if isinstance(submission, OracleCommand):
         if machines is None:
             raise ValueError("An oracle command requires a sandbox grader")
         try:
-            async with _open_task_machine(task, machines, memory_mb, include_oracle=True) as (
-                task_machine,
-                environment,
-                request,
-            ):
-                attempt = await _run_oracle_on_machine(task, submission, task_machine, request, environment)
-                if needs_task_machine:
-                    grade = await _sandbox_grade(
-                        task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine
-                    )
-                else:
-                    grade = None
-        except OracleFailed as error:
+            grade = await _grade_oracle_control(task, submission, machines, memory_mb, judge_connection)
+        except (OracleFailed, _TaskSetupFailed) as error:
             return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
         except (RuntimeError, OSError) as error:
             return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
-        if grade is None:
-            grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
     else:
-        if isinstance(submission, Reply):
-            attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, submission.event)))
-        else:
-            attempt = GradingAttempt(
-                ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
-            )
+        attempt = _static_attempt(task, submission)
         if machines is None:
             grade = grade_task(task, attempt, judge_connection=judge_connection)
-        elif needs_task_machine:
-            try:
-                async with _open_task_machine(task, machines, memory_mb) as (task_machine, _, _):
-                    if isinstance(submission, WorkspaceFiles):
-                        await _upload_workspace_files(task_machine, submission.files)
-                    grade = await _sandbox_grade(
-                        task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine
-                    )
-            except (RuntimeError, OSError) as error:
-                return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
         else:
-            grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
+            workspace_files = submission.files if isinstance(submission, WorkspaceFiles) else None
+            grade = await _grade_in_sandbox_control(
+                task, attempt, machines, memory_mb, judge_connection, workspace_files=workspace_files
+            )
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -367,11 +380,10 @@ async def _open_task_machine(
     machines: ShellboxContext,
     memory_mb: int,
     *,
-    include_oracle: bool = False,
-) -> AsyncIterator[tuple[Machine, EnvironmentRequirements, MachineSpec]]:
-    """Boot a fresh task machine with staged resources and environment setup."""
+    resources: tuple[TaskResource, ...],
+) -> AsyncIterator[_TaskMachine]:
+    """Boot a fresh task machine with ``resources`` staged and environment setup run."""
     environment = _task_machine_environment(task)
-    resources = task.resources.all + task.resources.worker + (task.resources.oracle if include_oracle else ())
     request = control_machine_spec(environment, memory_mb)
     request = replace(request, capabilities=request.capabilities | resource_capabilities(resources))
     machines.check(request)
@@ -388,21 +400,18 @@ async def _open_task_machine(
         for step in commands:
             result = await machine.run(step)
             if result.exit_code != 0:
-                detail = result.stderr.decode(errors="replace")[-2000:]
-                if include_oracle:
-                    raise OracleFailed(f"Oracle setup exited {result.exit_code}: {detail}")
-                raise RuntimeError(f"Task machine setup exited {result.exit_code}: {detail}")
-        yield machine, environment, request
+                detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+                raise _TaskSetupFailed(f"Task machine setup exited {result.exit_code}: {detail}")
+        yield _TaskMachine(machine=machine, environment=environment, request=request)
 
 
 async def _run_oracle_on_machine(
     task: TaskSpec,
     command: OracleCommand,
-    machine: Machine,
-    request: MachineSpec,
-    environment: EnvironmentRequirements,
+    task_machine: _TaskMachine,
 ) -> GradingAttempt:
     """Execute the oracle command on a prepared task machine and capture its submission."""
+    machine, environment, request = task_machine.machine, task_machine.environment, task_machine.request
     workspace = request.workdir
     result = await machine.run(
         Command(
@@ -414,7 +423,8 @@ async def _run_oracle_on_machine(
         )
     )
     if result.exit_code != 0:
-        raise OracleFailed(f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}")
+        detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+        raise OracleFailed(f"Oracle command exited {result.exit_code}: {detail}")
     if command.answer_file is None:
         files = await captured_output_files(
             machine, task.output_paths, timeout=ORACLE_TIMEOUT, limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES

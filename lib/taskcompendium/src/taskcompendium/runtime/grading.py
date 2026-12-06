@@ -474,6 +474,15 @@ def _sandbox_grading(task: TaskSpec, timeout: float | None) -> _SandboxGrading:
     return grading
 
 
+def grader_requires_task_machine(task: TaskSpec) -> bool:
+    """Whether ``task`` uses a separate grading machine that collects inputs or artifacts from the task machine."""
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader | ScriptGrader):
+        return False
+    placement = grader.placement
+    return isinstance(placement, GraderMachine) and bool(placement.collect or placement.artifacts)
+
+
 def _grader_machine_grading(
     task: TaskSpec, task_machine: Machine | None, timeout: float | None
 ) -> tuple[_SandboxGrading, GraderMachine]:
@@ -482,7 +491,7 @@ def _grader_machine_grading(
     placement = grading.placement
     if not isinstance(placement, GraderMachine):
         raise TypeError("This grader grades in the agent's machine, not in a fresh grading machine")
-    if (placement.collect or placement.artifacts) and task_machine is None:
+    if grader_requires_task_machine(task) and task_machine is None:
         raise ValueError("Collecting grader inputs requires the task machine")
     return grading, placement
 
