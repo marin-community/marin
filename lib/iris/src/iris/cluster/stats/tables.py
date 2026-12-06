@@ -183,6 +183,8 @@ class IrisTaskStat:
     memory_peak_mb: int
     accelerator_util_pct: float | None = None
     accelerator_mem_bytes: int | None = None
+    # Controller attempt key. Finelog adopts appended columns as nullable, so keep this last.
+    attempt_uid: str | None = None
 
 
 @dataclass
@@ -396,12 +398,15 @@ class IrisTask:
 class IrisTaskAttempt:
     """A snapshot of one controller ``task_attempts`` row, written when the attempt changes.
 
-    An attempt is identified by ``attempt_uid``. ``(task_id, attempt_id)`` repeats
-    when a job name is reused, so a join to ``iris.task_event`` uses its
-    ``attempt_uid``, and a join to ``iris.task`` (which has none) also needs
-    ``ts`` between ``started_at`` and ``finished_at``; ``(cluster, root_job_id,
-    root_submitted_at_ms, job_id, submitted_at_ms)`` joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes)
-    or ``worker_id`` (worker VMs) places the attempt on a machine.
+    Join ``iris.task_event`` on ``(cluster, task_id, attempt_id)``, and on
+    ``attempt_uid`` where it is set: it is empty or NULL in some rows.
+    For ``iris.task``, join on ``(cluster, task_id, attempt_id)`` and require a
+    matching ``attempt_uid`` or a NULL sample UID with ``ts`` inside the
+    attempt's lifetime.
+
+    ``(cluster, root_job_id, root_submitted_at_ms, job_id, submitted_at_ms)``
+    joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes) or
+    ``worker_id`` (worker VMs) places the attempt on a machine.
     """
 
     key_column: ClassVar[str] = "task_id"
@@ -595,6 +600,7 @@ def build_task_stat(
     *,
     task_id: str,
     attempt_id: int,
+    attempt_uid: str,
     worker_id: str,
     usage: job_pb2.ResourceUsage,
     ts: datetime | None = None,
@@ -604,6 +610,7 @@ def build_task_stat(
     """Build a per-attempt resource row from a ResourceUsage proto.
 
     ``ts`` defaults to :func:`stats_timestamp` (current UTC, tz-naive).
+    Store an empty ``attempt_uid`` as NULL.
     """
     return IrisTaskStat(
         task_id=task_id,
@@ -616,4 +623,5 @@ def build_task_stat(
         memory_peak_mb=int(usage.memory_peak_mb),
         accelerator_util_pct=accelerator_util_pct,
         accelerator_mem_bytes=accelerator_mem_bytes,
+        attempt_uid=attempt_uid or None,
     )
