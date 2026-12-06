@@ -3,6 +3,10 @@
 
 """Nvidia Nemotron-RL-agent-workplace_assistant at its prepared-image pin."""
 
+# Build provenance: no builder for this prepared-image cohort is checked into this repository. The
+# Atlas prepared-image campaign assembled it outside it; the pinned published release below is the
+# only artifact this catalog can name.
+
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt

@@ -3,6 +3,11 @@
 
 """TaskTrove identity-following tasks, repaired to Marin's true identity."""
 
+# Build provenance: the unmerged atlas-env-audit branch at 71f91c2cd0 carries the repair that built
+# this release: that branch's datasets/tasktrove/identity_following.py
+# (repair_row_data/convert_repaired_identity), identity_following_gates.py, and
+# ingest_stages/configs/tasktrove-identity-following-v4-repaired-taskspec-repair.json.
+
 from finestore.rl.curation import DatasetRelease, OracleValidation
 from finestore.rl.status_taxonomy import DataRestriction
 

@@ -3,6 +3,10 @@
 
 """FWeindel/validated-tasks source declarations (endless, pymethods2test_v1, mimo_v1)."""
 
+# Build provenance: the unmerged atlas-env-audit branch at 71f91c2cd0 builds and publishes the pinned
+# MiMo cohort: datasets/mimo/images.py builds and pins the per-task images, and
+# datasets/mimo/publish.py verifies and uploads the repaired release.
+
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 

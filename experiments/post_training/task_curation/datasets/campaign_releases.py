@@ -13,6 +13,13 @@ image locators, absent image bytes and omitted verifier material cannot be used
 to execute tasks from the screened public release alone.
 """
 
+# Build provenance for the TaskTrove cohorts below: at 71f91c2cd0 on the unmerged atlas-env-audit
+# branch, datasets/tasktrove/code_contests_built_image_repair.py with
+# ingest_stages/configs/tasktrove-code-contests-built-image-repair.json republishes the code-contests
+# cohort, datasets/tasktrove/taco_built_image_repair.py with
+# ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
+# datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
+
 from dataclasses import dataclass, replace
 
 from finestore.rl.curation import (

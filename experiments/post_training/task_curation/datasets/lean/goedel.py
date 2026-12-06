@@ -69,7 +69,7 @@ def convert_goedel(row: RawRow, context: ConversionContext) -> TaskSpec | Import
     if isinstance(contract, ImportRejection):
         return contract
 
-    informal = (first_user[:code_start] + first_user[code_end:]).strip()
+    informal = (first_user[:code_start] + first_user[code_end + len("```") :]).strip()
     if not informal:
         informal = "Prove the theorem in Lean 4."
 
