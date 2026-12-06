@@ -4,9 +4,24 @@ name: No gates on any norm
 category: Normalization
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433651981
   author: daniel-monroe
   approved_by: ClassicLarry
+trials:
+- id: t001
+  variant: all norms ungated (sublayer, embed, final)
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0301
+  date: '2026-12-06'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0301
+  wandb: []
+  settings:
+    sublayer_gated_norm: 'false'
+    embed_gated_norm: 'false'
+    final_gated_norm: 'false'
+  commit: 7eeef049c4
+  priority: interactive
