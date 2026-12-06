@@ -9,9 +9,11 @@ from typing import Any
 
 import pytest
 from finestore.rl.run_records import iter_evaluation_traces
+from loguru import logger
 from omegaconf import OmegaConf
+from rigging.redaction import REDACTED_VALUE
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
-from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.models import GradedRollout, GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts.task_projections import (
@@ -20,7 +22,7 @@ from skyrl_train.rollouts.task_projections import (
     with_timeout_failure,
 )
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition, training_rollout
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
@@ -89,6 +91,34 @@ def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exc
     )
     interruption.__cause__ = ContextLengthExceededError("context_overflow", "request", 400)
     assert _interruption_identity(interruption).exception_type == exception_type
+
+
+@pytest.mark.parametrize("operation", [RolloutOperation.START, RolloutOperation.PREPARE])
+def test_setup_failure_preserves_exception_in_record_and_warning(operation):
+    token = "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+    reason = "Workspace mount disappeared"
+    rollout = Rollout("setup-failure", (), "error")
+    grade = GradeResult(Outcome.UNAVAILABLE, None)
+    interruption = GradedRolloutInterrupted(rollout, operation, grade)
+    interruption.__cause__ = OSError(f"{reason} ({token})")
+    spec = lowered_task(text_task())
+    partial = training_rollout(GradedRollout(rollout, grade), spec)
+
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        result = _failed_rollout(interruption, spec, partial)
+    finally:
+        logger.remove(sink)
+
+    assert result.failure is not None
+    failure = ErrorIdentity.model_validate_json(result.failure.model_dump_json())
+    assert failure.operation == operation.value
+    assert failure.exception_type == "OSError"
+    assert failure.category is ErrorCategory.INFRASTRUCTURE
+    assert failure.diagnostics["exception_message"] == f"{reason} ({REDACTED_VALUE})"
+    assert any("OSError" in warning and reason in warning for warning in warnings)
+    assert all(token not in warning for warning in warnings)
 
 
 class EvidenceTokenizer:
