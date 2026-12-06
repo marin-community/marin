@@ -1,52 +1,72 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-import runpy
 from pathlib import Path
 
 import pytest
 from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
+from verifyit.grade import grade
+from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
 
 
-def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_path: Path, monkeypatch):
-    prompt = "Report the measured value as [[value]]."
+def litmus_row(extraction: dict) -> RawRow:
     data = {
         "agent_ref": {"name": "litmus_agent_agent"},
-        "responses_create_params": {"input": [{"role": "user", "content": prompt}]},
+        "responses_create_params": {"input": [{"role": "user", "content": "Report the measured value as [[value]]."}]},
         "question_family": "tier5_admet_direct",
-        "output_regex": r"\[\[([-\d.]+)\]\]",
+        "question_license": "OpenMDW-1.1",
+        **extraction,
         "expected_answer": 5.0,
         "answer_type": "float",
         "match": {"rule": "abs_window", "abs_tol": 0.2},
     }
-    row = RawRow("test-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
-    context = ConversionContext(
+    return RawRow("test-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
+
+
+def litmus_context() -> ConversionContext:
+    return ConversionContext(
         {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
     )
-    result = convert(row, context)
+
+
+def staged_litmus(extraction: dict, tmp_path: Path) -> tuple[TaskSpec, Path, Path]:
+    """Convert one row and stage its verifier resources and workspace below ``tmp_path``."""
+    result = convert(litmus_row(extraction), litmus_context())
     assert isinstance(result, NormalizedTask)
     task = result.task
-    assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == [
-        {"role": "user", "content": prompt}
-    ]
+    tests = tmp_path / "tests"
+    tests.mkdir()
     for resource in task.resources.verifier:
-        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
-    contract = json.loads((tmp_path / "config.json").read_text())
-    monkeypatch.syspath_prepend(tmp_path)
-    score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
-    assert score("[[0]] corrected to [[5.1]]", contract) == 1.0
-    assert score("[[5.1]] corrected to [[0]]", contract) == 0.0
-    assert score("5.0", contract) == 0.0
-    assert golden(task).event.content == "[[5.0]]"
-    assert score(golden(task).event.content, contract) == 1.0
-    assert score("", contract) == 0.0
+        target = tests / resource.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(resource_bytes(resource))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    return task, tests, workspace
+
+
+def graded_reward(task: TaskSpec, tests: Path, workspace: Path, answer: str) -> float:
+    (workspace / "answer.txt").write_text(answer)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, LitmusSpec)
+    assert isinstance(task.grader, VerifyitGrader)
+    return grade(spec, tests, workspace).reward
+
+
+def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_path: Path):
+    task, tests, workspace = staged_litmus({"output_regex": r"\[\[([-\d.]+)\]\]"}, tmp_path)
+    assert graded_reward(task, tests, workspace, "[[0]] corrected to [[5.1]]") == 1.0
+    assert graded_reward(task, tests, workspace, "[[5.1]] corrected to [[0]]") == 0.0
+    assert graded_reward(task, tests, workspace, "5.0") == 0.0
+    reply = golden(task)
+    assert reply.event.content == "[[5.0]]"
+    assert graded_reward(task, tests, workspace, reply.event.content) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -57,30 +77,8 @@ def test_litmus_scores_the_last_formatted_answer_with_the_rows_tolerance(tmp_pat
         ({"output_regex": r"<?Answer:\s*\*{0,2}([-\d.]+)"}, "(Answer: 5.0)"),
     ],
 )
-def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(
-    extraction: dict, expected_text: str, tmp_path: Path, monkeypatch
-):
-    data = {
-        "agent_ref": {"name": "litmus_agent_agent"},
-        "responses_create_params": {"input": [{"role": "user", "content": "Report the measured value."}]},
-        "question_family": "tier5_admet_direct",
-        "question_license": "OpenMDW-1.1",
-        **extraction,
-        "expected_answer": 5.0,
-        "answer_type": "float",
-        "match": {"rule": "abs_window", "abs_tol": 0.2},
-    }
-    row = RawRow("test-row", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
-    context = ConversionContext(
-        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
-    )
-    result = convert(row, context)
-    assert isinstance(result, NormalizedTask)
-    task = result.task
-    for resource in task.resources.verifier:
-        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
-    contract = json.loads((tmp_path / "config.json").read_text())
-    monkeypatch.syspath_prepend(tmp_path)
-    score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
-    assert golden(task).event.content == expected_text
-    assert score(golden(task).event.content, contract) == 1.0
+def test_litmus_golden_renders_only_the_wrapper_its_contract_reads(extraction: dict, expected_text: str, tmp_path):
+    task, tests, workspace = staged_litmus(extraction, tmp_path)
+    reply = golden(task)
+    assert reply.event.content == expected_text
+    assert graded_reward(task, tests, workspace, reply.event.content) == 1.0

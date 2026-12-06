@@ -46,6 +46,8 @@ class Mode(StrEnum):
     GOTEST = "gotest"
     JUDGE = "judge"
     SCRIPT = "script"
+    CASCADE = "cascade"
+    LITMUS = "litmus"
 
 
 class MathType(StrEnum):
@@ -449,6 +451,34 @@ class ScriptSpec:
     verdict_file: str | None = None
 
 
+@dataclass(frozen=True)
+class CascadeSpec:
+    """A NeMo Cascade-2 terminal-answer contract graded by its vendored source scorer.
+
+    ``contract`` is the row's grading fields as JSON below ``tests/``; ``scorers`` names the
+    staged directory holding the vendored scorer modules the mode loads at grade time.
+    """
+
+    contract: str = "contract.json"
+    scorers: str = "scorers"
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class LitmusSpec:
+    """A Nemotron litmus-bench answer contract graded by its vendored source scorer.
+
+    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; ``scorers``
+    names the staged directory holding the vendored scorer module the mode loads at grade time.
+    """
+
+    contract: str = "contract.json"
+    scorers: str = "scorers"
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
 Spec = (
     UnsolvableSpec
     | StructuredExactSpec
@@ -470,6 +500,8 @@ Spec = (
     | GotestSpec
     | JudgeSpec
     | ScriptSpec
+    | CascadeSpec
+    | LitmusSpec
 )
 
 
@@ -543,6 +575,8 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.GOTEST: ModeDescriptor(GotestSpec, "grade_gotest"),
     Mode.JUDGE: ModeDescriptor(JudgeSpec, "grade_judge"),
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
+    Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
+    Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

@@ -879,6 +879,13 @@ def classify(
                 forced.add(scope)
                 break
 
+    # Vendored grader families are resources outside any source root: the import graph
+    # cannot see the tests that stage their bytes. Force both scopes that consume them,
+    # the verifyit suite that grades them and the marin suite whose converters ship them.
+    if any(filepath.startswith("lib/verifyit/vendored/") for filepath in changed_files):
+        forced.add("verifyit")
+        forced.add("marin")
+
     if experiment_asset_areas:
         asset_tests = experiment_asset_tests(experiment_asset_areas, repo_root)
         direct_tests["marin"] = sorted(set(direct_tests["marin"]) | set(asset_tests))

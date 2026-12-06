@@ -5,26 +5,23 @@
 
 import json
 import re
-from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.nemotron_ultra import blend_task, text_request
-from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
+from taskcompendium.convert.vendored_grader import vendored_grader
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
 from taskcompendium.runtime.resources import resource_bytes
-from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-HERE = Path(__file__).parent
 UPSTREAM_REPO = "nvidia/Nemotron-RL-litmus-bench-v0.2"
 UPSTREAM_REVISION = "c180425444ebcc6db8dafdb897e51a94927df62a"
-SCORER = grade_script(HERE / "grade.py", *shipped_files(HERE / "scorers", "litmus_score.py", "LICENSE"))
+FAMILY = "litmus"
 ANSWER_WRAPPERS = {
     "fmt_00": "(({value}))",
     "fmt_01": "(Answer: {value})",
@@ -67,12 +64,10 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     request = text_request(row.data, ("litmus_agent_agent",))
     if isinstance(request, ImportRejection):
         return request
-    package = script_package(
-        SCORER,
+    package = vendored_grader(
+        FAMILY,
         request.contract,
         environment=required_grader_environment(context),
-        timeout=60.0,
-        answer_path=DEFAULT_OUTPUT,
     )
     return blend_task(row, request, package)
 
@@ -127,7 +122,7 @@ def _golden_answer_text(contract: dict) -> str:
 
 def golden(task: TaskSpec) -> Reply:
     """Render the private source answer in the one wrapper its extraction contract reads."""
-    resource = next(item for item in task.resources.verifier if item.path == "config.json")
+    resource = next(item for item in task.resources.verifier if item.path == "contract.json")
     return answer_reply(task, _golden_answer_text(json.loads(resource_bytes(resource))))
 
 
