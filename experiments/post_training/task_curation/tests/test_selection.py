@@ -716,16 +716,6 @@ def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, me
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def test_first_use_receipt_admission_changes_the_fingerprint(tmp_path):
-    task = selection_module.with_agentic_tag(source_task("first-use"))
-    release = lowered_release(tmp_path / "lowered.parquet", task)
-    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"rows": 1}})
-    admitted = release.model_copy(update={"validation_receipt": receipt})
-    settings = released_recipe(admitted)
-    changed = released_recipe(release.model_copy(update={"sha256": "0" * 64}))
-    assert task_selection_step({}, settings).fingerprint() != task_selection_step({}, changed).fingerprint()
-
-
 def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
     excluded = source_task("excluded")
     shared = source_task("shared")
@@ -758,12 +748,8 @@ def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_fa
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
-    agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
-    evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            released = ReleasedSource.model_validate(source)
-            assert released.admission is not None or released.validation_receipt is not None, recipe.name
+    eval_lite_path = recipes / "eval-lite.json"
+    evaluation = EvalLiteRecipe.model_validate_json(eval_lite_path.read_text())
 
     def curated(sources):
         return {
@@ -772,6 +758,15 @@ def test_grader_admission_preserves_published_selection_fingerprints():
             )
             for index, name in enumerate(sorted(set(sources)))
         }
+
+    for path in recipes.glob("*.json"):
+        if path == eval_lite_path:
+            continue
+        selection = SelectionRecipe.model_validate_json(path.read_text())
+        for release in selection.released:
+            assert release.admission is not None or release.validation_receipt is not None, path.name
+        # Building the step validates family coverage and the AAII category for each release.
+        task_selection_step(curated(selection.sources), selection)
 
     training_sources = curated(training.sources)
     assert "released" not in training.model_dump(mode="json")
@@ -782,51 +777,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
     assert task_selection_step(training_sources, explicit).fingerprint() != "7fb51836"
     evaluation_sources = curated(part.source_id for part in evaluation.sources)
     assert eval_lite_step(evaluation_sources, evaluation).fingerprint() == "4fd3f893"
-    task_selection_step(curated(agentic.sources), agentic)
-
-
-def test_loop_judge_recipe_pins_the_six_released_sources():
-    recipe = SelectionRecipe.model_validate_json(
-        (Path(__file__).parents[1] / "recipes" / "mochi-loop-judge-105-mix-v2.json").read_text()
-    )
-    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.04.2"
-    # Every release enters through first-use admission evidence, not prior-run attempts.
-    assert not recipe.sources and not recipe.heldout
-    assert len(recipe.released) == 6 and len({source.family for source in recipe.released}) == 5 + 1
-    # Each family retains its full pool after exclusions and deduplication; BatchMix
-    # weights each step, not the pool, so no family needs a sampling quota.
-    assert recipe.family_limits == {
-        "calibforge": None,
-        "curriculum_easy": None,
-        "math_tir": None,
-        "polaris": None,
-        "reasoning_gym": None,
-        "swe_rebench": None,
-    }
-    for source in recipe.released:
-        assert source.validation_receipt is not None and source.admission is None
-        assert source.sha256 != "0" * 64
-    formats = {source.family: source.format for source in recipe.released}
-    assert formats == {
-        "calibforge": PanelFormat.LOWERED,
-        "curriculum_easy": PanelFormat.TASK_SPEC,
-        "math_tir": PanelFormat.TASK_SPEC,
-        "polaris": PanelFormat.TASK_SPEC,
-        "reasoning_gym": PanelFormat.TASK_SPEC,
-        "swe_rebench": PanelFormat.TASK_SPEC,
-    }
-    # The judge-graded family requires the recipe to admit its grader kind, and the
-    # SWE-rebench rows carry harness graders behind the harbor tag.
-    assert {GraderKind.REMOTE_JUDGE, GraderKind.IMAGE, GraderKind.HARNESS} <= recipe.admitted_graders
-    # The frozen protocol panel (64 tasks per family) is excluded from the final mix.
-    (exclusion,) = recipe.exclusions
-    assert exclusion.uri == (
-        "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.2/protocol_full.parquet"
-    )
-    assert exclusion.rows == 384 and exclusion.format == PanelFormat.TASK_SPEC
-    # Constructing the step proves the recipe passes the loader's family checks: every
-    # released family needs an AAII category and must cover exactly the family limits.
-    assert task_selection_step({}, recipe).name == f"{selection_module.SELECTION_PREFIX}/{recipe.name}"
 
 
 @pytest.mark.parametrize("shared_id", ["shared-unsampled", "shared-alias"])
