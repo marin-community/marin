@@ -1,0 +1,393 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Behavioral contracts for pinned panels, resumable trials and live Atlas seals."""
+
+import io
+import json
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from finestore.rl.difficulty import DifficultyGap, MeasurementStatus
+from marin.inference.openai_chat import OpenAIChatClient
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from sqlalchemy import func, insert, select, text, update
+from sqlalchemy.exc import IntegrityError
+from taskcompendium.task_key import format_task_key
+
+from experiments.post_training.atlas_v2.db import TABLES
+from experiments.post_training.atlas_v2.models import IntegrityError as ObjectIntegrityError
+from experiments.post_training.atlas_v2.models import LockHeldError
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.difficulty_v2.cli import main
+from experiments.post_training.difficulty_v2.db import (
+    LOCKS,
+    PANELS,
+    SEAL_CELLS,
+    SEAL_LOADS,
+    SEALS,
+    TRIALS,
+    DifficultyDb,
+    postgres_schema,
+)
+from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin, Trial, TrialStatus
+from experiments.post_training.difficulty_v2.run_trials import RuntimeGrader, run_trials, run_with_runtime
+from experiments.post_training.difficulty_v2.sample_panel import panel_id, read_tasks, sample_panel
+from experiments.post_training.difficulty_v2.seal import seal
+from experiments.post_training.difficulty_v2.status import status
+
+
+class Solver:
+    def __init__(self, replies: list[str | Exception]):
+        self.replies = iter(replies)
+
+    def complete(self, body: Any) -> dict[str, Any]:
+        reply = next(self.replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return {
+            "choices": [{"message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1},
+        }
+
+
+def execute(
+    db: DifficultyDb, store: LocalObjectStore, source: SourcePin, solver: SolverConfig, provider: Solver, size: int = 2
+) -> int:
+    panel = sample_panel(db, store, sample_size=size)[0]
+    return run_trials(
+        db,
+        store,
+        panel_id=panel.panel_id,
+        config=solver,
+        tasks=read_tasks(store, source),
+        client=provider,
+        grader=RuntimeGrader(ShellboxContext()),
+        trace_root="s3://regional/traces",
+        iris_job_id="fixture-job",
+    )
+
+
+def test_panel_stratifies_and_reuses_unchanged_content_across_loads(db, store, source, tmp_path):
+    panel = sample_panel(db, store, sample_size=2)[0]
+    assert len(panel.task_keys) == 2
+    assert any(key.task_id == "task::0" for key in panel.task_keys)
+    assert all(key.source_id == source.source_id for key in panel.task_keys)
+    with db.engine.begin() as conn:
+        load = dict(conn.execute(select(TABLES["loads"])).mappings().one())
+        load["load_id"] = "load-2"
+        conn.execute(insert(TABLES["loads"]).values(**load))
+        conn.execute(update(TABLES["current"]).values(load_id="load-2"))
+        row = dict(conn.execute(select(TABLES["load_sources"])).mappings().one())
+        row["load_id"] = "load-2"
+        conn.execute(insert(TABLES["load_sources"]).values(**row))
+    (tmp_path / "objects/regional/tasks.parquet").unlink()  # The unchanged panel must not reread its task object.
+    assert sample_panel(db, store, sample_size=2) == [panel]
+    changed = replace(source, tasks_sha256="f" * 64)
+    assert panel_id(changed, 2, 0) != panel.panel_id
+    assert panel_id(source, 2, 1) != panel.panel_id
+
+
+def test_trials_resume_missing_slots_and_retry_infrastructure_without_overwriting_scores(db, store, source, solver):
+    provider = Solver(["B", ConnectionError("capacity"), RuntimeError("worker interrupted")])
+    with pytest.raises(RuntimeError, match="worker interrupted"):
+        execute(db, store, source, solver, provider)
+    with db.engine.connect() as conn:
+        before = conn.execute(select(TRIALS).order_by(TRIALS.c.attempt_idx)).mappings().all()
+    assert [row["status"] for row in before] == ["scored", "infra_error"]
+    assert before[1]["reward"] is None
+    assert before[1]["gap_reason"] == DifficultyGap.HOSTED_DISPATCH_INTERRUPTED.name
+    resumed = Solver(["C", "B", "B"])
+    assert execute(db, store, source, solver, resumed) == 3
+    assert execute(db, store, source, solver, Solver([])) == 0
+    with db.engine.connect() as conn:
+        rows = conn.execute(select(TRIALS)).mappings().all()
+    assert len(rows) == 4 and sum(row["reward"] for row in rows) == 3.0
+    assert next(row for row in rows if row["trace_sha256"] == before[0]["trace_sha256"]) == before[0]
+    for row in rows:
+        trace = json.loads(store.read_bytes_verified(row["trace_uri"], row["trace_sha256"]))
+        assert trace["task_key"] == row["task_key"]
+        assert row["task_key"].startswith(source.source_id + "::")
+        assert trace["grade"]["status"] == "graded"
+    with pytest.raises(ValueError, match="configuration changed"):
+        execute(db, store, source, replace(solver, model="another-model"), Solver([]))
+
+
+def test_trial_writes_reject_unmapped_gaps_and_stale_owners(db, store, source, solver):
+    panel = sample_panel(db, store, sample_size=1)[0]
+    trial = Trial(
+        panel.panel_id,
+        panel.task_keys[0],
+        solver.solver_id,
+        solver.fingerprint,
+        0,
+        TrialStatus.INFRA_ERROR,
+        None,
+        DifficultyGap.PROVIDER_CAPACITY_WAIT,
+        "s3://regional/trace",
+        "a" * 64,
+        0,
+        0,
+        1,
+    )
+    with db.cell_lease(panel.panel_id, solver, "worker-1", "iris", 60) as lease:
+        with pytest.raises(LockHeldError):
+            with db.cell_lease(panel.panel_id, solver, "worker-2", "iris", 60):
+                pass
+        with pytest.raises(ValueError, match="Unmapped DifficultyGap"):
+            db.write_trial(lease, replace(trial, gap_reason="made_up_gap"), 60)
+        # The SQL constraint rejects bypassing the typed API too.
+        with pytest.raises(IntegrityError):
+            with db.engine.begin() as conn:
+                conn.execute(
+                    insert(TRIALS).values(
+                        panel_id=panel.panel_id,
+                        task_key=format_task_key(source.source_id, panel.task_keys[0].task_id),
+                        solver_id=solver.solver_id,
+                        solver_fingerprint=solver.fingerprint,
+                        attempt_idx=0,
+                        status="infra_error",
+                        reward=None,
+                        gap_reason="made_up_gap",
+                        trace_uri=trial.trace_uri,
+                        trace_sha256=trial.trace_sha256,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        latency_ms=1,
+                        created_at=db.now(),
+                    )
+                )
+        db.now = lambda: lease.expires_at + timedelta(seconds=1)
+        with db.cell_lease(panel.panel_id, solver, "worker-2", "iris", 60) as replacement:
+            with pytest.raises(LockHeldError):
+                db.write_trial(lease, trial, 60)
+            db.write_trial(replacement, trial, 60)
+    with db.engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(TRIALS)).scalar_one() == 1
+        assert conn.execute(select(func.count()).select_from(LOCKS)).scalar_one() == 0
+
+
+def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver):
+    assert execute(db, store, source, solver, Solver(["B", "C", "B", "B"])) == 4
+    receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
+    assert seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2) == receipt
+    with db.engine.connect() as conn:
+        cell_json = conn.execute(
+            text(
+                "SELECT CAST(cells.cell AS TEXT) "
+                "FROM atlas_difficulty_seal_loads AS loads "
+                "JOIN atlas_difficulty_seal_cells AS cells ON loads.snapshot_id = cells.snapshot_id "
+                "WHERE loads.load_id = :load_id AND cells.source_id = :source_id AND cells.solver = :solver"
+            ),
+            {"load_id": "load-1", "source_id": source.source_id, "solver": solver.solver_id},
+        ).scalar_one()
+    cell = json.loads(cell_json)
+    assert (cell["state"], cell["measured"], cell["measurement_status"]) == (
+        "MEASURED",
+        True,
+        MeasurementStatus.MEASURED.value,
+    )
+    assert (cell["scored_tasks"], cell["scored_attempts"], cell["solved_attempts"]) == (2, 4, 3)
+    assert (cell["pass_rate"], cell["mean_reward"], cell["difficulty"]) == (0.75, 0.75, 0.25)
+    assert cell["wilson_95"]["low"] == pytest.approx(0.3006418426)
+    assert cell["wilson_95"]["high"] == pytest.approx(0.9544127392)
+    assert cell["gaps"] == [] and cell["missing_attempts"] == 0
+    manifest = store.read_json_verified(receipt["manifest_uri"], receipt["manifest_sha256"])
+    assert manifest["cells"] == [cell]
+    next_receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=3)
+    assert next_receipt["snapshot_id"] != receipt["snapshot_id"]
+    with db.engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(SEALS)).scalar_one() == 2
+        assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == next_receipt["snapshot_id"]
+        assert (
+            conn.execute(
+                select(SEAL_CELLS.c.cell).where(SEAL_CELLS.c.snapshot_id == receipt["snapshot_id"])
+            ).scalar_one()
+            == cell
+        )
+
+
+def test_status_cli_since_reports_recent_delta_and_missing_panel_gaps(db, store, source, solver, tmp_path, capsys):
+    assert execute(db, store, source, solver, Solver(["B", "B", "B", "B"])) == 4
+    with db.engine.begin() as conn:
+        conn.execute(update(TRIALS).where(TRIALS.c.attempt_idx == 0).values(created_at=db.now() - timedelta(hours=25)))
+    report = status(db, solvers=[solver], sample_size=2, since="24h")
+    assert report["solvers"]["small"]["scored_attempts_since"] == 2
+    assert report["solvers"]["small"]["scored_attempts"] == 4
+    config_file = tmp_path / "solvers.json"
+    config_file.write_text(
+        json.dumps(
+            [
+                {
+                    "solver_id": "small",
+                    "model": "fixture-model",
+                    "max_tokens": 64,
+                    "temperature": 0.0,
+                    "attempts": 2,
+                    "protocol_id": solver.protocol_id,
+                }
+            ]
+        )
+    )
+    main(["--dsn", str(db.engine.url), "status", "--solvers", str(config_file), "--sample-size", "3", "--since", "24h"])
+    actual = json.loads(capsys.readouterr().out)
+    assert actual["cells"][0]["state"] == "NEEDS_ATTEMPTS"
+    assert actual["cells"][0]["gaps"] == [{"reason": DifficultyGap.AWAITING_SCORED_COVERAGE.name, "count": 6}]
+    assert actual["solvers"]["small"]["scored_attempts"] == 0
+
+
+def test_partial_and_blocked_cells_exclude_unscored_rewards(db, store, source, solver):
+    panel = sample_panel(db, store, sample_size=2)[0]
+    with db.cell_lease(panel.panel_id, solver, "worker", "iris", 60) as lease:
+        for key in panel.task_keys:
+            for attempt_idx in range(solver.attempts):
+                scored = key == panel.task_keys[0]
+                db.write_trial(
+                    lease,
+                    Trial(
+                        panel.panel_id,
+                        key,
+                        solver.solver_id,
+                        solver.fingerprint,
+                        attempt_idx,
+                        TrialStatus.SCORED if scored else TrialStatus.INVALID_TASK,
+                        0.5 if scored else None,
+                        None if scored else DifficultyGap.INVALID_REFERENCE,
+                        "s3://regional/trace",
+                        "a" * 64,
+                        0,
+                        0,
+                        1,
+                    ),
+                    60,
+                )
+            if key == panel.task_keys[0]:
+                partial = status(db, solvers=[solver], sample_size=2)["cells"][0]
+                assert (partial["state"], partial["scored_attempts"], partial["missing_attempts"]) == ("PARTIAL", 2, 2)
+    report = status(db, solvers=[solver], sample_size=2)
+    cell = report["cells"][0]
+    assert (cell["state"], cell["measurement_status"], cell["measured"]) == ("BLOCKED", "blocked", False)
+    assert (cell["scored_tasks"], cell["scored_attempts"], cell["pass_rate"], cell["mean_reward"]) == (1, 2, 0.0, 0.5)
+    assert cell["gaps"] == [{"reason": DifficultyGap.INVALID_REFERENCE.name, "count": 2}]
+    # An unattempted solver has coverage gaps, without being labelled a bad source.
+    empty = status(db, solvers=[replace(solver, solver_id="large")], sample_size=2)["cells"][0]
+    assert (empty["state"], empty["pass_rate"], empty["mean_reward"]) == ("NEEDS_ATTEMPTS", None, None)
+    assert empty["missing_attempts"] == 4
+
+
+def test_failed_manifest_upload_preserves_published_seal(db, store, source, solver, monkeypatch):
+    old = seal(db, store, solvers=[solver], sample_size=2, manifest_root="s3://regional/seals")
+    execute(db, store, source, solver, Solver(["B", "B", "B", "B"]))
+
+    def unavailable(uri, payload):
+        raise OSError("object storage unavailable")
+
+    monkeypatch.setattr(store, "write_json_immutable", unavailable)
+    with pytest.raises(OSError, match="object storage unavailable"):
+        seal(db, store, solvers=[solver], sample_size=2, manifest_root="s3://regional/seals")
+    with db.engine.connect() as conn:
+        assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == old["snapshot_id"]
+        assert conn.execute(select(func.count()).select_from(SEALS)).scalar_one() == 1
+        assert conn.execute(select(SEAL_CELLS.c.cell)).scalar_one()["state"] == "NEEDS_ATTEMPTS"
+
+
+def test_sample_checks_pins_filters_population_and_clamps_small_sources(db, store, source):
+    with db.engine.begin() as conn:
+        conn.execute(
+            insert(TABLES["load_sources"]).values(
+                load_id="load-1",
+                source_id="excluded",
+                status="Excluded",
+                final_tasks_uri="unreadable",
+                final_tasks_sha256="f" * 64,
+                final_task_count=100,
+                receipts_json="[]",
+            )
+        )
+    panel = sample_panel(db, store, sample_size=100)[0]
+    assert len(panel.task_keys) == source.task_count
+    assert panel.source_id == source.source_id
+    with db.engine.begin() as conn:
+        conn.execute(
+            update(TABLES["load_sources"])
+            .where(TABLES["load_sources"].c.source_id == source.source_id)
+            .values(final_task_count=source.task_count + 1)
+        )
+    with pytest.raises(ValueError, match="task count"):
+        sample_panel(db, store, sample_size=101)
+    with db.engine.begin() as conn:
+        conn.execute(
+            update(TABLES["load_sources"])
+            .where(TABLES["load_sources"].c.source_id == source.source_id)
+            .values(final_tasks_sha256="f" * 64)
+        )
+    with pytest.raises(ObjectIntegrityError, match="integrity failure"):
+        sample_panel(db, store, sample_size=101)
+
+
+def test_equal_task_ids_from_different_sources_remain_distinct(db, store, source, solver):
+    with db.engine.begin() as conn:
+        row = dict(conn.execute(select(TABLES["load_sources"])).mappings().one())
+        row["source_id"] = "another/source"
+        conn.execute(insert(TABLES["load_sources"]).values(**row))
+    panels = sample_panel(db, store, sample_size=1)
+    assert len(panels) == 2
+    assert panels[0].task_keys[0].source_id != panels[1].task_keys[0].source_id
+    first_source = replace(source, source_id=panels[0].source_id)
+    execute(db, store, first_source, solver, Solver(["B", "B"]), size=1)
+    cells = status(db, solvers=[solver], sample_size=1)["cells"]
+    assert [(cell["source_id"], cell["scored_attempts"]) for cell in cells] == [
+        ("another/source", 2),
+        ("fixture/source", 0),
+    ]
+
+
+def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source, solver, monkeypatch):
+    response = {
+        "choices": [{"message": {"role": "assistant", "content": "B"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+    }
+    requests = []
+
+    def http_response(request, timeout):
+        requests.append(json.loads(request.data))
+        return io.BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", http_response)
+    panel = sample_panel(db, store, sample_size=1)[0]
+    assert (
+        run_with_runtime(
+            db,
+            store,
+            panel_id=panel.panel_id,
+            config=solver,
+            tasks=read_tasks(store, source),
+            client=OpenAIChatClient("https://fixture/v1", "fixture-token", 60),
+            deployment=ShellboxConfig(),
+            trace_root="s3://regional/traces",
+            iris_job_id="iris-fixture",
+        )
+        == 2
+    )
+    assert len(requests) == 2 and all(body["model"] == solver.model for body in requests)
+    report = status(db, solvers=[solver], sample_size=1)
+    assert report["cells"][0]["pass_rate"] == 1.0
+    with db.engine.connect() as conn:
+        assert conn.execute(select(func.sum(TRIALS.c.prompt_tokens))).scalar_one() == 14
+
+
+def test_deployment_ddl_matches_the_writer_and_gap_taxonomy():
+    assert Path("experiments/post_training/difficulty_v2/schema.sql").read_text() == postgres_schema()
+
+
+def test_sampling_rejects_non_roundtripping_task_identity_before_persistence(db, store, source):
+    with db.engine.begin() as conn:
+        conn.execute(update(TABLES["load_sources"]).values(source_id="source:"))
+    with pytest.raises(ValueError, match="source"):
+        sample_panel(db, store, sample_size=1)
+    with db.engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0

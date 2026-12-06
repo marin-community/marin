@@ -1,0 +1,138 @@
+# Difficulty v2
+
+Difficulty v2 samples the active Atlas v2 population, runs resumable trials, and
+publishes SQL aggregates into Atlas's Difficulty seal tables. The pipeline
+builds on the Atlas v2 stack in PR #12948.
+
+## Population and identity
+
+D1 reads `atlas_v2_current` and the `Available` rows of `atlas_v2_load_sources`.
+Before sampling, D1 verifies the parquet digest and row count against the source pin.
+Task payloads use #12948's `TaskSpec.from_row` and embedded
+`taskcompendium_spec`; absent or inconsistent canonical payloads fail the stage.
+Every selected identity uses `taskcompendium.task_key.TaskKey`, including task
+IDs that themselves contain `::`.
+
+A panel is addressed by `(source_id, final_tasks_sha256, sample_size, seed)`.
+D1 uses TaskCompendium's hashed cohort ordering within each `task_subset`,
+then round-robins sorted subsets. The default sample is 100 tasks with seed 0;
+smaller populations select all tasks. An unchanged panel survives a load flip
+without reading its parquet again. Changing content, sample size, or seed creates
+a new panel.
+
+## Execution and resume
+
+Run D1 and D2 on an Iris worker in the same region as the task and trace bucket.
+The CLI requires Linux and canonical Iris job metadata matching `--region`.
+The operator must declare the actual bucket region; the CLI does not discover
+bucket locations. The module does not launch jobs or move artifacts between regions.
+
+D2 acquires a `(panel_id, solver_id)` SQL lease with an atomic conditional
+upsert. Another worker cannot claim a live lease, including with the same run ID.
+The worker renews and checks ownership in the same transaction as each trial
+receipt. Choose a lease TTL longer than the maximum individual trial duration;
+expired workers cannot publish. There is no background heartbeat or polling.
+
+Only missing or `infra_error` slots run on resume. Completed scores and
+`invalid_task` receipts carry forward. Solver request parameters, protocol ID,
+and attempt count are fingerprinted; changing them requires a new solver ID.
+Each trace is a SHA-addressed JSONL object uploaded before its SQL receipt.
+An interruption between these operations can leave an unreferenced trace;
+resume still cannot duplicate a completed SQL slot.
+
+The worker submits direct-chat requests through `OpenAIChatClient` and grades
+replies with TaskCompendium's `grade_task`. Tasks that `chat_request` cannot
+represent receive retryable `PRODUCTION_HARBOR_TRIALS_PENDING` before solver
+dispatch. Sandbox graders that need a machine request and judges that need a
+remote connection fail grading in the CLI. These failures receive retryable
+`NO_QUALIFIED_MEASUREMENT_RECORDED` receipts without a score. A declared
+submission failure receives zero reward.
+
+`DifficultyGap` is mandatory for unscored receipts, validated at the Python
+write boundary and by a SQL check containing every enum member name. Free-text
+errors stay in traces. Rewards must be finite and normalized to `[0, 1]`.
+
+## Seals and status
+
+D3 reads a consistent SQL snapshot and aggregates only the configured panel
+and solver fingerprint. It counts scored tasks, scored and solved attempts,
+mean reward, and missing slots. A solved attempt has reward exactly 1.
+All scored rewards contribute to the mean. Wilson 95% intervals reuse
+FineStore's implementation over scored attempts. Sealing reads receipts from SQL.
+
+A compact immutable manifest is uploaded before seals, cells, and the load
+binding commit together. Repeating an unchanged seal returns the same snapshot;
+progress creates a new immutable snapshot and replaces the load binding.
+A failed upload leaves the previous binding intact.
+
+The supplied `sealed_difficulty.py` contract names these tables.
+
+- `atlas_difficulty_seals(snapshot_id, manifest_uri, manifest_sha256, created_at)`
+- `atlas_difficulty_seal_loads(load_id, snapshot_id)`
+- `atlas_difficulty_seal_cells(snapshot_id, source_id, solver, cell JSONB)`
+
+The reader is absent from `main` and #12948. The seal test reads the published
+cells through the supplied SQL table and column names. Cell JSON preserves
+`protocol_id`, `registry_revision`, coverage, rates, gaps, `measured`, and
+`state`. The persisted `measurement_status` is `measured` for complete coverage,
+`blocked` for terminal unscored coverage, and `pending` for incomplete coverage.
+The UI states are `MEASURED`, `BLOCKED`, `PARTIAL`, and `NEEDS_ATTEMPTS`.
+
+Protocol IDs are explicit configuration. Use a distinct ID for a new request
+policy; this direct-chat worker does not claim canonical v3 qualification for
+arbitrary models or decoding settings.
+
+D4 uses SQL aggregates only and is safe on a Mac. `--since 24h` counts currently
+scored receipts committed during the last 24 hours, alongside total coverage,
+per-solver cell states, and top gap counts. It includes Available sources with
+no sampled panel as `NEEDS_ATTEMPTS`.
+
+## Commands
+
+Initialize against an Atlas v2 database. `schema.sql` is generated from the SQLAlchemy metadata and includes the existing seal tables with `IF NOT EXISTS`.
+Initialization does not alter or migrate existing tables.
+
+```bash
+uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" init
+```
+
+Supply a JSON solver list, for example:
+
+```json
+[{"solver_id":"small","model":"Qwen/Qwen3-Coder-30B-A3B-Instruct","max_tokens":16384,"temperature":0.7,"attempts":2,"protocol_id":"difficulty-v2-direct-chat-v1"}]
+```
+
+Inside the regional Iris worker, with task and output buckets in that region:
+
+```bash
+uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" sample_panel \
+  --region "$REGION" --sample-size 100 --seed 0
+uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" run_trials \
+  --region "$REGION" --panel-id "$PANEL_ID" --solvers solvers.json \
+  --base-url "$SOLVER_URL" --token-env SOLVER_TOKEN --timeout 600 \
+  --shellbox-config shellbox.json --trace-root "$REGIONAL_TRACE_ROOT"
+```
+
+`run_trials` takes exactly one solver. `shellbox.json` is a canonical
+`ShellboxConfig` document (`{"order":[]}` for in-process graders).
+Seal and status accept the full solver list:
+
+```bash
+uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" seal \
+  --solvers solvers.json --manifest-root "$REGIONAL_MANIFEST_ROOT"
+uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" status \
+  --solvers solvers.json --since 24h
+```
+
+## Local verification
+
+```bash
+uv run pytest tests/post_training/difficulty_v2/test_stages.py
+uv run pytest tests/post_training/difficulty_v2/test_stages.py \
+  --difficulty-postgres-dsn postgresql+psycopg2://localhost/difficulty_test
+```
+
+The PostgreSQL test option uses a fresh schema per test and drops that schema
+on completion. It requires a disposable local database with schema-creation
+privileges. Performance targets require measurement on the production-sized
+population; the small offline suite does not establish them.
