@@ -217,19 +217,51 @@ def test_required_backend_routes_task_and_verifier_machines(tmp_path: Path):
             ),
         }
     )
+    graded_local = text_task("graded-local-task", source="math-tir-release").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="fixture@sha256:" + "1" * 64,
+            ),
+            "grader": ScriptGrader(
+                argv=("sh", "/tests/grade.sh"),
+                placement=GraderMachine(environment=EnvironmentRequirements(
+                    command_semantics=CommandSemantics.LINUX_PROCESS,
+                    docker_image="fixture@sha256:" + "1" * 64,
+                    required_backend="local",
+                )),
+            ),
+        }
+    )
     unpinned = text_task("unpinned-task", source="math-tir-release")
-    inputs = _load(tmp_path, (local, unpinned))
+    inputs = _load(tmp_path, (local, graded_local, unpinned))
     loaded = [item.spec for item in inputs]
-    # The declared backend selects both the task machine and the verifier machine,
-    # overriding the task_machine and verifier_machine templates an undeclared task would use.
+    # The actor's declared backend selects the task machine; the verifier's settings come
+    # from the grader's own declaration, overriding the verifier templates when it declares one.
     template = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)["task_spec"][
         "task_machine_by_backend"
     ]["local"]
+    verifier_template = OmegaConf.to_container(
+        get_default_config().environment.task_sessions, resolve=True
+    )["task_spec"]["verifier_machine"]
+    image_verifier_resources = OmegaConf.to_container(
+        get_default_config().environment.task_sessions, resolve=True
+    )["task_spec"]["image_verifier_resources"]
     assert loaded[0].task_machine == MachineRuntimeSpec.model_validate(template)
-    assert loaded[0].verifier_machine == MachineRuntimeSpec.model_validate(template)
-    assert loaded[1].task_machine is None
-    validate_spec(loaded[0], ShellboxContext((FACTORIES["local"],)))
+    # The grader did not declare a backend, so the verifier keeps the default verifier
+    # settings with the image-verifier resource fill for an image-backed grader.
+    assert loaded[0].verifier_machine == MachineRuntimeSpec.model_validate(
+        {**verifier_template, **image_verifier_resources}
+    )
+    default_task_machine = OmegaConf.to_container(
+        get_default_config().environment.task_sessions, resolve=True
+    )["task_spec"]["task_machine"]
+    assert loaded[1].task_machine == MachineRuntimeSpec.model_validate(default_task_machine)
+    assert loaded[1].verifier_machine == MachineRuntimeSpec.model_validate(template)
+    assert loaded[2].task_machine is None
+    validate_spec(loaded[0], ShellboxContext(FACTORIES.values()))
     validate_spec(loaded[1], ShellboxContext(FACTORIES.values()))
+    validate_spec(loaded[2], ShellboxContext(FACTORIES.values()))
 
 
 def test_required_backend_without_a_template_is_refused(tmp_path: Path):
