@@ -97,8 +97,9 @@ trials:
   baseline: belay-X0302v1-control 3.0279 (same commit, seed 0)
   step_time_change: 0%
 potential:
-  score: 7
-  rationale: −0.0213 (2M rows) / −0.0271 (8M rows) at equal data, ~+19% step time; equal-time runs pending → 7
+  score: 4
+  rationale: −0.021/−0.027 at equal data but +17-19% step time; equal time −0.0008 (8M) / +0.009 (2M). Mixed; fix = faster
+    sparse update → 4
   model: claude-opus-5-5
   date: '2026-12-06'
-  inputs_digest: ddddf4990913
+  inputs_digest: 00eb36798b77
