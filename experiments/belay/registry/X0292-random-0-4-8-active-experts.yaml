@@ -12,9 +12,9 @@ intake:
   approved_by: ClassicLarry
 potential:
   score: null
-  rationale: 'Study (custom Track): no verdict; escalated before launch (analysis scope) -> na'
+  rationale: 'Study (custom Track): no verdict; analysis waits on the study spec the re-cut dropped -> na'
   model: claude-opus-5-5
-  date: '2026-12-04'
+  date: '2026-12-06'
   inputs_digest: abb80d7e554f
 code_commits:
 - 73007553abe31f253d98480afaa7412b2592111a
