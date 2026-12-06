@@ -23,6 +23,7 @@ class ConvertStatus(StrEnum):
     NULL_GRADER = "null_grader"
     TOO_FEW_CASES = "too_few_cases"
     GOLD_IN_INSTRUCTION = "gold_in_instruction"
+    MULTIPLE_VALID_OUTPUTS = "multiple_valid_outputs"
     UNSUPPORTED_VARIANT = "unsupported_variant"
 
 
@@ -53,6 +54,7 @@ REJECTION_KINDS = {
     ConvertStatus.NULL_GRADER: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.TOO_FEW_CASES: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.GOLD_IN_INSTRUCTION: ImportFailureKind.SOURCE_DEFECT,
+    ConvertStatus.MULTIPLE_VALID_OUTPUTS: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.UNSUPPORTED_VARIANT: ImportFailureKind.UNSUPPORTED,
 }
 """The curation failure kind each converter rejection represents."""

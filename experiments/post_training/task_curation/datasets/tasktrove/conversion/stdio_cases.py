@@ -22,6 +22,16 @@ _SCIENTIFIC_TOLERANCE_RE = re.compile(r"\b\d+(?:\.\d+)?[eE]-\d+\b")
 _TEN_POWER_TOLERANCE_RE = re.compile(r"\b10\s*(?:\^|\*\*)?\s*\{?\s*[-\N{MINUS SIGN}]\s*(\d+)\s*\}?")
 _DECIMAL_TOLERANCE_RE = re.compile(r"\b0\.\d+\b")
 
+# An output clause that promises any of several correct outputs: exact line comparison
+# grades such a task against one canonical answer and fails every other valid one.
+_ANY_ANSWER_RE = re.compile(
+    r"\b(?:print|output|outputs|write|return|restore|find|give|list|report)\s+(?:out\s+)?any\b"
+    r"(?!\s+(?:number|extra|empty))",
+    re.IGNORECASE,
+)
+_ANY_ORDER_RE = re.compile(r"\b(?:print|output|write|return|give|list|report)[^.]{0,80}\bin any order\b", re.IGNORECASE)
+_ANYONE_RE = re.compile(r"\banyone will do\b", re.IGNORECASE)
+
 
 def float_tolerance_from_instruction(instruction: str) -> float | None:
     """Read a numeric tolerance only from a line that explicitly describes float error."""
@@ -89,3 +99,18 @@ def hidden_case_rejection(files: dict[str, bytes], instruction: str) -> Rejected
     if all(collapse_whitespace(stdin) in prompt for stdin in inputs):
         return Rejected(ConvertStatus.GOLD_IN_INSTRUCTION, f"all {len(inputs)} hidden inputs are samples in the prompt")
     return None
+
+
+def multi_answer_rejection(instruction: str) -> Rejected | None:
+    """Reject a problem that promises any of several correct outputs.
+
+    Exact line comparison grades one canonical answer, so a task whose statement allows
+    printing any valid one fails every response except the judge's own sample. Rejecting
+    keeps the reward contract honest where no special judge exists.
+    """
+    if not (_ANY_ANSWER_RE.search(instruction) or _ANY_ORDER_RE.search(instruction) or _ANYONE_RE.search(instruction)):
+        return None
+    return Rejected(
+        ConvertStatus.MULTIPLE_VALID_OUTPUTS,
+        "the problem statement allows printing any of several correct outputs",
+    )
