@@ -1,0 +1,32 @@
+experiment: X0295
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+    flags:
+    - --model-set
+    - next2_target_alpha=0.3
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+  seed0-t:
+    seed: 0
+    variant: t+2 target mix, alpha 0.3 to 0 by 30% of training
+    flags:
+    - --model-set
+    - next2_target_alpha=0.3
+    - --num-steps
+    - '2992'
+    stage: time
+launched:
+  control: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --seed 0 --run-id
+    belay-X0295-control --output-path tmp/ttl=30d/belay/runs/belay-X0295-control --submit --target-cluster cw-us-east-02a
+    --priority interactive
+  seed0: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --model-set next2_target_alpha=0.3
+    --seed 0 --run-id belay-X0295-seed0 --output-path tmp/ttl=30d/belay/runs/belay-X0295-seed0 --submit --target-cluster cw-us-east-02a
+    --priority interactive
+  seed0-t: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d512 --num-steps 3030 --model-set next2_target_alpha=0.3
+    --num-steps 2992 --seed 0 --run-id belay-X0295-seed0-t --output-path tmp/ttl=30d/belay/runs/belay-X0295-seed0-t --submit
+    --target-cluster cw-us-east-02a --priority interactive
