@@ -65,6 +65,24 @@ pub enum AckDurability {
     ObjectStore,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelayDelivery {
+    Acknowledged,
+    Ineligible,
+    Unacknowledged,
+}
+
+/// Best-effort delivery of a sealed ingest batch to the relay's durable hub.
+pub trait RelayIngest: Send + Sync {
+    fn target(&self) -> &str;
+    fn deliver<'a>(
+        &'a self,
+        namespace: &'a str,
+        schema: &'a Schema,
+        batch: arrow::array::RecordBatch,
+    ) -> futures::future::BoxFuture<'a, RelayDelivery>;
+}
+
 /// The current wall clock in milliseconds, as segment metadata records it.
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -138,6 +156,7 @@ pub struct TableManager {
     compaction: Mutex<CompactionConfig>,
     maintenance_profile: Mutex<MaintenanceProfile>,
     ack_durability: Mutex<AckDurability>,
+    relay_ingest: Mutex<Option<std::sync::Weak<dyn RelayIngest>>>,
     /// The maintenance scheduler's wake signal. Held here because runtimes are
     /// built before the scheduler starts and must already carry it.
     maintenance_wake: Arc<tokio::sync::Notify>,
@@ -175,6 +194,7 @@ impl TableManager {
             compaction: Mutex::new(CompactionConfig::default()),
             maintenance_profile: Mutex::new(MaintenanceProfile::default()),
             ack_durability: Mutex::new(AckDurability::default()),
+            relay_ingest: Mutex::new(None),
             maintenance_wake: Arc::new(tokio::sync::Notify::new()),
         })
     }
@@ -199,6 +219,17 @@ impl TableManager {
         for runtime in self.runtimes() {
             runtime.update_ack_durability(durability);
         }
+    }
+
+    pub fn set_relay_ingest(&self, relay: std::sync::Weak<dyn RelayIngest>) {
+        *self.relay_ingest.lock().unwrap() = Some(relay.clone());
+        for runtime in self.runtimes() {
+            runtime.update_relay_ingest(Some(relay.clone()));
+        }
+    }
+
+    pub fn relay_ingest_enabled(&self) -> bool {
+        self.relay_ingest.lock().unwrap().is_some()
     }
 
     pub fn query_visibility(&self) -> &Arc<RwLock<()>> {
@@ -368,6 +399,7 @@ impl TableManager {
         )?;
         runtime.update_maintenance_profile(self.maintenance_profile.lock().unwrap().clone());
         runtime.update_ack_durability(*self.ack_durability.lock().unwrap());
+        runtime.update_relay_ingest(self.relay_ingest.lock().unwrap().clone());
         self.runtimes
             .lock()
             .unwrap()

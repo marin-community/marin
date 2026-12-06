@@ -167,7 +167,7 @@ pub fn namespace_catalog(
         active_table_spec_version: Some(status.active_version()),
         desired_table_spec_version: Some(desired_version),
         retained_table_specs: catalog.retained_table_specs(namespace)?,
-        persisted_high_water: Some(stats.max_seq),
+        persisted_high_water: Some(stats.max_seq.max(catalog.hub_delivered_seq(namespace)?)),
         version_segments,
         migration: status.migration.into(),
         max_query_time_ms: Some(max_query_time_ms),
