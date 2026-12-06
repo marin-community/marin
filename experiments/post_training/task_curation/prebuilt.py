@@ -58,11 +58,12 @@ class PrebuiltCohort:
         return (TASKS_FILENAME,)
 
 
+TASK_PATH_COLUMN = "path"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
 
-def canonical_cohort(config: PrebuiltCohort) -> str:
+def import_canonical_cohort(config: PrebuiltCohort) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     A cohort whose size differs from the recorded count, or whose rows fail schema or hash
@@ -106,11 +107,19 @@ def import_cohort(config: PrebuiltCohort) -> str:
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
         if not envelope.get("runtime"):
-            raise ValueError(f"{row['path']}: envelope carries no runtime machines")
+            raise ValueError(f"{row[TASK_PATH_COLUMN]}: envelope carries no runtime machines")
         reason = missing_environment(lowered.task)
         if reason is not None:
-            raise ValueError(f"{row['path']}: {reason}")
+            raise ValueError(f"{row[TASK_PATH_COLUMN]}: {reason}")
     return str(local)
+
+
+@dataclass(frozen=True)
+class _PublishedFormat:
+    """Paired validator and row reader for a published cohort parquet layout."""
+
+    download_and_validate: Callable[[PrebuiltCohort], str]
+    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
 
 
 @dataclass(frozen=True)
@@ -118,43 +127,46 @@ class PrebuiltImport:
     output_path: str
     cohort: PrebuiltCohort
     mode: SourceProcessingMode
-    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
+    published_format: _PublishedFormat
 
 
 def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     return [
-        (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"])
+        (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row[TASK_PATH_COLUMN])
         for row in _table_rows(local)
     ]
 
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
+    """Parse canonical task specs from a validated parquet file."""
+    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row[TASK_PATH_COLUMN]) for row in _table_rows(local)]
 
 
 def _table_rows(local: Path) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
+LOWERED_FORMAT = _PublishedFormat(import_cohort, _lowered_rows)
+CANONICAL_FORMAT = _PublishedFormat(import_canonical_cohort, _canonical_rows)
+
+
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
-    return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
+    return _prebuilt_artifact(source, options, LOWERED_FORMAT)
 
 
 def import_canonical_prebuilt(
     source: RlDataSource[PrebuiltCohort], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
-    return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
+    return _prebuilt_artifact(source, options, CANONICAL_FORMAT)
 
 
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
+    published_format: _PublishedFormat,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -165,16 +177,16 @@ def _prebuilt_artifact(
         raise ValueError(f"A published cohort is imported for admission, not for a quick pass: {source.name}")
 
     def build_config(context) -> PrebuiltImport:
-        return PrebuiltImport(context.output_path, config, options.mode, read_rows)
+        return PrebuiltImport(context.output_path, config, options.mode, published_format)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        local = Path(import_cohort_rows(invocation.cohort))
+        local = Path(invocation.published_format.download_and_validate(invocation.cohort))
         destination = StoragePath(invocation.output_path)
         destination.mkdirs(exist_ok=True)
         tasks_path = destination / TASKS_FILENAME
         tasks_path.upload_from(str(local))
         tasks = []
-        for task, original_path in invocation.read_rows(local):
+        for task, original_path in invocation.published_format.read_rows(local):
             tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
         for view in ("normalize", "final"):
             folder = destination / view

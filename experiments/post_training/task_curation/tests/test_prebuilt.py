@@ -125,7 +125,7 @@ def test_a_canonical_cohort_validates_its_rows(tmp_path, monkeypatch):
     rows = [_canonical_row("a"), _canonical_row("b")]
     path = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
+    assert prebuilt.import_canonical_cohort(_cohort(2)) == str(path)
 
 
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
@@ -134,14 +134,14 @@ def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_pat
     path = _write_canonical(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="differs from its recorded hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.import_canonical_cohort(_cohort(1))
 
 
 def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypatch):
     path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="Duplicate published task"):
-        prebuilt.canonical_cohort(_cohort(2))
+        prebuilt.import_canonical_cohort(_cohort(2))
 
 
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])

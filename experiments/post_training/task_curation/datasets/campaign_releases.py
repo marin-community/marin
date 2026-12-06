@@ -124,18 +124,13 @@ def _rebuilt_cohort(
     *,
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
-    """Derive inventory identity, optionally adding measured lock-grader evidence."""
+    """A cohort published as lowered envelopes, optionally with measured lock-grader evidence."""
     return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
 
 
-def _canonical_cohort(
-    config: PrebuiltCohort,
-    info: SourceInfo,
-    *,
-    lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+def _canonical_cohort(config: PrebuiltCohort, info: SourceInfo) -> RlDataSource[PrebuiltCohort]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+    return _cohort(import_canonical_prebuilt, config, info)
 
 
 def _cohort(
