@@ -236,6 +236,75 @@ def _iso_timestamp(value: Any) -> str:
     return str(value or "")
 
 
+_GRADER_TYPE_MAP: dict[str, str] = {
+    "llm_judge": "llm-judge",
+    "llm-judge": "llm-judge",
+    "exact_match": "exact-match",
+    "exact-match": "exact-match",
+    "math_verify": "math-verify",
+    "math-verify": "math-verify",
+    "unit_test": "unit-tests",
+    "unit_tests": "unit-tests",
+    "unit-tests": "unit-tests",
+    "script": "script",
+    "reward_model": "reward-model",
+    "reward-model": "reward-model",
+    "mixed": "mixed",
+    "none": "none",
+}
+
+_VALID_FILTRATION_STATES: frozenset[str] = frozenset(
+    {
+        "unmeasured",
+        "excluded",
+        "pending",
+        "pending_oracle",
+        "pending_static",
+        "static_retained",
+        "static_blocked",
+        "complete",
+        "carried",
+    }
+)
+
+
+def _normalize_grader_type(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return _GRADER_TYPE_MAP.get(raw.strip().lower())
+
+
+def _filtration_from_receipts(
+    receipts: dict[str, Any],
+    task_count: int,
+) -> dict[str, Any]:
+    runtime_ref = _parse_json_obj(receipts.get("runtime_check"))
+    oracle_status = str(runtime_ref.get("oracle_status") or "")
+    oracle_pass_rate = runtime_ref.get("oracle_pass_rate")
+    dropped = len(runtime_ref.get("dropped_task_ids") or [])
+    if oracle_status == "tested" and isinstance(oracle_pass_rate, (int, float)) and oracle_pass_rate > 0:
+        state = "complete"
+        reason = f"Atlas v2 Stage 6 runtime_check passed (oracle_pass_rate={oracle_pass_rate:.2%})."
+    elif oracle_status == "not_available":
+        state = "static_retained"
+        reason = "Atlas v2 Stage 6 runtime_check passed (no oracle solutions shipped)."
+    elif oracle_status == "tested":
+        state = "pending_oracle"
+        reason = f"Atlas v2 Stage 6 runtime_check ran with oracle_pass_rate={oracle_pass_rate}."
+    else:
+        state = "static_retained"
+        reason = "Promoted via Atlas v2 pipeline (all 9 stages valid)."
+    return {
+        "state": state,
+        "example_count": task_count,
+        "admitted_count": task_count,
+        "population_count": task_count + dropped,
+        "excluded_count": dropped,
+        "source_status": "Available",
+        "reason": reason,
+    }
+
+
 def _synthesize_available_v2_source(
     source_id: str,
     v2: dict[str, Any],
@@ -251,19 +320,34 @@ def _synthesize_available_v2_source(
     receipts = _parse_json_obj(v2.get("receipts_json"))
     archive_ref = _parse_json_obj(receipts.get("archive"))
     convert_ref = _parse_json_obj(receipts.get("convert"))
+    dedup_ref = _parse_json_obj(receipts.get("dedup"))
     build_ref = _parse_json_obj(receipts.get("build_env"))
-    grader_counts = convert_ref.get("grader_type_counts") if isinstance(convert_ref.get("grader_type_counts"), dict) else {}
-    primary_grader = next(iter(grader_counts.keys()), None) or str(convert_ref.get("grader_type") or "verified")
+    decontam_ref = _parse_json_obj(receipts.get("decontaminate"))
+    qc_ref = _parse_json_obj(receipts.get("qc_review"))
+    grader_counts = (
+        convert_ref.get("grader_type_counts") if isinstance(convert_ref.get("grader_type_counts"), dict) else {}
+    )
+    primary_grader = (
+        _normalize_grader_type(dedup_ref.get("grader_type"))
+        or _normalize_grader_type(convert_ref.get("grader_type"))
+        or _normalize_grader_type(next(iter(grader_counts.keys()), None))
+    )
     method_tags = lc.get("method_tags") or ["RL"]
     intended_use = str(lc.get("intended_use") or "train")
     updated_at = _iso_timestamp(v2_load.get("flipped_at") or v2_load.get("created_at"))
-    snapshot_count = int(build_ref.get("snapshot_count") or 0)
+    snapshot_count = int(build_ref.get("unique_envs") or build_ref.get("snapshot_count") or 0)
     daytona_state = "ready" if snapshot_count > 0 else "na"
     daytona_reason = (
         f"Atlas v2 Stage 5 build_env verified ({snapshot_count} snapshot(s))"
         if snapshot_count > 0
         else "Atlas v2 Stage 5 build_env passed (no actor sandbox required)"
     )
+    qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
+    if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
+        qc_tier = "SAMPLE"
+    qc_verdict_raw = str(qc_ref.get("verdict") or "GOOD").upper().replace(" ", "_")
+    qc_result = qc_verdict_raw if qc_verdict_raw in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"} else "GOOD"
+    contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     return {
         "id": source_id,
         "display_name": display_name,
@@ -286,23 +370,15 @@ def _synthesize_available_v2_source(
         "tags": ["atlas-v2"],
         "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
         "task_count": task_count,
-        "filtration": {
-            "state": "static_retained",
-            "example_count": task_count,
-            "admitted_count": task_count,
-            "population_count": task_count,
-            "excluded_count": 0,
-            "source_status": "Available",
-            "reason": "Promoted via Atlas v2 pipeline (all 9 stages valid).",
-        },
-        "quality": "SAMPLE",
+        "filtration": _filtration_from_receipts(receipts, task_count),
+        "quality": qc_tier,
         "quality_review_status": None,
-        "review_scope": "SAMPLE",
-        "result": "GOOD",
+        "review_scope": qc_tier,
+        "result": qc_result,
         "issue_rate": 0.0,
-        "contamination_status": "REMEDIATED",
+        "contamination_status": contam_status,
         "grader_type": primary_grader,
-        "grader_type_counts": grader_counts or {primary_grader: task_count},
+        "grader_type_counts": grader_counts or ({primary_grader: task_count} if primary_grader else {}),
         "daytona": {"state": daytona_state, "reason": daytona_reason},
         "daytona_snapshot_count": snapshot_count,
         "daytona_snapshot_threshold": DAYTONA_SAFE_SNAPSHOT_LIMIT,
