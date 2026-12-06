@@ -1,0 +1,13 @@
+experiment: X0302v1
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: Sparse bigram table, bigram_sparse_rows=2097152
+    flags:
+    - --model-set
+    - bigram_sparse_rows=2097152
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
