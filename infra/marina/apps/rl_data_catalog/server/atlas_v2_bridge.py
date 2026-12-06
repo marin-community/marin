@@ -408,6 +408,42 @@ def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _canonical_qc_verdict_and_rate(
+    qc_ref: dict[str, Any],
+) -> tuple[str | None, float | None, dict[str, int]]:
+    """Compute canonical SourceQualityResult verdict & issue_rate over conclusive reviewed sample_rows.
+
+    Matches finestore.rl.curation.SourceQualityResult:
+      - BAD: 2 * issues >= reviewed (>= 50%)
+      - GOOD: 10 * issues <= reviewed (<= 10%)
+      - SOME_ISSUES: 10% < issue_rate < 50%
+    """
+    sample_rows = qc_ref.get("sample_rows")
+    if not isinstance(sample_rows, list) or not sample_rows:
+        return None, None, {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
+    counts = {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
+    for row in sample_rows:
+        if not isinstance(row, dict):
+            continue
+        v = str(row.get("verdict") or "unknown").lower()
+        if v in counts:
+            counts[v] += 1
+        else:
+            counts["unknown"] += 1
+    conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
+    if conclusive <= 0:
+        return "UNKNOWN", None, counts
+    issues = counts["some_issues"] + counts["bad"]
+    issue_rate = issues / conclusive
+    if 2 * issues >= conclusive:
+        verdict = "BAD"
+    elif 10 * issues <= conclusive:
+        verdict = "GOOD"
+    else:
+        verdict = "SOME_ISSUES"
+    return verdict, issue_rate, counts
+
+
 def v2_assessment_response(
     connection: Connection,
     v2_load: dict[str, Any],
@@ -432,24 +468,9 @@ def v2_assessment_response(
     origin, _, upstream = source_id.partition(":")
     display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
-    verdict_raw = str(qc_ref.get("verdict") or "").upper().replace(" ", "_")
-    result_val = verdict_raw if verdict_raw in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"} else None
-    issue_rate = qc_ref.get("issue_rate")
+    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
     panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
     reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
-    verdict_counts_raw = qc_ref.get("defect_counts") if isinstance(qc_ref.get("defect_counts"), dict) else {}
-    verdict_counts = {
-        "good": int(verdict_counts_raw.get("good") or 0),
-        "some_issues": int(verdict_counts_raw.get("some_issues") or 0),
-        "bad": int(verdict_counts_raw.get("bad") or 0),
-        "unknown": int(verdict_counts_raw.get("unknown") or 0),
-    }
-    if sum(verdict_counts.values()) == 0:
-        for row in sample_rows:
-            if isinstance(row, dict):
-                v = str(row.get("verdict") or "unknown").lower()
-                if v in verdict_counts:
-                    verdict_counts[v] += 1
     confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
     for row in sample_rows:
         if isinstance(row, dict):
@@ -687,17 +708,7 @@ def _synthesize_available_v2_source(
     # Advertise a real QC verdict + "complete" assessment link ONLY when the frozen qc_review receipt
     # carries real per-task sample_rows served by /api/assessment?source_id=<id>.
     has_real_assessment = isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0
-    qc_verdict_raw = str(qc_ref.get("verdict") or "").upper().replace(" ", "_")
-    qc_result = (
-        qc_verdict_raw
-        if has_real_assessment and qc_verdict_raw in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}
-        else None
-    )
-    qc_issue_rate = (
-        float(qc_ref["issue_rate"])
-        if has_real_assessment and isinstance(qc_ref.get("issue_rate"), (int, float))
-        else None
-    )
+    qc_result, qc_issue_rate, _ = _canonical_qc_verdict_and_rate(qc_ref)
     assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     lexical_contamination = None
@@ -770,6 +781,53 @@ def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _v2_open_action_items_by_source(connection: Connection) -> dict[str, list[dict[str, Any]]]:
+    """Load unresolved Atlas v2 ingest action items keyed by source_id (newest first)."""
+    if not _table_exists(connection, "atlas_v2_ingest_action_items"):
+        return {}
+    rows = connection.execute(
+        text(
+            """
+        SELECT source_id, stage, signature, diagnosis, affected_task_count, evidence_uri, evidence_sha256
+        FROM atlas_v2_ingest_action_items
+        WHERE resolved_at IS NULL
+        ORDER BY created_at DESC
+    """
+        )
+    ).mappings()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(str(r["source_id"]), []).append(dict(r))
+    return out
+
+
+def _pending_claims_from_action_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    claims: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        sig = str(item.get("signature") or "infra-block")
+        diag = str(item.get("diagnosis") or "").strip()
+        key = (sig, diag)
+        if key in seen:
+            continue
+        seen.add(key)
+        claims.append(
+            {
+                "reason": sig,
+                "evidence": {
+                    "uri": str(item.get("evidence_uri") or "") or None,
+                    "kind": "check-output",
+                    "sha256": str(item.get("evidence_sha256") or "") or None,
+                    "expected": None,
+                    "message": f"Blocked on infra fixes ({item.get('stage') or 'runtime_check'}): {diag}"
+                    if diag
+                    else f"Blocked on infra fixes ({item.get('stage') or 'runtime_check'}).",
+                },
+            }
+        )
+    return claims
+
+
 def overlay_v2_source_statuses(
     connection: Connection,
     v2_load: dict[str, Any],
@@ -777,6 +835,7 @@ def overlay_v2_source_statuses(
 ) -> list[dict[str, Any]]:
     """Overlay active Atlas v2 load_sources status onto v49 /source-statuses records."""
     by_id = _v2_load_sources_by_id(connection, str(v2_load["load_id"]))
+    action_items_by_source = _v2_open_action_items_by_source(connection)
     seen: set[str] = set()
     updated: list[dict[str, Any]] = []
     for rec in records:
@@ -792,21 +851,34 @@ def overlay_v2_source_statuses(
             patched["exclusion_claims"] = []
             patched["pending_claims"] = []
             patched["stage"] = None
+        elif new_status == "Pending":
+            items = action_items_by_source.get(sid) or []
+            if items:
+                patched["stage"] = "Blocked on infra fixes"
+                patched["pending_claims"] = _pending_claims_from_action_items(items)
+            elif not patched.get("stage"):
+                patched["stage"] = "Blocked on infra fixes"
         updated.append(patched)
     for sid, v2 in by_id.items():
         if sid in seen:
             continue
         origin, _, upstream = sid.partition(":")
         display_name = f"{origin} · {upstream}" if ":" in sid else sid
+        new_status = str(v2["status"])
+        items = action_items_by_source.get(sid) or []
+        stage = "Blocked on infra fixes" if (new_status == "Pending" and items) else (
+            "Blocked on infra fixes" if new_status == "Pending" else None
+        )
+        pending_claims = _pending_claims_from_action_items(items) if new_status == "Pending" else []
         updated.append(
             {
                 "id": sid,
                 "display_name": display_name,
-                "status": str(v2["status"]),
-                "stage": None,
+                "status": new_status,
+                "stage": stage,
                 "owner": "atlas-v2",
                 "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
-                "pending_claims": [],
+                "pending_claims": pending_claims,
                 "consumer_findings": [],
                 "intended_use": "train",
                 "data_restriction": "open",
@@ -890,14 +962,14 @@ def overlay_v2_sources_payload(
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
         if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
-            qverdict = str(qref.get("verdict") or "").upper().replace(" ", "_")
-            if qverdict in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}:
+            qverdict, qrate, _ = _canonical_qc_verdict_and_rate(qref)
+            if qverdict is not None:
                 qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
                 row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
                 row["review_scope"] = row["quality"]
                 row["result"] = qverdict
-                if isinstance(qref.get("issue_rate"), (int, float)):
-                    row["issue_rate"] = float(qref["issue_rate"])
+                if qrate is not None:
+                    row["issue_rate"] = qrate
                 row["assessment"] = {"status": "complete"}
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
