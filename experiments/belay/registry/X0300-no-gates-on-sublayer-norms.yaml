@@ -4,7 +4,7 @@ name: No gates on sublayer norms
 category: Normalization
 summary: 'Track: speedrun'
 source: intake
-status: done
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433664441
@@ -31,3 +31,15 @@ trials:
   steps: 3030
   baseline: belay-X0299-control 3.0262 (same commit, seed 0)
   step_time_change: -5%
+- id: t002
+  variant: sublayer norms ungated
+  rung: speedrun
+  protocol: fixed_time
+  batch: X0300
+  date: '2026-12-06'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0300
+  wandb: []
+  settings:
+    sublayer_gated_norm: 'false'
+  commit: 7155d49d7d
+  priority: interactive
