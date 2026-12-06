@@ -115,14 +115,27 @@ def _leaf_name(path) -> str:
     return ".".join(parts).lower()
 
 
-def sparrow_mode(name: str, shape) -> str:
+SPARROW_ATTN = re.compile(r"(?:^|\.)attn\.w_(?:q|k|v|dkv)$")
+"""Sparrow scope ``up_g_attn`` adds these: the attention matrices that read the residual stream (GQA and KDA ``w_q``/
+``w_k``/``w_v``; MLA ``w_q`` and ``w_dkv``), which take Row -> Spectral -> RowClip like ``w_up``. With fan_out <= fan_in
+the clip is slack, so they take Muon(Row(G)). Off-paper: the paper keeps Q/K/V/O spectral (decision 2026-12-06)."""
+SPARROW_SCOPES = ("up", "up_g", "up_g_attn")
+"""Which matrices take the Sparrow direction: ``up`` the ReLU^2 ``w_up`` only; ``up_g`` (the node's default) also the
+KDA output gate ``w_g`` (Row only); ``up_g_attn`` also the attention input projections. All others keep Muon."""
+
+
+def sparrow_mode(name: str, shape, scope: str = "up_g") -> str:
     """``rowspec`` (Row -> Spectral -> RowClip), ``row`` (Row only) or ``spectral`` (Muon) for one leaf. Leaves are
     laid out [..., fan_in, fan_out], so the paper's rows (output units) are our columns (norms over axis -2). The
-    row bound is redundant unless fan_out > fan_in (r = s min(1, sqrt(fan_in / fan_out)))."""
+    row bound is redundant unless fan_out > fan_in (r = s min(1, sqrt(fan_in / fan_out))). ``scope``: SPARROW_SCOPES."""
+    if scope not in SPARROW_SCOPES:
+        raise ValueError(f"sparrow scope must be one of {SPARROW_SCOPES}, got {scope!r}")
     if SPARROW_ROWSPEC.search(name) and shape[-1] > shape[-2]:
         return "rowspec"
-    if SPARROW_ROW.search(name):
+    if scope != "up" and SPARROW_ROW.search(name):
         return "row"
+    if scope == "up_g_attn" and SPARROW_ATTN.search(name):
+        return "rowspec"
     return "spectral"
 
 
@@ -134,7 +147,8 @@ def _col_clip(x, limit):
 
 
 def _grug_scale_with_muon(
-    momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, coefficient_type="quintic", pre_norm="none", sparrow=False
+    momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, coefficient_type="quintic", pre_norm="none", sparrow=False,
+    sparrow_scope="up_g",
 ):
     """Muon gradient transformation for the stacked model (2D/3D/4D leaves).
 
@@ -146,10 +160,12 @@ def _grug_scale_with_muon(
     unit's momentum column normalized, Newton-Schulz, then every output column clipped to r/s = sqrt(fan_in / fan_out)
     of the orthogonal factor (to norm 1 after Muon's sqrt(fan_out / fan_in) scale); ``row`` leaves take Row(G) (unit
     output columns, no Newton-Schulz); the rest are Muon unchanged. The caller's hyperball step rescales the direction,
-    so only its direction matters.
+    so only its direction matters. ``sparrow_scope`` picks the matrices (SPARROW_SCOPES).
     """
     if sparrow and pre_norm != "none":
         raise ValueError("sparrow sets its own pre-normalization; it excludes pre_norm")
+    if sparrow_scope not in SPARROW_SCOPES:
+        raise ValueError(f"sparrow_scope must be one of {SPARROW_SCOPES}, got {sparrow_scope!r}")
     steps = int(steps)
     _newton_schulz_coefficients(coefficient_type, steps)
 
@@ -197,7 +213,7 @@ def _grug_scale_with_muon(
             updates = jax.tree.map(lambda x: _pre_normalize(x, pre_norm), updates, is_leaf=lambda x: x is None)
         if sparrow:
             flat, treedef = jax.tree_util.tree_flatten_with_path(updates, is_leaf=lambda x: x is None)
-            modes = [sparrow_mode(_leaf_name(p), x.shape) if _is_matrix_stack(x) else "skip" for p, x in flat]
+            modes = [sparrow_mode(_leaf_name(p), x.shape, sparrow_scope) if _is_matrix_stack(x) else "skip" for p, x in flat]
             raw = [x for _, x in flat]
             # Column norms of computed intermediates reduce over sharded axes: pin each to its parameter's own named
             # sharding first (as the hyperball step does; issue #8073). No mesh (CPU tests): a no-op.
