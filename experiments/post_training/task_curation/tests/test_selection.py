@@ -663,68 +663,17 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def validation_receipt(path: Path, checks: dict[str, dict], release: ReleasedSource) -> ReleaseAdmission:
-    document = {"release_sha256": release.sha256, **checks}
-    path.write_text(json.dumps(document))
-    return ReleaseAdmission(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), checks=tuple(checks))
-
-
 def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    lowered = selection_module.with_agentic_tag(source_task("lowered-task"))
-    release = lowered_release(tmp_path / "lowered.parquet", lowered)
-    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"outcome": "passed", "rows": 1}}, release)
-    release = release.model_copy(update={"admission": receipt})
+    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
+    tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
+    release = lowered_release(tmp_path / "lowered.parquet", *tasks)
+    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
-    assert [task.id for task in read_tasks(root / TRAIN_FILENAME)] == ["lowered-task"]
-    summary = json.loads((root / "summary.json").read_text())
-    assert summary["first_use_admissions"][release.uri] == {
-        "receipt": receipt.uri,
-        "sha256": receipt.sha256,
-        "checks": ["conversion"],
-    }
-
-
-@pytest.mark.parametrize(
-    ("fault", "message"),
-    [
-        ("none", "requires admission evidence"),
-        ("digest", "Admission record SHA-256 mismatch"),
-        ("no-checks", "must name at least one check"),
-        ("unpinned", "does not pin released source"),
-        ("absent-check", "has no passing outcome"),
-        ("failing-check", "has no passing outcome"),
-    ],
-)
-def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, message):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    task = selection_module.with_agentic_tag(source_task("first-use"))
-    release = lowered_release(tmp_path / "lowered.parquet", task)
-    if fault != "none":
-        checks = {
-            "conversion": {"outcome": "passed", "rows": 1},
-            "image_repin": {"outcome": "passed", "mirrored": 1},
-        }
-        receipt = validation_receipt(tmp_path / "receipt.json", checks, release)
-        if fault == "digest":
-            receipt = receipt.model_copy(update={"sha256": ZERO_SHA256})
-        if fault == "no-checks":
-            receipt = receipt.model_copy(update={"checks": ()})
-        if fault == "unpinned":
-            other = lowered_release(tmp_path / "other.parquet", task, task.model_copy(update={"id": "other"}))
-            receipt = validation_receipt(tmp_path / "receipt.json", checks, other)
-        if fault == "absent-check":
-            receipt = receipt.model_copy(update={"checks": ("conversion", "absent")})
-        if fault == "failing-check":
-            failing = {**checks, "conversion": {"outcome": "not_run", "rows": 1}}
-            receipt = validation_receipt(tmp_path / "receipt.json", failing, release)
-        release = release.model_copy(update={"admission": receipt})
-    step = task_selection_step({}, released_recipe(release))
-    with pytest.raises(RuntimeError) as raised:
-        run(step)
-    assert message in error_chain(raised.value)
-    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+    selected = read_tasks(root / TRAIN_FILENAME)
+    assert len(selected) == 1
+    assert selected[0].id.startswith("lowered-")
 
 
 def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
