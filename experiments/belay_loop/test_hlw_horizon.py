@@ -62,8 +62,9 @@ def test_recipe_args_follow_the_horizon(variant, setting, rung, short):
 
     def rest(args):
         out = list(args)
-        i = out.index("--num-steps")
-        del out[i:i + 2]
+        while "--num-steps" in out:  # belay_s7's recipe args carry the rung's own count, recipe_args appends the run's
+            i = out.index("--num-steps")
+            del out[i:i + 2]
         return [a for a in out if not a.startswith("logit_mult=")]
 
     assert rest(full) == rest(cut)
