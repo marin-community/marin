@@ -1039,6 +1039,30 @@ def _make_train_step(
     return train_step
 
 
+GRAD_NORM_TOTAL_KEY = "grad/norm/total"
+
+
+def grad_norm_every_step_enabled() -> bool:
+    """``LOOP_GRAD_NORM_EVERY_STEP=1`` (operator-optimizer scale early-warning, amendment 1 item 3)."""
+    return os.environ.get("LOOP_GRAD_NORM_EVERY_STEP") == "1"
+
+
+def logged_watch_stats(inline_watch_stats, watch_due: bool, grad_norm_every_step: bool):
+    """The inline watch stats to log for one step.
+
+    All of them on watch steps. With ``grad_norm_every_step``, the global grad norm alone on the other steps: the
+    inline watch already computes it inside every step, so this adds one scalar copy, and single-step grad spikes
+    (invisible at the 10-step watch interval) reach the early-warning's jump flags.
+    """
+    if inline_watch_stats is None:
+        return None
+    if watch_due:
+        return inline_watch_stats
+    if grad_norm_every_step and GRAD_NORM_TOTAL_KEY in inline_watch_stats:
+        return {GRAD_NORM_TOTAL_KEY: inline_watch_stats[GRAD_NORM_TOTAL_KEY]}
+    return None
+
+
 def _flat_train_step(step_fn, treedef):
     """``step_fn`` (``_make_train_step``'s step) jitted over the train state's flat leaves, donated.
 
@@ -1262,6 +1286,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if train_dataset is not None:
             state_callbacks.add_hook(_make_mixture_stage_callback(train_dataset, batch_schedule), every=1)
         state_callbacks.add_hook(log_device_memory, every=1)
+        grad_norm_every_step = grad_norm_every_step_enabled()
         # belay-wn node lbt: logging-only Muon-matrix norm totals (and the law-cap ball's |W|/cap and occupancy).
         hidden_every = int(os.environ.get("LOOP_HIDDEN_NORM_EVERY") or 0)
         if hidden_every > 0:
@@ -1503,7 +1528,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     state = jax.tree.unflatten(state_treedef, state_leaves)
                     # Host time to hand the step to the devices (rebuilding the state tree, launch).
                     dispatch_time = time.perf_counter() - dispatch_start
-                    watch_stats = inline_watch_stats if watch_due else None
+                    watch_stats = logged_watch_stats(inline_watch_stats, watch_due, grad_norm_every_step)
                     host_step += 1
                     pending = _PendingStep(
                         step=current_step,
