@@ -130,7 +130,8 @@ UV_PACKAGE: dict[str, str] = {
 }
 
 UV_EXTRAS: dict[str, list[str]] = {
-    "marin": ["cpu", "dedup"],
+    # Daytona: the evaluation tests that run episodes on Daytona machines need its SDK.
+    "marin": ["cpu", "dedup", "daytona"],
     "iac": ["deploy"],
     "verifyit": ["all"],
 }
@@ -241,10 +242,8 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "lib/marin/src/marin/evaluation/harbor/",
         "experiments/post_training/task_curation/calibforge_rebuild.py",
         "experiments/post_training/task_curation/calibforge_fixtures.py",
-        "experiments/post_training/task_curation/daytona_identity.py",
         "experiments/post_training/task_curation/task_tars.py",
         "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
-        "experiments/post_training/task_curation/tests/test_daytona_identity.py",
         "experiments/post_training/task_curation/tests/task_tar_fixtures.py",
         "infra/ci/select_tests.py",
         "infra/ci/run_harbor_tests.py",

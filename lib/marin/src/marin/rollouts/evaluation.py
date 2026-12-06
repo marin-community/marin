@@ -19,7 +19,6 @@ from evalrecords.records import (
     JudgeIdentity,
     TaskEvidence,
     TaskEvidenceSetting,
-    TaskImageBuild,
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
@@ -40,17 +39,16 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity
+from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
 from rolloutengine.engine import RolloutEngine
-from rolloutengine.harness.core import Harness
+from rolloutengine.harness.core import Harness, UnsupportedTask
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
 from rolloutengine.models import (
     GradedRolloutInterrupted,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelResponseError,
@@ -63,7 +61,17 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import (
+    Backend,
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineOperationFailed,
+    MachineTerminated,
+    NetworkPolicy,
+)
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -89,7 +97,7 @@ from taskcompendium.evaluation.spec import (
     PiAgent,
     TextGeneration,
 )
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -110,7 +118,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.01"
+EVALUATION_EXECUTION_REVISION = "2026.12.02"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -142,9 +150,9 @@ class EpisodeBudget:
 HarnessFactory = Callable[[EpisodeAgent, EpisodeBudget], Harness]
 """Builds the harness an ``AgentEpisode`` declares for one attempt's model budgets."""
 NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
-# Errors after the harness starts that leave an attempt retryable on resume; other unexpected errors stop the
-# run. Pi's signal kills, terminal failures the model did not cause and model authentication failures are
-# infrastructure, as Harbor classifies them.
+# Errors after the harness starts that are known infrastructure failures. Any other error is unexpected: it also fails
+# only its attempt, but a pass whose first attempts all fail with it stops the run. Pi's signal kills, terminal failures
+# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them.
 RETRYABLE_ERRORS = (
     APIError,
     ModelResponseError,
@@ -159,12 +167,92 @@ RETRYABLE_ERRORS = (
 )
 
 
+# A pass stops the run when its first this many attempts, or all of a smaller pass's attempts, fail with one unexpected
+# error: the same exception type in the same operation.
+REPEATED_ERROR_ATTEMPTS = 8
+
+
 class EvaluationInfrastructureError(RuntimeError):
-    """All corpora were processed, but infrastructure failures remain eligible for resume."""
+    """All corpora were processed, but ``failures`` of the pass's ``attempts`` remain eligible for resume.
+
+    ``transient_failures`` counts the failures whose provider classifies them as transient, such as a lost connection,
+    and the grades that failed on a judge provider outage (a lost connection, a 429 or a 5xx response).
+    """
+
+    def __init__(self, attempts: int, failures: int, transient_failures: int):
+        super().__init__(attempts, failures, transient_failures)
+        self.attempts = attempts
+        self.failures = failures
+        self.transient_failures = transient_failures
+
+    def __str__(self) -> str:
+        return (
+            f"{self.failures} of {self.attempts} evaluation attempts failed, {self.transient_failures} of them "
+            "transiently; their raw evidence is saved for resume"
+        )
+
+
+class RepeatedAttemptError(RuntimeError):
+    """The first attempts of a pass all failed with the same unexpected error, so later passes would repeat it."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Scored:
+    """An attempt's outcome. For an infrastructure failure: whether it is transient (its provider says so, or its grade
+    failed on a judge provider outage), and an unexpected error with the operation it interrupted."""
+
+    outcome: Outcome
+    transient: bool = False
+    unexpected: tuple[RolloutOperation, Exception] | None = None
+
+
+@dataclasses.dataclass
+class _PassTally:
+    """The attempts of one pass, and the unexpected errors of its first ``REPEATED_ERROR_ATTEMPTS``."""
+
+    attempts: int = 0
+    failures: int = 0
+    transient_failures: int = 0
+    first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
+
+    def add(self, scored: _Scored) -> None:
+        self.attempts += 1
+        if scored.outcome is Outcome.INFRA_ERROR:
+            self.failures += 1
+            self.transient_failures += scored.transient
+        if len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
+            self.first_errors.append(scored.unexpected)
+
+    def check_repeated(self) -> None:
+        """Raise ``RepeatedAttemptError`` if at least two first attempts all failed with one unexpected error."""
+        errors = [error for error in self.first_errors if error is not None]
+        if len(errors) < 2 or len(errors) < len(self.first_errors):
+            return
+        if len({(operation, type(error)) for operation, error in errors}) != 1:
+            return
+        operation, error = errors[-1]
+        raise RepeatedAttemptError(
+            f"The first {len(errors)} attempts of this pass all failed with {type(error).__name__} during "
+            f"{operation}, so the run stops; their raw evidence is saved. The last: {error}"
+        ) from error
+
+
+# Statuses with which a provider rejects a request's content, as the model relay classifies them.
+REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
 
 
 def _permanent_api_error(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code < 500 and error.status_code not in (408, 409, 429)
+
+
+def _rejected_request(error: BaseException | None) -> bool:
+    return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
+
+
+def _verifier_timed_out(grade: GradeResult) -> bool:
+    """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
+    setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
+    return grade.failure in (GradingFailure.GRADER_TIMEOUT, GradingFailure.VERIFIER_DEADLINE)
 
 
 class RunModel(BaseModel):
@@ -191,12 +279,9 @@ class EvaluationRunConfig(RunModel):
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
+    deployment: ShellboxConfig = ShellboxConfig(order=(Backend.LOCAL,))
     task_machine: MachineRuntimeSpec | None = None
-    """The backend and default resources of task machines; agent episodes require one."""
-    image_build: TaskImageBuild = Field(
-        default=TaskImageBuild.SNAPSHOT, exclude_if=lambda value: value is TaskImageBuild.SNAPSHOT
-    )
-    """How Daytona task machines get their images."""
+    """Default resources for task machines."""
     verifier_machine: MachineRuntimeSpec | None = None
     judge: JudgeIdentity | None = None
     agent_extra_body: dict[str, Any] = Field(default_factory=dict)
@@ -508,11 +593,13 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> MachineRuntimeSpec:
-    """The run's task machine with the task's network policy and the resources it sets."""
+def episode_runtime(
+    runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
+) -> MachineRuntimeSpec:
+    """Apply episode network and resource defaults to the task runtime."""
     return runtime.model_copy(
         update={
-            "network": inputs.network,
+            "network": requirements.network or inputs.network or runtime.network,
             "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
             "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
             "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
@@ -521,16 +608,16 @@ def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> Machi
     )
 
 
-def grader_machine(
+def grader_runtime(
     runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
 ) -> MachineRuntimeSpec | None:
-    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
-
-    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
-    """
+    """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
         return None
-    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    network = environment.network
+    if network is None and "network" in environment.capabilities:
+        network = NetworkPolicy.ALLOW
+    update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
@@ -662,7 +749,7 @@ async def _score_likelihood(
     attempt: Attempt,
     timeout: float | None,
     evidence: TaskEvidence,
-) -> Outcome:
+) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
     requests = operation.requests if isinstance(operation, ChoiceLikelihood) else (operation.request,)
@@ -671,6 +758,7 @@ async def _score_likelihood(
     permanent_error = None
     outcome = Outcome.GRADED
     error = None
+    transient = False
     try:
         async with asyncio.timeout(timeout):
             for request in requests:
@@ -682,6 +770,7 @@ async def _score_likelihood(
         # Preserve partial endpoint evidence and retry the same logical attempt on resume.
         outcome = Outcome.INFRA_ERROR
         error = f"{type(failure).__name__}: {failure}"
+        transient = exception_identity(failure).retry_disposition is RetryDisposition.TRANSIENT
         if isinstance(failure, LikelihoodTransportError):
             failure_evidence = failure.evidence
         elif isinstance(failure, APIError):
@@ -756,7 +845,7 @@ async def _score_likelihood(
     )
     if permanent_error is not None:
         raise permanent_error
-    return outcome
+    return _Scored(outcome, transient)
 
 
 async def _score_rollout(
@@ -768,23 +857,23 @@ async def _score_rollout(
     attempt: Attempt,
     max_tokens: int,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
-) -> Outcome:
+) -> _Scored:
     task = case.task
     options = generation_options(protocol, config, attempt.trial)
     options["max_tokens"] = max_tokens
     operation = case.item.operation
     if isinstance(operation, AgentEpisode):
         assert case.item.episode is not None and config.task_machine is not None
-        window = config.model.context_window
-        budget = EpisodeBudget(min(operation.max_input_tokens or window, window), max_tokens, window)
         harness = operation.harness.kind
-        engine = RolloutEngine(machine_factories, {harness: harnesses[harness](operation.harness, budget)})
-        task_machine = episode_machine(config.task_machine, case.item.episode)
+        engine = RolloutEngine(
+            machines, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
+        )
+        task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
@@ -796,7 +885,7 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machine_factories, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
+        engine = RolloutEngine(machines, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
@@ -815,7 +904,7 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
+    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -828,10 +917,24 @@ async def _score_rollout(
 
     failure_evidence = None
     permanent_error = None
-    agent_broke_machine = False
+    unexpected = None
+    unsupported = False
+    # Harbor scores a trial whose agent fills its machine's disk or removes what its commands need as a failed attempt,
+    # and a trial whose verifier, which runs what the agent left, outlasts its timeout.
+    failed_attempt = False
+    # Harbor runs the verifier after a classified agent failure, such as a nonzero agent exit or a provider's context
+    # rejection. The engine grades the turns before a failed model request, and when the provider rejected a later
+    # request's content, that grade stands.
+    graded_after_rejection = False
+    verifier_ran = True
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
+    except UnsupportedTask as error:
+        # The harness rejected the task before any machine started.
+        rollout = Rollout("", (), "error")
+        grade = GradeResult(Outcome.INVALID_TASK, None, f"The harness cannot run this task: {error}")
+        unsupported = True
     except GradedRolloutInterrupted as error:
         rollout, grade = error.rollout, error.grade
         cause = error.__cause__
@@ -839,23 +942,43 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
-        agent_broke_machine = (
-            isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START
+        graded_after_rejection = (
+            isinstance(operation, AgentEpisode)
+            and _rejected_request(cause)
+            and any(conversation.steps for conversation in rollout.conversations)
         )
-        if agent_broke_machine:
-            # As Harbor scores a trial whose agent filled its machine's disk or removed what its commands need,
-            # the attempt is a failed submission.
+        verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
+        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+            failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
-        # Machine creation, setup and backend failures before the harness starts are retryable infrastructure.
+        elif isinstance(cause, UnsupportedTask):
+            grade = GradeResult(Outcome.INVALID_TASK, None, f"The harness cannot run this task: {cause}")
+            unsupported = True
+        # A rejection of an episode's first request is a configuration error that every attempt would meet, and
+        # authentication and not-found errors are the provider's, so they stop the run. Machine creation, setup and
+        # backend failures before the harness starts are retryable infrastructure; another unexpected error is
+        # retried, and stops the run only when a pass's first attempts all repeat it.
         elif (
-            cause is not None
-            and error.operation is not RolloutOperation.START
-            and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
+            not graded_after_rejection and isinstance(cause, Exception) and error.operation is not RolloutOperation.START
         ):
-            permanent_error = cause
-    if agent_broke_machine:
+            if _permanent_api_error(cause):
+                permanent_error = cause
+            elif not isinstance(cause, RETRYABLE_ERRORS) and not (
+                isinstance(cause, MachineOperationFailed)
+                and cause.failure is not None
+                and cause.failure.retry_disposition is RetryDisposition.TRANSIENT
+            ):
+                unexpected = (error.operation, cause)
+    # A grading step's own timeout, or a machine lost during grading, stays infrastructure.
+    if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
+        failed_attempt = True
+        grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
+    interrupted = rollout.failure is not None and not graded_after_rejection
+    if failed_attempt:
         outcome = Outcome.SUBMISSION_FAILURE
-    elif rollout.failure is not None or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
+    elif unsupported:
+        outcome = Outcome.INVALID_TASK
+    elif interrupted or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
         outcome = Outcome.INFRA_ERROR
     else:
         outcome = grade.status
@@ -897,7 +1020,30 @@ async def _score_rollout(
     )
     if permanent_error is not None:
         raise permanent_error
-    return outcome
+    if outcome is not Outcome.INFRA_ERROR:
+        return _Scored(outcome)
+    transient = (
+        rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
+        if rollout.failure is not None
+        else _grading_outage(grade)
+    )
+    return _Scored(outcome, transient, unexpected)
+
+
+def _grading_outage(grade: GradeResult) -> bool:
+    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
+
+    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
+    because a retry re-grades the same saved answer.
+    """
+    attempts = (grade.detail or {}).get("transport_attempts") or ()
+    if not attempts or attempts[-1].get("outcome") != "failed":
+        return False
+    last = attempts[-1]
+    if last.get("reason") == "connection":
+        return True
+    status = last.get("status")
+    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
@@ -912,6 +1058,13 @@ def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
         ):
             latest[key] = attempt
     return latest
+
+
+def _episode_harness(
+    operation: AgentEpisode, harnesses: Mapping[str, HarnessFactory], context_window: int, max_tokens: int
+) -> Harness:
+    budget = EpisodeBudget(min(operation.max_input_tokens or context_window, context_window), max_tokens, context_window)
+    return harnesses[operation.harness.kind](operation.harness, budget)
 
 
 def _validate_judge(task: TaskSpec, identity: JudgeIdentity | None) -> None:
@@ -939,7 +1092,7 @@ async def run_evaluation(
     config: EvaluationRunConfig,
     model: Model,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -954,7 +1107,7 @@ async def run_evaluation(
     same run identity and seed. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
-    ``config.task_machine`` and the factory registered for its backend.
+    ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
@@ -1031,7 +1184,7 @@ async def run_evaluation(
         queue: asyncio.Queue[tuple[EvaluationCase, EvaluationProtocol, Selection, int, int, ModelTurn | None] | None] = (
             asyncio.Queue(maxsize=config.concurrency * 2)
         )
-        failures = 0
+        tally = _PassTally()
 
         async def dispatch(
             protocol: EvaluationProtocol,
@@ -1102,9 +1255,16 @@ async def run_evaluation(
                         _validate_judge(case.task, config.judge)
                         _validate_task_secrets(case.task, config.task_secrets)
                         operation = case.item.operation
-                        if isinstance(operation, AgentEpisode) and operation.harness.kind not in harnesses:
-                            raise ValueError(
-                                f"No harness is registered for {operation.harness.kind!r}: {protocol.benchmark}"
+                        if isinstance(operation, AgentEpisode):
+                            if operation.harness.kind not in harnesses:
+                                raise ValueError(
+                                    f"No harness is registered for {operation.harness.kind!r}: {protocol.benchmark}"
+                                )
+                            # Building the harness checks its options, which fail every attempt alike, before any
+                            # attempt starts.
+                            assert decision.record.max_tokens is not None
+                            _episode_harness(
+                                operation, harnesses, config.model.context_window, decision.record.max_tokens
                             )
                         selected += 1
                         cases.append((case, decision.record))
@@ -1119,7 +1279,6 @@ async def run_evaluation(
                 await queue.put(None)
 
         async def consume() -> None:
-            nonlocal failures
             while (work := await queue.get()) is not None:
                 case, protocol, selection, trial, retry, retry_turn = work
                 task = case.task
@@ -1149,14 +1308,21 @@ async def run_evaluation(
                 await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
                 if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
                     assert likelihood is not None
-                    outcome = await _score_likelihood(
-                        case, protocol, likelihood, writer, attempt, config.limits.attempt_timeout, config.task_evidence
+                    tally.add(
+                        await _score_likelihood(
+                            case,
+                            protocol,
+                            likelihood,
+                            writer,
+                            attempt,
+                            config.limits.attempt_timeout,
+                            config.task_evidence,
+                        )
                     )
-                    failures += outcome is Outcome.INFRA_ERROR
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
                 assert transport is not None and selection.max_tokens is not None
-                outcome = await _score_rollout(
+                scored = await _score_rollout(
                     case,
                     protocol,
                     config,
@@ -1164,20 +1330,22 @@ async def run_evaluation(
                     writer,
                     attempt,
                     selection.max_tokens,
-                    machine_factories=machine_factories,
+                    machines=machines,
                     harnesses=harnesses,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,
                 )
-                failures += outcome is Outcome.INFRA_ERROR
+                tally.add(scored)
+                if len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
+                    tally.check_repeated()
 
         async with asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())
-        if failures:
-            raise EvaluationInfrastructureError(
-                f"{failures} evaluation attempts failed; their raw evidence is saved for resume"
-            )
+        # A pass smaller than REPEATED_ERROR_ATTEMPTS stops on an error that all of its attempts repeat.
+        tally.check_repeated()
+        if tally.failures:
+            raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
         await writer.seal()

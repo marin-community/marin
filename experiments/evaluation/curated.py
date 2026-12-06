@@ -18,8 +18,6 @@ from evalrecords.records import (
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskEvidence,
-    TaskImageBuild,
-    TaskMachineBackend,
     TaskMachineSettings,
     scoring_settings,
 )
@@ -29,6 +27,7 @@ from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.lazy import ArtifactStep
 from rigging.secrets import is_secret_reference
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import OperationKind, PiAgent
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -73,7 +72,11 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
     if selection.benchmark not in catalog:
         raise ValueError(f"Unknown evaluation benchmark: {selection.benchmark}")
     sources = catalog[selection.benchmark].resolve(
-        selection.protocol, selection.num_fewshot, selection.prompt_format, model_format=model_format
+        selection.protocol,
+        selection.num_fewshot,
+        selection.prompt_format,
+        trials=selection.trials,
+        model_format=model_format,
     )
     dataset = sources[0].config
     assert dataset is not None
@@ -81,7 +84,12 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
 
 
 def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat | None) -> ResolvedEvaluationSelection:
+    """The selection as it runs; a trial count is kept only when it is not the benchmark's default."""
     dataset = selection_dataset(selection, model_format)
+    trials = selection.trials
+    if trials is not None:
+        default = selection_dataset(selection.model_copy(update={"trials": None}), model_format)
+        trials = None if default.protocol.trials.count == trials else trials
     form = {"chat_generation": PromptFormat.CHAT, "text_generation": PromptFormat.COMPLETION}.get(
         dataset.protocol.operation
     )
@@ -89,6 +97,7 @@ def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat
         benchmark=selection.benchmark,
         protocol=dataset.protocol_name,
         num_fewshot=dataset.protocol.num_fewshot,
+        trials=trials,
         prompt_format=form,
         partitions=selection.partitions,
     )
@@ -100,6 +109,7 @@ def selected_sources(selection: ResolvedEvaluationSelection) -> tuple[RlDataSour
         selection.protocol,
         selection.num_fewshot,
         PromptFormat(selection.prompt_format) if selection.prompt_format is not None else None,
+        trials=selection.trials,
     )
     if selection.partitions:
         available = {source.config.partition for source in sources if source.config is not None}
@@ -120,7 +130,9 @@ def corpus_steps(selection: ResolvedEvaluationSelection, runtime: CampaignRuntim
 def requires_judge(selection: EvaluationSelection) -> bool:
     return any(
         source.config is not None and source.config.protocol.requires_judge
-        for source in evaluation_benchmarks()[selection.benchmark].resolve(selection.protocol, selection.num_fewshot)
+        for source in evaluation_benchmarks()[selection.benchmark].resolve(
+            selection.protocol, selection.num_fewshot, trials=selection.trials
+        )
     )
 
 
@@ -191,7 +203,7 @@ def settings_for(
     limit: int | None,
     seed: int | None,
     default_seed: int | None,
-    task_machine_backend: TaskMachineBackend | None,
+    task_machine_backend: Backend | None,
     task_evidence: TaskEvidence | None,
 ) -> CuratedSettings:
     """Resolve run settings.
@@ -225,11 +237,8 @@ def settings_for(
     if task_machine is None and runs_agent(protocol):
         task_machine = TaskMachineSettings()
     if task_machine is not None and task_machine_backend is not None:
-        update: dict[str, object] = {"backend": task_machine_backend}
-        # How images are built is a Daytona setting; another backend builds each image its own way.
-        if task_machine_backend is not TaskMachineBackend.DAYTONA:
-            update["image_build"] = TaskImageBuild.SNAPSHOT
-        task_machine = TaskMachineSettings.model_validate({**task_machine.model_dump(), **update})
+        if task_machine_backend != task_machine.backend:
+            task_machine = task_machine.model_copy(update={"backend": task_machine_backend.value, "image_build": None})
     concurrency_bounds = [bound for bound in (model.evaluation_num_concurrent, run.concurrency) if bound is not None]
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
