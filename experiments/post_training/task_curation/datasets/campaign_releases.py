@@ -20,6 +20,7 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from finestore.rl.curation import (
@@ -31,9 +32,12 @@ from finestore.rl.curation import (
     huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
+from marin.execution.lazy import ArtifactStep
 
+from experiments.post_training.task_curation.campaign import CampaignArtifact
+from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -44,6 +48,9 @@ from experiments.post_training.task_curation.source import (
 )
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
+TASKTROVE_UPSTREAM_URL = (
+    "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/" "02923004846e4e73862c20962f823a6d05100e7a"
+)
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
@@ -123,6 +130,27 @@ def _rebuilt_cohort(
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
+    return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
+
+
+def _canonical_cohort(
+    config: PrebuiltCohort,
+    info: SourceInfo,
+    *,
+    lock_grader: _LockGraderEvidence | None = None,
+) -> RlDataSource[PrebuiltCohort]:
+    """A cohort published as canonical task specs rather than lowered envelopes."""
+    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+
+
+def _cohort(
+    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PrebuiltCohort,
+    info: SourceInfo,
+    *,
+    lock_grader: _LockGraderEvidence | None = None,
+) -> RlDataSource[PrebuiltCohort]:
+    """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
         oversight = OversightEvidence(
@@ -141,7 +169,7 @@ def _rebuilt_cohort(
             oversight=oversight,
         )
     return RlDataSource(
-        pipeline=import_prebuilt,
+        pipeline=pipeline,
         config=config,
         info=replace(info, dataset=config.dataset),
     )
@@ -993,7 +1021,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="tasktrove-puzzles-qa",
                 version="2026.11.14.1",
@@ -1016,6 +1044,183 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "QA-format repair of TaskTrove:laion__all-puzzles-v2 (6,921 retained tasks): non-agentic "
                     "one-message conversation tasks graded in process by the pinned Verifyit exact/math grader."
+                ),
+            ),
+        ),
+        # RL Data Atlas QA campaigns: four TaskTrove math cohorts privately published after
+        # conversion-fidelity, grader-soundness and blinded-reference review. The builder is
+        # datasets/tasktrove/math.py version 3 (archive open-thoughts/TaskTrove @ 02923004846e);
+        # each pinned revision's build.json records the measured rejections, dedup collapse and
+        # row counts, and the evidence strings carry the measured results.
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-math_oracle-qa",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-math_oracle-taskcompendium-20261112",
+                revision="1ac3735fcbd85bb059053b37d1c5891622e4fc5a",
+                expected_rows=57424,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-math_oracle-qa",
+                upstream_name="math_oracle",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="math-answer",
+                tags=("rlvr", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                notes=(
+                    "Scalar sympy compare with hidden gold references. All 57,777 rows re-converted "
+                    "row-by-row against the archive with zero discrepancies; 353 rows whose typed "
+                    "references the production math-verify parser rejects are excluded at admission. "
+                    "Contained grader controls on the 24-task seeded sample: golden 23/24 (the failing "
+                    "task is the unparseable-reference row, now rejected), empty 24/24, wrong 24/24. "
+                    "Blinded review: 19/19 solved cases agree. The pinned cohort revision was "
+                    "downloaded back and every task hash re-validated."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-math_stack-qa",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-math_stack-taskcompendium-20261112",
+                revision="2cef971f0e6de40011aa5b5a423aca97be27cac7",
+                expected_rows=110604,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-math_stack-qa",
+                upstream_name="math_stack",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="math-answer",
+                tags=("rlvr", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                notes=(
+                    "Typed sympy comparison with per-task oracle. All 110,730 rows re-converted "
+                    "row-by-row against the archive (the single pre-existing reviewed defect "
+                    "unchanged); 125 rows whose typed references the production math-verify parser "
+                    "rejects are excluded at admission. Contained grader controls on the 24-task "
+                    "seeded sample: 72/72. Blinded review: 20/20 solved cases agree. The pinned "
+                    "cohort revision was downloaded back and every task hash re-validated."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-math_openreasoning-qa",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-math_openreasoning-taskcompendium-20261112",
+                revision="af81284226c98852a60e0946ec084867e22875e1",
+                expected_rows=42621,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-math_openreasoning-qa",
+                upstream_name="math_openreasoning",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="math-answer",
+                tags=("rlvr", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                notes=(
+                    "Open-reasoning problems with a rigorous scalar/interval/set/tuple/equation "
+                    "verifier and oracle. All 42,636 rows re-converted row-by-row against the archive "
+                    "with zero discrepancies; 15 rows whose typed references the production "
+                    "math-verify parser rejects are excluded at admission. Contained grader "
+                    "controls on the 24-task seeded sample: 72/72. Blinded review: 16/16 addressed "
+                    "cases agree; 2 sampled rows carry suspected conversion defects (statements "
+                    "unanswerable as converted), recorded in the audit evidence. The pinned cohort "
+                    "revision was downloaded back and every task hash re-validated."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-math_prism-qa",
+                version="2026.11.12.1",
+                repo="open-athena/tasktrove-math_prism-taskcompendium-20261112",
+                revision="ddb6f6cc8dbb09638d496739ab204b3ba5c6c37e",
+                expected_rows=2221,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-math_prism-qa",
+                upstream_name="math_prism",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
+                family="math-answer",
+                tags=("rlvr", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+                notes=(
+                    "Symbolic exact compare with hidden gold references. All 2,404 rows re-converted "
+                    "row-by-row against the archive with zero discrepancies; 2 rows whose typed "
+                    "references the production math-verify parser rejects are excluded at "
+                    "admission and 181 exact duplicates collapse under the pipeline dedup key, "
+                    "2,221 retained. Contained grader controls on the 24-task seeded sample: 72/72. "
+                    "Blinded review of 20 seeded cases: 8 solvable blind; after adjudication all 8 "
+                    "references verified correct (3 solver errors on the reviewer's side, each "
+                    "confirmed by independent recomputation), 12 cases unsolved blind so their "
+                    "references remain unverified by this method. The pinned cohort revision was "
+                    "downloaded back and every task hash re-validated."
+                ),
+            ),
+        ),
+        # The taskspec re-pin of the SWE-smith verifier repair campaign: the same upstream
+        # content converted by harbor-cohort-taskspec-v1 with built executable graders, per-task
+        # byte and grader identity verified against the prior conversion output. The prior
+        # release's qualification evidence stays at its revisions and in the atlas branch's
+        # declaration history.
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="swesmith-verifier-repaired-v5",
+                version="harbor-cohort-taskspec-v1",
+                repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
+                revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
+                expected_rows=7016,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="swesmith-verifier-repaired-v5",
+                upstream_name="swesmith-verifier-repaired-v5",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                family="swe-repo",
+                tags=("language:python", "agentic", "multi-turn", "campaign-release", "verified"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.EXECUTED,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "per-task grading-boundary census over the complete staged population plus "
+                        "the passing acceptance replay; the conversion receipts account for every row"
+                    ),
+                    reviewed=7016,
+                    admitted=7016,
+                    evidence_url="s3://marin-us-east-02a/marin/rl-data/grading-census-taskspec-20261126/",
+                ),
+                notes=(
+                    "7,016 SWE-smith tasks re-pinned to the taskspec conversion release: the same "
+                    "upstream content converted by harbor-cohort-taskspec-v1 with built executable "
+                    "graders; per-task byte and grader identity verified against the prior conversion "
+                    "output. The prior release's qualification evidence (5,628 admitted v4 packages, "
+                    "the control receipts, the independent review) stays at its revisions and in this "
+                    "file's history. The repair-campaign repositories are private."
                 ),
             ),
         ),

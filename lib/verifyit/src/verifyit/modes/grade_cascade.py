@@ -28,7 +28,8 @@ MATH_AGENT = "math_with_judge_simple_agent"
 
 
 def _mcqa_request(answer: str, contract: dict[str, Any]) -> Any:
-    # Pydantic stays a lazy import so the mode module carries no extra dependency.
+    # The MCQA scorer validates its request record with pydantic; import it here so a
+    # grading deployment without the schema extra can still import the mode module.
     from pydantic import BaseModel  # noqa: PLC0415
 
     class Reply(BaseModel):

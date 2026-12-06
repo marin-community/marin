@@ -6,13 +6,12 @@
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.nemotron_ultra import blend_task, text_request
-from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec
+from taskcompendium.convert.nemotron_ultra import contract_task, text_request
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
-from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes import litmus_score
 from verifyit.modes.litmus_score import DEFAULT_ANSWER_FORMAT, STRING
 from verifyit.spec import LitmusSpec
@@ -60,15 +59,9 @@ ANSWER_WRAPPERS = {
 
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    request = text_request(row.data, ("litmus_agent_agent",))
-    if isinstance(request, ImportRejection):
-        return request
-    package = verifyit_package(
-        LitmusSpec(),
-        (inline_resource("contract.json", json.dumps(request.contract, allow_nan=False, sort_keys=True).encode()),),
-        placement=GraderMachine(environment=required_grader_environment(context)),
+    return contract_task(
+        row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
     )
-    return blend_task(row, request, package)
 
 
 def _captures_expected(text: str, wrapper: str, value: str, output_regex: str) -> bool:

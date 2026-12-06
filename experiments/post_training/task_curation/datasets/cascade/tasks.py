@@ -3,16 +3,11 @@
 
 """Cascade-2 TRAIN subsets, preserving supported original NeMo grading contracts."""
 
-import json
-
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.convert.nemotron_ultra import blend_task, text_request
-from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine
+from taskcompendium.convert.nemotron_ultra import contract_task, text_request
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import inline_resource
 from verifyit.modes.grade_cascade import MATH_AGENT, MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT
 from verifyit.spec import CascadeSpec
 
@@ -49,15 +44,9 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         return unsupported(
             "workplace_live_provider_required", "The original task requires its 27 live workplace tools and state"
         )
-    request = text_request(row.data, SUPPORTED_AGENTS)
-    if isinstance(request, ImportRejection):
-        return request
-    package = verifyit_package(
-        CascadeSpec(),
-        (inline_resource("contract.json", json.dumps(request.contract, allow_nan=False, sort_keys=True).encode()),),
-        placement=GraderMachine(environment=required_grader_environment(context)),
+    return contract_task(
+        row, text_request(row.data, SUPPORTED_AGENTS), CascadeSpec(), required_grader_environment(context)
     )
-    return blend_task(row, request, package)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

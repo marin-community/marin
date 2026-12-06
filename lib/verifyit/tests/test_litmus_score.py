@@ -8,30 +8,10 @@ the spec names that file. These tests grade through the registered mode, preserv
 extraction and reward rules.
 """
 
-import json
-from pathlib import Path
 
-import pytest
+from staging import staged_answer, staged_contract
 from verifyit.grade import Status, grade
 from verifyit.spec import LitmusSpec
-
-
-@pytest.fixture
-def staged(tmp_path: Path):
-    """A staged tests directory and the agent's workspace."""
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    return tests, workspace
-
-
-def staged_answer(workspace: Path, text: str) -> None:
-    (workspace / "answer.txt").write_text(text)
-
-
-def staged_contract(tests: Path, value: dict) -> None:
-    (tests / "contract.json").write_text(json.dumps(value))
 
 
 def test_litmus_scores_the_last_formatted_answer(staged):

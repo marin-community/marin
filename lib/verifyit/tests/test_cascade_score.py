@@ -11,9 +11,9 @@ grader-image-only modules in task_curation's scorer tests do.
 
 import importlib.util
 import json
-from pathlib import Path
 
 import pytest
+from staging import staged_answer, staged_contract
 from verifyit.grade import Status, grade
 from verifyit.spec import CascadeSpec
 
@@ -21,24 +21,6 @@ pytest.importorskip("pydantic", reason="the cascade mode's MCQA record needs pyd
 for _module in ("math_verify", "xmltodict", "openapi_schema_validator"):
     if importlib.util.find_spec(_module) is None:
         pytest.skip(f"Cascade scorer module absent locally: {_module}", allow_module_level=True)
-
-
-@pytest.fixture
-def staged(tmp_path: Path):
-    """A staged tests directory and the agent's workspace."""
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    return tests, workspace
-
-
-def staged_answer(workspace: Path, text: str) -> None:
-    (workspace / "answer.txt").write_text(text)
-
-
-def staged_contract(tests: Path, value: dict) -> None:
-    (tests / "contract.json").write_text(json.dumps(value))
 
 
 def test_cascade_grades_a_boxed_mcqa_choice(staged):
