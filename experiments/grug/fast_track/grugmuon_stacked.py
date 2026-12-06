@@ -118,7 +118,7 @@ def _leaf_name(path) -> str:
 SPARROW_ATTN = re.compile(r"(?:^|\.)attn\.w_(?:q|k|v|dkv)$")
 """Sparrow scope ``up_g_attn`` adds these: the attention matrices that read the residual stream (GQA and KDA ``w_q``/
 ``w_k``/``w_v``; MLA ``w_q`` and ``w_dkv``), which take Row -> Spectral -> RowClip like ``w_up``. With fan_out <= fan_in
-the clip is slack, so they take Muon(Row(G)). Off-paper: the paper keeps Q/K/V/O spectral (decision 2026-12-06)."""
+the clip only trims the columns Newton-Schulz leaves above norm 1 (exact polar factor: slack). Off-paper: the paper keeps Q/K/V/O spectral (decision 2026-12-06)."""
 SPARROW_SCOPES = ("up", "up_g", "up_g_attn")
 """Which matrices take the Sparrow direction: ``up`` the ReLU^2 ``w_up`` only; ``up_g`` (the node's default) also the
 KDA output gate ``w_g`` (Row only); ``up_g_attn`` also the attention input projections. All others keep Muon."""
