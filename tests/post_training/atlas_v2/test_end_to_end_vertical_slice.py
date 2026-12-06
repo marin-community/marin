@@ -5,17 +5,21 @@
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
+import pytest
 from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.cli import cli
-from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.db import LocalAtlasDb, deprecate_source
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
     PLAYWRIGHT_ROUTES,
     SourceStatus,
     StageName,
 )
+from experiments.post_training.atlas_v2.projection import project_api_sources, project_api_status
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import (
     run_batch_pipeline,
     run_release_pipeline,
@@ -186,3 +190,128 @@ def test_cli_status_revoke_and_current_roundtrip(tmp_path: Path) -> None:
 
     after_status = runner.invoke(cli, ["status", "--dsn", str(db_file), "--source", "demo/cli-test"])
     assert json.loads(after_status.output)["status"] == "Pending"
+
+
+def test_cli_deprecate_validation_audit_snapshot_and_enrich_overlap(tmp_path: Path) -> None:
+    db_file = tmp_path / "atlas_deprecate.db"
+    store_root = tmp_path / "store"
+    db = LocalAtlasDb(db_file)
+    store = LocalObjectStore(store_root)
+    f_old = write_jsonl_fixture(
+        tmp_path / "old_src",
+        [{"task_id": "t1", "prompt": "What is the capital of France?", "answer": "Paris"}],
+    )
+    f_new = write_jsonl_fixture(
+        tmp_path / "new_src",
+        [
+            {"task_id": "n1", "prompt": "What is the capital of France?", "answer": "Paris"},
+            {"task_id": "n2", "prompt": "What is the capital of Germany?", "answer": "Berlin"},
+        ],
+    )
+    old_src = make_source(source_id="demo/old-v1", repo="demo/old-v1")
+    new_src = make_source(source_id="demo/new-v2", repo="demo/new-v2")
+    deps = make_per_source_deps(
+        store=store,
+        fixtures_by_repo={"demo/old-v1": f_old, "demo/new-v2": f_new},
+        licenses_by_repo={"demo/old-v1": ("MIT",), "demo/new-v2": ("MIT",)},
+    )
+    sha = "1" * 40
+    run_batch_pipeline(db=db, deps=deps, specs=[old_src, new_src], stage_commit_sha=sha, main_commit_sha=sha)
+
+    # Validation failures: self-deprecation and missing replacement fail loudly.
+    with pytest.raises(ValueError, match="cannot deprecate itself"):
+        deprecate_source(db, source_id="demo/old-v1", replacement_source_id="demo/old-v1", reason="self")
+    with pytest.raises(ValueError, match="Unknown replacement_source_id"):
+        deprecate_source(db, source_id="demo/old-v1", replacement_source_id="demo/missing", reason="missing")
+    db.close()
+
+    runner = CliRunner()
+
+    # Exercise enrich-overlap CLI before deprecation while both sources are Available.
+    overlap_res = runner.invoke(
+        cli,
+        ["enrich-overlap", "--dsn", str(db_file), "--storage-root", str(store_root)],
+    )
+    assert overlap_res.exit_code == 0, overlap_res.output
+    overlap_payload = json.loads(overlap_res.stdout)
+    assert overlap_payload["overlap_pairs"] == 1
+    assert overlap_payload["duplicate_group_members"] == 2
+
+    # CLI self-deprecation & missing replacement must fail with non-zero exit code.
+    bad_self = runner.invoke(
+        cli,
+        ["deprecate", "--dsn", str(db_file), "--source", "demo/old-v1", "--replacement", "demo/old-v1", "--reason", "x"],
+    )
+    assert bad_self.exit_code != 0
+    bad_missing = runner.invoke(
+        cli,
+        [
+            "deprecate",
+            "--dsn",
+            str(db_file),
+            "--source",
+            "demo/old-v1",
+            "--replacement",
+            "demo/does-not-exist",
+            "--reason",
+            "x",
+        ],
+    )
+    assert bad_missing.exit_code != 0
+
+    # Happy path via CLI.
+    dep_res = runner.invoke(
+        cli,
+        [
+            "deprecate",
+            "--dsn",
+            str(db_file),
+            "--source",
+            "demo/old-v1",
+            "--replacement",
+            "demo/new-v2",
+            "--reason",
+            "superseded by rebuilt v2",
+        ],
+    )
+    assert dep_res.exit_code == 0, dep_res.output
+    dep_payload = json.loads(dep_res.stdout)
+    assert dep_payload["status"] == "Deprecated"
+    assert dep_payload["previous_status"] == "Available"
+    assert dep_payload["replacement_source_id"] == "demo/new-v2"
+
+    # Verify DB state, immutable audit event, rejection of deprecated replacement, and snapshot freeze.
+    db2 = LocalAtlasDb(db_file)
+    try:
+        reg_old = db2.get_registry_row("demo/old-v1")
+        assert reg_old is not None
+        assert reg_old.status == SourceStatus.DEPRECATED
+        assert reg_old.replacement_source_id == "demo/new-v2"
+        assert reg_old.exclusion_reason is None
+
+        audits = db2.list_source_audit_events("demo/old-v1")
+        assert len(audits) == 1
+        assert audits[0]["event_type"] == "deprecate"
+        assert audits[0]["replacement_source_id"] == "demo/new-v2"
+        assert audits[0]["reason"] == "superseded by rebuilt v2"
+
+        # Replacement that is itself Deprecated must be rejected.
+        with pytest.raises(ValueError, match="itself Deprecated"):
+            deprecate_source(db2, source_id="demo/new-v2", replacement_source_id="demo/old-v1", reason="cycle")
+
+        snap = run_snapshot_db(
+            db=db2,
+            specs=[old_src, new_src],
+            run_id=uuid4(),
+            iris_job_id=None,
+            stage_commit_sha=sha,
+            main_commit_sha=sha,
+        )
+        load_id = str(snap.output_ref["load_id"])
+        assert snap.output_ref["deprecated_sources"] == 1
+        assert project_api_status(db2, load_id)["status_counts"]["Deprecated"] == 1
+        by_id = {row["id"]: row for row in project_api_sources(db2, load_id)["sources"]}
+        assert by_id["demo/old-v1"]["status"] == "Deprecated"
+        assert by_id["demo/old-v1"]["replacement_source_id"] == "demo/new-v2"
+    finally:
+        db2.close()

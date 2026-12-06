@@ -617,6 +617,16 @@ class RevocationEvent:
 
 
 @dataclass(frozen=True)
+class DeprecationEvent:
+    event_id: UUID
+    source_id: str
+    previous_status: SourceStatus
+    replacement_source_id: str
+    reason: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class InfraActionItem:
     signature: str
     diagnosis: str

@@ -23,6 +23,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
     HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
 )
+from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
@@ -39,15 +40,18 @@ from experiments.post_training.atlas_v2.clean_room import (
 from experiments.post_training.atlas_v2.db import (
     POSTGRES_DSN_PREFIXES,
     LocalAtlasDb,
+    deprecate_source,
     open_atlas_db,
     revoke_source,
 )
+from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import compute_cross_source_overlap
 from experiments.post_training.atlas_v2.iris_worker import (
     NoopEnvBuilder,
     NoopQcJudge,
     NoopTriageJudge,
 )
 from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ControlMode,
     SourceFormat,
@@ -120,6 +124,86 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
     )
 
 
+@cli.command(name="deprecate")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option("--source", "source_id", required=True, help="Source ID to deprecate.")
+@click.option(
+    "--replacement",
+    "replacement_source_id",
+    required=True,
+    help="Existing non-deprecated replacement source ID.",
+)
+@click.option("--reason", required=True, help="Mandatory audit reason for deprecation.")
+def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str, reason: str) -> None:
+    """Atomically transition a source to Deprecated with a verified replacement and immutable audit event."""
+    db = _open_db(dsn)
+    try:
+        event = deprecate_source(
+            db,
+            source_id=source_id,
+            replacement_source_id=replacement_source_id,
+            reason=reason,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        json.dumps(
+            {
+                "event_id": str(event.event_id),
+                "source_id": event.source_id,
+                "previous_status": event.previous_status.value,
+                "status": "Deprecated",
+                "replacement_source_id": event.replacement_source_id,
+                "reason": event.reason,
+                "created_at": event.created_at.isoformat(),
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="enrich-overlap")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option(
+    "--storage-root",
+    default=DEFAULT_STORAGE_ROOT,
+    show_default=True,
+    help="Object storage root (s3://... or local directory) holding Stage 4 fingerprints.",
+)
+@click.option("--exact-threshold", type=float, default=0.5, show_default=True)
+@click.option("--jaccard-threshold", type=float, default=0.5, show_default=True)
+def enrich_overlap_cmd(dsn: str, storage_root: str, exact_threshold: float, jaccard_threshold: float) -> None:
+    """Compute cross-source overlap across Available sources and persist duplicate_groups."""
+    db = _open_db(dsn)
+    store = S3ObjectStore() if storage_root.startswith(("s3://", "gs://")) else LocalObjectStore(Path(storage_root))
+    overlaps, members = compute_cross_source_overlap(
+        db=db,
+        store=store,
+        exact_threshold=exact_threshold,
+        jaccard_threshold=jaccard_threshold,
+    )
+    click.echo(
+        json.dumps(
+            {
+                "overlap_pairs": len(overlaps),
+                "duplicate_group_members": len(members),
+                "overlaps": [
+                    {
+                        "source_a": o.source_a,
+                        "source_b": o.source_b,
+                        "exact_containment": o.exact_containment,
+                        "minhash_jaccard": o.minhash_jaccard,
+                        "shared_exact_prompts": o.shared_exact_prompts,
+                        "label": o.verdict.label.value,
+                    }
+                    for o in overlaps
+                ],
+            },
+            sort_keys=True,
+        )
+    )
+
+
 @cli.command(name="status")
 @click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
 @click.option("--source", "source_id", required=True, help="Source ID to inspect.")
@@ -132,6 +216,7 @@ def status_cmd(dsn: str, source_id: str) -> None:
         "source_id": source_id,
         "status": row.status.value if row is not None else None,
         "exclusion_reason": row.exclusion_reason if row is not None else None,
+        "replacement_source_id": row.replacement_source_id if row is not None else None,
         "final_task_count": row.final_task_count if row is not None else None,
         "valid_stages": [s.value for s in sorted(receipts.keys(), key=lambda x: x.value)],
     }

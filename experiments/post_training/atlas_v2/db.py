@@ -43,6 +43,7 @@ from experiments.post_training.atlas_v2.models import (
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_LEASE_TTL,
     AtlasCurrent,
+    DeprecationEvent,
     DuplicateGroupMember,
     DuplicateValidReceiptError,
     InfraActionItem,
@@ -272,6 +273,19 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("computed_at", Text, nullable=False),
     )
 
+    source_audit_events = Table(
+        "atlas_v2_source_audit_events",
+        md,
+        Column("event_id", String(36), primary_key=True),
+        Column("event_type", Text, nullable=False),
+        Column("source_id", Text, nullable=False),
+        Column("previous_status", Text, nullable=False),
+        Column("new_status", Text, nullable=False),
+        Column("replacement_source_id", Text),
+        Column("reason", Text, nullable=False),
+        Column("created_at", Text, nullable=False),
+    )
+
     return md, {
         "registry": registry,
         "repackager": repackager,
@@ -284,6 +298,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         "release_receipts": release_receipts,
         "current": current,
         "dup_groups": dup_groups,
+        "source_audit_events": source_audit_events,
     }
 
 
@@ -429,6 +444,14 @@ class AtlasTx(Protocol):
         exclusion_reason: str | None = None,
         replacement_source_id: str | None = None,
     ) -> None: ...
+
+    def deprecate_source(
+        self,
+        *,
+        source_id: str,
+        replacement_source_id: str,
+        reason: str,
+    ) -> DeprecationEvent: ...
 
     def update_registry_digests(
         self,
@@ -613,6 +636,8 @@ class AtlasDb(Protocol):
 
     def list_all_open_action_items(self) -> list[InfraActionItem]: ...
 
+    def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]: ...
+
 
 # ---------------------------------------------------------------------------
 # Single Unified SQLAlchemy Core Implementation (SQLite & PostgreSQL)
@@ -757,6 +782,68 @@ class _SqlAtlasTx:
             status=status,
             exclusion_reason=exclusion_reason,
             replacement_source_id=replacement_source_id,
+        )
+
+    def deprecate_source(
+        self,
+        *,
+        source_id: str,
+        replacement_source_id: str,
+        reason: str,
+    ) -> DeprecationEvent:
+        """Atomically transition source_id to Deprecated with replacement_source_id and append audit event."""
+        if not reason.strip():
+            raise ValueError("deprecation reason must be non-empty")
+        if source_id == replacement_source_id:
+            raise ValueError(f"Source {source_id!r} cannot deprecate itself as its own replacement")
+
+        reg_t = TABLES["registry"]
+        audit_t = TABLES["source_audit_events"]
+
+        src_row = self._conn.execute(select(reg_t).where(reg_t.c.source_id == source_id)).mappings().first()
+        if src_row is None:
+            raise ValueError(f"Unknown source_id: {source_id!r}")
+
+        rep_row = self._conn.execute(select(reg_t).where(reg_t.c.source_id == replacement_source_id)).mappings().first()
+        if rep_row is None:
+            raise ValueError(f"Unknown replacement_source_id: {replacement_source_id!r}")
+        if str(rep_row["status"]) == SourceStatus.DEPRECATED.value:
+            raise ValueError(f"Replacement source {replacement_source_id!r} is itself Deprecated")
+
+        now = self._now()
+        now_iso = _to_iso(now)
+        previous_status = SourceStatus(str(src_row["status"]))
+        event_id = uuid4()
+
+        self._conn.execute(
+            update(reg_t)
+            .where(reg_t.c.source_id == source_id)
+            .values(
+                status=SourceStatus.DEPRECATED.value,
+                replacement_source_id=replacement_source_id,
+                exclusion_reason=None,
+                updated_at=now_iso,
+            )
+        )
+        self._conn.execute(
+            insert(audit_t).values(
+                event_id=str(event_id),
+                event_type="deprecate",
+                source_id=source_id,
+                previous_status=previous_status.value,
+                new_status=SourceStatus.DEPRECATED.value,
+                replacement_source_id=replacement_source_id,
+                reason=reason.strip(),
+                created_at=now_iso,
+            )
+        )
+        return DeprecationEvent(
+            event_id=event_id,
+            source_id=source_id,
+            previous_status=previous_status,
+            replacement_source_id=replacement_source_id,
+            reason=reason.strip(),
+            created_at=now,
         )
 
     def update_registry_digests(
@@ -1724,6 +1811,16 @@ class SqlAtlasDb:
                 )
                 return [_decode_action_item(r) for r in rows]
 
+    def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]:
+        t = TABLES["source_audit_events"]
+        with self._mutex:
+            with self._engine.connect() as conn:
+                stmt = select(t).order_by(t.c.created_at.asc(), t.c.event_id.asc())
+                if source_id is not None:
+                    stmt = stmt.where(t.c.source_id == source_id)
+                rows = conn.execute(stmt).mappings().all()
+                return [dict(r) for r in rows]
+
 
 class LocalAtlasDb(SqlAtlasDb):
     """SQLite-backed AtlasDb sharing the exact SQLAlchemy Core layer as PostgresAtlasDb."""
@@ -1811,6 +1908,22 @@ def revoke_source(
             stages=[stage],
             revoked_by_stage=revoked_by_stage,
             revoked_reason=reason,
+        )
+
+
+def deprecate_source(
+    db: AtlasDb,
+    *,
+    source_id: str,
+    replacement_source_id: str,
+    reason: str,
+) -> DeprecationEvent:
+    """Atomically deprecate source_id in favor of replacement_source_id with an immutable audit record."""
+    with db.transaction() as tx:
+        return tx.deprecate_source(
+            source_id=source_id,
+            replacement_source_id=replacement_source_id,
+            reason=reason,
         )
 
 
