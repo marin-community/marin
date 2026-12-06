@@ -218,8 +218,13 @@ replacement, and step 6 estimates the error rate of the grader alone.
 - Test score-level transforms against the contract, such as IFBench's loose
   grading ([references/ifbench.md](references/ifbench.md), section 4).
 - Grade content-free responses: empty text, repeated text, and a restatement of
-  the instructions. List each check that they pass. For an LLM judge, check
-  offline that they reach the judge unchanged, and grade them in step 5.
+  the instructions. List each check that they pass. For a published evaluation
+  corpus graded without a judge, score them with
+  `experiments.evaluation.trivial_replies` and the model run's configuration,
+  so that they are selected, prompted, and graded as that run's responses are
+  ([trivial-reply floor](../../../docs/references/evaluation-tasks.md#trivial-reply-floor)).
+  For an LLM judge, check offline that they reach the judge unchanged, and grade
+  them in step 5.
 
 ## 5. Run a model panel
 
