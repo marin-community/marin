@@ -59,3 +59,22 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
   leak only ~50%. Hard mask is free in pretraining.
 - Next: midtrains (2424->3030, no probe): sx001-e96-mid, sx003-e384-mid (uncut), sx003-e384-cut (naive cut to S),
   sx002-aux0p01-cut, sx004-mask-cut.
+
+### 2026-12-06 23:20 - SX phase-1 midtraining results (step 3030)
+- Command: scratchpad `launch_midtrain.sh NAME SRC ...` = resume SRC's step-2424 checkpoint, `--sexpert-probe-frac 0`,
+  cut runs add `--expert-keep-file s3://marin-us-east-02a/marin/raw/olmo3_sexpert/keep/s_stride4_d512.json`.
+
+  | run | probe-val | dolmino-val | paloma macro | vs e96 (probe) |
+  |---|---|---|---|---|
+  | sx001-e96-mid (baseline) | 2.2685 | 2.2180 | 3.1649 | - |
+  | sx003-e384-mid (uncut ceiling) | 2.2069 | 2.1125 | 3.1148 | -0.062 |
+  | sx003-e384-cut (naive cut) | 2.3491 | 2.2962 | 3.2651 | +0.081 |
+  | sx002-aux0p01-cut | 2.3853 | 2.3283 | 3.3122 | +0.117 |
+  | sx004-mask-cut | 2.3198 | 2.2585 | 3.2516 | +0.051 |
+- Interpretation (exploratory, single seed): no cut beats the 96-expert baseline. Hard mask recovers ~40% of the naive
+  cut's gap; the aux loss is worse than no steering. 1% probe shapes only a sliver of S, which otherwise serves 25% of
+  general traffic and must take everything at the cut with 606 steps to adapt.
+- Next (round 2, launched 23:18): earlier cut of sx003 (all tokens restricted to S from step 1818 / 1212; resumed
+  from copies at `s3://marin-us-east-02a/tmp/ttl=14d/sexpert-resume/`), hard mask with 5% / 10% probe. Then:
+  S-only routing for a random fraction of all tokens (needs code).
+- Artifact: https://claude.ai/artifact/ELppB7FNXZM5L2aUyFmTWL
