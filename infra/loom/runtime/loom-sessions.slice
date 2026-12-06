@@ -5,5 +5,3 @@ Description=Loom session containers
 CPUQuota=300%
 MemoryHigh=20G
 MemoryMax=24G
-IOReadIOPSMax=${LOOM_BOOT_DISK_DEVICE} 2000
-IOWriteIOPSMax=${LOOM_BOOT_DISK_DEVICE} 2500
