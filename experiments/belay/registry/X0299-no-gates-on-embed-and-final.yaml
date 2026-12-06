@@ -4,9 +4,23 @@ name: No gates on embed and final norms
 category: Normalization
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433670239
   author: daniel-monroe
   approved_by: ClassicLarry
+trials:
+- id: t001
+  variant: embed and final norms ungated
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0299
+  date: '2026-12-06'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0299
+  wandb: []
+  settings:
+    embed_gated_norm: 'false'
+    final_gated_norm: 'false'
+  commit: 9713a89d2b
+  priority: interactive
