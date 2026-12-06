@@ -577,7 +577,7 @@ def test_native_failure_stops_build_child(tmp_path, exit_early):
 def test_native_composition_reports_failure(monkeypatch, outcome, expected):
     monkeypatch.setattr(gate, "prepare_skyrl_cpu_python", lambda *args, **kwargs: sys.executable)
 
-    def compose(command, *, timeout):
+    def compose(command, **kwargs):
         Path(command[command.index("--progress-file") + 1]).write_text("Compose document 1/1")
         if isinstance(outcome, Exception):
             raise outcome
