@@ -62,7 +62,8 @@ def verify(ids, w, layout, docs, eos):
         assert sup.size and sup.max() < SEQ_LEN - 1, s
         assert (seg[sup] == seg[sup + 1]).all(), f"cross-document supervision in sequence {s}"
         assert (t[sup + 1] != eos).sum() == len(sup) - sum(1 for name, ss, *_ in layout if ss == s), s  # only EOS targets are the doc ends
-    assert int(w.sum()) == sum(int(d[2].sum()) for d in docs)
+    # float64: a float32 sum of 0/1 weights stops being exact past 2**24 supervised tokens.
+    assert int(w.sum(dtype=np.float64)) == sum(int(d[2].sum(dtype=np.float64)) for d in docs)
 
 
 # Answer-side scan hits are reported, not gated: 7 of the 8 Pillar 2 hits are topical ("juice" in a wrestling chat, a
@@ -106,7 +107,7 @@ def main():
         (args.out / f"{pillar}-layout.json").write_text(json.dumps(layout))
         lens = np.array([len(d[1]) for d in docs])
         manifest["pillars"][pillar] = dict(
-            rows=len(docs), sequences=int(ids.shape[0]), tokens=int(lens.sum()), supervised=int(w.sum()),
+            rows=len(docs), sequences=int(ids.shape[0]), tokens=int(lens.sum()), supervised=int(w.sum(dtype=np.float64)),
             fill=round(float(lens.sum()) / (ids.shape[0] * SEQ_LEN), 4), max_doc_tokens=int(lens.max()),
             median_doc_tokens=int(np.median(lens)), npz_sha256=sha(args.out / f"{pillar}.npz"))
         print(json.dumps({pillar: manifest["pillars"][pillar]}), flush=True)
