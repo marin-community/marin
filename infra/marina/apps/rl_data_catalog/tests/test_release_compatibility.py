@@ -57,6 +57,11 @@ from experiments.post_training.task_curation.release_stages.published_release im
 )
 from experiments.post_training.task_curation.tests.admission_fixtures import load_fixture_catalog
 from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import (
+    active_v2_load,
+    overlay_v2_source_statuses,
+    overlay_v2_sources_payload,
+)
 from infra.marina.apps.rl_data_catalog.release_gateway import (
     CandidateApi,
     GatewayConnection,
@@ -1054,3 +1059,136 @@ def test_browser_bound_oracle_inventory_tolerates_missing_sources_array():
             }
         finally:
             browser.close()
+
+
+def test_atlas_v2_bridge_includes_newly_promoted_available_sources_in_main_view() -> None:
+    """Every Available source in /source-statuses must also appear in /sources for the main view."""
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_loads (
+                    load_id TEXT PRIMARY KEY,
+                    main_commit_sha TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    available_sources INTEGER NOT NULL,
+                    pending_sources INTEGER NOT NULL,
+                    excluded_sources INTEGER NOT NULL,
+                    deprecated_sources INTEGER NOT NULL DEFAULT 0,
+                    total_tasks INTEGER NOT NULL,
+                    open_action_items_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL DEFAULT '2026-12-06T00:00:00Z'
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_current (
+                    singleton_id INTEGER PRIMARY KEY,
+                    load_id TEXT NOT NULL,
+                    previous_load_id TEXT,
+                    flipped_by_run_id TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT '2026-12-06T00:00:00Z'
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE atlas_v2_load_sources (
+                    load_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    exclusion_reason TEXT,
+                    replacement_source_id TEXT,
+                    duplicate_group_id TEXT,
+                    parent_source_id TEXT,
+                    overlap_fraction REAL,
+                    relation TEXT,
+                    final_tasks_uri TEXT,
+                    final_tasks_sha256 TEXT,
+                    final_task_count INTEGER,
+                    commit_receipt_id TEXT,
+                    receipts_json TEXT NOT NULL,
+                    PRIMARY KEY (load_id, source_id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_loads (
+                    load_id, main_commit_sha, run_id, available_sources,
+                    pending_sources, excluded_sources, deprecated_sources, total_tasks
+                ) VALUES (
+                    'load-v52', 'deadbeef', '00000000-0000-0000-0000-000000000001',
+                    2, 0, 0, 0, 5000
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_current (singleton_id, load_id, previous_load_id, flipped_by_run_id)
+                VALUES (1, 'load-v52', NULL, '00000000-0000-0000-0000-000000000001')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO atlas_v2_load_sources (
+                    load_id, source_id, status, final_tasks_uri, final_tasks_sha256,
+                    final_task_count, receipts_json
+                ) VALUES
+                ('load-v52', 'existing:src', 'Available', 's3://b/existing.parquet', 'sha1', 1000, '{}'),
+                ('load-v52', 'Marin:forge-main-20261117', 'Available', 's3://b/forge.parquet', 'sha2', 4000, '{}')
+                """
+            )
+        )
+        v2_load = active_v2_load(conn)
+        assert v2_load is not None
+
+        legacy_statuses = [
+            {"id": "existing:src", "display_name": "existing · src", "status": "Available", "intended_use": "train"},
+            {
+                "id": "Marin:forge-main-20261117",
+                "display_name": "Marin · forge-main-20261117",
+                "status": "Excluded",
+                "intended_use": "train",
+                "exclusion_claims": [{"reason": "delivery-contract-missing"}],
+            },
+        ]
+        legacy_sources_payload = {
+            "sources": [
+                {"id": "existing:src", "display_name": "existing · src", "status": "Available", "task_count": 1000}
+            ]
+        }
+
+        served_statuses = overlay_v2_source_statuses(conn, v2_load, legacy_statuses)
+        served_sources = overlay_v2_sources_payload(
+            conn,
+            v2_load,
+            legacy_sources_payload,
+            lifecycle_rows={row["id"]: row for row in legacy_statuses},
+        )
+
+    available_status_ids = {row["id"] for row in served_statuses if row["status"] == "Available"}
+    available_main_ids = {row["id"] for row in served_sources["sources"] if row["status"] == "Available"}
+    assert available_status_ids == {"existing:src", "Marin:forge-main-20261117"}
+    assert available_status_ids <= available_main_ids
+
+    forge = next(row for row in served_sources["sources"] if row["id"] == "Marin:forge-main-20261117")
+    assert forge["display_name"] == "Marin · forge-main-20261117"
+    assert forge["intended_use"] == "train"
+    assert forge["task_count"] == 4000
+    assert forge["filtration"]["example_count"] == 4000
+    assert forge["quality"] != "QUICK"
+    assert forge["result"] != "BAD"
+
