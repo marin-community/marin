@@ -13,6 +13,7 @@
   --gold: #f4cc55;
   --brass-dark: #7b5410;
   --copper: #9c3f24;
+  --copper-wash: #fbeee9;
   --display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif;
 }
 
@@ -75,7 +76,7 @@ a { color: var(--green); }
 }
 .hero p { max-width: 34rem; margin: .9rem 0 1.3rem; color: var(--muted); font-size: 1.06rem; }
 
-/* The till: side-on coin piles, one coin per job. */
+/* The till: side-on coin piles, one coin per job up to the pile's height limit. */
 .till { display: flex; align-items: flex-end; gap: 1.4rem; margin: 0; }
 .pile { display: grid; justify-items: center; min-width: 4.6rem; }
 .pile dd { margin: 0; }
@@ -130,7 +131,7 @@ a { color: var(--green); }
 .tags { grid-area: tags; display: flex; gap: .35rem; justify-content: flex-end; }
 .tag { padding: .08rem .5rem; border: 1px solid var(--line); border-radius: 1rem; font-size: .8rem; white-space: nowrap; text-decoration: none; }
 .tag.issue:hover { background: #eef5f0; }
-.tag.limits { border-color: #dcb3a6; background: #fbeee9; color: var(--copper); }
+.tag.limits { border-color: #dcb3a6; background: var(--copper-wash); color: var(--copper); }
 .meta { grid-area: meta; display: flex; flex-wrap: wrap; gap: .1rem .9rem; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
 .job-body { padding: 0 1.2rem 1.2rem; border-top: 1px dashed var(--line); }
 .job h3 { margin: 1rem 0 .35rem; font-size: .9rem; }
@@ -142,7 +143,7 @@ a { color: var(--green); }
 .actions { margin-top: 1.2rem; }
 .pagination { justify-content: flex-end; padding-bottom: 2rem; }
 
-/* Compact layout: one line per job, like a ledger. */
+/* Compact layout: one line per job on a wide screen, like a ledger. */
 [data-view="compact"] { gap: 0 !important; }
 [data-view="compact"] .job { border-width: 0 0 1px; border-radius: 0; }
 [data-view="compact"] .job:first-child { border-top-width: 1px; }
@@ -177,7 +178,7 @@ textarea { resize: vertical; }
 .size-option:has(:focus-visible) { outline: 2px solid var(--brass); outline-offset: 2px; }
 .checks { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .5rem; }
 .check { display: flex; gap: .35rem; align-items: center; margin: 0; font-weight: 400; }
-.exclusion-note { padding: .6rem .8rem; border-left: 3px solid var(--copper); background: #fbeee9; color: var(--copper); }
+.exclusion-note { padding: .6rem .8rem; border-left: 3px solid var(--copper); background: var(--copper-wash); color: var(--copper); }
 
 @media (max-width: 44rem) {
   .hero { align-items: flex-start; flex-direction: column; padding-top: 2rem; }

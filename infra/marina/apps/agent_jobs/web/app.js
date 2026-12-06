@@ -264,7 +264,8 @@ function initializeBoard() {
   function renderTill(counts) {
     const animate = !till.childElementCount;
     till.replaceChildren();
-    for (const [key, label] of [[openStatus, 'Open'], ['claimed', 'In progress'], ['done', 'Completed']]) {
+    for (const key of [openStatus, 'claimed', 'done']) {
+      const [label] = filterOptions[key];
       const pile = element('div', null, 'pile');
       const stack = element('dd', null, 'stack');
       stack.setAttribute('aria-hidden', 'true');
@@ -378,7 +379,7 @@ function initializeBoard() {
     });
   }
 
-  function postedJob(data) {
+  function jobPayload(data) {
     return {
       title: data.get('title'),
       brief: data.get('brief'),
@@ -430,7 +431,7 @@ function initializeBoard() {
     cursors.push(nextCursor);
     loadBoard();
   });
-  handleForm(postDialog, (data) => write(jobsPath, postedJob(data)), () => selectFilter(openStatus));
+  handleForm(postDialog, (data) => write(jobsPath, jobPayload(data)), () => selectFilter(openStatus));
   handleForm(claimDialog, async (data) => {
     const agent = { provider: data.get('provider'), model: data.get('model') };
     await write(jobsPath + '/' + pendingJob.id + '/claim', { ...agent, revision: pendingJob.revision });

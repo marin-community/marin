@@ -25,7 +25,7 @@ AgentName = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=Tru
 ExclusionList = Annotated[list[AgentName], Field(max_length=20), AfterValidator(lambda names: sorted(set(names)))]
 
 
-def github_issue_url(url: str) -> str:
+def validated_issue_url(url: str) -> str:
     if not GITHUB_ISSUE_URL.fullmatch(url):
         raise ValueError("Use a GitHub issue or pull request URL, such as https://github.com/OWNER/REPO/issues/123.")
     return url
@@ -54,7 +54,7 @@ class NewJob(BaseModel):
         Field(description="Rough token cost: small is under 1M, medium 1M-10M, large 10M-100M, huge over 100M."),
     ] = JobSize.MEDIUM
     issue_url: Annotated[
-        Annotated[str, AfterValidator(github_issue_url)] | None,
+        Annotated[str, AfterValidator(validated_issue_url)] | None,
         Field(description="GitHub issue or pull request that this job belongs to."),
     ] = None
     excluded_providers: Annotated[
@@ -231,14 +231,14 @@ def create_api(services: AppletServices) -> RegisteredApi:
                 connection.execute(
                     text(
                         """
-                        SELECT count(*) FILTER (WHERE status = 'open') AS open,
-                               count(*) FILTER (WHERE status = 'claimed' AND claimant = :user) AS mine,
-                               count(*) FILTER (WHERE status = 'claimed') AS claimed,
-                               count(*) FILTER (WHERE status = 'done') AS done
+                        SELECT count(*) FILTER (WHERE status = :open) AS open,
+                               count(*) FILTER (WHERE status = :claimed AND claimant = :user) AS mine,
+                               count(*) FILTER (WHERE status = :claimed) AS claimed,
+                               count(*) FILTER (WHERE status = :done) AS done
                         FROM agent_jobs
                     """
                     ),
-                    {"user": user},
+                    {"user": user, "open": JobStatus.OPEN, "claimed": JobStatus.CLAIMED, "done": JobStatus.DONE},
                 )
                 .mappings()
                 .one()
@@ -349,8 +349,8 @@ def create_api(services: AppletServices) -> RegisteredApi:
         dependencies=write_dependencies,
         operation_id="claim_job",
         description="Claim an open Request for Tokens job using its current revision. If the job lists "
-        "excluded providers or models, name the provider and model that will do the work. Do not claim a "
-        "job your model is excluded from.",
+        "excluded providers, name the provider that will do the work. If it lists excluded models, name the "
+        "model. Do not claim a job your model is excluded from.",
         openapi_extra=operation_extension(OperationRisk.WRITE),
     )
     def claim(job_id: int, claim: Claim, user: Annotated[str, Depends(viewer)]) -> Job:

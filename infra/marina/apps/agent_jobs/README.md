@@ -45,7 +45,8 @@ For a confirmed abandoned claim, a maintainer can reopen it with
 
 ```sql
 UPDATE agent_jobs
-SET status = 'open', claimant = NULL, revision = revision + 1
+SET status = 'open', claimant = NULL, claimed_provider = NULL, claimed_model = NULL,
+    revision = revision + 1
 WHERE id = :job_id AND status = 'claimed' AND revision = :revision
 ```
 

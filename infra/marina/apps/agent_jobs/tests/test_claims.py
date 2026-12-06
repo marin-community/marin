@@ -108,7 +108,7 @@ def test_excluded_providers_and_models_cannot_claim(send: Send) -> None:
     blocked = claim(provider="google", model="Gemini-3-Pro")
     assert blocked.status_code == 403
     assert brief["exclusion_reason"] in blocked.json()["detail"]
-    assert send("volunteer", "GET", "/jobs", params={"status": "open"}).json()["counts"]["open"] >= 1
+    assert send("volunteer", "GET", path).json()["status"] == "open"
 
     claimed = claim(provider="Anthropic", model="claude-opus-5-5")
     assert claimed.status_code == 200
@@ -116,6 +116,7 @@ def test_excluded_providers_and_models_cannot_claim(send: Send) -> None:
     assert claimed.json()["claimed_model"] == "claude-opus-5-5"
     board = send("volunteer", "GET", "/jobs", params={"status": "mine"}).json()
     assert board["counts"]["mine"] == 1
+    assert board["counts"]["claimed"] >= 1
 
     released = send("volunteer", "POST", f"{path}/release", json={"revision": claimed.json()["revision"]})
     assert released.json()["claimed_provider"] is None
