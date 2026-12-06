@@ -55,6 +55,10 @@ uv run python -m experiments.<module> --version YYYY.MM.DD <selection-options> -
 Choose the terminal stage explicitly when a main offers one. For example, use `--stage rl` when the
 request is only to train; a default evaluation stage may add downstream GPU work.
 
+When the experiment has a GitHub issue, add `--tracking-gh-issue marin-community/marin#<issue>` so
+Iris attributes the run's compute to it. The coordinator is tagged `rl` unless `--tracking-category`
+names another category, and `--description` attaches a note of up to 1,000 characters.
+
 For a live submission or inspection, use `use-iris`. Record the coordinator ID, child job ID,
 artifact version, Marin provenance, and topology in the task's durable surface. Verify all expected
 tasks join, the configured model-loading path is active, optimizer steps advance, and terminal
