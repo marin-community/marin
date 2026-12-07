@@ -159,14 +159,17 @@ def frac_gap(a, b, n_bins=200):
     na = a.get("steps") or nb
     edges = np.linspace(0, 1, n_bins + 1)
     xs, ys = [], []
-    if na == nb:
-        # same length (same rung, same seed): difference at common steps first, so each bin compares the same batches
+    if abs(na / nb - 1) <= 0.1:
+        # same length, or equal time within 10% (same rung, same seed): step k is the same batch in both runs, so the
+        # difference is taken at common steps first and each bin compares the same batches; x is the candidate's
+        # fraction (the schedules differ by at most the length ratio)
         db = dict(zip(sb.tolist(), lb.tolist()))
         common = [(s, l - db[s]) for s, l in zip(sa.tolist(), la.tolist()) if s in db]
         if not common:
             return np.array([]), np.array([])
-        fs = np.array([s for s, _ in common]) / nb; d = np.array([v for _, v in common])
-        need = 5
+        fs = np.array([s for s, _ in common]) / na; d = np.array([v for _, v in common])
+        # a bin must be at least half full: a running run's last bin with a few steps is one noisy batch, not a gap
+        need = max(5, int(0.5 * nb / n_bins))
         if a.get("filled") or b.get("filled"):
             # a side filled from 10-step means (gap() above): difference whole 10-step blocks before binning, or a bin
             # edge inside a block pairs a block mean with single steps (+-0.02 noise on the r14063 vs r14007 speedrun)
@@ -174,19 +177,36 @@ def frac_gap(a, b, n_bins=200):
             for s, v in common:
                 blocks.setdefault(s // 10, []).append(v)
             ks = sorted(blocks)
-            fs = np.array([(10 * k + 5) / nb for k in ks]); d = np.array([float(np.mean(blocks[k])) for k in ks])
-            need = 1
+            fs = np.array([(10 * k + 5) / na for k in ks]); d = np.array([float(np.mean(blocks[k])) for k in ks])
+            need = max(1, int(0.05 * nb / n_bins))
+        full = 0
         for lo, hi in zip(edges[:-1], edges[1:]):
             m = (fs >= lo) & (fs < hi)
             if m.sum() >= need:
-                xs.append((lo + hi) / 2); ys.append(d[m].mean())
+                xs.append((lo + hi) / 2); ys.append(d[m].mean()); full = max(full, int(m.sum()))
+                last_n = int(m.sum())
             elif xs and not np.isnan(ys[-1]):
                 xs.append((lo + hi) / 2); ys.append(np.nan)  # a hole stays a hole
+        # a running run's last bin is partial: drop it unless it is nearly full
+        if xs and full and fs.max() < 0.995 and last_n < 0.9 * full:
+            while xs and np.isnan(ys[-1]):
+                xs.pop(); ys.pop()
+            xs.pop(); ys.pop()
         return np.array(xs), np.array(ys)
+    # different lengths (equal time): the two sides see different batches at the same fraction, so each side is first
+    # smoothed over 1% of its run (centered; the half-window at a running run's end is dropped), then binned
+    def smooth(s, l, n):
+        w = max(1, int(0.01 * n))
+        if len(l) <= w:
+            return s[:0], l[:0]
+        k = np.convolve(l, np.ones(w) / w, mode="valid")
+        return s[w // 2: w // 2 + len(k)], k
+    sa, la = smooth(sa, la, na); sb, lb = smooth(sb, lb, nb)
     fa, fb = sa / na, sb / nb
+    need_a, need_b = max(5, int(0.5 * na / n_bins)), max(5, int(0.5 * nb / n_bins))
     for lo, hi in zip(edges[:-1], edges[1:]):
         ma, mb = (fa >= lo) & (fa < hi), (fb >= lo) & (fb < hi)
-        if ma.sum() >= 5 and mb.sum() >= 5:  # a bin with a few stray steps on one side is noise, not a gap
+        if ma.sum() >= need_a and mb.sum() >= need_b:  # half-full bins only (see above)
             xs.append((lo + hi) / 2); ys.append(la[ma].mean() - lb[mb].mean())
     return np.array(xs), np.array(ys)
 

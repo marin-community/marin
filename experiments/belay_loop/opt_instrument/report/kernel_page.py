@@ -8,6 +8,7 @@ Two sources, both on 8xH100 at d512:
   assumed). Each bench arm's result.json is read from the campaign's runs/<id>/.
 The instrument agent adds new arm ids to KERNEL_FULL and KERNEL_BENCH as the okls agent reports them.
 """
+import textwrap
 import json
 import re
 
@@ -162,7 +163,11 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914", contr
         rows.append(("bench" if dev == "h100" else "bench-other", f"next benchmark ({len(cells)} cases)", None, "",
                      ("running" if status == "running" else f"waiting for {dev.upper()}"), rid))
     fig = plt.figure(figsize=(15, 7.2))
-    a1 = fig.add_axes([0.25, 0.12, 0.43, 0.8]); a2 = fig.add_axes([0.76, 0.12, 0.22, 0.8])
+    # the profile panel exists only when a profile has finished; otherwise the bars get the whole width (person 2026-12-06)
+    if profiles:
+        a1 = fig.add_axes([0.37, 0.14, 0.36, 0.78]); a2 = fig.add_axes([0.82, 0.14, 0.16, 0.78])
+    else:
+        a1 = fig.add_axes([0.37, 0.14, 0.56, 0.78]); a2 = None
     vals = [r[2] for r in rows if r[2] is not None]
     hi = max([TARGET * 2] + vals) * 1.6
     y = 0
@@ -186,7 +191,7 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914", contr
             else:
                 col = BLUE if v <= TARGET else "#6FA8DC"
                 a1.barh(y, v, color=col, height=0.62)
-                a1.text(v + hi * 0.01, y, f"+{v:.0f}%   {detail}", va="center", ha="left", fontsize=8.8)
+                a1.text(v + hi * 0.01, y, f"{v:+.0f}%   {detail}", va="center", ha="left", fontsize=8.8)
             y += 1
     for s in seps:
         a1.axhline(s, color="#DDDDDD", lw=1)
@@ -209,15 +214,12 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914", contr
         a2.set_yticks(range(len(profiles)), names, fontsize=9); a2.set_ylim(len(profiles) - 0.5, -0.5)
         a2.set_xlabel("device time per update on GPU 0 (ms)")
         a2.legend(frameon=False, fontsize=8.5, loc="lower right"); style(a2)
-    else:
-        a2.axis("off")
-        a2.text(0.0, 0.6, "Per-scope profile (inverse roots, factor EMA,\ndirection, warm start) appears when a\nbenchmark with profiles finishes.",
-                fontsize=11, color=GRAY, va="top", transform=a2.transAxes)
-    a2.set_title("Where the update time goes", loc="left")
+        a2.set_title("Where the update time goes", loc="left")
     ref_txt = f"{1e3 * t_ref:.0f} ms" if t_ref else "—"
     fig.text(0.01, 0.012,
              f"Measured rows: OKLS step time ÷ its Muon control's − 1, same config and seed. Estimated rows: (OKLS update − Muon "
              f"update) ÷ default v1's step time ({ref_txt}{ref_note}), assuming the update does not overlap forward/backward. "
              "Bars at or under the orange line meet the target; equal-time OKLS runs start once one does.",
              fontsize=8.8, color=GRAY, wrap=True)
+    fig.texts[-1].set_text(textwrap.fill(fig.texts[-1].get_text(), 190))
     pdf.savefig(fig); fig.savefig(out_png, dpi=150); plt.close(fig)
