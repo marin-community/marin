@@ -147,12 +147,13 @@ class GrugLmExample:
             dtype = jnp.float32
             loss_weight = causal_loss_mask.astype(dtype)
 
-        # Prepacked datasets mark padding positions with segment id -1. A position whose
-        # successor is padding predicts a pad token, so it must never contribute loss --
-        # otherwise the (arbitrary) padding value would leak into the objective.
+        # Packed datasets use segment ID -1 for padding.
         if segment_ids is not None:
-            predicts_real_token = (jnp.roll(segment_ids, -1) >= 0).astype(dtype)
-            loss_weight = loss_weight * predicts_real_token
+            next_segment_ids = jnp.roll(segment_ids, -1)
+            predicts_real_token = next_segment_ids >= 0
+            if block_cross_document_attention:
+                predicts_real_token &= next_segment_ids == segment_ids
+            loss_weight = loss_weight * predicts_real_token.astype(dtype)
 
         if ignore_id is not None:
             ignore_mask = jnp.roll(tokens, -1) != ignore_id

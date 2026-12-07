@@ -260,6 +260,19 @@ def read_output(spec: Spec, workspace: Path) -> str | None:
     return text if text.strip() or policy is EmptyOutputPolicy.GRADE else None
 
 
+def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
+    """Read a staged grading contract: one finite-JSON object; anything else is a task defect."""
+    path = tests_dir / spec.contract  # type: ignore[union-attr]
+    try:
+        contract = json.loads(read_text(path))
+        json.dumps(contract, allow_nan=False)
+    except (OSError, ValueError) as error:
+        raise InvalidTask(f"grading contract is not finite JSON: {path}") from error
+    if not isinstance(contract, dict):
+        raise InvalidTask(f"grading contract is not an object: {path}")
+    return contract
+
+
 def positive_candidate(spec: Spec) -> str | None:
     """Return a candidate that must score one, when the mode has a safe probe."""
     if isinstance(spec, McqSpec):
