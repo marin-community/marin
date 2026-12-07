@@ -3,6 +3,11 @@
 
 """The task catalog: training and evaluation dataset declarations, keyed by name."""
 
+import logging
+from collections.abc import Iterable
+
+from finestore.rl.source_identity import canonical_source_id
+
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     campaign_releases,
@@ -42,6 +47,10 @@ from experiments.post_training.task_curation.datasets.tasktrove import qa as tas
 from experiments.post_training.task_curation.datasets.tasktrove import repositories as tasktrove_repositories
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
+
+# Declaration status shared by a published, runnable catalog source.
+AVAILABLE_STATUS = "Available"
+logger = logging.getLogger(__name__)
 
 
 def all_sources() -> dict[str, RlDataSource]:
@@ -121,10 +130,31 @@ def require_accepted_task_format(source: RlDataSource) -> None:
 
 def runnable_sources() -> dict[str, RlDataSource]:
     """Available sources with dataset-owned execution, keyed by invocation name."""
-    sources = [source for source in all_sources().values() if source.declaration.status == "Available"]
+    sources = [source for source in all_sources().values() if source.declaration.status == AVAILABLE_STATUS]
     for source in sources:
         require_accepted_task_format(source)
     names = [source.name for source in sources]
     if len(set(names)) != len(names):
         raise ValueError("Duplicate RL pipeline names")
     return {source.name: source for source in sources}
+
+
+def warn_non_available_sources(source_ids: Iterable[str]) -> None:
+    """Log a non-blocking warning for each named source the catalog does not mark Available.
+
+    Selection proceeds either way: a release whose declared source is pending,
+    missing or no longer published is reported at launch, not refused.
+    """
+    resolved = [canonical_source_id(source_id) for source_id in dict.fromkeys(source_ids)]
+    if not resolved:
+        return
+    catalog = all_sources()
+    for source_id in resolved:
+        source = catalog.get(source_id)
+        status = "missing" if source is None else source.declaration.status
+        if status != AVAILABLE_STATUS:
+            logger.warning(
+                "Source %s is not Available in the Atlas catalog (status=%s); proceeding anyway.",
+                source_id,
+                status,
+            )

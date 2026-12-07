@@ -160,7 +160,8 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 `--release FILE` clears entries for tasks whose content has changed.
 Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
 Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
-Released inputs may optionally include an Atlas `source_id`; selection logs a non-blocking warning if that source is not `Available` in Atlas.
+Released inputs may optionally name their catalog `source_id`; the selection run logs a non-blocking
+warning when that source is missing from the catalog or not `Available`.
 
 ## The loop
 

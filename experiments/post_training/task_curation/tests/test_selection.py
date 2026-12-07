@@ -4,7 +4,6 @@
 import hashlib
 import json
 import logging
-import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -59,7 +58,6 @@ from experiments.post_training.task_curation.driver import main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
-    ATLAS_DATABASE_URL_ENV_VARS,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
     HELDOUT_FAMILIES,
@@ -74,14 +72,12 @@ from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
     ReleasedSource,
-    SelectionConfig,
     SelectionRecipe,
-    atlas_source_statuses,
     eval_lite_step,
     task_selection_step,
     validation_task,
-    write_training,
 )
+from experiments.post_training.task_curation.sources import all_sources, warn_non_available_sources
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
 
@@ -1188,71 +1184,20 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         publish_eval_lite(settings, tmp_path)
 
 
-def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path) -> None:
-    db_path = tmp_path / "atlas_v2.db"
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("CREATE TABLE atlas_v2_current (load_id TEXT NOT NULL)")
-        conn.execute(
-            "CREATE TABLE atlas_v2_load_sources (load_id TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL)"
-        )
-        conn.execute("INSERT INTO atlas_v2_current (load_id) VALUES ('load-current')")
-        conn.executemany(
-            "INSERT INTO atlas_v2_load_sources (load_id, source_id, status) VALUES (?, ?, ?)",
-            [
-                ("load-current", "AI-MO:numina_math", "Available"),
-                ("load-current", "demo/pending", "Pending"),
-                ("load-pinned", "demo/pinned-only", "Available"),
-            ],
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    url = f"sqlite:///{db_path}"
-    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pending"], database_url=url) == {
-        "AI-MO:numina_math": "Available",
-        "demo/pending": "Pending",
-    }
-    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pinned-only"], load_id="load-pinned", database_url=url) == {
-        "demo/pinned-only": "Available"
-    }
-
-
-@pytest.mark.parametrize(
-    ("statuses", "warns"),
-    [
-        pytest.param({"AI-MO:numina_math": "Available"}, False, id="available"),
-        pytest.param({"AI-MO:numina_math": "Pending"}, True, id="pending"),
-        pytest.param({}, True, id="missing-source"),
-        pytest.param(None, True, id="missing-database-url"),
-    ],
-)
-def test_released_source_writes_training_with_atlas_checks(
-    tmp_path: Path,
+def test_released_source_status_warning_names_non_available_catalog_sources(
     caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    statuses: dict[str, str] | None,
-    warns: bool,
 ) -> None:
-    source_id = "AI-MO:numina_math"
-    tasks = tuple(source_task(f"atlas-task-{i}") for i in range(3))
-    release = released_training(tmp_path / "released.parquet", *tasks).model_copy(
-        update={"source_id": source_id, "agentic": False}
-    )
-    settings = released_recipe(release, family_limits={release.family: 2})
-    config = SelectionConfig(sources=(), recipe=settings, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
-    destination = tmp_path / TRAIN_FILENAME
+    catalog = all_sources()
+    available = next(source_id for source_id, source in catalog.items() if source.declaration.status == "Available")
+    unavailable = next(source_id for source_id, source in catalog.items() if source.declaration.status != "Available")
 
-    if statuses is None:
-        for var in ATLAS_DATABASE_URL_ENV_VARS:
-            monkeypatch.delenv(var, raising=False)
-    lookup = None if statuses is None else lambda _source_ids, _load_id: statuses
+    with caplog.at_level(logging.WARNING, logger="experiments.post_training.task_curation.sources"):
+        warn_non_available_sources([available])
+        assert not caplog.records
 
-    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
-        write_training(config, (), (), destination, atlas_statuses=lookup)
+        warn_non_available_sources([unavailable, "absent:catalog-source"])
 
-    assert len(read_tasks(destination)) == 2
-    warnings = [record for record in caplog.records if record.name == selection_module.__name__]
-    assert bool(warnings) == warns
-    assert all(record.levelno == logging.WARNING and source_id in record.getMessage() for record in warnings)
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 2
+    assert any(unavailable in message and catalog[unavailable].declaration.status in message for message in messages)
+    assert any("absent:catalog-source" in message and "status=missing" in message for message in messages)

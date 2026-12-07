@@ -72,7 +72,7 @@ from experiments.post_training.task_curation.selection import (
     task_selection_step,
 )
 from experiments.post_training.task_curation.source import CurationPipeline, RlDataSource
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources, warn_non_available_sources
 from experiments.post_training.task_curriculum.catalog_artifact import TASK_CURRICULUM
 
 LOCAL_MAX_WORKERS = 4
@@ -550,6 +550,10 @@ def main(
     selection_recipe = (
         SelectionRecipe.model_validate_json(StoragePath(selection).read_text()) if selection is not None else None
     )
+    if selection_recipe is not None:
+        warn_non_available_sources(
+            source.source_id for source in selection_recipe.released if source.source_id is not None
+        )
     selected = _selected_sources(sources)
     if processing_mode != SourceProcessingMode.QUICK and any(
         source.declaration.type == "eval" for source in selected.values()
