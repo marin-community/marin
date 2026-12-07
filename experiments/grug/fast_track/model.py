@@ -407,6 +407,9 @@ class GrugModelConfig:
     mla_q_norm: bool = False
     """Weightless per-head RMSNorm on the MLA queries (composes with ``mla_k_norm``). Queries are recomputed per
     token, so under MLA absorption this adds nothing to the cache."""
+    mla_v_norm: bool = False
+    """Weightless per-head RMSNorm on the MLA values, right after the ``w_uv`` up-projection (Inkling 2's
+    ``use_value_norm_no_gamma``). The KDA layers are unchanged."""
     mla_key_offset: bool = False
     """modded-nanogpt partial key offset (record #49): on the MLA layers, the first half of each head's key
     channels come from the previous token (within documents), enabling one-layer induction."""
@@ -733,6 +736,8 @@ class CausalSelfAttention(eqx.Module):
             k_flat = self.sconv_k(k_flat, sconv_segment_ids)
         k = rearrange(k_flat, "... (n d) -> ... n d", d=head_dim)
         v = rearrange(_proj(kv_latent, self.w_uv), "... (n d) -> ... n d", d=head_dim)
+        if self.cfg.mla_v_norm:
+            v = rms_norm(v)
         if self.value_embed is not None:
             assert self.ve_lambda is not None and token_ids is not None
             ve = _embedding_gather(self.value_embed.astype(x.dtype), token_ids)
