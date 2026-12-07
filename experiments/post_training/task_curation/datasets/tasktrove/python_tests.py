@@ -3,19 +3,22 @@
 
 """TaskTrove Python implementation tasks graded by one hidden pytest file.
 
-Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. The agent writes
-files under ``/app``; unitsyn's agent writes the fixed solution file instead. The hidden tests run
-with the grader packages (``GRADER_PACKAGES``). The sources differ only by
-configuration and rubric. Each agent environment replays its archived Dockerfile on its pinned base;
-the grader runs separately with ``GRADER_PACKAGES``.
+Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. Agents write
+files under ``/app``. Unitsyn's agent writes the fixed solution file. Each agent environment
+replays its archived Dockerfile on its pinned base. Hidden tests run in the source's ``grader``
+environment.
 """
 
 from dataclasses import dataclass, field
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import (
+    CURRICULUM_EASY_GRADER_PACKAGES,
+    GRADER_PACKAGES,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.code import ANSWERABILITY_CRITERIA
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
@@ -29,8 +32,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.execu
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
     convert as convert_unit_tests,
 )
+from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 PYTHON_TESTS_CONTROLS = Controls(golden=solve_script)
 
@@ -193,6 +197,7 @@ class PythonTestsSource:
     rubric: str
     info: SourceInfo = field(kw_only=True)
     version: str = "5"
+    grader: Environment = GRADER_PACKAGES
 
 
 SOURCES = {
@@ -200,13 +205,16 @@ SOURCES = {
         "DCAgent__exp_rpt_curriculum-easy",
         convert_python_tests,
         CURRICULUM_EASY_RUBRIC,
+        grader=CURRICULUM_EASY_GRADER_PACKAGES,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_curriculum-easy",
-            title="DCAgent/exp_rpt_curriculum-easy",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_curriculum-easy",
+            upstream_name="DCAgent/exp_rpt_curriculum-easy",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=509,
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
                 "failed every task. Kept with the kata tag."
@@ -220,12 +228,14 @@ SOURCES = {
         CURRICULUM_MEDIUM_RUBRIC,
         version="6",
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_curriculum-medium-v2",
-            title="DCAgent/exp_rpt_curriculum-medium-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_curriculum-medium-v2",
+            upstream_name="DCAgent/exp_rpt_curriculum-medium-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=492,
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
                 "failed every task. Kept with the kata tag."
@@ -239,12 +249,14 @@ SOURCES = {
         E2EGIT_RUBRIC,
         version="8",
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_e2egit-v2",
-            title="DCAgent/exp_rpt_e2egit-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_e2egit-v2",
+            upstream_name="DCAgent/exp_rpt_e2egit-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python", "language:javascript"),
-            count=487,
             notes=(
                 "Self-contained pytest tasks. Empty and trivial submissions failed all 10 sampled "
                 "tasks; exact instruction dedup handles overlap with the large cut."
@@ -257,12 +269,14 @@ SOURCES = {
         convert_python_tests,
         E2EGIT_LARGE_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_e2egit-large",
-            title="DCAgent/exp_rpt_e2egit-large",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_e2egit-large",
+            upstream_name="DCAgent/exp_rpt_e2egit-large",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=4998,
             notes=(
                 "Self-contained pytest tasks. Empty and trivial submissions failed all 10 sampled "
                 "tasks; exact instruction dedup handles repeated katas."
@@ -275,12 +289,14 @@ SOURCES = {
         convert_python_tests,
         MULTIFILE_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_multifile-v3",
-            title="DCAgent/exp_rpt_multifile-v3",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_multifile-v3",
+            upstream_name="DCAgent/exp_rpt_multifile-v3",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=4843,
             notes=(
                 "Self-contained multi-file pytest tasks. In a 10-task sample, empty and trivial "
                 "submissions failed every task. Kept with the kata tag."
@@ -293,12 +309,14 @@ SOURCES = {
         convert_python_tests,
         PYMETHODS_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_pymethods2test-v3",
-            title="DCAgent/exp_rpt_pymethods2test-v3",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_pymethods2test-v3",
+            upstream_name="DCAgent/exp_rpt_pymethods2test-v3",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=500,
             notes=(
                 "Self-contained pytest katas with shipped Python oracles. All 10 sampled oracles "
                 "passed, while empty and trivial submissions failed."
@@ -311,12 +329,14 @@ SOURCES = {
         convert_python_tests,
         PYMETHODS_LARGE_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_pymethods2test-large-v2",
-            title="DCAgent/exp_rpt_pymethods2test-large-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_pymethods2test-large-v2",
+            upstream_name="DCAgent/exp_rpt_pymethods2test-large-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=4991,
             notes=(
                 "Self-contained pytest katas with shipped Python oracles. All 10 sampled oracles "
                 "passed, while empty and trivial submissions failed."
@@ -329,12 +349,14 @@ SOURCES = {
         convert_unitsyn,
         UNITSYN_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_unitsyn-python-v4",
-            title="DCAgent/exp_rpt_unitsyn-python-v4",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_unitsyn-python-v4",
+            upstream_name="DCAgent/exp_rpt_unitsyn-python-v4",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=491,
             notes=(
                 "Self-contained pytest katas with shipped Python oracles. The standardized mode "
                 "passed all 10 sampled oracles and rejected all 10 empty submissions."
@@ -347,12 +369,14 @@ SOURCES = {
         convert_python_tests,
         UNITSYN_LARGE_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_unitsyn-python-large-v2",
-            title="DCAgent/exp_rpt_unitsyn-python-large-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_unitsyn-python-large-v2",
+            upstream_name="DCAgent/exp_rpt_unitsyn-python-large-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=4991,
             notes=(
                 "Self-contained pytest katas with shipped Python oracles. All 10 sampled oracles "
                 "passed, while empty and trivial submissions failed."
@@ -365,12 +389,14 @@ SOURCES = {
         convert_python_tests,
         STACK_PYTEST_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:DCAgent__exp_rpt_stack-pytest-v2",
-            title="DCAgent/exp_rpt_stack-pytest-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="DCAgent__exp_rpt_stack-pytest-v2",
+            upstream_name="DCAgent/exp_rpt_stack-pytest-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
-            count=500,
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
                 "failed every task. Kept with the kata tag."
@@ -394,7 +420,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=PYTHON_TESTS_CONTROLS,
-                grader=GRADER_PACKAGES,
+                grader=source.grader,
             ),
         )
         for name, source in SOURCES.items()

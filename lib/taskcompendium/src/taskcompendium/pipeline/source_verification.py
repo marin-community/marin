@@ -4,7 +4,6 @@
 """Use sampled controls to skip validation, falling back to checking each task."""
 
 import json
-import re
 import sys
 import time
 from collections.abc import Iterator, Mapping
@@ -144,6 +143,7 @@ def verification_identity(suite: CheckSuite, policy: SourceVerificationPolicy) -
         {
             "revision": SOURCE_VERIFICATION_REVISION,
             "suite": {"id": suite.id, "revision": suite.revision, "parameters": suite.parameters},
+            "runtime": suite.runtime_parameters,
             "function": callable_identity(function),
             "python": sys.version,
             # A distribution can report no name or version (an editable or partly
@@ -154,18 +154,6 @@ def verification_identity(suite: CheckSuite, policy: SourceVerificationPolicy) -
             "policy": asdict(policy),
         }
     )
-
-
-def _reusable_runtime(suite: CheckSuite) -> bool:
-    # Online graders do not declare an immutable remote model deployment.
-    if suite.parameters.get("network") == "allow" or "judge_base_url" in suite.parameters:
-        return False
-    # A local QEMU path can change without changing its name. The immutable
-    # worker image identifies the packaged kernel, rootfs and QEMU runtime.
-    if suite.parameters.get("backend") == "qemu":
-        worker = suite.parameters.get("worker_image")
-        return isinstance(worker, str) and re.fullmatch(r".+@sha256:[0-9a-f]{64}", worker) is not None
-    return True
 
 
 def saved_trials(report_path: str, *, identity: str, attempts: int) -> dict[tuple[str, int], SavedTrial]:
@@ -342,7 +330,7 @@ def _verify_sample_with_evidence(
             ):
                 raise ValueError("Saved trial does not match the exact selected task and verification identity")
             history.extend(saved.history)
-            if _complete_trial(saved.trial) and _reusable_runtime(suite):
+            if _complete_trial(saved.trial) and suite.reuse_trials:
                 trials.append(saved.trial)
                 evidence.append(saved.evidence)
                 metrics.update_counter("verification/reused_attempts", 1)

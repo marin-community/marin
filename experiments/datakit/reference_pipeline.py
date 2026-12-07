@@ -458,11 +458,6 @@ def select_sources(names: list[str] | None = None) -> dict[str, StepSpec]:
     return sources
 
 
-def default_sources() -> dict[str, StepSpec]:
-    """Every ``all_sources()`` entry, mapped to its normalize StepSpec."""
-    return select_sources(None)
-
-
 def _build_embed_step(name: str, normalize_step: StepSpec, scale: PipelineScale, output_prefix: str | None) -> StepSpec:
     return StepSpec(
         name=f"datakit/embed/{name}",
@@ -808,6 +803,9 @@ def decontamination_steps(
 
     worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
     eval_root = eval_corpus_root()
+    storage_prefix = marin_prefix()
+    atlas_root = prefix_join("mirror://" if storage_prefix.startswith("gs://") else storage_prefix, COVERAGE_RELATIVE)
+    atlas_sources = reference_catalog()
     bloom = build_eval_bloom_step(
         name="datakit/bloom/_combined_fixed",
         output_path_prefix=output_prefix,
@@ -825,10 +823,10 @@ def decontamination_steps(
         required_eval_corpus_version=EVAL_CORPUS_VERSION,
         additional_required_eval_manifests=(
             RequiredEvalManifest(
-                path=prefix_join(prefix_join(marin_prefix(), COVERAGE_RELATIVE), COVERAGE_MANIFEST),
+                path=prefix_join(atlas_root, COVERAGE_MANIFEST),
                 version=COVERAGE_VERSION,
-                names=tuple(source.name for source in reference_catalog()),
-                source_catalog_sha256=reference_sources_sha256(reference_catalog()),
+                names=tuple(source.name for source in atlas_sources),
+                source_catalog_sha256=reference_sources_sha256(atlas_sources),
             ),
         ),
         best_effort_eval_suite=BestEffortEvalSuite(

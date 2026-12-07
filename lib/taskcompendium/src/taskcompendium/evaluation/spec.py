@@ -7,13 +7,14 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from shellbox.machine import NetworkPolicy
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ConversationInput
 
-EVALUATION_SCHEMA_VERSION = 3
+EVALUATION_SCHEMA_VERSION = 4
 type ResponseSelection = Literal[
-    "combine", "final_only", "final_or_complete_reasoning", "final_or_complete_boxed_reasoning"
+    "combine", "final_only", "final_or_complete_reasoning", "final_or_complete_boxed_reasoning", "provider_response"
 ]
 
 
@@ -22,6 +23,11 @@ class OperationKind(StrEnum):
     TEXT_GENERATION = "text_generation"
     CHOICE_LIKELIHOOD = "choice_likelihood"
     CONTINUATION_LIKELIHOOD = "continuation_likelihood"
+    AGENT_EPISODE = "agent_episode"
+
+
+GENERATION_OPERATIONS = (OperationKind.CHAT_GENERATION, OperationKind.TEXT_GENERATION, OperationKind.AGENT_EPISODE)
+CHAT_OPERATIONS = (OperationKind.CHAT_GENERATION, OperationKind.AGENT_EPISODE)
 
 
 class EvaluationModel(BaseModel):
@@ -39,7 +45,7 @@ class ChatGeneration(EvaluationModel):
     kind: Literal[OperationKind.CHAT_GENERATION] = OperationKind.CHAT_GENERATION
     variants: tuple[ChatPromptVariant, ...] = ()
     prompt_selection: Literal["fixed", "fit_context"] = "fixed"
-    response_selection: ResponseSelection = "combine"
+    response_selection: ResponseSelection
     historical_assistant_reasoning: Literal["omit", "empty"] = "omit"
 
     @model_validator(mode="after")
@@ -83,8 +89,103 @@ class ContinuationLikelihood(EvaluationModel):
     request: LikelihoodRequest
 
 
+class EpisodeLimits(EvaluationModel):
+    """Episode limits with RolloutEngine's meanings; ``None`` sets no limit."""
+
+    max_turns: int | None = Field(gt=0)
+    max_total_tokens: int | None = Field(gt=0)
+    model_turn_timeout: float | None = Field(gt=0)
+    total_turn_timeout: float | None = Field(gt=0)
+    """The agent's time budget. Reaching it ends the episode, which is still graded."""
+    verifier_timeout: float | None = Field(gt=0)
+    attempt_timeout: float | None = Field(gt=0)
+    """The infrastructure backstop. An expired attempt is an infrastructure failure, retried on resume."""
+
+    @model_validator(mode="after")
+    def check_backstop(self) -> "EpisodeLimits":
+        agent, verifier, attempt = self.total_turn_timeout, self.verifier_timeout, self.attempt_timeout
+        if agent is not None and verifier is not None and attempt is not None and agent + verifier >= attempt:
+            raise ValueError("The attempt timeout must exceed the agent and verifier timeouts")
+        return self
+
+
+class EpisodeInputs(EvaluationModel):
+    """One task's episode settings. Set values replace the protocol's limits and the run's machine resources."""
+
+    agent_timeout: float | None = Field(default=None, gt=0)
+    verifier_timeout: float | None = Field(default=None, gt=0)
+    cpus: int | None = Field(default=None, gt=0)
+    memory_mb: int | None = Field(default=None, gt=0)
+    storage_mb: int | None = Field(default=None, gt=0)
+    gpus: int = Field(default=0, ge=0)
+    network: NetworkPolicy | None = None
+
+
+class ShellAgent(EvaluationModel):
+    """RolloutEngine's shell harness: one shell tool on the task machine, without a per-command timeout."""
+
+    kind: Literal["shell"] = "shell"
+
+
+class TerminusAgent(EvaluationModel):
+    """Harbor's Terminus 2, driving a tmux session with its JSON response format."""
+
+    kind: Literal["terminus-2"] = "terminus-2"
+
+
+class PiAgent(EvaluationModel):
+    """Harbor's Pi coding agent, run from the task image, which must provide it.
+
+    Pi chooses its own sampling and output limits, so the protocol's sampling does not apply to its
+    requests; the protocol's ``max_tokens`` is the per-reply limit Pi is configured with. ``version``,
+    when set, must equal the image's Pi version. ``thinking`` is Pi's ``--thinking`` level. Pi compacts
+    its history when fewer than ``compaction_reserve_tokens`` of its context are free, by default the
+    per-reply limit. ``setup_timeout`` bounds Pi's setup in the task machine.
+    """
+
+    kind: Literal["pi"] = "pi"
+    version: str | None = Field(default=None, min_length=1)
+    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh"] | None = None
+    compaction_reserve_tokens: int | None = Field(default=None, gt=0)
+    setup_timeout: float | None = Field(default=None, gt=0)
+
+
+class MiniSweAgent(EvaluationModel):
+    """mini-swe-agent 2.1.0 as Harbor runs it: one ``bash`` tool, each command in a fresh subshell.
+
+    Like Pi, it sends its own requests, so the protocol's sampling does not apply to them; the protocol's
+    ``max_tokens`` is the largest reply it asks for.
+    """
+
+    kind: Literal["mini-swe-agent"] = "mini-swe-agent"
+
+
+EpisodeAgent = Annotated[ShellAgent | TerminusAgent | PiAgent | MiniSweAgent, Field(discriminator="kind")]
+
+
+class AgentEpisode(EvaluationModel):
+    """Run ``harness`` on a task machine, then grade the episode."""
+
+    kind: Literal[OperationKind.AGENT_EPISODE] = OperationKind.AGENT_EPISODE
+    harness: EpisodeAgent
+    limits: EpisodeLimits
+    max_input_tokens: int | None = Field(default=None, gt=0)
+    """The agent's context limit, when the protocol caps it below the served context window."""
+
+    def limits_for(self, inputs: EpisodeInputs) -> EpisodeLimits:
+        """The protocol's limits with the task's own agent and verifier timeouts."""
+        return EpisodeLimits.model_validate(
+            {
+                **self.limits.model_dump(),
+                **({} if inputs.agent_timeout is None else {"total_turn_timeout": inputs.agent_timeout}),
+                **({} if inputs.verifier_timeout is None else {"verifier_timeout": inputs.verifier_timeout}),
+            }
+        )
+
+
 Operation = Annotated[
-    ChatGeneration | TextGeneration | ChoiceLikelihood | ContinuationLikelihood, Field(discriminator="kind")
+    ChatGeneration | TextGeneration | ChoiceLikelihood | ContinuationLikelihood | AgentEpisode,
+    Field(discriminator="kind"),
 ]
 
 
@@ -93,7 +194,7 @@ class CohortOrder(StrEnum):
 
     ``SHUFFLED`` sorts rows by a hash of their source row, so a limit selects a fixed uniform sample. The hash
     keys on the row's file position, so the sample is fixed per corpus revision: an upstream insert or delete
-    reshuffles which rows a limit selects, and also changes the protocol's expected population.
+    reshuffles which rows a limit selects.
     """
 
     SOURCE = "source"
@@ -143,6 +244,7 @@ class ContextPolicy(EvaluationModel):
     """Resolve a generation budget and admit prompts using the run's tokenizer."""
 
     output_fit: OutputFit = OutputFit.SHRINK
+    overflow: Literal["exclude", "error"] = Field(default="exclude", exclude_if=lambda value: value == "exclude")
     context_reserve: int = Field(default=64, ge=0)
     output_budget: OutputBudget | None = None
     prefix_probe: PrefixProbe | None = None
@@ -161,6 +263,8 @@ class EvaluationItem(EvaluationModel):
     groups: dict[str, str] = Field(default_factory=dict)
     reference_text: str | None = None
     prompt_characters: int | None = Field(default=None, ge=0)
+    episode: EpisodeInputs | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Required by, and only allowed for, an agent episode."""
 
     @property
     def source_ordinal(self) -> int:
@@ -196,10 +300,21 @@ class MetricKind(StrEnum):
     CONTINUOUS = "continuous"
 
 
+class TrialAggregation(StrEnum):
+    """How one item's trials combine into its score."""
+
+    MEAN = "mean"
+    MAX = "max"
+    """The item scores its best trial; over a binary metric and k trials this is pass@k."""
+
+
 class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
+    trial_aggregation: TrialAggregation = Field(
+        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
+    )
 
 
 class Metrics:
@@ -243,7 +358,7 @@ class LikelihoodMetric(EvaluationModel):
 class EvaluationProtocol(EvaluationModel):
     """The immutable benchmark settings needed to execute and interpret individual attempts."""
 
-    schema_version: Literal[3] = EVALUATION_SCHEMA_VERSION
+    schema_version: Literal[4] = EVALUATION_SCHEMA_VERSION
     benchmark: str
     version: str
     operation: OperationKind
@@ -254,7 +369,6 @@ class EvaluationProtocol(EvaluationModel):
     num_fewshot: int | None = Field(default=None, ge=0)
     requires_judge: bool = False
     summary: SummaryKind
-    expected_population: int = Field(gt=0)
     context_window: int | None = Field(default=None, gt=0)
     cohort: CohortPolicy = Field(default_factory=CohortPolicy)
     context_policy: ContextPolicy | None = None
@@ -265,13 +379,18 @@ class EvaluationProtocol(EvaluationModel):
         names = [metric.name for metric in self.metrics]
         if len(names) != len(set(names)) or self.primary_metric not in names:
             raise ValueError("Evaluation metrics must be unique and include the primary metric")
-        if (self.operation in ("chat_generation", "text_generation")) != (self.sampling is not None):
+        if (self.operation in GENERATION_OPERATIONS) != (self.sampling is not None):
             raise ValueError("Only generation protocols declare sampling settings")
+        if self.operation == OperationKind.AGENT_EPISODE and self.context_policy is not None:
+            raise ValueError("Agent harnesses build their own prompts, so agent episodes have no context policy")
         if self.operation in ("choice_likelihood", "continuation_likelihood"):
             if {metric.name for metric in self.likelihood_metrics} != set(names):
                 raise ValueError("Each likelihood metric must declare its normalization")
         elif self.likelihood_metrics:
             raise ValueError("Generation protocols cannot declare likelihood metrics")
+        for metric in self.metrics:
+            if metric.trial_aggregation is TrialAggregation.MAX and metric.kind is not MetricKind.BINARY:
+                raise ValueError(f"{metric.name} takes the best of an item's trials and must be binary")
         return self
 
     @property

@@ -8,22 +8,26 @@ Grafana, which is the most expensive place to find out."""
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import duckdb
 import httpx
 import pyarrow as pa
+import pytest
 import yaml
 from config import CLUSTERS, K8S_CLUSTERS, ClusterTarget
 from conftest import bridge_config, healthy_k8s_routes, k8s_api, make_k8s_source
 from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
+from fleet_allocated_observability import GENERATIONS, fleet_allocated_dataset
 from github_source import GithubSource
+from iris_source import PeerPreemptibleCapacity
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
+from segment_backlog import TableStorageStats, table_segment_rows
 from server import create_app
 from starlette.testclient import TestClient
 from training_observability import training_overview_dataset
@@ -37,7 +41,8 @@ EXPRESSION_UID = "__expr__"
 # Grafana's built-in fan-out datasource: the panel's targets each name a real one.
 MIXED_DATASOURCE = "-- Mixed --"
 VALID_SEVERITIES = {"critical", "warning"}
-STORAGE_QUOTA_EXCEEDED_FRACTION = 1.0
+CHECKPOINT_ALERT_UID = "iris-controller-checkpoint-failed"
+CHECKPOINT_METRIC = "iris_controller_checkpoint_upload_success"
 
 
 def _stitched_dashboards() -> dict[str, dict]:
@@ -136,13 +141,17 @@ def test_alert_rules_have_resolvable_datasources_and_refids():
 
 
 def test_alert_rules_define_nodata_and_error_behavior():
-    # Most alert endpoints return explicit zeros when healthy. The storage rules
-    # stay normal until the optional CoreWeave collector writes its first rows.
+    # Most alert endpoints return explicit zeros when healthy.
     for rule in _rules():
-        optional_metrics = rule["uid"].startswith("coreweave-storage-") or rule["uid"] == "node-runtime-filesystem-full"
-        expected_no_data = "OK" if optional_metrics else "Alerting"
+        no_data_ok = rule["uid"].startswith("coreweave-storage-") or rule["uid"] in {
+            "iris-preemptible-capacity-high",
+            "node-runtime-filesystem-full",
+            CHECKPOINT_ALERT_UID,
+        }
+        expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        assert rule["execErrState"] == "Alerting", rule["uid"]
+        expected_error = "KeepLast" if rule["labels"].get("notification") == "storage-daily" else "Alerting"
+        assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
 
@@ -164,6 +173,19 @@ class _FakeIris:
             }
         ]
 
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
+        return [
+            PeerPreemptibleCapacity(
+                cluster="cw-a",
+                chip_type="gb200",
+                idle=1,
+                batch=2,
+                scavenger=1,
+                total=8,
+                alert_capacity_percent=50.0,
+            )
+        ]
+
 
 class _FakeFinelog:
     def __init__(self, name: str) -> None:
@@ -183,6 +205,8 @@ class _FakeFinelog:
         )
 
     def query(self, sql: str, *, max_rows: int) -> pa.Table:
+        if CHECKPOINT_METRIC in sql:
+            return pa.table({"cluster": ["cw-rno2a"], "value": [0]})
         if "node_filesystem_available_bytes" in sql:
             return pa.table(
                 {"cluster": ["cw-a"], "node": ["n1"], "node_uid": ["uid1"], "mountpoint": ["/"], "value": [0.5]}
@@ -191,13 +215,19 @@ class _FakeFinelog:
             return pa.table(
                 {
                     "region": ["US-EAST-02A"],
+                    "storage_class": ["STANDARD"],
+                    "current_value": [0.81],
                     "value": [0.81],
+                    "forecast_72h": [0.81],
                 }
             )
         return pa.table({})
 
     def relay_status(self) -> tuple[RelaySenderStatus, ...]:
         return ()
+
+    def table_segments(self) -> tuple[TableStorageStats, ...]:
+        return (TableStorageStats("log", 40, (28, 12), row_count=9, byte_size=4096),)
 
 
 class _UnavailableFinelog(_FakeFinelog):
@@ -234,6 +264,36 @@ def test_every_rule_query_url_answers_on_the_bridge():
             response = client.get(url, params=params)
             assert response.status_code == 200, f"{rule['uid']}: GET {url} -> {response.status_code}"
             assert response.json(), f"{rule['uid']}: GET {url} returned no rows"
+
+
+def test_controller_checkpoint_alert_tracks_latest_attempt_per_cluster():
+    (rule,) = [rule for rule in _rules() if rule["uid"] == CHECKPOINT_ALERT_UID]
+    sql = rule["data"][0]["model"]["url_options"]["params"][0]["value"]
+    database = duckdb.connect()
+    database.execute(
+        'CREATE TABLE "telemetry_v1.iris" '
+        "(cluster VARCHAR, service VARCHAR, name VARCHAR, value DOUBLE, timestamp_ms BIGINT, seq BIGINT)"
+    )
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    database.executemany(
+        'INSERT INTO "telemetry_v1.iris" VALUES (?, ?, ?, ?, ?, ?)',
+        [
+            ("cw-rno2a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 120_000, 1),
+            ("cw-rno2a", "iris-controller", CHECKPOINT_METRIC, 1, now_ms - 60_000, 2),
+            ("cw-us-east-02a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 30_000, 3),
+            ("cw-us-east-08a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 14_400_000, 4),
+            ("cw-rno2a", "iris-controller", "unrelated_metric", 0, now_ms, 5),
+            ("cw-us-west-04a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 5_400_000, 6),
+        ],
+    )
+
+    assert dict(database.execute(sql).fetchall()) == {
+        "cw-rno2a": 0,
+        "cw-us-east-02a": 1,
+        "cw-us-west-04a": 1,
+    }
+    database.execute('DELETE FROM "telemetry_v1.iris"')
+    assert database.execute(sql).fetchall() == []
 
 
 def test_configured_finelog_query_dependent_alerts_stay_normal_when_query_path_is_unavailable():
@@ -275,6 +335,7 @@ def test_policies_reference_provisioned_contact_points():
         for route in policy.get("routes", []):
             assert route["receiver"] in contact_points
             assert set(route.get("mute_time_intervals", ())) <= mute_timings
+            assert set(route.get("active_time_intervals", ())) <= mute_timings
 
 
 def test_warning_alerts_remain_visible_without_notifications():
@@ -287,7 +348,9 @@ def test_warning_alerts_remain_visible_without_notifications():
 
     assert routes_by_severity["critical"].get("mute_time_intervals") is None
     assert routes_by_severity["warning"]["mute_time_intervals"] == ["dashboard-only"]
-    (dashboard_only,) = _load(ALERTING / "mute-timings.yaml")["muteTimes"]
+    dashboard_only = next(
+        timing for timing in _load(ALERTING / "mute-timings.yaml")["muteTimes"] if timing["name"] == "dashboard-only"
+    )
     assert dashboard_only["time_intervals"] == [
         {
             "times": [{"start_time": "00:00", "end_time": "24:00"}],
@@ -296,92 +359,194 @@ def test_warning_alerts_remain_visible_without_notifications():
     ]
 
 
-def test_coreweave_storage_capacity_pages_critical_ops():
-    (rule,) = [rule for rule in _rules() if rule["uid"] == "coreweave-storage-capacity"]
+def test_coreweave_storage_capacity_deduplicates_retries_before_paging():
+    rule = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-capacity")
     source, threshold = rule["data"]
     sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
-
-    assert rule["for"] == "5m"
-    assert rule["noDataState"] == "OK"
-    assert rule["labels"] == {"severity": "critical"}
-    assert source["datasourceUid"] == "finelog-marin"
-    assert {column["selector"] for column in source["model"]["columns"]} == {"region", "value"}
-    assert threshold["model"]["conditions"][0]["evaluator"] == {
-        "type": "gt",
-        "params": [STORAGE_QUOTA_EXCEEDED_FRACTION],
-    }
-
-    (policy,) = _load(ALERTING / "policies.yaml")["policies"]
-    routes = policy["routes"]
-    route = next(route for route in routes if route["object_matchers"] == [["severity", "=", "critical"]])
-    assert route["receiver"] == "ops-critical"
-    assert "mute_time_intervals" not in route
-
+    sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-11-20 12:00:00+00:00'")
     database = _storage_usage_database()
     database.executemany(
         'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "bucket",
-                "STANDARD",
-                120.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                1,
-            ),
-            (
-                "coreweave",
-                "quota_bytes",
-                "US-EAST-02A",
-                None,
-                "STANDARD",
-                100.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                2,
-            ),
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "deleted-bucket",
-                "STANDARD",
-                70.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                5,
-            ),
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "bucket",
-                "STANDARD",
-                80.0,
-                "2026-08-26 09:00:00+00",
-                "2026-08-27 11:00:00+00",
-                3,
-            ),
-            (
-                "coreweave",
-                "quota_bytes",
-                "US-EAST-02A",
-                None,
-                "STANDARD",
-                100.0,
-                "2026-08-26 09:00:00+00",
-                "2026-08-27 11:00:00+00",
-                4,
-            ),
+            ("coreweave", metric, zone, bucket, "STANDARD", value, timestamp, timestamp, seq)
+            for timestamp, zone, buckets, quota in [
+                ("2026-11-20 00:00:00+00", "US-EAST-02A", {"deleted": 0}, 100),
+                ("2026-11-20 08:00:00+00", "US-EAST-02A", {"bucket": 40}, 100),
+                ("2026-11-20 12:00:00+00", "US-EAST-02A", {"bucket": 60}, 100),
+                ("2026-11-20 12:00:00+00", "US-EAST-08A", {"bucket": 120}, 100),
+            ]
+            for metric, bucket, value in [
+                *[("used_bytes", bucket, value) for bucket, value in buckets.items()],
+                ("quota_bytes", None, quota),
+            ]
+            for seq in (1, 2)
         ],
     )
-    assert database.execute(sql).fetchall() == [("US-EAST-02A", 0.8)]
+
+    result = database.execute(sql).fetch_arrow_table().to_pylist()
+    assert next(row["value"] for row in result if row["region"] == "US-EAST-02A") > 1
+    (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
+    evaluator = threshold["model"]["conditions"][0]["evaluator"]
+    assert evaluator["type"] == "gt"
+    assert sorted((row["region"], row[numeric_column["selector"]]) for row in result) == [
+        ("US-EAST-02A", 0.6),
+        ("US-EAST-08A", 1.2),
+    ]
+    assert [row["region"] for row in result if row[numeric_column["selector"]] > evaluator["params"][0]] == [
+        "US-EAST-08A"
+    ]
+    route = _route_for(rule)
+    assert route["receiver"] == "ops-critical"
+    assert "mute_time_intervals" not in route
 
 
-def test_coreweave_storage_alert_notifies_slack_when_collection_is_missing_for_24_hours():
+@pytest.mark.parametrize(
+    ("usage", "hours_before_latest", "quota", "age_hours", "source_lag_hours", "projected_fraction"),
+    [
+        pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 100, 0, 0, 2.0, id="rapid-growth"),
+        pytest.param([20, 21, 22, 23], [12, 8, 4, 0], 100, 0, 0, 0.29, id="ample-headroom"),
+        pytest.param([80] * 4, [12, 8, 4, 0], 100, 0, 0, 0.8, id="flat"),
+        pytest.param([80, 60, 40, 20], [12, 8, 4, 0], 100, 0, 0, 0.2, id="shrinking"),
+        pytest.param([20, 30], [4, 0], 100, 0, 0, 0.3, id="insufficient-history"),
+        pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 100, 13, 0, None, id="stale"),
+        pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 100, 0, 13, None, id="stale-source"),
+        pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 400, 0, 0, 0.5, id="quota-increased"),
+        pytest.param(
+            [20] * 12 + [20, 30, 40, 50, 60, 70, 80],
+            list(range(72, -1, -4)),
+            100,
+            0,
+            0,
+            1.4,
+            id="recent-acceleration",
+        ),
+        pytest.param(
+            list(range(80, 99, 2)) + [98] * 9,
+            list(range(72, -1, -4)),
+            100,
+            0,
+            0,
+            1.04,
+            id="long-trend",
+        ),
+        pytest.param([20, 40, 80], [15, 10, 0], 100, 0, 0, 1.76, id="observed-irregular-cadence"),
+        pytest.param([20, 40, 80], [15, 10, 0], 100, 8, 0, 2.08, id="forecast-includes-sample-age"),
+    ],
+)
+def test_coreweave_storage_growth_projects_recent_trends(
+    usage, hours_before_latest, quota, age_hours, source_lag_hours, projected_fraction
+):
+    rule = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-growth")
+    source, threshold = rule["data"]
+    sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-11-20 12:00:00+00:00'")
+    database = _storage_usage_database()
+    rows = []
+    for hours_ago, sample_usage in zip(hours_before_latest, usage, strict=True):
+        timestamp = now - timedelta(hours=hours_ago + age_hours)
+        observed_at = timestamp - timedelta(hours=source_lag_hours)
+        for metric, bucket, value in [
+            ("used_bytes", "bucket-a", sample_usage * 0.4),
+            ("used_bytes", "bucket-b", sample_usage * 0.6),
+            ("quota_bytes", None, quota if hours_ago == 0 else 100),
+        ]:
+            # A retried collection supersedes the earlier rows, including its quota.
+            for seq, sample in [(1, 1_000_000.0), (2, value)]:
+                rows.append(
+                    ("coreweave", metric, "US-EAST-02A", bucket, "STANDARD", sample, observed_at, timestamp, seq)
+                )
+    database.executemany('INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', rows)
+
+    result = database.execute(sql).fetch_arrow_table().to_pylist()
+
+    if projected_fraction is None:
+        assert result == []
+    else:
+        (row,) = result
+        assert (row["region"], row["storage_class"]) == ("US-EAST-02A", "STANDARD")
+        assert row["current_value"] == pytest.approx(usage[-1] / quota)
+        (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
+        value = row[numeric_column["selector"]]
+        assert value == pytest.approx(projected_fraction)
+        evaluator = threshold["model"]["conditions"][0]["evaluator"]
+        assert evaluator["type"] == "gt"
+        assert (value > evaluator["params"][0]) == (projected_fraction > 1)
+
+
+def test_coreweave_storage_growth_does_not_invent_growth_from_replayed_observations():
+    rule = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-growth")
+    source = rule["data"][0]
+    sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
+    sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-11-20 12:00:00+00:00'")
+    database = _storage_usage_database()
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    database.executemany(
+        'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            ("coreweave", metric, "US-EAST-02A", bucket, "STANDARD", value, now - timedelta(hours=2), collected_at, seq)
+            for seq in range(7)
+            for collected_at in [now - timedelta(minutes=10 * seq)]
+            for metric, bucket, value in [("used_bytes", "bucket", 80 - seq), ("quota_bytes", None, 100)]
+        ],
+    )
+
+    assert database.execute(sql).fetchall() == [("US-EAST-02A", "STANDARD", 0.8, 0.8, 0.8)]
+
+
+def test_coreweave_storage_headroom_warns_when_quota_may_run_out_within_72_hours():
+    rule = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-headroom")
+    source, threshold = rule["data"]
+    sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
+    sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-11-20 12:00:00+00:00'")
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    database = _storage_usage_database()
+    database.executemany(
+        'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            ("coreweave", metric, zone, bucket, storage_class, value, timestamp, timestamp, 1)
+            for zone, storage_class, age_hours, samples in [
+                ("US-EAST-02A", "STANDARD", 0, [58, 62, 66, 70]),  # Exhausts in 60 hours.
+                ("US-EAST-02A", "INFREQUENT", 0, [95, 95, 95, 95]),
+                ("US-EAST-04A", "STANDARD", 0, [77, 79, 81, 83]),  # Exhausts in 68 hours.
+                ("US-EAST-06A", "STANDARD", 0, [75, 77, 79, 81]),  # Exhausts in 76 hours.
+                ("US-EAST-08A", "STANDARD", 0, [74, 80, 86, 92]),  # Exhausts in about 11 hours.
+                ("US-WEST-01A", "STANDARD", 0, [99, 98, 97, 96]),
+                ("US-WEST-02A", "STANDARD", 0, [98, 99, 100, 101]),  # Already over quota.
+                ("US-WEST-04A", "STANDARD", 13, [74, 80, 86, 92]),
+            ]
+            for hours_ago, usage in zip((24, 16, 8, 0), samples, strict=True)
+            for timestamp in [now - timedelta(hours=hours_ago + age_hours)]
+            for metric, bucket, value in [("used_bytes", "bucket", usage), ("quota_bytes", None, 100)]
+        ],
+    )
+
+    result = database.execute(sql).fetch_arrow_table().to_pylist()
+    (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
+    evaluator = threshold["model"]["conditions"][0]["evaluator"]
+    assert evaluator["type"] == "gte"
+    assert sorted(
+        (row["region"], row["storage_class"])
+        for row in result
+        if (value := row[numeric_column["selector"]]) is not None and value >= evaluator["params"][0]
+    ) == [("US-EAST-02A", "STANDARD"), ("US-EAST-04A", "STANDARD"), ("US-EAST-08A", "STANDARD")]
+
+
+def test_coreweave_storage_warning_routes():
+    growth = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-growth")
+    growth_route = _route_for(growth)
+    assert growth_route["receiver"] == "ops-slack"
+    assert not growth_route.get("active_time_intervals")
+    assert not growth_route.get("mute_time_intervals")
+
+    headroom = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-headroom")
+    headroom_route = _route_for(headroom)
+    assert headroom_route["receiver"] == "ops-slack"
+    assert headroom_route.get("active_time_intervals")
+    assert not headroom_route.get("mute_time_intervals")
+
+
+def test_coreweave_storage_alert_notifies_slack_when_collection_is_missing_for_12_hours():
     (rule,) = [rule for rule in _rules() if rule["uid"] == "coreweave-storage-telemetry-stale"]
     source, threshold = rule["data"]
     sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
@@ -394,8 +559,8 @@ def test_coreweave_storage_alert_notifies_slack_when_collection_is_missing_for_2
 
     sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-08-27 12:00:00+00:00'")
     for collected_at, expected in [
-        ("2026-08-26 13:00:00+00", []),
-        ("2026-08-26 11:00:00+00", [(1,)]),
+        ("2026-08-27 10:00:00+00", []),
+        ("2026-08-26 23:00:00+00", [(1,)]),
     ]:
         database = _storage_usage_database()
         database.execute(
@@ -518,6 +683,17 @@ def test_clusters_dashboard_shows_finelog_fleet_health():
     assert panel["datasource"]["uid"] == "finelog-marin"
     selectors = {column["selector"] for column in panel["targets"][0]["columns"]}
     assert {"cluster", "server", "responsive", "ready", "desired", "latency_ms"} <= selectors
+
+
+def test_table_segments_panel_selects_the_columns_the_bridge_serves():
+    (panel,) = [
+        panel
+        for panel in _all_panels(_stitched_dashboards()["clusters.json"])
+        if any(target.get("url") == "/table_segments" for target in panel.get("targets", []))
+    ]
+    selectors = {column["selector"] for column in panel["targets"][0]["columns"]}
+    (row,) = table_segment_rows([TableStorageStats("log", 40, (28, 12), row_count=9, byte_size=4096)])
+    assert selectors == set(row)
 
 
 def test_clusters_dashboard_shows_finelog_forwarding_failures_and_drops():
@@ -1214,3 +1390,46 @@ def test_training_moe_health_queries_show_routing_signals():
     assert query("token_drops") == [(at, 0.04, 0.03, 0.02, 0.07)]
     assert query("router_health") == [(at, 5.93, 390.0, -380.0, 25.0, -31.0, 5.92, 400.0, -400.0)]
     assert query("parameter_norms") == [(at, 4800.0, 200.0)]
+
+
+UTILIZATION = DASHBOARDS / "utilization.json"
+FLEET_ALLOCATED_URL = "/v1/fleet/allocated"
+
+
+def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]]]:
+    """Each panel addressing ``url``, with its target's query parameters."""
+    return [
+        (panel, {param["key"]: param["value"] for param in target["url_options"]["params"]})
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if target.get("url") == url
+    ]
+
+
+def test_fleet_utilization_uses_allocated_route_without_auto_refresh():
+    dashboard = json.loads(UTILIZATION.read_text())
+
+    assert dashboard.get("refresh", "") == ""
+    assert not [v for v in dashboard["templating"]["list"] if v.get("type") == "query"]
+    finelog_urls = {
+        target.get("url")
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if str((target.get("datasource") or panel.get("datasource") or {}).get("uid", "")).startswith("finelog-")
+    }
+    assert finelog_urls == {FLEET_ALLOCATED_URL}
+
+
+def test_fleet_utilization_panels_show_every_cluster_and_chip_type():
+    views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
+    targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
+    configured = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
+
+    assert targets
+    for panel, params in targets:
+        assert params["from"] == "${__from}" and params["to"] == "${__to}", panel["title"]
+        assert params["view"] in views, panel["title"]
+        # No dropdowns: every panel draws one row per cluster and chip type the bridge knows.
+        assert set(params["clusters"].split(",")) == configured, panel["title"]
+        assert params["generations"].split(",") == list(GENERATIONS), panel["title"]
+        assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]

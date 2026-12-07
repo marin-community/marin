@@ -10,10 +10,10 @@ from typing import Literal, NamedTuple, TypeAlias, cast, get_args
 import jax
 import jax.numpy as jnp
 from haliax.jax_utils import named_call
-from jax.sharding import NamedSharding, PartitionSpec as P
+from jax.sharding import PartitionSpec as P
 from jaxtyping import Array, Bool, Float, Int, Key
 
-from levanter.grug.sharding import _current_mesh, _drop_absent_mesh_axes
+from levanter.grug.sharding import _current_sharding
 from levanter.utils.activation import ActivationFunctionEnum
 
 _DEFAULT_EP_CAPACITY_FACTOR = 1.25
@@ -130,16 +130,21 @@ _CHECKPOINT_DISPATCH_INPUT = "grug_moe_dispatch_input"
 _CHECKPOINT_EXPERT_HIDDEN = "grug_moe_expert_hidden"
 _CHECKPOINT_DISPATCH_OUTPUT = "grug_moe_dispatch_output"
 _CHECKPOINT_MOE_OUTPUT = "grug_moe_output"
+_CHECKPOINT_SELECTED_EXPERTS = "grug_moe_selected_experts"
+# Integer routing maps (send slots, expert rows, group sizes); only ring_filtered tags them.
+_CHECKPOINT_ROUTING = "grug_moe_routing"
 
-# Checkpoint names every MoE backend tags on its dispatch tensors. A remat
-# policy of jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
-# keeps these alive for backward instead of re-running expert dispatch —
-# including the EP collectives — during the recompute.
+# Save the forward's top-k choice with the dispatch tensors so remat can reuse
+# both without repeating EP collectives. A near-tie can flip during recompute
+# and send the saved rows' gradients to other tokens and experts. The routing
+# maps are saved too, so the recompute skips the routing sorts as well.
 MOE_REMAT_SAVE_NAMES = (
+    _CHECKPOINT_SELECTED_EXPERTS,
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_EXPERT_HIDDEN,
     _CHECKPOINT_DISPATCH_OUTPUT,
     _CHECKPOINT_MOE_OUTPUT,
+    _CHECKPOINT_ROUTING,
 )
 
 
@@ -221,10 +226,8 @@ def split_moe_w13_output(
 
 
 def _init_weight(key: Key[Array, ""], shape: tuple[int, ...], std: float, spec: P) -> Float[Array, "..."]:
-    mesh = _current_mesh()
-    sharding = None if mesh.empty else NamedSharding(mesh, _drop_absent_mesh_axes(mesh, spec))
     # Sharding only after sampling leaves full expert-bank RNG temporaries on each chip.
-    return std * jax.random.truncated_normal(key, -3, 3, shape, out_sharding=sharding)
+    return std * jax.random.truncated_normal(key, -3, 3, shape, out_sharding=_current_sharding(spec))
 
 
 @named_call
@@ -235,6 +238,7 @@ def _prepare_moe_dispatch(
     token_valid: Bool[Array, "T"],
     *,
     num_experts: int,
+    combine_in_fp32: bool = False,
 ) -> tuple[
     Float[Array, "TK H"],
     Float[Array, "TK"],
@@ -253,7 +257,9 @@ def _prepare_moe_dispatch(
     token_ids = jnp.arange(tokens * topk, dtype=jnp.int32) // topk
     token_ids_sort = token_ids[sort_idx]
     x_sort = x[token_ids_sort]
-    w_sort = dispatch_weights[sort_idx].astype(x.dtype)
+    w_sort = dispatch_weights[sort_idx]
+    if not combine_in_fp32:
+        w_sort = w_sort.astype(x.dtype)
     group_sizes = jnp.bincount(expert_ids, length=num_experts).astype(jnp.int32)
     return x_sort, w_sort, token_ids_sort, group_sizes
 
