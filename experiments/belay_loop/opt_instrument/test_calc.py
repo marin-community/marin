@@ -244,3 +244,33 @@ def test_offset_adjusted_marks_tpu_vs_h100_passes_marginal():
     assert not offset_adjusted(0.0015, "h100", "v4-8")["passed"]      # raw +0.0015 fails whatever the adjustment
     assert offset_adjusted(-0.0035, "h100", "v4-8")["marginal"] is False  # pass, adjusted -0.0085: not marginal
     assert offset_adjusted(None, "v4-8", "h100") is None
+
+
+def test_subset_fit_recovers_mains_and_pairs_and_residual_sd():
+    """16-cell SCPN design (lead DECISIONS 10:10): an exact main + pairwise surface is recovered with zero residual;
+    a triple-interaction term shows up in the residual sd over 5 dof; with 6 cells the pairs are not identified."""
+    import itertools
+
+    from calc import subset_fit
+
+    main = {"S": -0.006, "C": -0.012, "P": -0.004, "N": -0.003}
+    pair = {"SC": 0.002, "CN": 0.006, "CP": 0.004}
+    cells = ["".join(c) for k in range(5) for c in itertools.combinations("SCPN", k)]
+    assert len(cells) == 16
+
+    def surface(key):
+        return 0.01 + sum(main[f] for f in key) + sum(v for p, v in pair.items() if set(p) <= set(key))
+
+    fit = subset_fit({k: surface(k) for k in cells})
+    assert fit["dof"] == 5 and fit["residual_sd"] < 1e-12
+    assert abs(fit["coef"]["C"] + 0.012) < 1e-12 and abs(fit["coef"]["CN"] - 0.006) < 1e-12
+    assert abs(fit["coef"]["SP"]) < 1e-12
+
+    vals = {k: surface(k) + (0.004 if k == "SCP" else 0.0) for k in cells}  # one triple effect
+    fit = subset_fit(vals)
+    assert fit["residual_sd"] > 0.001 and max(abs(r) for r in fit["residual"].values()) > 0.001
+
+    six = {k: surface(k) for k in ("", "S", "C", "P", "N", "SCPN")}
+    fit = subset_fit(six)
+    assert abs(fit["coef"]["S"] + 0.006) < 1e-12            # mains are fixed by the single-factor cells
+    assert fit["coef"]["SC"] is None and fit["dof"] == 0 and fit["residual_sd"] is None

@@ -247,3 +247,39 @@ def offset_adjusted(delta, cand_device, ctrl_device) -> dict | None:
     passed = float(delta) <= MARGINAL_ABOVE
     return {"adjusted": adj, "passed": passed, "marginal": passed and adj > MARGINAL_ABOVE, "label": "TPU vs H100: Δ+0.005" if sign > 0
             else "H100 vs TPU: Δ−0.005"}
+
+
+def subset_fit(values: dict, factors: str = "SCPN") -> dict:
+    """Least-squares fit of a 2^k subset design: value = b0 + sum_i main_i x_i + sum_{i<j} pair_ij x_i x_j, with x_i in
+    {0, 1} (1 = factor i on). `values` maps a subset key (letters of `factors` in any order; "" = none) to its value
+    (here Paloma delta vs none). Main effects are "adding i to none"; a pair is the extra from adding both i and j beyond
+    the two mains. Returns the coefficients, per-cell fitted values and residuals, and the residual sd over the
+    remaining degrees of freedom (16 cells - 11 parameters = 5 for SCPN; None if no dof is left). Rank-deficient
+    designs (too few cells) return None for the coefficients they cannot fix (lead DECISIONS 2026-12-07 10:10)."""
+    import itertools
+
+    for key in values:
+        assert set(key) <= set(factors) and len(set(key)) == len(key), f"bad subset key {key!r}"
+    pairs = list(itertools.combinations(factors, 2))
+    names = ["intercept"] + list(factors) + ["".join(p) for p in pairs]
+    keys = sorted(values, key=lambda k: (len(k), [factors.index(c) for c in k]))
+
+    def row(key):
+        on = set(key)
+        return [1.0] + [float(f in on) for f in factors] + [float(a in on and b in on) for a, b in pairs]
+
+    X = np.array([row(k) for k in keys])
+    y = np.array([float(values[k]) for k in keys])
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    fitted = X @ coef
+    rank = int(np.linalg.matrix_rank(X))
+    # a coefficient is identified when its unit vector lies in the row space of X
+    P = np.linalg.pinv(X) @ X
+    ident = [bool(np.allclose(P[:, j], np.eye(len(names))[:, j], atol=1e-8)) for j in range(len(names))]
+    dof = len(keys) - rank
+    resid = y - fitted
+    sd = float(np.sqrt(np.sum(resid ** 2) / dof)) if dof > 0 else None
+    return {"coef": {n: (float(c) if ok else None) for n, c, ok in zip(names, coef, ident)},
+            "fitted": {k: float(f) for k, f in zip(keys, fitted)},
+            "residual": {k: float(r) for k, r in zip(keys, resid)},
+            "residual_sd": sd, "dof": dof, "n_cells": len(keys), "rank": rank}
