@@ -49,7 +49,7 @@ _SHA256_PREFIX = "sha256:"
 _COHORT_TEMP_PREFIX = "prebuilt-cohort-"
 
 RowReader = Callable[[dict], tuple[TaskSpec, str]]
-"""Decode one published Parquet row into its task spec and original path."""
+"""Decode one published Parquet row into its task spec and original path or task id."""
 
 
 def read_canonical_row(row: dict) -> tuple[TaskSpec, str]:
@@ -70,7 +70,9 @@ class CohortSource(Protocol):
     repo: str
     revision: str
     expected_rows: int
-    read_row: RowReader
+
+    @property
+    def read_row(self) -> RowReader: ...
 
     @property
     def dataset(self) -> SourceReference: ...
@@ -96,7 +98,11 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
-    read_row: RowReader = read_canonical_row
+
+    @property
+    def read_row(self) -> RowReader:
+        """A Hub cohort publishes canonical task-spec rows."""
+        return read_canonical_row
 
     @property
     def dataset(self) -> SourceReference:
@@ -125,7 +131,7 @@ class StorageCohort:
     expected_rows: int
     url: str
     sha256: str
-    read_row: RowReader = read_canonical_row
+    read_row: RowReader
 
     @property
     def revision(self) -> str:
@@ -265,7 +271,7 @@ def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact
     )
 
 
-def import_prebuilt(source: RlDataSource[CohortSource], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
+def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
 
