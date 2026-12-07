@@ -46,3 +46,9 @@ trials:
     attn_res_normalize_values: 'true'
   commit: 92bd4cef3c
   priority: interactive
+potential:
+  score: 6
+  rationale: −0.0091 at equal data (speedrun); equal-time run pending; ladder and MFU not run → 6
+  model: claude-opus-5-5
+  date: '2026-12-07'
+  inputs_digest: 3c929c1d2e63
