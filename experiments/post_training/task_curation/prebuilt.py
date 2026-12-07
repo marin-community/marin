@@ -82,6 +82,7 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
@@ -90,10 +91,6 @@ class PrebuiltCohort:
     @property
     def files(self) -> tuple[str, ...]:
         return (TASKS_FILENAME,)
-
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
 
     def download(self, _directory: Path) -> Path:
         """Fetch the cohort from the pinned Hugging Face revision into the Hugging Face cache."""
@@ -111,6 +108,7 @@ class PrebuiltObjectCohort:
     url: str
     sha256: str
     expected_rows: int
+    intended_use: IntendedUse = IntendedUse.TRAIN
 
     def __post_init__(self) -> None:
         if re.fullmatch(SHA256_PATTERN, self.sha256) is None:
@@ -133,10 +131,6 @@ class PrebuiltObjectCohort:
     def files(self) -> tuple[str, ...]:
         return (TASKS_FILENAME,)
 
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
-
     def download(self, directory: Path) -> Path:
         """Fetch the object into ``directory`` and verify it against the recorded digest."""
         local = directory / TASKS_FILENAME
@@ -144,6 +138,7 @@ class PrebuiltObjectCohort:
         return local
 
 
+ROW_PATH_COLUMN = "path"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
@@ -159,7 +154,7 @@ _ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 def _canonical_task_from_row(row: dict) -> TaskSpec:
     """The row's task spec, checked against the per-row hash the publish recorded."""
     if TASK_SPEC_SHA256_COLUMN not in row:
-        raise ValueError(f"Published row records no task hash: {row.get('path')}")
+        raise ValueError(f"Published row records no task hash: {row.get(ROW_PATH_COLUMN)}")
     task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
     if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
         raise ValueError(f"Published task differs from its recorded hash: {task.id}")
@@ -182,9 +177,9 @@ def _atlas_task_from_row(row: dict) -> TaskSpec:
 
 def _row_path(row: dict) -> str:
     """The original path a published row records; an empty path is indistinguishable from a real one."""
-    path = row.get("path")
+    path = row.get(ROW_PATH_COLUMN)
     if not path:
-        raise ValueError(f"Published row records no path: {row.get('task_id')}")
+        raise ValueError(f"Published row records no path: {row.get(_ATLAS_TASK_ID_COLUMN)}")
     return str(path)
 
 
@@ -237,10 +232,10 @@ def import_cohort(config: PinnedCohort, directory: Path) -> str:
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
         if not envelope.get("runtime"):
-            raise ValueError(f"{row['path']}: envelope carries no runtime machines")
+            raise ValueError(f"{row[ROW_PATH_COLUMN]}: envelope carries no runtime machines")
         reason = missing_environment(lowered.task)
         if reason is not None:
-            raise ValueError(f"{row['path']}: {reason}")
+            raise ValueError(f"{row[ROW_PATH_COLUMN]}: {reason}")
     return str(local)
 
 
