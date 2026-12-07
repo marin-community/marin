@@ -192,3 +192,45 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path):
+    spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
+    atlas_parquet = tmp_path / "atlas_tasks.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "task_id": spec["id"],
+                    "grader_config_json": json.dumps({"taskcompendium_spec": spec}),
+                }
+                for spec in spec_rows
+            ]
+        ),
+        atlas_parquet,
+    )
+    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
+    cohort = prebuilt.PrebuiltCohort(
+        name="atlas-direct",
+        version="2026.12.07.1",
+        repo="marin-us-east-02a/atlas/qc_drop/example",
+        revision=f"sha256:{digest}",
+        expected_rows=2,
+        url=atlas_parquet.as_uri(),
+    )
+    assert cohort.dataset.url == atlas_parquet.as_uri()
+    downloaded = Path(prebuilt.canonical_cohort(cohort))
+    try:
+        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
+    finally:
+        downloaded.unlink(missing_ok=True)
+    bad = prebuilt.PrebuiltCohort(
+        name="atlas-direct",
+        version="2026.12.07.1",
+        repo="marin-us-east-02a/atlas/qc_drop/example",
+        revision="sha256:" + "0" * 64,
+        expected_rows=2,
+        url=atlas_parquet.as_uri(),
+    )
+    with pytest.raises(ValueError, match="sha256 mismatch"):
+        prebuilt.canonical_cohort(bad)

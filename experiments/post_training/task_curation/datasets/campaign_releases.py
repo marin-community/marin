@@ -1250,4 +1250,55 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-laion__nemotron-gym-math-advanced-calculations-v4",
+                version="2026.12.07.1",
+                repo=(
+                    "marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4"
+                ),
+                revision="sha256:a4b84a0d61c1c449eb192399877769ac7ae4c2dc1103f77f8a3e520656355be0",
+                expected_rows=5213,
+                url=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4/"
+                    "ba0f4815-b86e-4b89-8a50-846b5d3a2232/tasks.parquet"
+                ),
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
+                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="math-answer",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (50/5,263 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "8 some_issues, 0 unknown, 0 bad (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4/sample/"
+                        "0443c201-0cc2-4812-a3de-504a23773863.parquet"
+                    ),
+                ),
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
+                    "5,263-task deduped pool, leaving 5,213 tasks. Post-drop 100-task Sample QC improved "
+                    "from 0.160 (Some issues) -> 0.210 -> 0.130 -> 0.080 (Good, 92/100 good, 0 bad)."
+                ),
+            ),
+        ),
     ]
