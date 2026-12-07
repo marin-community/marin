@@ -4,9 +4,8 @@
 """Nvidia Nemotron-RL-litmus-bench-v0.2 train split and its NeMo verification contract."""
 
 # The Atlas v2 qc-drop result recorded below comes from experiments/post_training/atlas_v2/enrichment/
-# qc_drop.py at 031a5471db on the unmerged benfeuer/atlas-v2-core branch (PR #12948): it prunes
-# defective tasks and republishes the cohort's tasks.parquet, and stages/qc_review.py produces the
-# Sample QC panel.
+# qc_drop.py at 031a5471db on the benfeuer/atlas-v2-core branch: it prunes defective tasks and
+# republishes the cohort's tasks.parquet, and stages/qc_review.py produces the Sample QC panel.
 
 import json
 
