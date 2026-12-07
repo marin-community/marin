@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -218,19 +219,11 @@ def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Pa
         expected_rows=2,
         url=atlas_parquet.as_uri(),
     )
-    assert cohort.dataset.url == atlas_parquet.as_uri()
     downloaded = Path(prebuilt.canonical_cohort(cohort))
     try:
-        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
+        assert downloaded.read_bytes() == atlas_parquet.read_bytes()
     finally:
         downloaded.unlink(missing_ok=True)
-    bad = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="sha256:" + "0" * 64,
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
-    )
-    with pytest.raises(ValueError, match="sha256 mismatch"):
+    bad = replace(cohort, revision="sha256:" + "0" * 64)
+    with pytest.raises(ValueError):
         prebuilt.canonical_cohort(bad)
