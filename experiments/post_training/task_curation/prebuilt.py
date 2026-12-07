@@ -282,7 +282,7 @@ import_canonical_prebuilt = canonical_prebuilt_pipeline()
 def _prebuilt_artifact(
     source: RlDataSource[CohortSource],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[CohortSource], AbstractContextManager[Path]],
+    cohort_copy: Callable[[CohortSource], AbstractContextManager[Path]],
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
@@ -297,7 +297,7 @@ def _prebuilt_artifact(
         return PrebuiltImport(context.output_path, config, options.mode, read_rows)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        with import_cohort_rows(invocation.cohort) as local:
+        with cohort_copy(invocation.cohort) as local:
             return _publish_cohort(invocation, local)
 
     return ArtifactStep(
