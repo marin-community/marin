@@ -45,6 +45,7 @@ from experiments.post_training.task_curation.prebuilt import (
     CohortSource,
     PrebuiltCohort,
     StorageCohort,
+    canonical_prebuilt_pipeline,
     import_canonical_prebuilt,
     import_prebuilt,
 )
@@ -84,6 +85,9 @@ def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
     """Decode an Atlas QC-drop row, whose task spec sits inside its grader envelope."""
     envelope = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
     return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
+
+
+atlas_canonical_cohort = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -155,10 +159,13 @@ def _canonical_cohort(
     config: CohortSource,
     info: SourceInfo,
     *,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]] = (
+        import_canonical_prebuilt
+    ),
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[CohortSource]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+    return _cohort(pipeline, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
@@ -205,7 +212,7 @@ def sources() -> list[RlDataSource]:
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
     atlas_cohort = "tasktrove-laion__exp_rpt_nemotron-junit-v6"
-    atlas_repo = f"{ATLAS_QC_DROP_ROOT}/{atlas_cohort}"
+    atlas_repo = str(StoragePath(ATLAS_QC_DROP_ROOT) / atlas_cohort)
     atlas_release = "fe2fced8-d93b-4f6e-b198-f62d24545a04"
     atlas_qc_sample = "f2a235eb-d64a-441d-a4d3-e723554a951c"
     return [
@@ -1282,8 +1289,8 @@ def sources() -> list[RlDataSource]:
                 sha256="a24487a76b46ec78d3756fb941ad6b77d9f9324b1995a1137f2633ae8fe5f377",
                 expected_rows=434,
                 url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
-                read_row=read_atlas_row,
             ),
+            pipeline=atlas_canonical_cohort,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_nemotron-junit-v6",
