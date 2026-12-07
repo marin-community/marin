@@ -8,7 +8,7 @@ This commit is d5t's 7c7bc5935 plus d7h's hlw port (577605d32: hlw_law.py and th
 Checks: the hlw variant's optimizer flags are nonsi-tld's and its only model change is logit_mult = 1.6955; with fh off
 the hlw cell's optimizer config equals the c = 1 control's, and with hlw off the fh cell's config equals d5t's fh0.2
 (fh's elr_hold / elr_hold_power only); hlw + fh0.2 = fh0.2's optimizer exactly with hlw's model; labels / index tags
-are distinct and match the read; the ladder refuses the hlw variant at another rung or step count; the read's
+are distinct and match the read; the ladder refuses the hlw variant at another rung; the read's
 arithmetic on synthetic rows."""
 
 import argparse
@@ -67,7 +67,8 @@ def test_labels_and_extras():
 
 
 def test_ladder_refuses_hlw_off_its_rung():
-    for rung, steps in (("d768", None), ("d512", 3030)):
+    # Another step count at the variant's own rung is allowed since 2026-12-06 (test_hlw_horizon.py).
+    for rung, steps in (("d768", None), ("d768", 3030)):
         args = argparse.Namespace(rung=rung, num_steps=steps, variant=HLW, seed=3, lr_mult=1.0, matrix_wd=0.1,
                                   aux_wd=0.1, r0_mult=R0)  # fmt: skip
         with pytest.raises(SystemExit):

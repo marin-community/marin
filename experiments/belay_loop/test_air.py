@@ -165,6 +165,23 @@ def test_metrics_labels_env(steps):
     print(f"N={steps}: air label {label}{suffix}, air-tld p/peak {mt['elr_air_p_over_peak']:.6f}")
 
 
+def test_air_env_names_from_either_branch():
+    """AIR_ALPHA_DIV / AIR_CUM_MULT (operator-ladder-pin) and ELR_AIR_ALPHA_DIV / ELR_AIR_CUM_MULT (operator-center,
+    operator-wn-default) set the same table; a conflict raises; a shape setting without ELR_AIR still raises."""
+    steps = 3030
+    base = {"ELR_AIR": "air"}
+    a = sa.air_table_from_env(steps, {**base, "AIR_ALPHA_DIV": "4", "AIR_CUM_MULT": "1.05"})
+    b = sa.air_table_from_env(steps, {**base, "ELR_AIR_ALPHA_DIV": "4", "ELR_AIR_CUM_MULT": "1.05"})
+    c = sa.air_table_from_env(steps, {**base, "AIR_ALPHA_DIV": "4", "ELR_AIR_ALPHA_DIV": "4.0",
+                                      "ELR_AIR_CUM_MULT": "1.05"})
+    assert a["digest"] == b["digest"] == c["digest"] and a["path"] == b["path"]
+    assert a["digest"] != sa.air_table_from_env(steps, base)["digest"]
+    with pytest.raises(ValueError, match="disagree"):
+        sa.air_table_from_env(steps, {**base, "AIR_ALPHA_DIV": "4", "ELR_AIR_ALPHA_DIV": "8"})
+    with pytest.raises(ValueError, match="require ELR_AIR"):
+        sa.air_table_from_env(steps, {"ELR_AIR_CUM_MULT": "1.05"})
+
+
 def test_recipe_last_validation(tmp_path):
     import json
 
