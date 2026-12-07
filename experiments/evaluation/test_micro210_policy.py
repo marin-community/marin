@@ -107,7 +107,7 @@ def test_micro210_launch_records_protocol_and_rejects_changed_inputs_before_gpu_
     submitted = []
 
     def resolve_key(spec):
-        assert spec == ("gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/1",)
+        assert spec == ("env:TOGETHER_API_KEY", "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/1")
         return SimpleNamespace(value="test-together-key")
 
     monkeypatch.setattr("experiments.evaluation.micro210.resolve_secret_spec", resolve_key)
