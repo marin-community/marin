@@ -20,7 +20,7 @@ import time  # noqa: E402
 
 import json  # noqa: E402
 
-from calc import paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
+from calc import block_means, paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
 from ce import ce as ce_of  # noqa: E402  (../ce.py: CE vs the Belay MuonH baseline ladder)
 
 HERE = Path(__file__).resolve().parent
@@ -217,8 +217,12 @@ def window_gap(a, b):
     dict: "se" is set when the pairs don't share batches (fraction alignment, TPU vs H100, a filled side)."""
     if not a or not b or a["state"] != "finished" or b["state"] != "finished" or not a.get("steps") or not b.get("steps"):
         return None
-    r = paired_gap([t[0] for t in a["train"]], [t[2] for t in a["train"]], a["steps"],
-                   [t[0] for t in b["train"]], [t[2] for t in b["train"]], b["steps"], 0.8)
+    sa, la = [t[0] for t in a["train"]], [t[2] for t in a["train"]]
+    sb, lb = [t[0] for t in b["train"]], [t[2] for t in b["train"]]
+    if (a.get("filled") or b.get("filled")) and a["steps"] == b["steps"]:
+        # a side filled from 10-step means pairs by blocks (calc.block_means), as gap() does
+        (sa, la), (sb, lb) = block_means(sa, la), block_means(sb, lb)
+    r = paired_gap(sa, la, a["steps"], sb, lb, b["steps"], 0.8)
     return r if r.get("gap") is not None else None
 
 

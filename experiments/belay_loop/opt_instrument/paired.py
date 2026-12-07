@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import wbread  # noqa: E402
-from calc import paired_gap  # noqa: E402
+from calc import block_means, paired_gap  # noqa: E402
 
 
 def read(rid: str) -> dict:
@@ -32,7 +32,16 @@ def read(rid: str) -> dict:
     m["paloma_final"] = wbread.final_paloma(rid, runs)
     m["wandb"] = ["/".join(r.path) for r in runs]
     m["last_step"] = steps[-1] if steps else None
+    m["filled"] = bool(wbread.spliced_ranges(rid)) and bool(wbread.finishing_every10(rid))
     return m
+
+
+def paired_series(run: dict, ctl: dict) -> tuple:
+    """(run steps, run loss, control steps, control loss) to pair. If either side is filled from 10-step means and the
+    step counts are equal, both go to 10-step block means (calc.block_means), as the report's gap() does."""
+    if (run.get("filled") or ctl.get("filled")) and run["steps"] == ctl["steps"]:
+        return (*block_means(run["loss_steps"], run["loss"]), *block_means(ctl["loss_steps"], ctl["loss"]))
+    return run["loss_steps"], run["loss"], ctl["loss_steps"], ctl["loss"]
 
 
 def report(run: dict, ctl: dict) -> dict:
@@ -54,17 +63,15 @@ def report(run: dict, ctl: dict) -> dict:
     fa_c = ctl["anneal_start"] / ctl["steps"] if ctl.get("anneal_start") else None
     fa_r = run["anneal_start"] / run["steps"] if run.get("anneal_start") else None
     out["anneal_fraction_control"], out["anneal_fraction_run"] = fa_c, fa_r
-    out["last20"] = paired_gap(run["loss_steps"], run["loss"], run["steps"],
-                               ctl["loss_steps"], ctl["loss"], ctl["steps"], 0.8)
+    rs, rl, cs, cl = paired_series(run, ctl)
+    out["last20"] = paired_gap(rs, rl, run["steps"], cs, cl, ctl["steps"], 0.8)
     fa = fa_c if fa_c is not None else fa_r
-    out["anneal"] = (paired_gap(run["loss_steps"], run["loss"], run["steps"],
-                                ctl["loss_steps"], ctl["loss"], ctl["steps"], fa) if fa is not None else None)
+    out["anneal"] = (paired_gap(rs, rl, run["steps"], cs, cl, ctl["steps"], fa) if fa is not None else None)
     if out["partial"]:
         # so-far readout: the last 20% of the common fraction range already logged by both
         f_hi = min(run["last_step"] / run["steps"], ctl["last_step"] / ctl["steps"])
         out["so_far_frac"] = f_hi
-        out["so_far_last20"] = paired_gap(run["loss_steps"], run["loss"], run["steps"],
-                                          ctl["loss_steps"], ctl["loss"], ctl["steps"], 0.8 * f_hi, f_hi)
+        out["so_far_last20"] = paired_gap(rs, rl, run["steps"], cs, cl, ctl["steps"], 0.8 * f_hi, f_hi)
     out["step_time_ratio"] = (run["step_time_s"] / ctl["step_time_s"]
                               if run["step_time_s"] and ctl["step_time_s"] else None)
     return out

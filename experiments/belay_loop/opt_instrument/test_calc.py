@@ -193,3 +193,23 @@ def test_fill_blocks_takes_touched_blocks_from_the_record():
     assert [out[s] for s in (0, 21, 25, 29)] == [2.0, 2.0, 2.0, 2.0]  # block 20 touches the range: whole block filled
     assert out[30] == 9.0 and sorted(out) == list(range(40))
     assert fill_blocks(pts, {}, [(0, 22)]) is pts and fill_blocks(pts, rec, []) is pts
+
+
+def test_block_means_pairs_a_filled_side_without_batch_noise():
+    """r14006 is filled from 10-step means below step 2377. Per step, a candidate on the same batches paired against it
+    shows sd ~0.078 (it read as "TPU and H100 batches differ"); by blocks the batch noise cancels again."""
+    from calc import block_means
+
+    rng = np.random.default_rng(1)
+    steps = np.arange(1000)
+    batch = rng.normal(0, 0.08, 1000)  # shared batch noise
+    ctl_step = 3.0 + batch
+    ctl_filled = np.array([ctl_step[(s // 10) * 10:(s // 10) * 10 + 10].mean() for s in steps])
+    cand = ctl_step - 0.005 + rng.normal(0, 0.002, 1000)
+    per_step = paired_gap(steps, cand, 1000, steps, ctl_filled, 1000, 0.0)
+    assert per_step["sd"] > 0.05 and not per_step["batch_matched"]
+    bs, bc = block_means(steps, cand)
+    ks, kc = block_means(steps, ctl_filled)
+    assert bs[:2] == [5, 15] and len(bs) == 100
+    blk = paired_gap(bs, bc, 1000, ks, kc, 1000, 0.0)
+    assert blk["batch_matched"] and blk["sd"] < 0.002 and abs(blk["gap"] + 0.005) < 0.001

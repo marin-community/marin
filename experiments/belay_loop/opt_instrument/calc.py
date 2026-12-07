@@ -39,10 +39,10 @@ def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f
            "sd": float(d.std())}
     # Fraction alignment pairs different steps, i.e. different batches, so the per-point differences are mostly
     # independent batch noise and sd/sqrt(n) is the gap's standard error from it. Step alignment pairs the same batches
-    # only on one hardware: there the differences drift slowly (sd ~0.002, strongly autocorrelated) and no per-point
-    # standard error is given. Same-seed TPU v4 vs H100 runs see different batches at the same step (d512 sd ~0.077,
-    # 2026-12-07), and so does a side filled from 10-step means against a per-step side; a step-aligned sd above
-    # UNMATCHED_SD marks that, and the se is given (for a filled side it errs large).
+    # (same seed; also across TPU v4 and H100: sd ~0.002 at d512): the differences drift slowly (strongly
+    # autocorrelated) and no per-point standard error is given. A step-aligned sd above UNMATCHED_SD means the pairs
+    # don't share batches, and the se is given. (A side filled from 10-step means must be paired by blocks first:
+    # block_means; paired.py does.)
     out["batch_matched"] = align == "step" and out["sd"] <= UNMATCHED_SD
     out["se"] = None if out["batch_matched"] else float(d.std() / np.sqrt(d.size))
     return out
@@ -105,6 +105,19 @@ def fill_blocks(points: dict, every10: dict, ranges) -> dict:
            if not any(lo <= s < hi for lo, hi in ranges) and (s // 10) * 10 not in blocks}
     out.update({s: every10[k] for k in blocks for s in range(k, k + 10)})
     return out
+
+
+def block_means(steps, vals, size: int = 10) -> tuple:
+    """(block centers, block means) of a step series over aligned blocks k*size..k*size+size-1. Pairing a side filled
+    from the finishing attempt's 10-step means (fill_blocks) against a per-step side must go by blocks: per step, the
+    filled side's flat block mean against the other side's per-step losses leaves the whole batch noise in (sd ~0.078
+    at d512, r14006's filled steps < 2377), which read as "TPU and H100 batches differ" on 2026-12-07 when they don't
+    (sd 0.002 past 2377)."""
+    acc: dict = {}
+    for s, v in zip(steps, vals):
+        acc.setdefault(int(s) // size, []).append(float(v))
+    ks = sorted(acc)
+    return [k * size + size // 2 for k in ks], [float(np.mean(acc[k])) for k in ks]
 
 
 def window_mean(steps, vals, lo, hi) -> np.ndarray:
