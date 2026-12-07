@@ -394,3 +394,41 @@ def test_skip_step_state_serialization_can_load_non_skip():
         wrapped_state_restored = tree_deserialize_leaves_tensorstore(tmpdir, wrapped_state, allow_missing=True)
 
         chex.assert_trees_all_equal(wrapped_state_restored.inner_opt_state, restored_state)
+
+
+def test_non_finite_gradient_step_is_skipped_without_corrupting_params():
+    adam_config = AdamConfig(learning_rate=1e-2, skip_bad_steps=SkipStepConfig(rolling_interval_length=8))
+    optimizer = adam_config.build(num_train_steps=100)
+    params = {"w": jnp.array([1.0, 2.0, 3.0])}
+    state = optimizer.init(params)
+
+    for i in range(6):
+        grads = {"w": jnp.full(3, 0.1 + 0.01 * i)}
+        updates, state = optimizer.update(grads, state, params, loss=jnp.array(2.0 + 0.01 * i))
+        params = optax.apply_updates(params, updates)
+
+    pre_skip_inner_opt_state = state.inner_state.inner_opt_state
+    overflowed_grads = {"w": jnp.array([0.1, jnp.inf, 0.1])}
+    updates, state = optimizer.update(overflowed_grads, state, params, loss=jnp.array(2.0))
+    new_params = optax.apply_updates(params, updates)
+
+    chex.assert_trees_all_equal(new_params, params)
+    chex.assert_trees_all_equal(state.inner_state.inner_opt_state, pre_skip_inner_opt_state)
+
+
+@pytest.mark.parametrize("bad_value", [jnp.inf, jnp.nan])
+def test_non_finite_loss_does_not_skip_later_steps(initialized_wrapped_optimizer, bad_value):
+    wrapped_optimizer, initial_state, params, config = initialized_wrapped_optimizer
+    base_loss = jnp.array(5.0)
+    base_grads = {"w": jnp.array([0.1, 0.1, 0.1]), "b": jnp.array([0.05])}
+    state = populate_history(
+        wrapped_optimizer, initial_state, params, config.rolling_interval_length, base_loss, base_grads
+    )
+
+    updates, state = wrapped_optimizer.update(base_grads, state, params, loss=jnp.array(bad_value))
+    chex.assert_trees_all_equal(updates, jax.tree_util.tree_map(jnp.zeros_like, base_grads))
+
+    expected_updates = jax.tree_util.tree_map(lambda g: -g, base_grads)
+    for _ in range(config.rolling_interval_length):
+        updates, state = wrapped_optimizer.update(base_grads, state, params, loss=base_loss)
+        chex.assert_trees_all_close(updates, expected_updates, atol=1e-5)
