@@ -23,7 +23,7 @@ class HarnessDefect(Exception):
 
 @dataclass(frozen=True)
 class HarnessConfig:
-    """Executable fields from the shipped grader configuration."""
+    """The shipped execution inputs and private source provenance."""
 
     preamble: str
     entry_point: str

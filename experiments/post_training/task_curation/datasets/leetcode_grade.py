@@ -20,7 +20,7 @@ from pathlib import Path
 
 from leetcode_harness import HarnessConfig, HarnessDefect, harness_reward
 
-CANDIDATE_TIMEOUT = 300.0  # Leave time to return a reward before the 330-second grader timeout.
+CANDIDATE_TIMEOUT = 300.0  # Leave time for the parent to return the reward before its outer deadline.
 
 
 def run_harness(config: HarnessConfig, answer: str, verdict: Connection) -> None:

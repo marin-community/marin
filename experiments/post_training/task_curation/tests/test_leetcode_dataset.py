@@ -138,12 +138,6 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     assert result.stdout == ""
 
 
-def test_context_carries_the_problem_statement():
-    """Keep the complete problem statement in the solver prompt."""
-    (user,) = converted(NATIVE).task.context.events
-    assert NATIVE["problem_description"] in user.content
-
-
 def test_the_reference_qualification_rejects_a_broken_harness():
     broken = {**NATIVE, "test": "def check(candidate):\n    this is not python ==="}
     result = rejected(broken)

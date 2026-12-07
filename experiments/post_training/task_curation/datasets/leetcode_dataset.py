@@ -45,7 +45,10 @@ LEETCODE_GRADE = grade_script(HERE / "leetcode_grade.py", *shipped_files(HERE, "
 
 
 def reference_qualification(task_id: str, answer: str, package: GraderPackage) -> ImportRejection | None:
-    """Run the shipped grader in its locked Python environment on the source reference."""
+    """Return None for a passing reference, or a rejection carrying its failure evidence.
+
+    Environment provisioning failures propagate so they cannot exclude valid source rows.
+    """
     grader = package.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
     lock = grader.placement.environment.packages_lock
