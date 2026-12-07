@@ -4,7 +4,7 @@ name: Sparse bigrams, host-picked update step
 category: Embeddings and inputs
 summary: 'Track: speedrun'
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7476797003
@@ -27,3 +27,10 @@ trials:
     bigram_sparse_host_update: 'true'
   commit: f4d03201e5
   priority: interactive
+  loss:
+  - 3.0061
+  delta:
+  - -0.019
+  steps: 3030
+  baseline: belay-X0309-control 3.0251 (same commit, seed 0)
+  step_time_change: +4%
