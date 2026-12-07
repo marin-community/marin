@@ -274,3 +274,28 @@ def test_subset_fit_recovers_mains_and_pairs_and_residual_sd():
     fit = subset_fit(six)
     assert abs(fit["coef"]["S"] + 0.006) < 1e-12            # mains are fixed by the single-factor cells
     assert fit["coef"]["SC"] is None and fit["dof"] == 0 and fit["residual_sd"] is None
+
+
+def test_move_rule_on_needs_margin_off_needs_any_gain():
+    """Lead DECISIONS 10:24: ON needs >= 0.003, OFF any improvement, lowest of the qualifying, stop when none."""
+    from calc import move_rule_search
+
+    d = {"": 0.0, "S": -0.009, "C": -0.012, "SC": -0.014, "O": -0.019, "OS": -0.020, "OC": -0.013}
+    # from none: ON S/C/O all qualify, lowest is O (-0.019); from O: OS gains only 0.001 (< 0.003), OC is worse, OFF O
+    # back to none is worse -> stop at O
+    assert move_rule_search(d) == ["", "O"]
+    # a smaller subset that is better at all beats a larger one: from SC, OFF S gives C (-0.012) worse, OFF C gives S
+    # worse; ON O (OSC) missing; stop
+    assert move_rule_search(d, start="SC") == ["SC"]
+    d2 = {"": 0.0, "S": -0.010, "SC": -0.009}
+    assert move_rule_search(d2, start="SC") == ["SC", "S"]  # OFF C improves (by 0.001): taken
+    assert move_rule_search({"": 0.0, "S": -0.0029}) == [""]  # ON short of the margin
+    assert move_rule_search({"": 0.0, "S": -0.0030}) == ["", "S"]
+
+
+def test_on_off_contrast_pairs_cells_with_and_without_the_feature():
+    from calc import on_off_contrast
+
+    d = {"": 0.0, "S": -0.009, "SP": -0.01, "O": -0.019, "OS": -0.020, "OC": -0.013}
+    c = on_off_contrast(d, "O", "SCN")
+    assert set(c) == {"", "S"} and abs(c[""] + 0.019) < 1e-12 and abs(c["S"] + 0.011) < 1e-12

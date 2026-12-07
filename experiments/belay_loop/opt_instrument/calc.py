@@ -283,3 +283,45 @@ def subset_fit(values: dict, factors: str = "SCPN") -> dict:
             "fitted": {k: float(f) for k, f in zip(keys, fitted)},
             "residual": {k: float(r) for k, r in zip(keys, resid)},
             "residual_sd": sd, "dof": dof, "n_cells": len(keys), "rank": rank}
+
+
+ON_MARGIN = 0.003  # move rule (lead DECISIONS 2026-12-07 10:24): turning a feature ON needs >= 0.003 Paloma improvement
+
+
+def move_rule_search(deltas: dict, start: str = "", on_margin: float = ON_MARGIN) -> list:
+    """Coordinate descent over a table of configs by the move rule (lead DECISIONS 2026-12-07 10:24). `deltas` maps a
+    config key (a set of feature letters as a string; "" = default v1) to its Paloma delta. From `start`, the moves are
+    the configs in the table that differ by one feature: ON (adds it) qualifies if it improves by >= on_margin, OFF
+    (drops it) if it improves at all. Several qualify: take the lowest; none: stop. Returns the path of keys, start
+    first. A config missing from the table is not a move (e.g. OKLS + Polar Express does not exist)."""
+    by_set = {frozenset(k): k for k in deltas}
+    cur = start
+    path = [cur]
+    while True:
+        here = frozenset(cur)
+        moves = []
+        for s, k in by_set.items():
+            if len(s ^ here) != 1:
+                continue
+            gain = deltas[cur] - deltas[k]
+            if (gain >= on_margin - 1e-12) if len(s) > len(here) else (gain > 0):
+                moves.append((deltas[k], k))
+        if not moves:
+            return path
+        cur = min(moves)[1]
+        if cur in path:  # cannot happen with a strict improvement each move; guard anyway
+            return path
+        path.append(cur)
+
+
+def on_off_contrast(deltas: dict, feature: str, others: str) -> dict:
+    """{subset of `others`: delta(feature + subset) - delta(subset)} over the subsets present with and without the
+    feature (the OKLS on/off contrast on the S/C/N cells both halves share)."""
+    out = {}
+    for k in deltas:
+        if feature in k or not set(k) <= set(others):
+            continue
+        on = next((j for j in deltas if set(j) == set(k) | {feature}), None)
+        if on is not None:
+            out[k] = deltas[on] - deltas[k]
+    return out
