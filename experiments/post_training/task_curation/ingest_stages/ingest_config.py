@@ -204,6 +204,10 @@ class IngestConfig(BaseModel):
     converter_module: str
     cluster: str = Field(min_length=1)
     mode: IngestMode
+    job_owner: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$", exclude_if=lambda value: value is None)
+    landing_branch_prefix: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]+$", exclude_if=lambda value: value is None
+    )
     # Excluded when absent: an optional policy block that is not part of a config's
     # content must not drift its digest, or executions sealed before the field existed
     # resume at roots that no longer compute (the multiturnchat run #9 resume).

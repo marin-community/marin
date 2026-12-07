@@ -29,6 +29,7 @@ def main() -> None:
     parser.add_argument("--output-root", required=True, help="The review artifacts' output root.")
     parser.add_argument("--review-cache", required=True, help="The reviewer request cache root.")
     parser.add_argument("--job-name", default="atlas-taskspec-sample-qc")
+    parser.add_argument("--user", help="Iris namespace for this driver and its child jobs.")
     parser.add_argument(
         "--target-cluster",
         default="cw-rno2a",
@@ -49,6 +50,7 @@ def main() -> None:
     parser.add_argument("--timeout", default="259200", help="Job timeout in seconds (default: three days).")
     args = parser.parse_args()
     require_review_serving_root(args.target_cluster, gpu_type=REVIEWER_SERVING_GPU_TYPE[SAMPLE_REVIEWER_VERSION])
+    user = resolve_job_user(args.user)
 
     script_uri = (
         "https://raw.githubusercontent.com/marin-community/marin/"
@@ -94,6 +96,8 @@ def main() -> None:
         args.max_retries,
         "--job-name",
         args.job_name,
+        "--user",
+        user,
         "--",
         "bash",
         "-c",
@@ -102,7 +106,7 @@ def main() -> None:
     completed = subprocess.run(argv)
     if completed.returncode:
         raise SystemExit(completed.returncode)
-    print(f"sample qc job submitted: /{resolve_job_user()}/{args.job_name}")
+    print(f"sample qc job submitted: /{user}/{args.job_name}")
 
 
 if __name__ == "__main__":

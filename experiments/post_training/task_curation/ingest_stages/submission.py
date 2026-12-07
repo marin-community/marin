@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 
 from iris.cli.connect import connect_controller
 from iris.client.client import IrisClient
-from iris.cluster.client import resolve_job_user
 from iris.resources.state import JobState, is_job_finished
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
@@ -52,7 +51,8 @@ from experiments.post_training.task_curation.release_stages.manifest import Arti
 from experiments.post_training.task_curation.sample_qc_receipts import campaign_source
 
 JOB_PREFIX = "atlas-ingest"
-ACCEPTANCE_JOB_OWNER = "benfeuer"
+JOB_OWNER = "benfeuer"
+JOB_RETRIES = 2
 SOURCE_CPU = 16
 SOURCE_MEMORY = "64GB"
 SOURCE_DISK = "128GB"
@@ -115,7 +115,7 @@ def verify_acceptance_evidence(policy: IngestConfig) -> None:
     evidence = policy.acceptance_evidence
     if evidence is None:
         return
-    job_id = f"/{ACCEPTANCE_JOB_OWNER}/{evidence.job}"
+    job_id = f"/{JOB_OWNER}/{evidence.job}"
     state = acceptance_job_state(job_id, evidence.cluster)
     if state is not JobState.SUCCEEDED:
         raise ValueError(
@@ -174,7 +174,7 @@ def upload_metadata(execution: IngestExecution) -> IngestExecution:
 def worker_report(execution: IngestExecution, phase: WorkerPhase, repo_root: Path) -> ArtifactRef | None:
     """Reattach a submitted worker and verify its sealed execution report."""
     path = StoragePath(prefix_join(execution.artifact_root, f"{phase.value}-report.json"))
-    job_id = f"/{resolve_job_user()}/{job_name(execution, phase)}"
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{job_name(execution, phase)}"
     state = submitted_job_state(job_id)
     if not path.exists() and state is not None and not is_job_finished(state):
         subprocess.run(
@@ -216,6 +216,8 @@ def worker_command(
         execution.policy.cluster,
         "--job-name",
         job_name(execution, phase),
+        "--user",
+        execution.policy.job_owner or JOB_OWNER,
         "--cpu",
         str(SOURCE_CPU),
         "--memory",
@@ -232,7 +234,7 @@ def worker_command(
         "--timeout",
         str(JOB_TIMEOUT),
         "--max-retries",
-        "2",
+        str(JOB_RETRIES),
         "--no-cancel-on-exit",
         "--exclude",
         BUNDLE_EXCLUDE_PATTERN,
@@ -341,7 +343,7 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         if outcome != verified:
             raise ValueError("Existing QC outcome differs from current verified observations")
         return ArtifactRef(uri=str(outcome_path), sha256=file_sha256(outcome_path))
-    job_id = f"/{resolve_job_user()}/{sample_job_name(execution)}"
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{sample_job_name(execution)}"
     if campaign_source(request.output_root, request.source_id) is not None:
         outcome = sample_outcome(request_ref, job_id, 0)
         return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
@@ -386,6 +388,8 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         prefix_join(request.output_root, "cache"),
         "--job-name",
         name,
+        "--user",
+        execution.policy.job_owner or JOB_OWNER,
         "--target-cluster",
         qc_cluster,
     ]
@@ -416,6 +420,8 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         execution.policy.cluster,
         "--job-name",
         resurvey_job_name(execution),
+        "--user",
+        execution.policy.job_owner or JOB_OWNER,
         "--cpu",
         str(RESURVEY_CPU),
         "--memory",
@@ -429,7 +435,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         "--timeout",
         str(RESURVEY_TIMEOUT),
         "--max-retries",
-        "2",
+        str(JOB_RETRIES),
         "--no-cancel-on-exit",
         "--enable-extra-resources",
         # The resurvey worker imports the same package family as the ingest
@@ -464,7 +470,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
 
 def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
     """Submit the regional resurvey once and wait for its sealed attempt report."""
-    job_id = f"/{resolve_job_user()}/{resurvey_job_name(execution)}"
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{resurvey_job_name(execution)}"
     if submitted_job(job_id) and not StoragePath(report.uri).exists():
         subprocess.run(
             ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
