@@ -56,8 +56,12 @@ def check_mesh_matches_no_mesh(shape) -> None:
         upd, _ = jax.eval_shape(tx.update, abstract, jax.eval_shape(tx.init, abstract), abstract)
     assert {k: v.shape for k, v in upd.items()} == {k: v.shape for k, v in raw.items()}
     for k in raw:
-        # bf16 Newton-Schulz on both sides; the sharded route batches the same matrices, so they agree closely
-        np.testing.assert_allclose(np.asarray(out[k]), np.asarray(ref[k]), rtol=0, atol=2e-2, err_msg=f"{shape} {k}")
+        # bf16 Newton-Schulz on both sides, batched differently by the two routes: entries (|x| <= ~0.35, bf16 ulp
+        # 2^-9 there) differ by up to ~12 ulps; r10126/r10164/r10166/r14257 all had 2/4096 entries of w4 at 0.0234 on
+        # (1, 2, 1, 1) against the old atol 2e-2. A wrong route differs at O(1), which the Frobenius bound catches.
+        got, want = np.asarray(out[k], np.float64), np.asarray(ref[k], np.float64)
+        np.testing.assert_allclose(got, want, rtol=0, atol=4e-2, err_msg=f"{shape} {k}")
+        assert np.linalg.norm(got - want) / np.linalg.norm(want) < 3e-2, (shape, k)
     print(f"mesh {shape} sharded_route={sharded_route}: matches the no-mesh update", flush=True)
 
 
