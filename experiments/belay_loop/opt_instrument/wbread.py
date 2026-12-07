@@ -161,6 +161,11 @@ def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
         for row in r.scan_history(keys=["_step"] + list(keys), page_size=10000):
             rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in keys if row.get(k) is not None})
         per_run.append(rows)
+        if "train/loss" in keys:
+            # the run's start is in the rows just read; run_start's own one-row scan can hang for minutes on long runs
+            # (r14297, 2026-12-07: three paired.py reads timed out there after the full scans had finished)
+            started = [s for s, v in rows.items() if "train/loss" in v]
+            _START["/".join(r.path)] = min(started) if started else None
     return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
 
 
