@@ -110,6 +110,12 @@ def leaf_shapes(params) -> list[str]:
     return out
 
 
+def op_kind(name: str) -> str:
+    """A kernel's name without XLA's numeric suffixes and template arguments: ``gemm_fusion_dot_general_3135`` ->
+    ``gemm_fusion_dot_general``, ``ncclDevKernel_AllGather_RING(...)`` -> ``ncclDevKernel_AllGather_RING``."""
+    return re.sub(r"(_\d+)+$", "", name.split("(")[0].split("<")[0])
+
+
 def summarize_trace(trace_dir: str, calls: int) -> dict:
     """Device time on GPU 0 by op name and by named scope, and busy time, from the XPlane trace."""
     from jax.profiler import ProfileData
@@ -124,12 +130,16 @@ def summarize_trace(trace_dir: str, calls: int) -> dict:
     lines = {}
     for line in planes[0].lines:
         by_op, by_scope, busy, n = collections.Counter(), collections.Counter(), 0, 0
+        kind_n, kind_ns = collections.Counter(), collections.Counter()
         stat_names = set()
         for ev in line.events:
             dur = ev.duration_ns
             busy += dur
             n += 1
             by_op[ev.name] += dur
+            kind = op_kind(ev.name)
+            kind_n[kind] += 1
+            kind_ns[kind] += dur
             stats = {}
             try:
                 stats = {k: v for k, v in ev.stats}
@@ -147,6 +157,9 @@ def summarize_trace(trace_dir: str, calls: int) -> dict:
             "busy_ms_per_call": busy / 1e6 / calls,
             "by_scope_ms_per_call": {k: v / 1e6 / calls for k, v in by_scope.most_common()},
             "top_ops_ms_per_call": [(k, round(v / 1e6 / calls, 3)) for k, v in by_op.most_common(25)],
+            # where the kernel count comes from: (kind, kernels per call, ms per call), most kernels first
+            "kinds_per_call": [(k, round(c / calls, 1), round(kind_ns[k] / 1e6 / calls, 3))
+                               for k, c in kind_n.most_common(30)],
             "stat_names": sorted(stat_names)[:30],
         }
     return {"plane": planes[0].name, "lines": lines}

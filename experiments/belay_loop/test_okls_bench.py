@@ -61,3 +61,12 @@ def test_same_program_ablations():
     res = [{"cell": "okls", "hlo_sha": "a"}, {"cell": "okls!root", "hlo_sha": "a"}, {"cell": "okls!dir", "hlo_sha": "b"},
            {"cell": "muon!root", "hlo_sha": "a"}]
     assert same_program_ablations(res) == ["okls!root"]
+
+
+def test_op_kind():
+    from experiments.belay_loop.okls_bench import op_kind
+
+    assert op_kind("gemm_fusion_dot_general_3135") == "gemm_fusion_dot_general"
+    assert op_kind("loop_select_fusion_1") == "loop_select_fusion"
+    assert op_kind("ncclDevKernel_AllGather_RING(ncclDevKernelArgsStorage<4096ul>)") == "ncclDevKernel_AllGather_RING"
+    assert op_kind("nvjet_sm100_hss_192x128_64x6_2x1_2cta_v_bz_NNT") == "nvjet_sm100_hss_192x128_64x6_2x1_2cta_v_bz_NNT"
