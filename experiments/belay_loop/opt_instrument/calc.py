@@ -235,12 +235,15 @@ def device_class(device: str | None) -> str | None:
 def offset_adjusted(delta, cand_device, ctrl_device) -> dict | None:
     """Offset-adjusted Paloma delta across hardware (lead DECISIONS 2026-12-07 04:40, symmetric per lead 04:47): the
     verdict still uses the raw delta; the row also prints delta + 0.005 for a TPU candidate on an H100 control (TPU ends
-    ~0.005 lower at the speedrun) or delta - 0.005 for an H100 candidate on a TPU control, MARGINAL if the adjusted
-    delta is above -0.003. None for same-hardware pairs, unknown hardware, or no delta."""
+    ~0.005 lower at the speedrun) or delta - 0.005 for an H100 candidate on a TPU control. MARGINAL marks a pass only:
+    the raw delta leads by the d512/d768 margin (<= -0.003) but the adjusted one does not (> -0.003); a raw delta that
+    already fails is not marginal (r14299, d768 bundle: +0.0037 raw read "MARGINAL" before this). None for
+    same-hardware pairs, unknown hardware, or no delta."""
     pair = (device_class(cand_device), device_class(ctrl_device))
     sign = {("tpu", "gpu"): 1.0, ("gpu", "tpu"): -1.0}.get(pair)
     if delta is None or sign is None:
         return None
     adj = float(delta) + sign * TPU_H100_PALOMA_OFFSET
-    return {"adjusted": adj, "marginal": adj > MARGINAL_ABOVE, "label": "TPU vs H100: Δ+0.005" if sign > 0
+    passed = float(delta) <= MARGINAL_ABOVE
+    return {"adjusted": adj, "passed": passed, "marginal": passed and adj > MARGINAL_ABOVE, "label": "TPU vs H100: Δ+0.005" if sign > 0
             else "H100 vs TPU: Δ−0.005"}

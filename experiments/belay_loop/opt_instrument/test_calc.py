@@ -235,10 +235,12 @@ def test_offset_adjusted_marks_tpu_vs_h100_passes_marginal():
     assert device_class("v4-8") == "tpu" and device_class("h100") == "gpu" and device_class(None) is None
     o = offset_adjusted(-0.0116, "v4-8", "h100")
     assert abs(o["adjusted"] + 0.0066) < 1e-12 and not o["marginal"]
-    assert offset_adjusted(-0.0041, "v4-32", "h100")["marginal"]  # -0.0041 + 0.005 = +0.0009
+    assert offset_adjusted(-0.0041, "v4-32", "h100")["marginal"]  # a pass: -0.0041 + 0.005 = +0.0009
+    o = offset_adjusted(0.0037, "v4-128-whole", "h100")           # r14299: a raw fail is not "marginal"
+    assert not o["passed"] and not o["marginal"] and abs(o["adjusted"] - 0.0087) < 1e-12
     assert offset_adjusted(-0.0130, "h100", "h100") is None       # same hardware
     o = offset_adjusted(-0.0130, "h100", "v4-8")                  # H100 candidate on a TPU control: delta - 0.005
     assert abs(o["adjusted"] + 0.0180) < 1e-12 and not o["marginal"] and o["label"].startswith("H100 vs TPU")
-    assert offset_adjusted(0.0015, "h100", "v4-8")["marginal"] is False  # -0.0035
-    assert offset_adjusted(0.0025, "h100", "v4-8")["marginal"]           # -0.0025
+    assert not offset_adjusted(0.0015, "h100", "v4-8")["passed"]      # raw +0.0015 fails whatever the adjustment
+    assert offset_adjusted(-0.0035, "h100", "v4-8")["marginal"] is False  # pass, adjusted -0.0085: not marginal
     assert offset_adjusted(None, "v4-8", "h100") is None
