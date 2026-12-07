@@ -11,15 +11,15 @@ from skyrl_gym.verification import VerificationResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
-from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
+from skyrl_train.rollouts.loop_judge import METRIC_PREFIX, LoopJudgeCallback, LoopJudgeConfig, judge_context
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
+from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchMetadata,
     PreferenceRequestBatch,
     TrajectoryID,
 )
-from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from verifyit.modes.grade_judge import JudgeReply
 
 
@@ -111,7 +111,7 @@ async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path,
     monkeypatch.setattr(loop_judge, "judge_reply", reply)
     request, output = batch([0.0], token_rewards=token_rewards)
     callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, penalty=0.7, trace_root=str(tmp_path)), Tokenizer())
-    finalize_trajectory_batch(request, output, {})
+    await finalize_trajectory_batch(request, output, {})
     await judge_trajectory_batch(request, output, callback)
     assert output["rewards"] == ([[0.0, -0.7]] if token_rewards else [-0.7])
     assert output["unshaped_rewards"] == [0.0]

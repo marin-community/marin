@@ -13,9 +13,11 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
-from jinja2 import TemplateError
 from finestore.rl.task_health import AttemptReceipt
+from jinja2 import TemplateError
 from loguru import logger
+from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
+from marinskyrl.runtime_options import shellbox_configs
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.task_errors import (
@@ -32,59 +34,54 @@ from rigging.task_errors import (
     RetrySettings,
     error_category,
     exception_identity,
-    retry_disposition_from_record,
     retry_delay,
+    retry_disposition_from_record,
 )
-from shellbox.context import ShellboxContext
-from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperationFailed, MachineTerminated, MachineUnavailable
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
-from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
+from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
-    GenerationLimitReached,
+    CLEANUP_ERRORS_DIAGNOSTIC,
     ContextRejected,
     ContextWindowExceeded,
+    GenerationLimitReached,
     GradedRollout,
     GradedRolloutInterrupted,
     ModelRequest,
     ModelTurn,
     RolloutContractError,
-    CLEANUP_ERRORS_DIAGNOSTIC,
     RolloutOperation,
     TaskRolloutSpec,
 )
-from rolloutengine.engine import RolloutEngine
-from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
+from shellbox.context import ShellboxContext
+from shellbox.machine import (
+    CommandOutputLost,
+    MachineCancelled,
+    MachineOperationFailed,
+    MachineTerminated,
+    MachineUnavailable,
+)
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
-from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.runtime_options import shellbox_configs
-from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
+from verifyit.modes.grade_judge import JudgeConnection
 
-from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
+from skyrl_train.config.utils import generation_context_limit
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInput, InferenceEngineInterface
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+from skyrl_train.rollout_observability import rollout_phase, rollout_wait
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
-from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
-from skyrl_train.rollouts.workers import WorkerShard, detached_config
-from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
+from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
-from skyrl_train.rollout_observability import rollout_phase, rollout_wait
-from skyrl_train.trajectory_runners.model_clients import (
-    ContextLengthExceededError,
-    REASONING_VIOLATION_TOKENS_KEY,
-    REASONING_VIOLATIONS_KEY,
-    DirectModelClient,
-    GenerationBudgetExceededError,
-    ModelClient,
-    ModelServerError,
-)
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -98,7 +95,7 @@ from skyrl_train.rollouts.training_record import (
     rollout_with_verifier_failure,
     training_rollout,
 )
-from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
@@ -106,14 +103,23 @@ from skyrl_train.task_errors import (
     TEMPLATE_ERROR,
     TIMED_OUT_DIAGNOSTIC,
 )
+from skyrl_train.trajectory_runners.model_clients import (
+    REASONING_VIOLATION_TOKENS_KEY,
+    REASONING_VIOLATIONS_KEY,
+    ContextLengthExceededError,
+    DirectModelClient,
+    GenerationBudgetExceededError,
+    ModelClient,
+    ModelServerError,
+)
 from skyrl_train.trajectory_runners.types import (
-    BatchMetadata,
     RESPONSE_POLICY_STEPS_KEY,
     ROUTED_EXPERTS_KEY,
+    BatchMetadata,
+    TaskRequestBatch,
     TokenProvenance,
     TrajectoryBatch,
     TrajectoryID,
-    TaskRequestBatch,
 )
 
 
@@ -727,7 +733,7 @@ class TaskRolloutWorker:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
-        batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
+        batch = await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
         if self.loop_judge is not None:
             with rollout_phase("judge"):
                 await judge_trajectory_batch(request, batch, self.loop_judge)

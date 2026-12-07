@@ -14,19 +14,20 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from datasets import Dataset
+from finestore.rl.rollouts import TaskInputRow
+from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 from loguru import logger
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
-from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
+from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
-from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import MachineRuntimeSpec
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
-from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -40,6 +41,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.shell import resolve_shell_tool
 from transformers import PreTrainedTokenizerBase
 
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.dataset.dataset import PromptDataset, _prompt_token_count, dataset_num_proc, read_prompt_files
 from skyrl_train.dataset.prepared_tasks import (
     PREPARED_TASK_BATCH_SIZE,
@@ -51,8 +53,6 @@ from skyrl_train.dataset.prepared_tasks import (
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
-from finestore.rl.rollouts import TaskInputRow
-from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
 TASK_SPEC_COLUMN = "task_spec"
@@ -316,8 +316,7 @@ def canonical_machine_selections(
                 if settings[field] is None:
                     settings[field] = size
         verifier = MachineRuntimeSpec.model_validate(settings)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    return task_machine, verifier
 
 
 def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:

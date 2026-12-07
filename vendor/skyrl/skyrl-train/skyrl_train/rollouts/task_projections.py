@@ -1,32 +1,28 @@
 """Convert common rollout records into whole-trajectory or per-step training data."""
 
+import copy
 from collections import Counter
 from collections.abc import Sequence
-import copy
 from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 from omegaconf import DictConfig
-from transformers import PreTrainedTokenizerBase
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, VERIFIER_RUNTIME_ERROR, ErrorCategory, ErrorIdentity
+from rolloutengine.models import TOTAL_TURN_TIMEOUT_STOP_REASON, RolloutContractError
+from skyrl_gym.task_records import grade_skipped, skipped_grade
 from skyrl_gym.verification import (
     RewardResult,
     TrainingDisposition,
     VerificationResult,
 )
 from taskcompendium.grading_result import GradeResult, Outcome
-from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
-from skyrl_train.rollouts.training_record import (
-    REASONING_VIOLATION_TOKEN_METADATA_KEY,
-    TrainingRollout,
-)
+from transformers import PreTrainedTokenizerBase
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 
-from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
 from skyrl_train.distillation import INVALID_TOPK_INDEX
+from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.metric_names import (
     GENERATE_OUTCOME_METRIC_PREFIX,
@@ -35,21 +31,9 @@ from skyrl_train.metric_names import (
     TASK_TIMING_KEYS,
     TIMEOUTS_METRIC,
 )
-from skyrl_train.trajectory_runners.trajectory_processing import (
-    apply_overlong_filtering,
-    get_batch_failure_metrics,
-    get_rollout_metrics,
-    scalar_reward_token_credit,
-)
-from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
-from skyrl_train.trajectory_runners.types import (
-    ERROR_IDENTITIES_KEY,
-    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
-    RESPONSE_POLICY_STEPS_KEY,
-    RESPONSE_SPAN_TAGS_KEY,
-    ROUTED_EXPERTS_KEY,
-    TrajectoryBatch,
-    TaskRequestBatch,
+from skyrl_train.rollouts.training_record import (
+    REASONING_VIOLATION_TOKEN_METADATA_KEY,
+    TrainingRollout,
 )
 from skyrl_train.task_error_handling import (
     DEFAULT_ERROR_HANDLING_CONFIG,
@@ -57,6 +41,23 @@ from skyrl_train.task_error_handling import (
     classify_failure,
     passthrough_logprob_error_type,
     treatment_excludes_from_baseline,
+)
+from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
+from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
+from skyrl_train.trajectory_runners.trajectory_processing import (
+    apply_overlong_filtering,
+    get_batch_failure_metrics,
+    get_rollout_metrics,
+    scalar_reward_token_credit,
+)
+from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
+    RESPONSE_POLICY_STEPS_KEY,
+    RESPONSE_SPAN_TAGS_KEY,
+    ROUTED_EXPERTS_KEY,
+    TaskRequestBatch,
+    TrajectoryBatch,
 )
 
 MASKED_TOKEN_ID = 0

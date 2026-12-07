@@ -3,15 +3,16 @@
 import asyncio
 
 import numpy as np
-from rigging.task_errors import RetrySettings
 import pytest
-from rolloutengine.engine import RolloutEngine
+from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
+from rigging.task_errors import RetrySettings
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.models import ContextWindowExceeded, Prompt, Transition
-from shellbox.context import ShellboxContext
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import Command
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, _model_turn
@@ -20,13 +21,11 @@ from skyrl_train.trajectory_runners.model_clients import (
     GenerationBudgetExceededError,
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch
-from taskcompendium.grading_result import Outcome
 from taskcompendium.grader import verifyit_package
+from taskcompendium.grading_result import Outcome
 from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
-from verifyit.spec import NumericSpec
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
-
-from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
+from verifyit.spec import NumericSpec
 
 
 @pytest.fixture
@@ -116,7 +115,6 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         ShellboxContext(),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -166,7 +164,6 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         ShellboxContext((ShellSimMachineFactory(),)),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -223,7 +220,6 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
         agents=agent_harnesses(agent),
         concurrent_training_machine_tasks=1,
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:

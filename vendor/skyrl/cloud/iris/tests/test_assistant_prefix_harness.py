@@ -7,12 +7,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from rigging.task_errors import RetrySettings
 import pytest
-from shellbox.context import ShellboxContext
 from omegaconf import OmegaConf
+from rigging.task_errors import RetrySettings
 from rolloutengine.harness.assistant_prefix import assistant_prefix_prompt
 from rolloutengine.models import RolloutContractError
+from shellbox.context import ShellboxContext
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import TaskDataset, task_prompt_token_count, write_tasks
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
@@ -28,7 +28,6 @@ from skyrl_train.trajectory_runners.model_clients import (
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TokenProvenance, TrajectoryID
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
-from verifyit.reasoning_markup import ReasoningViolation
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -44,6 +43,7 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 from verifyit.closure_scoring import ClosureFormat
+from verifyit.reasoning_markup import ReasoningViolation
 from verifyit.spec import NumericSpec, StructureClosureSpec
 
 
@@ -154,7 +154,6 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
         DirectModelClient(Engine()),
         ShellboxContext(),
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:
@@ -231,7 +230,6 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
         DirectModelClient(Engine()),
         ShellboxContext(),
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:
@@ -286,7 +284,6 @@ async def test_a_malformed_turn_is_rejected_or_penalized_by_reward_shaping(
         Client(),
         ShellboxContext(),
         retry=RetrySettings(jitter=0),
-        max_retained_trace_bytes=2**30,
         shutdown_timeout=30,
     )
     try:

@@ -34,13 +34,11 @@ ENVIRONMENT_CONFIGS = {
         "task_machine_by_dataset": {},
         "task_machine_by_backend": {
             "local": {
-                "backend": "local",
                 "cpus": 1,
                 "memory_mb": 8192,
                 "storage_mb": None,
                 "gpus": 0,
                 "network": "deny",
-                "user": None,
                 "startup_timeout": 600,
                 "cleanup_timeout": 60,
             }
@@ -76,7 +74,7 @@ def test_a_retained_math_tir_row_lowers_with_a_local_task_machine():
     lowered = lowered_retained_row()
     spec = TaskRolloutSpec.model_validate_json(lowered[TASK_ROLLOUT_COLUMN])
     assert lowered["env_class"] == "taskcompendium"
-    assert spec.task_machine is not None and spec.task_machine.backend == "local"
+    assert spec.task_machine is not None and spec.task_machine.cpus == 1
 
 
 def test_a_retained_math_tir_row_passes_the_harness_check():

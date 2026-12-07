@@ -11,7 +11,6 @@ from pathlib import Path
 import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
-
 from cloud.iris.rl_data import resolve_rl_train_data, resolve_rl_train_data_with_sources
 from infra.rl_data.nemotron_ultra_swe import _tar_bytes
 
@@ -35,7 +34,7 @@ def test_structured_directory_source_resolves_to_materialized_parquet():
     resolved = resolve_rl_train_data_with_sources([source], kind="parquet", verbose=False)
 
     assert resolved.paths == ("/tmp/marinskyrl/data/gsm8k/train.parquet",)
-    assert resolved.sources == (source,)
+    assert resolved.sources == ({**source, "excluded_families": ()},)
 
 
 def test_parquet_remote_uri_staged_to_local(tmp_path):

@@ -1,9 +1,8 @@
 """Credential selection for task backends and remote graders."""
 
+import cloud.iris.iris_backend as launcher
 import pytest
 from omegaconf import OmegaConf
-
-import cloud.iris.iris_backend as launcher
 
 
 def test_unlisted_daytona_needs_no_credentials(monkeypatch):
@@ -75,11 +74,9 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
     monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
-    monkeypatch.setenv("GH_GHCR_PULL", "ghcrtok")
     assert launcher.config_task_environment(config) == {
         "DAYTONA_RL_API_KEY": "rl-credential",
         "EVAL_ORG_KEY": "eval-credential",
-        "GH_GHCR_PULL": "ghcrtok",
     }
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("EVAL_ORG_KEY")
@@ -89,14 +86,19 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
 
 @pytest.mark.parametrize("key_env", ["", "JUDGE_LOOP_KEY"])
 def test_loop_judge_endpoint_credential_selection(monkeypatch, key_env):
-    """The judge endpoint names its credential by env var, outside the task sessions."""
+    """The remote judge session names its credential by env var."""
     config = OmegaConf.create(
         {
             "runtime": {"entrypoint": "train", "task_env": {}},
             "skyrl": {
-                "generator": {
-                    "loop_judge": {"enabled": bool(key_env), "judge_endpoint": {"api_key_env": key_env}}
+                "environment": {
+                    "task_sessions": {
+                        "remote_judge": (
+                            {"base_url": "https://judge.invalid/v1", "api_key_env": key_env} if key_env else None
+                        )
+                    }
                 },
+                "generator": {"loop_judge": {"enabled": bool(key_env)}},
             },
         },
     )

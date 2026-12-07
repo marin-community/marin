@@ -10,11 +10,10 @@ from skyrl_train.metric_names import (
     TIS_EXACT_MATCH_FRACTION_METRIC,
     TIS_UNALIGNED_FRACTION_METRIC,
 )
-from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
-from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
-from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 from skyrl_train.rollout_observability import rollout_phase
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
+from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
+from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
 
 
 def propagate_teacher_routes(input_batch: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:

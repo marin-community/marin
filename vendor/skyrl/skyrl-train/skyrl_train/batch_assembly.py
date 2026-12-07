@@ -7,18 +7,20 @@ from itertools import accumulate
 
 import numpy as np
 import torch
+from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS
 from omegaconf import DictConfig
 
-from skyrl_train.batch_metrics import consumed_stop_metrics, rollout_metrics, reward_metrics, rollout_staleness_metrics
+from skyrl_train.batch_metrics import consumed_stop_metrics, reward_metrics, rollout_metrics, rollout_staleness_metrics
 from skyrl_train.batch_sampling import RowOwnership, filter_trajectory_batch
+from skyrl_train.config.driver_validation import moe_router_replay_requested
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.dataset.preprocess import collate_response_token_channel, convert_prompts_responses_to_batch_tensors
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 from skyrl_train.distillation import validate_distillation_attachment
 from skyrl_train.group_admission import GroupAdvantageInvariant
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
-from skyrl_train.rollouts.buffer import RowFacts, AdmittedRollout
 from skyrl_train.metric_reduction import MetricReduction
+from skyrl_train.rollouts.buffer import AdmittedRollout, RowFacts
 from skyrl_train.training_batch import TrainingInputBatch
 from skyrl_train.trajectory_runners.trajectory_processing import (
     normalize_trajectory_batches,
@@ -26,11 +28,8 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     validate_trajectory_batch,
 )
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryBatch
-from marinskyrl.runtime_options import AdvantageEstimator
 from skyrl_train.utils.advantage_estimators import batch_advantages, compute_advantages_and_returns
-from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS, AdvantageEstimator
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
-from skyrl_train.config.driver_validation import moe_router_replay_requested
 
 
 @dataclass(frozen=True)
