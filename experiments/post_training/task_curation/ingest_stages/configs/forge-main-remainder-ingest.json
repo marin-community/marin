@@ -1,0 +1,14 @@
+{
+  "source_id": "Marin:forge-main-remainder-20261207",
+  "upstream": {
+    "repository": "open-athena/forge-main-remainder-candidate-20261207",
+    "revision": "87ae83c812f7047b0078fd2afab63dcdb6814de3",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.forge_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "ingest"
+}
