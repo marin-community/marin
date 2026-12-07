@@ -1,0 +1,18 @@
+experiment: X0301d1024
+track: competitive-d1024
+runs:
+  seed0:
+    seed: 0
+    variant: all norms ungated (sublayer, embed, final)
+    flags:
+    - --model-set
+    - sublayer_gated_norm=false
+    - --model-set
+    - embed_gated_norm=false
+    - --model-set
+    - final_gated_norm=false
+  control:
+    seed: 0
+    variant: competitive-d1024 control
+    control: true
+    shared: belay-X0281d1024-seed0
