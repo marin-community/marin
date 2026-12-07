@@ -3,10 +3,11 @@
 
 """Published campaign cohorts and runnable rebuilt releases.
 
-Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
-Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
-admit their published tasks without repeating conversion. Their qualification
-evidence and oversight levels describe the checks behind admission.
+Each entry pins an immutable release: a Hugging Face revision, or an object-store
+URL with the SHA-256 of its bytes. Rebuilt TaskCompendium cohorts use
+``prebuilt.import_prebuilt`` to validate and admit their published tasks without
+repeating conversion. Their qualification evidence and oversight levels describe
+the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
@@ -20,6 +21,7 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -33,11 +35,21 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.models import TaskSpec
 
+from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import (
+    CohortSource,
+    PrebuiltCohort,
+    StorageCohort,
+    canonical_prebuilt_pipeline,
+    import_canonical_prebuilt,
+    import_prebuilt,
+)
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -55,6 +67,10 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+ATLAS_QC_DROP_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc_drop"
+ATLAS_QC_EVIDENCE_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc"
+_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
+_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -64,6 +80,17 @@ QUALIFICATION_IS_NOT_ADMISSION = (
     "Campaign qualification is not curation admission: use the release's own admission "
     "manifest rather than treating archived rows as approved training examples."
 )
+
+
+# The Atlas v2 qc-drop pipeline that mints these releases is not part of this repository,
+# so there is no in-repo producer revision to pin; this decodes the envelope it writes.
+def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
+    """Decode an Atlas QC-drop row, whose task spec sits inside its grader envelope."""
+    envelope = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
+    return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
+
+
+atlas_canonical_cohort = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -122,32 +149,35 @@ class _LockGraderEvidence:
 
 
 def _rebuilt_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _canonical_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]] = (
+        import_canonical_prebuilt
+    ),
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+    return _cohort(pipeline, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -184,6 +214,10 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
+    atlas_cohort = "tasktrove-gair__openswe__openswe_oss"
+    atlas_repo = str(StoragePath(ATLAS_QC_DROP_ROOT) / atlas_cohort)
+    atlas_release = "2fd2603c-06ba-475b-95a8-5ec3542c25d3"
+    atlas_qc_sample = "172d411b-186a-45a1-8973-574e3670371a"
     return [
         RlDataSource(
             info=SourceInfo(
@@ -1247,6 +1281,52 @@ def sources() -> list[RlDataSource]:
                     "atlas-env-audit branch. This declaration owns the "
                     "POLARIS-Project:Polaris-Dataset-53K source id; the unmerged atlas-env-audit "
                     "converter still declares its own polaris-53k source and must drop it before landing."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=StorageCohort(
+                name=atlas_cohort,
+                version="2026.12.07.1",
+                repo=atlas_repo,
+                sha256="bcb730dd293efbb327f237c455a5c78577b213c9764e4cf0d3b5987586d990a9",
+                expected_rows=36715,
+                url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
+            ),
+            pipeline=atlas_canonical_cohort,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="GAIR__OpenSWE__openswe_oss",
+                upstream_name="GAIR/OpenSWE__openswe_oss",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (44/36,759 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 70 good, 6 some_issues, "
+                        "24 unknown, 0 bad (issue_rate=0.060)."
+                    ),
+                    reviewed=100,
+                    evidence_url=str(
+                        StoragePath(f"s3://{ATLAS_QC_EVIDENCE_ROOT}")
+                        / atlas_cohort
+                        / "sample"
+                        / f"{atlas_qc_sample}.parquet"
+                    ),
+                ),
+                daytona_snapshot_count=36884,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 44 defective tasks dropped from the "
+                    "36,759-task deduped pool, leaving 36,715 tasks. Post-drop 100-task Sample QC improved "
+                    "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad)."
                 ),
             ),
         ),
