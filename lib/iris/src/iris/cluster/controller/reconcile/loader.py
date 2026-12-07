@@ -78,11 +78,9 @@ _ACTIONABLE_DESCENDANTS_STMT = select(jobs_table.c.job_id).where(
 def _load_actionable_descendants(cur: Tx, seed_job_ids: Iterable[JobName]) -> dict[JobName, JobDescendants]:
     """Load actionable descendants for ``seed_job_ids`` and every pulled-in descendant.
 
-    Queries ``(root_job_id, state)`` once and matches strict ancestry via
-    ``JobName.parent``, so live grandchildren under a terminal intermediate job
-    (``PRESERVE_CHILDREN``) are still reached while finished leaf history is
-    never read. Returns a ``JobDescendants`` entry for every seed and every
-    included descendant.
+    Includes live grandchildren under a terminal intermediate parent
+    (``PRESERVE_CHILDREN``) and excludes descendants in ``CANCEL_GUARD_STATES``.
+    Returns a ``JobDescendants`` entry for every seed and every included descendant.
     """
     seeds = set(seed_job_ids)
     if not seeds:

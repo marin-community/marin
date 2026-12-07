@@ -1926,13 +1926,10 @@ def test_reconcile_snapshot_excludes_terminal_descendants_and_keeps_live_grandch
     assign_task(state, failed_parent_task, worker_id)
     _transition(failed_parent_task.task_id, job_pb2.TASK_STATE_FAILED, error="boom", exit_code=1)
 
-    wf_req = make_job_request("wf-child", max_retries_preemption=0)
-    wf_req.name = root_job.child("wf-child").to_wire()
-    [wf_task] = submit_job(state, wf_req.name, wf_req)
-    wf_job = wf_task.job_id
-    assign_task(state, wf_task, worker_id)
-    _transition(wf_task.task_id, job_pb2.TASK_STATE_RUNNING)
-    _transition(wf_task.task_id, job_pb2.TASK_STATE_WORKER_FAILED, error="lost")
+    wf_job = _submit_child(root_job, "wf-child", max_retries_preemption=0)
+    assign_task(state, query_task(state, wf_job.task(0)), worker_id)
+    _transition(wf_job.task(0), job_pb2.TASK_STATE_RUNNING)
+    _transition(wf_job.task(0), job_pb2.TASK_STATE_WORKER_FAILED, error="lost")
 
     assert query_job(state, done_job).state == job_pb2.JOB_STATE_SUCCEEDED
     assert query_job(state, killed_job).state == job_pb2.JOB_STATE_KILLED
