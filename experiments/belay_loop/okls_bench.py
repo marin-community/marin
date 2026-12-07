@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
+import hashlib
 import glob
 import json
 import os
@@ -58,6 +60,34 @@ def cell_extras(cell: str) -> tuple[str, tuple[str, ...]]:
     elif base != "muon":
         raise ValueError(f"cell base must be muon or okls, got {base!r}")
     return cell, (*extra, *(s for s in sets.split(",") if s))
+
+
+@contextlib.contextmanager
+def ablation_env(ablate: str):
+    """OKLS_KERNEL_ABLATE for the whole cell: the sphere step (and so the kernel transform) is built lazily inside the
+    schedule, at trace time, so setting it only around ``config.optimizer.build`` (r14083) left every ablated cell
+    compiling the unablated program."""
+    old = os.environ.get("OKLS_KERNEL_ABLATE")
+    os.environ["OKLS_KERNEL_ABLATE"] = ablate
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("OKLS_KERNEL_ABLATE", None)
+        else:
+            os.environ["OKLS_KERNEL_ABLATE"] = old
+
+
+def same_program_ablations(results: list[dict]) -> list[str]:
+    """Ablated cells whose compiled update is the same program as their unablated base cell's (the ablation did not
+    take effect)."""
+    sha = {r["cell"]: r.get("hlo_sha") for r in results}
+    bad = []
+    for r in results:
+        base, _, ablate = r["cell"].partition("!")
+        if ablate and r.get("hlo_sha") and sha.get(base) == r["hlo_sha"]:
+            bad.append(r["cell"])
+    return bad
 
 
 def build(cell: str, rung: str, steps: int):
@@ -123,6 +153,13 @@ def summarize_trace(trace_dir: str, calls: int) -> dict:
 
 
 def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
+    # ``cell!root,warm``: the kernel skips those parts (OKLS_KERNEL_ABLATE), to time each part by difference; such
+    # cells give wrong directions.
+    with ablation_env(cell.partition("!")[2]):
+        return _bench(cell, rung, steps, iters, profile)
+
+
+def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
     import jax
     import jax.numpy as jnp
     from haliax.partitioning import set_mesh
@@ -132,14 +169,8 @@ def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
 
     config, kind = build(cell, rung, steps)
     trainer = config.trainer.trainer
-    # ``cell!root,warm``: the kernel skips those parts (OKLS_KERNEL_ABLATE, read when the optimizer is built), to time
-    # each part by difference; such cells give wrong directions.
     ablate = cell.partition("!")[2]
-    os.environ["OKLS_KERNEL_ABLATE"] = ablate
-    try:
-        optimizer = config.optimizer.build(steps)
-    finally:
-        os.environ.pop("OKLS_KERNEL_ABLATE", None)
+    optimizer = config.optimizer.build(steps)
     mesh = compact_grug_mesh(expert_axis_size=config.trainer.expert_axis_size,
                              replica_axis_size=config.trainer.replica_axis_size)
     out = {"cell": cell, "hardware": kind, "mesh": {k: int(v) for k, v in mesh.shape.items()}}
@@ -157,6 +188,7 @@ def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
         leaves, treedef = jax.tree_util.tree_flatten(params)
         grads = jax.jit(lambda ps: treedef.unflatten([noise(i, p) for i, p in enumerate(ps)]))(leaves)
         update = jax.jit(lambda g, s, p: optimizer.update(g, s, p))
+        out["hlo_sha"] = hashlib.sha1(update.lower(grads, opt_state, params).as_text().encode()).hexdigest()[:16]
         t0 = time.perf_counter()
         upd, opt_state = update(grads, opt_state, params)
         jax.block_until_ready((upd, opt_state))
@@ -221,6 +253,10 @@ def main(argv: list[str] | None = None) -> int:
         for m in ("update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
             if m in res:
                 metrics[f"{key}_{m}"] = res[m]
+    bad = same_program_ablations(results)
+    if bad:
+        print(f"ablation had no effect (same program as the base cell): {bad}", flush=True)
+        ok = False
     metrics["bench_ok"] = float(ok)
     out = {"metrics": metrics, "state": {}, "tracking_url": "", "results": results}
     (run_dir() / "result.json").write_text(json.dumps(out, indent=1, default=str))
