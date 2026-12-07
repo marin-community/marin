@@ -324,6 +324,14 @@ def test_kernel_impl_matches_release(exact):
     with pytest.raises(ValueError):
         _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps_rel=-1.0)
     assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps=0.0, okls_eps_rel=0.03).okls_eps_rel == 0.03
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_EPS_REL": "0.03", "OKLS_WARM_RIDGE": "0"})
+    assert extra[-1] == "okls_warm_ridge=0.0" and suffix.endswith("-er0.03-wr0.0")
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_impl="kernel", okls_warm_ridge=0.0)  # needs okls_eps_rel
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_warm_ridge=0.5)  # kernel-only knob
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps_rel=0.03,
+                      okls_warm_ridge=0.0).okls_warm_ridge == 0.0
 
 
 def test_post_sparrow_is_sparrow_of_the_okls_direction():

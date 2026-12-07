@@ -126,7 +126,7 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
     refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, cans_gemm: str = "fp16",
-    post: str = "none", eps_rel: float = 0.0,
+    post: str = "none", eps_rel: float = 0.0, warm_ridge: float = 1.0,
     ns_coeffs: tuple = (), expert_axis: str | None = "expert", exclude_axes=("replica_dcn",), ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
@@ -135,18 +135,21 @@ def okls_directions(
     (``cans.CANS_SCHEDULES``; None: the release's 10 steps); ``cans_gemm="tf32"`` runs those steps with TF32 GEMMs
     (needs ``cans_delta``). ``post="ns"``: Muon's Newton-Schulz on each OKLS
     direction with the per-step ``ns_coeffs`` ((a, b, c), ...) (variant B2; ``core.newton_schulz``). ``eps_rel``: every
-    root (warm start and refresh) is taken of S + eps_rel (tr S / d) I (``core.relative_ridge``; 0: the release)."""
+    root (warm start and refresh) is taken of S + eps_rel (tr S / d) I (``core.relative_ridge``; 0: the release); it
+    turns ``balance`` on. ``warm_ridge``: the warm start's isotropic term (``core``; 1: the release; 0 needs eps_rel)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
             and mm in MM_MODES and refresh_every >= 1
             and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))
             and cans_gemm in CANS_GEMMS and (cans_gemm == "fp16" or cans_delta is not None)
-            and post in POSTS and (post == "none" or len(ns_coeffs) > 0) and eps_rel >= 0.0):
+            and post in POSTS and (post == "none" or len(ns_coeffs) > 0) and eps_rel >= 0.0
+            and warm_ridge >= 0.0 and (warm_ridge > 0.0 or eps_rel > 0.0)):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
                          f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r} cans_gemm={cans_gemm!r} post={post!r} "
-                         f"ns_coeffs={ns_coeffs!r} eps_rel={eps_rel!r}")
+                         f"ns_coeffs={ns_coeffs!r} eps_rel={eps_rel!r} warm_ridge={warm_ridge!r}")
     root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta,
                                                                             gemm=cans_gemm)
     root_fn = relative_ridge(root_fn, float(eps_rel))
+    balance = bool(balance) or eps_rel > 0  # the gauge pin (core: eps_rel)
     check_ablate(tuple(ablate))
     ns = tuple(tuple(float(v) for v in c) for c in ns_coeffs) if post == "ns" else ()
 
@@ -246,7 +249,8 @@ def okls_directions(
 
             def warm_all():
                 return tuple(
-                    on_rows(lambda c, g, f, st: warm_rows(g, f, st, eps=eps, root=root_fn, mm=mm), b, g, f, st)
+                    on_rows(lambda c, g, f, st: warm_rows(g, f, st, eps=eps, root=root_fn, mm=mm,
+                                                                      ridge=float(warm_ridge)), b, g, f, st)
                     for b, g, f, st in zip(buckets, gs, fs, starts, strict=True))
 
             with jax.named_scope("okls_warm"):

@@ -1756,7 +1756,8 @@ def okls_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]
              ("OKLS_IMPL", "okls_impl", str, ""), ("OKLS_MM", "okls_mm", str, ""),
              ("OKLS_REFRESH", "okls_refresh_every", int, "k"), ("OKLS_BALANCE", "okls_balance", _flag, "bal"),
              ("OKLS_CANS_DELTA", "okls_cans_delta", float, "cd"), ("OKLS_POST", "okls_post", str, ""),
-             ("OKLS_CANS_GEMM", "okls_cans_gemm", str, ""), ("OKLS_EPS_REL", "okls_eps_rel", float, "er"))
+             ("OKLS_CANS_GEMM", "okls_cans_gemm", str, ""), ("OKLS_EPS_REL", "okls_eps_rel", float, "er"),
+             ("OKLS_WARM_RIDGE", "okls_warm_ridge", float, "wr"))
     if not env.get(OKLS_ENV):
         if any(env.get(k) for k, *_ in knobs):
             raise ValueError("OKLS_* knobs need OKLS=1")

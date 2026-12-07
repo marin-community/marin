@@ -368,9 +368,46 @@ def test_relative_ridge_fixes_the_eps_slow_mode():
     assert rc_big <= 1 + 10 / 0.03  # cond <= 1 + (lambda_max / mean) / eps_rel, lambda_max / mean <= n
 
 
-@pytest.mark.parametrize("refresh,balance,eps_rel", [(1, True, 0.0), (3, False, 0.0), (3, True, 0.0), (1, False, 0.03),
-                                                     (3, False, 0.03)])
-def test_transform_conds_match_per_matrix_updates(refresh, balance, eps_rel):
+def test_eps_rel_pins_the_gauge_and_warm_ridge():
+    """eps_rel turns ``balance`` on: with eps = 0 nothing else pins the S_a / S_b gauge (okls-diag5 at b2 .98: log10
+    scales -9.5 / -3.9 by step 800), so every pair ends at tr S_a / m = tr S_b / n. ``warm_ridge`` scales the warm
+    start's isotropic term: 0 leaves the scaled Gram matrices (plus eps)."""
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update, warm_start
+
+    rows, m, n = 3, 6, 10
+    mom, f = jnp.zeros((rows, m, n)), Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    for count in range(1, 9):
+        g = jax.random.normal(jax.random.key(count), (rows, m, n)) * jnp.linspace(0.2, 3.0, m)[:, None] * 2.0 ** count
+        d, mom, f = okls_update(jnp.int32(count), g, mom, f, beta1=B1, beta2=0.98, eps=0.0, root=exact_inv_sqrt,
+                                eps_rel=0.03, warm_ridge=0.0)
+        assert np.all(np.isfinite(np.asarray(d)))
+    ta = np.trace(np.asarray(f.s_a), axis1=-2, axis2=-1) / m
+    tb = np.trace(np.asarray(f.s_b), axis1=-2, axis2=-1) / n
+    np.testing.assert_allclose(ta / tb, 1.0, rtol=1e-4)
+
+    g = jax.random.normal(jax.random.key(0), (rows, m, n))
+    s0 = np.asarray(warm_start(g, 0.0, exact_inv_sqrt, jnp.matmul, 0.0).s_a, np.float64)
+    gram = np.einsum("bij,bkj->bik", np.asarray(g, np.float64), np.asarray(g, np.float64))
+    scale = np.sqrt(m / (n * np.sum(np.asarray(g, np.float64) ** 2, axis=(-2, -1))))[:, None, None]
+    np.testing.assert_allclose(s0, scale * gram, rtol=1e-4, atol=1e-6)
+    s1 = np.asarray(warm_start(g, 0.0, exact_inv_sqrt, jnp.matmul).s_a, np.float64)
+    k = np.linalg.norm(scale * gram, axis=(-2, -1)) / np.sqrt(m)
+    np.testing.assert_allclose(s1, scale * gram + k[:, None, None] * np.eye(m), rtol=1e-4, atol=1e-6)
+
+
+def test_warm_ridge_zero_needs_eps_rel():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, warm_ridge=0.0)
+    okls_directions(beta1=B1, beta2=B2, eps=0.0, eps_rel=0.03, warm_ridge=0.0)
+
+
+@pytest.mark.parametrize("refresh,balance,eps_rel,warm_ridge", [(1, True, 0.0, 1.0), (3, False, 0.0, 1.0),
+                                                                (3, True, 0.0, 1.0), (1, False, 0.03, 1.0),
+                                                                (3, False, 0.03, 0.0)])
+def test_transform_conds_match_per_matrix_updates(refresh, balance, eps_rel, warm_ridge):
     """The transform hoists the warm-start and refresh conds over all buckets (one host sync each on GPU, not one per
     bucket); its directions equal ``core.okls_update`` run leaf by leaf with that leaf's own conds, with some
     matrices warm-starting late and roots kept between refreshes (exact roots: tight)."""
@@ -379,10 +416,10 @@ def test_transform_conds_match_per_matrix_updates(refresh, balance, eps_rel):
 
     params = _tree(jax.random.key(0))
     tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", refresh_every=refresh, balance=balance,
-                         eps_rel=eps_rel)
+                         eps_rel=eps_rel, warm_ridge=warm_ridge)
     state = tx.init(params)
     kw = dict(beta1=B1, beta2=B2, eps=EPS, root=exact_inv_sqrt, refresh_every=refresh, balance=balance,
-              eps_rel=eps_rel)
+              eps_rel=eps_rel, warm_ridge=warm_ridge)
 
     def zeros(x):
         rows, (m, n) = len(_matrices(x)), x.shape[-2:]

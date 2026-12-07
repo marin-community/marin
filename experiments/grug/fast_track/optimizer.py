@@ -635,7 +635,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     okls_eps_rel: float = 0.0
     """okls stability: take every inverse root of S + eps_rel (tr S / d) I, a ridge relative to the factor's mean
     eigenvalue (0: the release's absolute eps only). With ``okls_eps=0`` the direction ignores the gradient scale;
-    the absolute eps floor otherwise swamps the shrinking factors (the eps 1e-7 / b2 .98 slow mode); kernel only."""
+    the absolute eps floor otherwise swamps the shrinking factors (the eps 1e-7 / b2 .98 slow mode). Turns
+    ``okls_balance`` on (the gauge pin without an absolute eps); kernel only."""
+    okls_warm_ridge: float = 1.0
+    """okls stability: the warm start's isotropic term, warm_ridge |S_0|_F / sqrt(d) I (1: the release; 0 needs
+    ``okls_eps_rel``); kernel only (``okls_kernel.core``)."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
@@ -1086,6 +1090,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
                     balance=self.okls_balance, cans_delta=self.okls_cans_delta, cans_gemm=self.okls_cans_gemm,
                     post="none" if self.okls_post == "sparrow" else self.okls_post, eps_rel=self.okls_eps_rel,
+                    warm_ridge=self.okls_warm_ridge,
                     ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
                                if self.okls_post == "ns" else ()),
                     # B3: Sparrow's map (RowClip(Spectral(Row(.))) on its matrices, Row on the gates, Muon's
@@ -1450,8 +1455,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and (self.okls_impl == "kernel"
                          or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
                              and self.okls_cans_delta is None and self.okls_post in ("none", "sparrow")
-                             and self.okls_cans_gemm == "fp16" and self.okls_eps_rel == 0.0))
-                    and self.okls_eps_rel >= 0.0
+                             and self.okls_cans_gemm == "fp16" and self.okls_eps_rel == 0.0
+                             and self.okls_warm_ridge == 1.0))
+                    and self.okls_eps_rel >= 0.0 and self.okls_warm_ridge >= 0.0
+                    and (self.okls_warm_ridge > 0.0 or self.okls_eps_rel > 0.0)
                     and self.okls_cans_gemm in ("fp16", "tf32")
                     and (self.okls_cans_gemm == "fp16" or self.okls_cans_delta is not None)
                     and self.okls_post in ("none", "ns", "sparrow")

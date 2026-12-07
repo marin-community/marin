@@ -35,7 +35,14 @@ Speed knobs (both change no math at their defaults):
   eigenvalue, the preconditioner collapses to a multiple of I (median condition number 10^0.01-10^0.6 vs 10^3.3 at
   the defaults) and OKLS degrades to normalized momentum: the "slow mode" (diagnostics okls-diag4, DECISIONS).
   With eps = 0 and eps_rel > 0 the direction is invariant to the gradient scale, and the condition number of every
-  damped factor is at most 1 + (lambda_max / mean) / eps_rel.
+  damped factor is at most 1 + (lambda_max / mean) / eps_rel. eps_rel > 0 turns ``balance`` on: without an absolute
+  eps nothing pins the S_a / S_b gauge, and at b2 .98 the pair drifted apart by ~1.5 decades per 200 steps (log10
+  scales -9.5 / -3.9 at step 800, okls-diag5), toward float32 underflow over a full run; the ridge is relative per
+  factor, so balancing still changes no direction.
+- ``warm_ridge`` (1: the release): the warm start's isotropic term is warm_ridge |S_0|_F / sqrt(d) I. It is set by
+  the first gradient's scale and decays only as b2^t while the gradients shrink ~100x, so at b2 .98 it holds the
+  preconditioner near I for ~300 steps. With eps_rel > 0 the root-time ridge already damps, and warm_ridge = 0 keeps
+  only gradient statistics in the state.
 """
 
 from __future__ import annotations
@@ -77,7 +84,7 @@ def add_diag(x, v):
     return x + jnp.asarray(v, x.dtype)[..., None, None] * eye if jnp.ndim(v) else x + v * eye
 
 
-def warm_start(g, eps: float, root, mm):
+def warm_start(g, eps: float, root, mm, ridge: float = 1.0):
     m, n = g.shape[-2:]
     frob_sq = jnp.sum(jnp.square(g), axis=(-2, -1))[..., None, None]
     out = []
@@ -85,7 +92,7 @@ def warm_start(g, eps: float, root, mm):
         s = jnp.sqrt(d / (other * frob_sq + eps)) * gram
         s = 0.5 * (s + t(s))
         k = jnp.sqrt(jnp.sum(jnp.square(s), axis=(-2, -1))) / math.sqrt(d)
-        out.append(add_diag(s, k + eps))
+        out.append(add_diag(s, ridge * k + eps))
     s_a, s_b = out
     return Factors(s_a, s_b, root(s_a), root(s_b))
 
@@ -126,9 +133,9 @@ def start_rows(g, s_a):
     return unset & (jnp.sum(jnp.square(g.astype(jnp.float32)), axis=(-2, -1), keepdims=True) > 0)
 
 
-def warm_rows(g, f: Factors, start, *, eps: float, root, mm: str = "highest") -> Factors:
-    """``f`` with the ``start`` rows replaced by their warm start."""
-    fresh = warm_start(g.astype(jnp.float32), eps, root, matmul_fn(mm))
+def warm_rows(g, f: Factors, start, *, eps: float, root, mm: str = "highest", ridge: float = 1.0) -> Factors:
+    """``f`` with the ``start`` rows replaced by their warm start (``ridge``: ``warm_ridge``)."""
+    fresh = warm_start(g.astype(jnp.float32), eps, root, matmul_fn(mm), ridge)
     return Factors(*(jnp.where(start, a, b) for a, b in zip(fresh, f, strict=True)))
 
 
@@ -190,7 +197,8 @@ def newton_schulz(d, coeffs, eps: float = 1e-8):
 
 
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
-                refresh_every: int = 1, balance: bool = False, eps_rel: float = 0.0, ablate: tuple = ()):
+                refresh_every: int = 1, balance: bool = False, eps_rel: float = 0.0, warm_ridge: float = 1.0,
+                ablate: tuple = ()):
     """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32. The phases
     above in one place, with this batch's own conds (``okls_directions`` hoists them over all buckets).
 
@@ -201,10 +209,12 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
         raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
     g = g.astype(jnp.float32)
     root = relative_ridge(root, eps_rel)
+    balance = balance or eps_rel > 0  # the gauge pin (module docstring, eps_rel)
     if "warm" not in ablate:
         start = start_rows(g, f.s_a)
         with jax.named_scope("okls_warm"):
-            f = jax.lax.cond(jnp.any(start), lambda: warm_rows(g, f, start, eps=eps, root=root, mm=mm), lambda: f)
+            f = jax.lax.cond(jnp.any(start), lambda: warm_rows(g, f, start, eps=eps, root=root, mm=mm,
+                                                                         ridge=warm_ridge), lambda: f)
     mom, nest, s_a, s_b, p_a, p_b = factor_update(g, mom, f, beta1=beta1, beta2=beta2, eps=eps, mm=mm,
                                                   balance=balance, ablate=ablate)
     if "root" in ablate:
