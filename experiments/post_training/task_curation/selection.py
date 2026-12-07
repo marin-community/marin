@@ -146,6 +146,8 @@ class ReleasedSource(HeldoutSource):
     sha256: str
     agentic: bool
     license: str
+    # Optional so a release that predates the catalog mapping still loads; the status
+    # warning covers the releases that name their source.
     source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
