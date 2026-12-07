@@ -181,12 +181,13 @@ fn query_pool_bytes() -> usize {
 /// DataFusion's Parquet metadata cache, with the totals a status read needs.
 ///
 /// Every scan path reaches the cache through the [`Cache`] trait, so the hit
-/// count kept here covers Finelog's own reader and DataFusion's listing scan
+/// and miss counts kept here cover Finelog's own reader and DataFusion's listing scan
 /// alike. `memory_used` exists only on the concrete [`DefaultCache`], which is
 /// why Finelog builds the cache and keeps this type.
 struct ParquetMetadataCache {
     entries: DefaultCache<Path, CachedFileMetadataEntry>,
     hits: AtomicUsize,
+    misses: AtomicUsize,
 }
 
 impl ParquetMetadataCache {
@@ -194,6 +195,7 @@ impl ParquetMetadataCache {
         Self {
             entries: DefaultCache::new(limit_bytes).with_name("FinelogMetadataCache"),
             hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
         }
     }
 
@@ -203,6 +205,7 @@ impl ParquetMetadataCache {
             size_bytes: self.entries.memory_used(),
             entries: self.entries.len(),
             hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
         }
     }
 }
@@ -212,6 +215,8 @@ impl Cache<Path, CachedFileMetadataEntry> for ParquetMetadataCache {
         let entry = self.entries.get(key);
         if entry.is_some() {
             self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
         }
         entry
     }
@@ -345,16 +350,17 @@ pub fn register_scan_object_store(
     Ok(())
 }
 
-/// Occupancy and cumulative hits for the process-wide Parquet metadata cache.
+/// Occupancy and cumulative lookups for the process-wide Parquet metadata cache.
 ///
 /// `size_bytes` includes keys. `hits` counts lookups that return a cached
-/// footer over the lifetime of the process.
+/// footer and `misses` those that find none, over the lifetime of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetadataCacheStats {
     pub limit_bytes: usize,
     pub size_bytes: usize,
     pub entries: usize,
     pub hits: usize,
+    pub misses: usize,
 }
 
 /// Read the shared metadata cache's counters in constant time.
@@ -704,6 +710,7 @@ fn log_slow_query(
         metadata_cache_size_bytes = cache.size_bytes,
         metadata_cache_entries = cache.entries,
         metadata_cache_hits = cache.hits,
+        metadata_cache_misses = cache.misses,
         logical_plan_ms = timings.logical_plan.as_millis() as u64,
         physical_plan_ms = timings.physical_plan.as_millis() as u64,
         execution_ms = timings.execution.as_millis() as u64,
@@ -1025,6 +1032,7 @@ mod tests {
             stats.hits, 1,
             "eviction keeps the hit, the two misses add none"
         );
+        assert_eq!(stats.misses, 2);
         assert!(stats.size_bytes > footer_bytes, "{stats:?}");
     }
 
