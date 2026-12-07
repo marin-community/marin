@@ -27,6 +27,7 @@ from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     Boxed,
     ConversationInput,
@@ -641,6 +642,18 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     selected = read_tasks(root / TRAIN_FILENAME)
     assert len(selected) == 1
     assert selected[0].id.startswith("lowered-")
+
+
+def test_selection_admits_an_agent_machine_script_grader(tmp_path):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "grader": ScriptGrader(argv=("python", "/tests/grade.py"), env={"MODE": "fixture"}, placement=AgentMachine())
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    output = Path(run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))[0].path)
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["grader_kind_counts"]["train"]["package"] == 1
 
 
 def test_aaii_categories_cover_release_families():
