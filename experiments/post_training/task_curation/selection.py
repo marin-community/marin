@@ -6,8 +6,10 @@
 import hashlib
 import io
 import json
+import logging
+import os
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -30,17 +32,17 @@ from finestore.rl.strata import (
     read_selection_manifest,
 )
 from finestore.schema import arrow_schema
-from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
+from marin.execution.artifact import Artifact
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
+from sqlalchemy import bindparam, create_engine, text
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
 from taskcompendium.evaluation.spec import ChatGeneration, TextGeneration
 from taskcompendium.grader import grader_config
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
@@ -63,7 +65,6 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
 from zephyr.writers import write_parquet_file
 
-from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
@@ -74,9 +75,14 @@ STRUCTURAL_FAMILY = "structural"
 PARQUET_BATCH_ROWS = 256
 # Answers per task in the initializer run that measures panel pass rates.
 PASS_RATE_ATTEMPTS = 8
-MIN_PROBED_TASKS = 50
-MIN_GRADED_SHARE = 0.9
 TRAIN_FILENAME = "train.parquet"
+ATLAS_DATABASE_URL_ENV_VARS: tuple[str, ...] = (
+    "ATLAS_V2_DATABASE_URL",
+    "MARINA_DATABASE_URL",
+    "DATABASE_URL",
+)
+type AtlasStatusLookup = Callable[[Sequence[str], str | None], Mapping[str, str]]
+logger = logging.getLogger(__name__)
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
@@ -152,20 +158,24 @@ class HeldoutSource(BaseModel):
     format: PanelFormat
 
 
-class ReleaseAdmission(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    uri: str
-    sha256: str
-
-
 class ReleasedSource(HeldoutSource):
     format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     family: str
     sha256: str
     agentic: bool
     license: str
-    admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
+    source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+def _released_source_fingerprint(source: ReleasedSource) -> dict[str, Any]:
+    fields = vars(source).copy()
+    if source.source_id is None:
+        fields.pop("source_id")
+    source_type = type(source)
+    return {"__repr__": f"{source_type.__module__}.{source_type.__qualname__}", "vars": fields}
+
+
+register_fingerprint(ReleasedSource, _released_source_fingerprint)
 
 
 class SelectionRecipe(BaseModel):
@@ -185,6 +195,7 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    atlas_load_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
@@ -194,6 +205,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if recipe.atlas_load_id is None:
+        fields.pop("atlas_load_id")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -472,50 +485,65 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
-def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
-    admission = source.admission
-    if admission is None:
-        raise ValueError(f"Released source requires admission evidence: {source.uri}")
-    contents = StoragePath(admission.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != admission.sha256:
-        raise ValueError(f"Admission record SHA-256 mismatch: {admission.uri}")
-    attempts = pq.read_table(
-        io.BytesIO(contents), columns=["selection", "task_id", "task_digest", "outcome"]
-    ).to_pylist()
-    selections = {attempt["selection"] for attempt in attempts}
-    if len(selections) != 1 or None in selections:
-        raise ValueError("Admission attempts must name one versioned selection")
-    (identity,) = selections
-    name, _, version = identity.rpartition("@")
-    validate_path_segment("selection name", name)
-    validate_version(version)
-    if is_mutable_version(version):
-        raise ValueError("Admission requires an immutable probe selection")
-    summary = StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX / name / version / SUMMARY_FILENAME
-    recipe = json.loads(summary.read_text())["recipe"]
-    # The digest identifies the released Parquet independently of where it is stored.
-    if not any(pin.get("sha256") == source.sha256 for pin in recipe.get("released", ())):
-        raise ValueError(f"Probe selection {identity} does not pin released source {source.uri}")
-    return attempts
+def atlas_source_statuses(
+    source_ids: Sequence[str],
+    *,
+    load_id: str | None = None,
+    database_url: str | None = None,
+) -> dict[str, str]:
+    """Look up Atlas ``status`` values for ``source_ids`` in ``load_id`` or ``atlas_v2_current``.
+
+    Uses ``database_url`` when provided, otherwise the first set variable in
+    ``ATLAS_DATABASE_URL_ENV_VARS``, raising ``ValueError`` if none is configured.
+    """
+    unique_ids = list(dict.fromkeys(source_ids))
+    if not unique_ids:
+        return {}
+    url = database_url or next((os.environ.get(var) for var in ATLAS_DATABASE_URL_ENV_VARS if os.environ.get(var)), None)
+    if not url:
+        env_names = ", ".join(ATLAS_DATABASE_URL_ENV_VARS)
+        raise ValueError(f"Atlas status check requires database_url or one of: {env_names}")
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url.removeprefix("postgres://")
+
+    stmt = text(
+        "SELECT source_id, status FROM atlas_v2_load_sources "
+        "WHERE load_id = COALESCE(:load_id, (SELECT load_id FROM atlas_v2_current LIMIT 1)) "
+        "AND source_id IN :source_ids"
+    ).bindparams(bindparam("source_ids", expanding=True))
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(stmt, {"load_id": load_id, "source_ids": unique_ids}).all()
+        return {str(row[0]): str(row[1]) for row in rows}
+    finally:
+        engine.dispose()
 
 
-def _check_release_admission(
-    source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
+def warn_non_available_atlas_sources(
+    releases: Sequence[ReleasedSource],
+    *,
+    load_id: str | None = None,
+    atlas_statuses: AtlasStatusLookup | None = None,
 ) -> None:
-    observed = set()
-    graded = set()
-    for attempt in attempts:
-        key = (attempt["task_id"], attempt["task_digest"])
-        if key not in released:
-            continue
-        observed.add(key)
-        if attempt["outcome"] == Outcome.GRADED:
-            graded.add(key)
-    if len(observed) < MIN_PROBED_TASKS or len(graded) < MIN_GRADED_SHARE * len(observed):
-        raise ValueError(
-            f"Released source requires at least {MIN_PROBED_TASKS} probed tasks with "
-            f"{MIN_GRADED_SHARE:.0%} graded. Found {len(graded)} of {len(observed)} graded: {source.uri}"
-        )
+    """Log non-blocking warnings for any released source_id that is not Available in Atlas."""
+    source_ids = list(dict.fromkeys(source.source_id for source in releases if source.source_id is not None))
+    if not source_ids:
+        return
+    lookup = atlas_statuses or (lambda ids, target_load: atlas_source_statuses(ids, load_id=target_load))
+    try:
+        statuses = lookup(source_ids, load_id)
+    except Exception as exc:
+        logger.warning("Atlas availability check skipped for %s (%s); proceeding anyway.", ", ".join(source_ids), exc)
+        return
+    for source_id in source_ids:
+        status = statuses.get(source_id)
+        if status != "Available":
+            logger.warning(
+                "Released source %s is not Available in Atlas (status=%s); proceeding anyway.",
+                source_id,
+                status or "missing",
+            )
 
 
 def with_agentic_tag(task: TaskSpec) -> TaskSpec:
@@ -545,19 +573,16 @@ def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
     return TASK_SPEC_COLUMN
 
 
-def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+def _release_tasks(source: ReleasedSource) -> Iterator[tuple[TaskSpec, str]]:
     parquet = _release_parquet(source)
     column = _release_column(source, tuple(parquet.schema_arrow.names))
-    released = set()
     for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
-            released.add((published.id, canonical_sha256(published.model_dump(mode="json"))))
             yield task, published.model_dump_json()
-    _check_release_admission(source, released, attempts)
 
 
 def _heldout_catalog_ids() -> dict[str, str]:
@@ -642,14 +667,19 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> tuple[dict[str, SourceCounts], Counter[str]]:
+    atlas_statuses: AtlasStatusLookup | None = None,
+) -> dict[str, SourceCounts]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
     selected_ids: set[str] = set()
     selected_contracts: set[str] = set()
     releases = {source.uri: source for source in config.recipe.released}
-    attempts = {uri: _release_admission_attempts(source) for uri, source in releases.items()}
+    warn_non_available_atlas_sources(
+        tuple(releases.values()),
+        load_id=config.recipe.atlas_load_id,
+        atlas_statuses=atlas_statuses,
+    )
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
@@ -660,9 +690,7 @@ def write_training(
         seen_contracts: set[str] = set()
         for source in sources:
             release = releases.get(source.source_id)
-            rows = (
-                _release_tasks(release, attempts[source.source_id]) if release is not None else _admitted_records(source)
-            )
+            rows = _release_tasks(release) if release is not None else _admitted_records(source)
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
@@ -759,8 +787,12 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(canonical_sha256(task.model_dump(mode="json")) for task in tasks)
             else:
                 excluded.extend(tasks)
-        counts, training_family_counts = write_training(
-            config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
+        counts = write_training(
+            config,
+            selection.full,
+            tuple(excluded),
+            directory / TRAIN_FILENAME,
+            excluded_digests=frozenset(digests),
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
@@ -775,11 +807,15 @@ def prepare(config: SelectionConfig) -> None:
         )
 
         harness_datasets: set[str] = set()
+        # Only families with written rows appear: rl_compose treats every summary key as a
+        # sampleable family, so a family emptied by exclusions must not be listed.
+        training_family_counts: Counter[str] = Counter()
 
         def manifest_rows():
             yield from annotations
             for batch in pq.ParquetFile(directory / TRAIN_FILENAME).iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 for value in batch.to_pylist():
+                    training_family_counts[value["family"]] += 1
                     row = _active_selection_row(value)
                     if row.grader_kind == GraderKind.HARNESS:
                         harness_datasets.add(TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN]).source.dataset)

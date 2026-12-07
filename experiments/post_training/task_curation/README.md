@@ -17,7 +17,15 @@ See [task selection](../../../docs/references/task-curation.md#final-task-select
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
 
-The repaired #105 mix and #115 protocol panel build together on a CPU worker in
+The #105 loop-judge mix (see [marin-logbooks #105](https://github.com/marin-community/marin-logbooks/issues/105))
+is pinned in `recipes/mochi-loop-judge-105-mix-v2.json`: five released families — calibforge
+(lowered), curriculum_easy, polaris, reasoning_gym and swe_rebench —
+each declared with its canonical Atlas `source_id`, with the frozen
+`mochi-closure-115` protocol panel (64 tasks per family) excluded from the
+final mix. Every family retains its full post-exclusion pool; the training
+arms weight steps per family at rollout time rather than sampling the pool.
+
+The #105 mix and #115 protocol panel build together on a CPU worker in
 `cw-us-east-02a`:
 
 ```bash
