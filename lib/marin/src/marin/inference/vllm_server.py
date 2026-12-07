@@ -444,16 +444,12 @@ def _looks_like_error(line: str) -> bool:
 
 
 class _LogPump:
-    """Forward a vLLM subprocess's stdout/stderr to the parent's fds and to on-disk logs.
+    """Drain each vLLM subprocess pipe in its own reader thread.
 
-    One daemon reader thread per pipe drains the child and, per line, appends it to an
-    on-disk log (which backs placement proof, the failure tail, and ``diagnostics()``) and re-emits it to the
-    parent's stdout/stderr by severity. Calling :meth:`stop_forwarding` suppresses both parent-fd
-    forwarding and on-disk persistence for subsequent lines (so post-ready output cannot leak via
-    the parent stream or a later crash tail) while continuing to drain the child pipes. Forwarding
-    goes to the fds directly, not through the logger, so it does not depend on
-    ``rigging.configure_logging`` having run — several callers of this module never call it. A
-    reader must never stall while the child lives: a full pipe blocks the child.
+    While forwarding is enabled, each reader writes to its stream's log file and
+    to the parent's stdout or stderr by severity. The log files back placement
+    proof, failure tails, and diagnostics. Direct writes to the parent streams
+    work without logging configuration.
     """
 
     def __init__(self, process: subprocess.Popen[str], stdout_path: str, stderr_path: str) -> None:
@@ -484,9 +480,7 @@ class _LogPump:
         self._forward_enabled.clear()
 
     def _pump(self, stream, log_file) -> None:
-        # A stalled reader deadlocks the child, so the drain loop always consumes every line;
-        # once stop_forwarding() runs, lines are discarded before touching disk or parent fds,
-        # and while active the two sinks are guarded independently.
+        # Keep draining after either sink fails. A full pipe blocks the child.
         try:
             for line in iter(stream.readline, ""):
                 if not self._forward_enabled.is_set():
@@ -974,7 +968,7 @@ class VllmEnvironment:
         self._command = None
 
     def stop_log_forwarding(self) -> None:
-        """Suppress further subprocess stdout/stderr forwarding for this environment."""
+        """Stop recording and relaying native vLLM subprocess output."""
         if self.vllm_server is not None and self.vllm_server.log_pump is not None:
             self.vllm_server.log_pump.stop_forwarding()
 
