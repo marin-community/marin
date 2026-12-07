@@ -52,9 +52,9 @@
       "format": "task_spec",
       "license": "Apache-2.0",
       "rows": 1501,
-      "sha256": "3869c8c9a5cf20502d5c9f4b3543449bae85fbc993e19377c0fe1d0080bf082a",
-      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-arm64/tasks.parquet",
-      "version": "2026.12.07.2"
+      "sha256": "d91c901c9459f83dbff39d1b54d11f14cfbd3b0e5da7140b84358a43460ca3d8",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1/tasks.parquet",
+      "version": "2026.12.07.1"
     },
     {
       "agentic": false,
@@ -84,14 +84,14 @@
       "format": "task_spec",
       "license": "cc-by-4.0",
       "rows": 7207,
-      "sha256": "5134a5ac7cd86b5ab7f8f570c7b6459d3afc198c6347f2733f07973fee1a9e1d",
+      "sha256": "6d64145aef03147160f40811c1e1d065cb8c6b4979e2300fab251c5ddcc672f3",
       "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
-      "uri": "hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1@adaba5629b54ca31f8e6055ae2ae680d5555fd49/tasks.parquet",
-      "version": "2026.11.26.1"
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/swe-rebench-bash-20261207-v1/tasks.parquet",
+      "version": "2026.12.07.1"
     }
   ],
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.07.2"
+  "version": "2026.12.07.3"
 }
