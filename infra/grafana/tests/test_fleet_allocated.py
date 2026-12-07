@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import duckdb
 import fleet_allocated_observability
+import iris_attempts
 import pytest
 from config import ClusterTarget
 from conftest import bridge_config, install_finelog_dialect_macros
@@ -454,6 +455,37 @@ def test_fleet_allocated_reads_a_past_range_as_of_its_end_even_if_the_attempt_fi
 
     shown = {user: n for user, n in _chips_by_user(database).items() if user == "user-s"}
     assert shown == pytest.approx(chips)
+
+
+@pytest.mark.parametrize(
+    "start_ms, end_ms, held_count",
+    [
+        (START, START + 12 * MINUTE, 8),  # the fixture's finished attempts and the live one
+        (START + 5 * MINUTE, START + 8 * MINUTE, 1),  # no row written in the range: only the sampled attempt holds
+        (START + 30 * MINUTE, START + 40 * MINUTE, 1),  # after the finished attempts end
+        (START - 2 * DAY, START - DAY, 0),  # before anything started
+    ],
+)
+def test_prefiltered_held_attempts_equal_the_unfiltered_ones(start_ms, end_ms, held_count):
+    database = _database()
+    # One attempt still running and sampled 6 and 34 minutes after START; one left unfinished with no sample, which
+    # holds nothing.
+    _attempt(database, GPU_CLUSTER, "/user-b/gpu/1", START - DAY, minutes=None, state="TASK_STATE_RUNNING")
+    for at_ms in (START + 6 * MINUTE, START + 34 * MINUTE):
+        _sample(database, GPU_CLUSTER, "/user-b/gpu/1", at_ms)
+    _attempt(database, GPU_CLUSTER, "/user-b/gpu/2", START - DAY, minutes=None, state="TASK_STATE_RUNNING")
+    filters = (
+        f"\"cluster\" IN ('marin', '{GPU_CLUSTER}')",
+        f"{iris_attempts.ROW_CLUSTER} IN ('marin', '{GPU_CLUSTER}')",
+    )
+
+    def held(build) -> list[tuple]:
+        sql = build(*filters, start_ms, end_ms, fleet_allocated_observability.FLEET_ALLOCATED_LOOKBACK_MS)
+        return sorted(database.execute(sql).fetchall())
+
+    unfiltered = held(iris_attempts.held_attempts_sql)
+    assert len(unfiltered) == held_count
+    assert held(iris_attempts.held_attempts_prefiltered_sql) == unfiltered
 
 
 def test_fleet_allocated_gives_each_held_task_its_jobs_newest_config_and_owner_rows():

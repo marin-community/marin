@@ -31,7 +31,7 @@ from dashboard_dataset import (
 from iris_attempts import (
     JOB_KEY,
     ROW_CLUSTER,
-    held_attempts_sql,
+    held_attempts_prefiltered_sql,
     lookback_sql,
 )
 from node_observability import NODE_IDENTITY_MAX_LENGTH
@@ -136,7 +136,7 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
     """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
     lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
     in_clusters = f"IN ({sql_values(clusters)})"
-    held = held_attempts_sql(
+    held = held_attempts_prefiltered_sql(
         f'"cluster" {in_clusters}',
         f"{ROW_CLUSTER} {in_clusters}",
         start_ms,

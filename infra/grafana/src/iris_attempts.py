@@ -65,23 +65,9 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
 
     ``attempt_where`` narrows the attempt rows and ``sample_where`` the ``iris.task`` samples, both on
     top of the lookback (see ``lookback_sql``) and live-sample windows. Attempts that held nothing in
-    the range are left out.
-
-    Before the newest-row pick, the attempt rows are narrowed to attempts that can hold the range: those with a
-    row written in the range or a live sample in the window before its end. Any other attempt's newest row is
-    older than the range start; if it finished, it finished before the range, since a row's ``ts`` is never
-    earlier than the ``finished_at`` it carries, and if it did not, it has no live sample. The filter is on the
-    recency window's partition key, so each attempt is kept or dropped whole.
+    the range are left out. ``attempt_where`` is applied in ``newest_rows_sql``'s scan of the attempt rows, so a
+    correlated subquery in it can name the scanned row as ``row_source``, as ``held_attempts_prefiltered_sql``'s does.
     """
-    may_hold = f"""EXISTS (
-        SELECT 1 FROM (
-            SELECT "cluster", task_id, attempt_id FROM "{TASK_ATTEMPTS_TABLE}"
-            WHERE ts >= to_timestamp_millis({start_ms}) AND ts < to_timestamp_millis({end_ms}) AND {attempt_where}
-            UNION
-            SELECT {_live_sample_keys_sql(sample_where, end_ms)}
-        ) k
-        WHERE k."cluster" = {_ROW_SOURCE}."cluster" AND k.task_id = {_ROW_SOURCE}.task_id
-          AND k.attempt_id = {_ROW_SOURCE}.attempt_id)"""
     return f"""
     SELECT "cluster", job_id, submitted_at_ms, started, ended FROM (
         SELECT a."cluster", a.job_id, a.submitted_at_ms,
@@ -96,7 +82,7 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
             TASK_ATTEMPTS_TABLE,
             _ATTEMPT_KEY,
             "job_id, started_at, finished_at, state",
-            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where} AND {may_hold}",
+            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where}",
         )
     })
         ) a
@@ -107,3 +93,27 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
           AND (a.finished_at IS NOT NULL
                OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
     ) WHERE started < ended"""
+
+
+def held_attempts_prefiltered_sql(
+    attempt_where: str, sample_where: str, start_ms: int, end_ms: int, lookback_ms: int | None
+) -> str:
+    """``held_attempts_sql``, with the attempt rows first narrowed to attempts that can hold the range.
+
+    Kept are attempts with a row written in the range or a live sample in the window before its end. Any other
+    attempt's newest row is older than the range start; if it finished, it finished before the range, since a row's
+    ``ts`` is never earlier than the ``finished_at`` it carries, and if it did not, it has no live sample. The filter
+    is on the recency window's partition key, so each attempt is kept or dropped whole, and the result equals
+    ``held_attempts_sql``'s. It costs a bounded read of ``task_attempts`` and of ``iris.task``, so it pays off only
+    when the lookback holds many attempts that cannot overlap the range.
+    """
+    may_hold = f"""EXISTS (
+        SELECT 1 FROM (
+            SELECT "cluster", task_id, attempt_id FROM "{TASK_ATTEMPTS_TABLE}"
+            WHERE ts >= to_timestamp_millis({start_ms}) AND ts < to_timestamp_millis({end_ms}) AND {attempt_where}
+            UNION
+            SELECT {_live_sample_keys_sql(sample_where, end_ms)}
+        ) k
+        WHERE k."cluster" = {_ROW_SOURCE}."cluster" AND k.task_id = {_ROW_SOURCE}.task_id
+          AND k.attempt_id = {_ROW_SOURCE}.attempt_id)"""
+    return held_attempts_sql(f"{attempt_where} AND {may_hold}", sample_where, start_ms, end_ms, lookback_ms)
