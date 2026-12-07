@@ -325,8 +325,8 @@ def _prebuilt_artifact[ConfigT: PinnedCohort](
                 "admitted_rows": len(tasks),
                 "rejections": {},
                 "status": "completed",
-                "release": config.dataset.name,
-                "release_revision": config.dataset.revision,
+                "repo": config.dataset.name,
+                "revision": config.dataset.revision,
                 "row_count": config.expected_rows,
                 "tasks_sha256": file_sha256(tasks_path),
             }
