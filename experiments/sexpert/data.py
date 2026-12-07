@@ -7,6 +7,8 @@
 marin-us-east-02a).
 """
 
+import functools
+
 from marin.experiment.data import dataset_main, tokenized
 
 # The Belay recipe's tokenizer (``launch.V16384_TOKENIZER``; ``launch`` imports this module).
@@ -57,8 +59,10 @@ DATASETS = {
 }
 
 
+@functools.cache
 def domain_datasets(domain: str) -> dict:
-    """A single-domain midtrain target (``stage_olmo3 --part domain``): midtrain, probe and their validation splits."""
+    """A single-domain midtrain target (``stage_olmo3 --part domain``): midtrain, probe and their validation splits.
+    Cached: a run's data config must use the very handles it declares as dependencies."""
     raw = f"{_RAW}/{domain}"
 
     def make(kind: str, paths: str, validation: bool):
