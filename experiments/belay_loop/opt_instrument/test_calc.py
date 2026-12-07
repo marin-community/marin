@@ -237,5 +237,8 @@ def test_offset_adjusted_marks_tpu_vs_h100_passes_marginal():
     assert abs(o["adjusted"] + 0.0066) < 1e-12 and not o["marginal"]
     assert offset_adjusted(-0.0041, "v4-32", "h100")["marginal"]  # -0.0041 + 0.005 = +0.0009
     assert offset_adjusted(-0.0130, "h100", "h100") is None       # same hardware
-    assert offset_adjusted(-0.0130, "h100", "v4-8") is None       # H100 candidate on a TPU control: rule not defined
+    o = offset_adjusted(-0.0130, "h100", "v4-8")                  # H100 candidate on a TPU control: delta - 0.005
+    assert abs(o["adjusted"] + 0.0180) < 1e-12 and not o["marginal"] and o["label"].startswith("H100 vs TPU")
+    assert offset_adjusted(0.0015, "h100", "v4-8")["marginal"] is False  # -0.0035
+    assert offset_adjusted(0.0025, "h100", "v4-8")["marginal"]           # -0.0025
     assert offset_adjusted(None, "v4-8", "h100") is None

@@ -404,7 +404,7 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
         wtxt = (f", paired gap last 20% {wg['gap']:+.4f}" + (f" ±{wg['se']:.4f}" if wg.get("se") is not None else "")
                 if wg is not None else "")
         oa = offset_adjusted(fa - fb if fa and fb else None, *(device_of(r) for r in (cand, ctrl)))
-        otxt = (f"; TPU vs H100: Δ+0.005 = {oa['adjusted']:+.4f}" + (" MARGINAL" if oa["marginal"] else "")
+        otxt = (f"; {oa['label']} = {oa['adjusted']:+.4f}" + (" MARGINAL" if oa["marginal"] else "")
                 if oa else "")
         tail = (f" (Paloma Δ {fa - fb:+.4f}{otxt}{wtxt})"
                 if fa and fb else (" (running)" if len(x) else " (not started)"))

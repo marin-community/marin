@@ -233,11 +233,14 @@ def device_class(device: str | None) -> str | None:
 
 
 def offset_adjusted(delta, cand_device, ctrl_device) -> dict | None:
-    """Offset-adjusted Paloma delta for a TPU candidate against an H100 control (lead DECISIONS 2026-12-07 04:40): the
-    verdict still uses the raw delta; the row also prints delta + 0.005 (TPU ends ~0.005 lower at the speedrun) and is
-    MARGINAL if that is above -0.003. None for same-hardware pairs, unknown hardware, or no delta."""
-    if delta is None or device_class(cand_device) != "tpu" or device_class(ctrl_device) != "gpu":
+    """Offset-adjusted Paloma delta across hardware (lead DECISIONS 2026-12-07 04:40, symmetric per lead 04:47): the
+    verdict still uses the raw delta; the row also prints delta + 0.005 for a TPU candidate on an H100 control (TPU ends
+    ~0.005 lower at the speedrun) or delta - 0.005 for an H100 candidate on a TPU control, MARGINAL if the adjusted
+    delta is above -0.003. None for same-hardware pairs, unknown hardware, or no delta."""
+    pair = (device_class(cand_device), device_class(ctrl_device))
+    sign = {("tpu", "gpu"): 1.0, ("gpu", "tpu"): -1.0}.get(pair)
+    if delta is None or sign is None:
         return None
-    adj = float(delta) + TPU_H100_PALOMA_OFFSET
-    return {"adjusted": adj, "marginal": adj > MARGINAL_ABOVE}
-
+    adj = float(delta) + sign * TPU_H100_PALOMA_OFFSET
+    return {"adjusted": adj, "marginal": adj > MARGINAL_ABOVE, "label": "TPU vs H100: Δ+0.005" if sign > 0
+            else "H100 vs TPU: Δ−0.005"}
