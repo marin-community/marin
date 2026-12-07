@@ -5,6 +5,8 @@
 
 import hashlib
 import json
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -194,7 +196,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     assert corpus["sources"][0]["converted_rows"] == 2
 
 
-def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path):
+def test_canonical_cohort_imports_direct_url_with_sha256_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
     atlas_parquet = tmp_path / "atlas_tasks.parquet"
     pq.write_table(
@@ -218,19 +220,24 @@ def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Pa
         expected_rows=2,
         url=atlas_parquet.as_uri(),
     )
-    assert cohort.dataset.url == atlas_parquet.as_uri()
-    downloaded = Path(prebuilt.canonical_cohort(cohort))
-    try:
-        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
-    finally:
-        downloaded.unlink(missing_ok=True)
-    bad = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="sha256:" + "0" * 64,
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = RlDataSource(
+        config=cohort,
+        pipeline=prebuilt.import_canonical_prebuilt,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="static",
+            upstream_name="static",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
     )
+    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
+    artifact = run(prebuilt.import_canonical_prebuilt(source, options))[0]
+    rows = pq.read_table(Path(artifact.path) / "final", columns=["task_json"]).to_pylist()
+    assert [TaskSpec.model_validate_json(row["task_json"]).id for row in rows] == ["a", "b"]
+
     with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.canonical_cohort(bad)
+        prebuilt.canonical_cohort(replace(cohort, revision="sha256:" + "0" * 64))
