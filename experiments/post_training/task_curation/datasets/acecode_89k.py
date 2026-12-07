@@ -20,7 +20,10 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 HERE = Path(__file__).parent
-REPO = "TIGER-Lab/AceCode-89K"
+DATASET = "AceCode-89K"
+REPO = f"TIGER-Lab/{DATASET}"
+SHARD_COUNT = 11
+FILES = tuple(f"data/train-{index:05d}-of-{SHARD_COUNT:05d}.parquet" for index in range(SHARD_COUNT))
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
 SOURCE_ID = "Tiger-lab:AceCode-89K"
 VERSION = "acecode-assert-grader-v3"
@@ -61,7 +64,7 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
         return source_defect("invalid_acecode_metadata", "The id must be a nonempty string")
     if all(checks_only_none(case) for case in cases):
         return source_defect("none_only_test_cases", "Every case accepts a no-op function returning None")
-    config = {"test_cases": cases, "task_id": native["id"]}
+    config = {"test_cases": cases, "task_id": native["id"], "answer_path": DEFAULT_OUTPUT}
     package = script_package(
         ACECODE_GRADE,
         config,
@@ -87,12 +90,12 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
     return NormalizedTask(task, (change,))
 
 
-def source(files: tuple[str, ...]) -> RlDataSource:
+def source() -> RlDataSource:
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.TIGER_LAB,
-            upstream_dataset="AceCode-89K",
-            upstream_name="AceCode-89K",
+            upstream_dataset=DATASET,
+            upstream_name=DATASET,
             build_path=VERSION,
             family="code",
             data_restriction=DataRestriction.OPEN,
@@ -109,7 +112,7 @@ def source(files: tuple[str, ...]) -> RlDataSource:
         config=CurationRecipe(
             name="acecode-assert-grader",
             version=VERSION,
-            source=HfSource(REPO, REVISION, files, SourceFormat.PARQUET),
+            source=HfSource(REPO, REVISION, FILES, SourceFormat.PARQUET),
             grader=Environment(image=GRADER_IMAGE),
             convert=convert_problem,
             intended_use=IntendedUse.TRAIN,

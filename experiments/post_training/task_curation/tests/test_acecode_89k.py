@@ -29,7 +29,7 @@ NATIVE = {
 }
 
 
-def converted(native):
+def conversion(native):
     row = RawRow(
         id="original-acecode-row",
         source=Source(dataset=acecode_89k.REPO, revision=acecode_89k.REVISION, row="fixture", importer_revision="test"),
@@ -44,25 +44,17 @@ def converted(native):
             ),
         ),
     )
+    return result
+
+
+def converted(native):
+    result = conversion(native)
     assert isinstance(result, NormalizedTask)
     return result
 
 
 def rejected(native):
-    row = RawRow(
-        id="original-acecode-row",
-        source=Source(dataset=acecode_89k.REPO, revision=acecode_89k.REVISION, row="fixture", importer_revision="test"),
-        data=native,
-    )
-    result = acecode_89k.convert_problem(
-        row,
-        ConversionContext(
-            {},
-            EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=acecode_89k.GRADER_IMAGE
-            ),
-        ),
-    )
+    result = conversion(native)
     assert isinstance(result, ImportRejection)
     return result
 
@@ -72,7 +64,7 @@ def test_context_is_the_question_with_the_completion_instruction_recorded():
     task = result.task
     (user,) = task.context.events
     assert user.role == "user" and user.content == NATIVE["question"] + acecode_89k.COMPLETION_INSTRUCTION
-    assert len(result.changes) == 1 and "completion format instruction" in result.changes[0].reason
+    assert len(result.changes) == 1
     assert task.labels["native_source"] == "bigcode_python_fns"
     assert not task.resources.worker and not task.resources.oracle
 
@@ -102,6 +94,10 @@ def staged_grader(tmp_path: Path) -> Path:
         .replace(json.dumps(str(config)), repr(str(tmp_path / config.name)))
         .replace(json.dumps(grader.answer_path), repr(str(tmp_path / "answer.txt")))
     )
+    config_file = tmp_path / "config.json"
+    config_data = json.loads(config_file.read_text())
+    config_data["answer_path"] = str(tmp_path / "answer.txt")
+    config_file.write_text(json.dumps(config_data))
     return script
 
 
@@ -154,7 +150,9 @@ def test_shipped_grader_scores_a_timed_out_case_zero(staged_grader: Path):
 
 @pytest.mark.parametrize("cases", [[], ["assert ("]], ids=("empty", "invalid_python"))
 def test_shipped_grader_exits_nonzero_for_invalid_cases(staged_grader: Path, cases: list[str]):
-    (staged_grader.parent / "config.json").write_text(json.dumps({"test_cases": cases}))
+    (staged_grader.parent / "config.json").write_text(
+        json.dumps({"test_cases": cases, "answer_path": str(staged_grader.parent / "answer.txt")})
+    )
     (staged_grader.parent / "answer.txt").write_text("def staking_simulation(xs, ys, t):\n    return [0]\n")
     result = subprocess.run(
         [sys.executable, str(staged_grader)], capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT

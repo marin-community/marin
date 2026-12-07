@@ -18,7 +18,7 @@ from pathlib import Path
 from types import CodeType
 
 CANDIDATE_TIMEOUT = 30.0  # Leave time for the grader to return a reward before its 330-second timeout.
-CODE_BLOCK = re.compile(r"```(?:\w+)?\n(.*?)```", re.DOTALL)
+CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 PASSED = b"1"
 SETUP_FAILED = b"output redirection failed"
 
@@ -55,7 +55,6 @@ def candidate_passes(code: str, cases: tuple[CodeType, ...], timeout: float) -> 
                     return False
                 result = receiver.recv_bytes()
             except EOFError:
-                # The candidate process exited before reporting a verdict.
                 return False
             finally:
                 if child.is_alive():
@@ -72,7 +71,7 @@ def main(timeout: float = CANDIDATE_TIMEOUT) -> None:
     assert isinstance(cases, list) and cases, "the shipped case list must be nonempty"
     compiled_cases = tuple(compile(case, f"<AceCode case {index}>", "exec") for index, case in enumerate(cases, 1))
 
-    answer = Path("/app/answer.txt").read_text()
+    answer = Path(config["answer_path"]).read_text()
     blocks = CODE_BLOCK.findall(answer)
     code = blocks[-1] if blocks else answer
     print(int(candidate_passes(code, compiled_cases, timeout)))

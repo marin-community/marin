@@ -57,7 +57,7 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
-        acecode_89k.source(tuple(f"data/train-{index:05d}-of-00011.parquet" for index in range(11))),
+        acecode_89k.source(),
         *skyrl_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
