@@ -11,7 +11,7 @@ from dashboard_dataset import (
     validate_value,
     validate_values,
 )
-from vllm_observability import VLLM_DETAIL_MAX_WINDOW_MS, sql_string, sql_values
+from vllm_observability import LATENCY_HISTOGRAM_MEAN_NAMES, VLLM_DETAIL_MAX_WINDOW_MS, sql_string, sql_values
 
 RL_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 RL_GPU_MAX_WINDOW_MS = VLLM_DETAIL_MAX_WINDOW_MS
@@ -49,9 +49,7 @@ _ENGINE_FAMILIES = {
         "num_requests_waiting",
         "kv_cache_usage_perc",
     ),
-    # Latency histograms land as *_seconds_sum / *_seconds_count pairs, so this family is a
-    # pattern rather than a fixed name list.
-    "engine_latency": None,
+    "engine_latency": LATENCY_HISTOGRAM_MEAN_NAMES,
     "engine_prefix_cache": (
         "prefix_cache_hits_total",
         "prefix_cache_queries_total",
@@ -62,16 +60,15 @@ _ENGINE_FAMILIES = {
 
 
 def _engine_name_predicate(view: str) -> str:
-    names = _ENGINE_FAMILIES[view]
-    if names is None:
-        return "name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count'"
-    return f"name IN ({sql_values(names)})"
+    return f"name IN ({sql_values(_ENGINE_FAMILIES[view])})"
 
 
 # Node-level Ray, control-plane and engine names heartbeat on every node a run occupies, so
 # their presence marks a node as the run's for that bucket. GPU attribution reads them instead
 # of comparing every run's row counts on the node, which scans the whole cluster's rows.
-_ENGINE_PRESENCE_NAMES = tuple(name for names in _ENGINE_FAMILIES.values() if names is not None for name in names)
+_ENGINE_PRESENCE_NAMES = tuple(
+    name for view, names in _ENGINE_FAMILIES.items() if view != "engine_latency" for name in names
+)
 _CONTROL_PLANE_NAMES = ("lifecycle", "policy_step", "rollout_call")
 _NODE_PRESENCE_NAMES = (*_ENGINE_PRESENCE_NAMES, *_CONTROL_PLANE_NAMES, *_CORE_NAMES)
 

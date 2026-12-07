@@ -17,6 +17,7 @@ from rl_observability import rl_gpu_dataset, rl_overview_dataset
 from rl_producers import RL_PRODUCER_NAMESPACES, collect_producers, producers_query
 from server import create_app
 from starlette.testclient import TestClient
+from vllm_observability import _SERVING_METRIC_NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
 DASHBOARDS = ROOT / "dashboards"
@@ -661,6 +662,30 @@ def test_the_engine_panels_select_by_metric_name_alone(store) -> None:
         "request_queue_time_seconds",
         "request_decode_time_seconds",
     }
+
+
+def test_the_latency_source_selects_every_latency_mean_series_and_no_histogram_bucket() -> None:
+    database = duckdb.connect()
+    for stream in sorted(set(_SEMANTIC_STREAM.values())):
+        database.execute(f'CREATE TABLE "{stream}"{_SCHEMA}')
+    install_finelog_dialect_macros(database)
+    rows = [
+        _row(service="vllm", name=name, value=1.0, moment=WINDOW_START, seq=sequence, run_id=RUN_ID)
+        for sequence, name in enumerate(sorted(_SERVING_METRIC_NAMES))
+    ]
+    database.executemany(f'INSERT INTO "telemetry_v1.vllm" VALUES ({", ".join("?" for _ in _COLUMNS)})', rows)
+
+    (latency,) = [
+        source
+        for source in rl_overview_dataset((CLUSTER,), RUN_ID, _WINDOW_START_MS, _NOW_MS, 300_000).sources
+        if source.name == "engine_latency"
+    ]
+    selected = {row[0] for row in database.execute(f"SELECT DISTINCT name FROM ({latency.sql})").fetchall()}
+
+    # The latency panel reports a mean per stage, so it reads the `_sum` and `_count` of every
+    # `_seconds` histogram and none of the far more numerous `_bucket` rows.
+    assert selected == {name for name in _SERVING_METRIC_NAMES if name.endswith(("_seconds_sum", "_seconds_count"))}
+    assert "time_to_first_token_seconds_bucket" in _SERVING_METRIC_NAMES
 
 
 def _census(database, present: frozenset[str]) -> list[dict[str, object]]:

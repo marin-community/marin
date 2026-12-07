@@ -101,6 +101,14 @@ _HISTOGRAM_COMPONENTS = ("bucket", "count", "sum")
 _HISTOGRAM_NAMES = tuple(
     f"{family}_{component}" for family, _ in _HISTOGRAM_FAMILIES for component in _HISTOGRAM_COMPONENTS
 )
+# The `_sum` and `_count` series of every latency histogram, for queries that report a mean per stage.
+# Listed exactly, not as `LIKE '%_seconds_sum'`, so Parquet statistics can skip the `_bucket` row groups.
+LATENCY_HISTOGRAM_MEAN_NAMES = tuple(
+    f"{family}_{component}"
+    for family, _ in _HISTOGRAM_FAMILIES
+    if family.endswith("_seconds")
+    for component in ("sum", "count")
+)
 _SERVING_METRIC_NAMES = (*_TOKEN_COUNTERS, *_PREEMPTION_COUNTERS, *_OUTCOME_COUNTERS, *_GAUGES, *_HISTOGRAM_NAMES)
 _HEALTH_METRIC_NAMES = (
     "prometheus_source_available",
