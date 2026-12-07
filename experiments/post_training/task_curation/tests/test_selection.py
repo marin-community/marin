@@ -579,6 +579,15 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
+def test_released_source_catalog_id_does_not_change_the_selection_fingerprint(tmp_path):
+    release = released_training(tmp_path / "release.parquet", source_task("agent-task"))
+    annotated = release.model_copy(update={"source_id": "TaskTrove:smartie-calibforge-rebuilt-v1"})
+    assert (
+        task_selection_step({}, released_recipe(release)).fingerprint()
+        == task_selection_step({}, released_recipe(annotated)).fingerprint()
+    )
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())

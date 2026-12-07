@@ -152,10 +152,9 @@ class ReleasedSource(HeldoutSource):
 
 
 def _released_source_fingerprint(source: ReleasedSource) -> dict[str, object]:
-    """Keep the serialized release shape of selections that name no catalog source."""
+    """Ignore the catalog id, which only selects the launch-time status warning."""
     fields = vars(source).copy()
-    if source.source_id is None:
-        fields.pop("source_id")
+    fields.pop("source_id")
     source_type = type(source)
     return {"__repr__": f"{source_type.__module__}.{source_type.__qualname__}", "vars": fields}
 
