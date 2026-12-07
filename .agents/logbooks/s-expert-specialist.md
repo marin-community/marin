@@ -155,3 +155,12 @@ st16 1.2737 vs e24 1.2464 (+0.027), st24 1.2830 vs e16 1.2588 (+0.024); naive cu
   baseline on code. Smaller S does not help the 1%-aux method on math.
 - Ops: background watchers stalled (iris job list truncation with broad prefixes, then silent hangs); midtrains now
   launched by hand and tracked with a Monitor.
+
+### 2026-12-07 06:10 - Math 10% hard mask: replication and S=48
+| run | math-probe | matched baseline | gap | paloma |
+|---|---|---|---|---|
+| sxm2-mask-p10-cut (seed 0, 96) | 1.1259 | e96-p10 1.1449 | -0.019 | 3.6556 |
+| sxm2-mask-p10-seed1-cut (seed 1, 96) | 1.1218 | e96-p10-seed1 1.1370 | -0.015 | 3.6642 |
+| sxm2-mask-p10-st8-cut (48) | 1.1445 | e48-p10 1.1712 | -0.027 | 3.7407 |
+- Replicated (2 seeds, mean -0.017; math-mid -0.020 / -0.018). Smaller S widens the win; 48-expert specialist ties the
+  96-expert 10% baseline. Next: S = 24 / 16 (strides 16 / 24) vs e24-p10 / e16-p10; aux 0.1 200 steps at 10% (math, code).
