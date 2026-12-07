@@ -63,18 +63,10 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
                 ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "Polar Express coefficients"),
                 ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "NorMuon (β2 .95)"),
                 ("r14040", V1, "default v1 + ORCA", "default v1", "speedrun", "ORCA (γ 1, first 25%)")]
-# Stage-2 stacking screens (lead 17:25): combinations of the round-1 winners, each against default v1; the parts are
-# drawn again on this page so a combination can be read against what its parts gave alone.
-COMBO_V1_PAIRS = [("r14136", V1, "default v1 + Sparrow (w_up, w_g, attention) + Polar Express", "default v1", "speedrun",
-                   "Sparrow (w_up + w_g + attention) + Polar Express"),
-                  ("r14137", V1, "default v1 + Sparrow (w_up, w_g, attention) + NorMuon", "default v1", "speedrun",
-                   "Sparrow (w_up + w_g + attention) + NorMuon"),
-                  ("r14138", V1, "default v1 + Sparrow (w_up, w_g, attention) + Polar Express + NorMuon", "default v1",
-                   "speedrun", "Sparrow (w_up + w_g + attention) + Polar Express + NorMuon"),
-                  ("r14029", V1, "default v1 + Sparrow (w_up, w_g, attention)", "default v1", "speedrun",
-                   "part: Sparrow, w_up + w_g + attention"),
-                  ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "part: Polar Express"),
-                  ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "part: NorMuon (β2 .95)")]
+# Control attempt switches (DECISIONS 17:02): arms restarted after an outage reopened their old W&B run, which refused
+# every step below its last one, so the control's W&B record changes attempt at these steps (same config and seed).
+# r14007's finishing attempt runs ~0.0066 above its first one, so every gap against it steps down there.
+CONTROL_SWITCHES = {"r14007": [2252], "r14006": [2377]}
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
 # Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
@@ -197,18 +189,19 @@ def page_status(pdf):
             cell.set_text_props(weight="bold"); cell.set_facecolor("#F2F2F2")
         elif _ == 4:
             cell.set_text_props(color=GRAY, fontsize=8)
-    lines = ["Pages, grouped by stream (every candidate is compared against default v1 on the same seed):",
-             "  OKLS: 2. tuning bars (final Paloma of every setting, default v1 line)   3. OKLS on default v1 − default v1, live",
-             "        4. kernel speed: step-time overhead vs default v1 per implementation (target ≤ 5%)",
-             "  Sparrow: 5. default v1 + Sparrow − default v1 (H100)   6. TPU screens",
-             "  Cheap directions: 7. pre-norm, Polar Express, NorMuon, ORCA − default v1",
-             "  Combinations: 8. stacked winners − default v1, with their parts alone",
-             "  Ladder: 9. default v1 + embed LR ×4 at d768/d1024/d1280   10. d1536 reference runs   11. final Paloma by rung",
-             "          12. CE vs the Belay baseline ladder (then the issue's own CE figure)   14. verdicts table",
+    lines = ["Pages, in this order, grouped by stream (every candidate is compared against default v1 on the same seed):",
+             "  OKLS: tuning bars (final Paloma of every setting, default v1 line); OKLS on default v1 − default v1;",
+             "        kernel speed (step-time overhead vs default v1 per implementation, target ≤ 5%)",
+             "  Sparrow: default v1 + Sparrow − default v1 (H100); TPU screens",
+             "  Cheap directions: pre-norm, Polar Express, NorMuon, ORCA − default v1; then the lead's speedrun checks and",
+             "        promotions to d512 and up (new runs appear on these pages by themselves)",
+             "  Ladder: default v1 + embed LR ×4 at d768/d1024/d1280; d1536 reference runs; final Paloma by rung;",
+             "        CE vs the Belay baseline ladder (then the issue's own CE figure); verdicts table",
              "",
              "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
-             "100-step mean; below zero = candidate better. Two H100 runs of one speedrun config differed by 0.008 Paloma",
-             "(default v1, old Adam side, and its rerun), so the paired gap is the low-noise readout beside each Paloma Δ.",
+             "100-step mean; below zero = candidate better. It is steadier than Paloma, but not noise-free: same-seed reruns",
+             "(the outage restarts) put a paired gap's run-to-run noise at about ±0.003, so |gap| < 0.006 is within noise.",
+             "Two H100 runs of one speedrun config differed by 0.008 Paloma (default v1, old Adam side, and its rerun).",
              "Every comparison uses the same seed for candidate and control.",
              "",
              "Names used in every figure:",
@@ -340,8 +333,15 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
                 # controls: thick and faded (dashes vanish on dense noisy curves); candidates: thin and solid on top
                 a2.plot(xx, l, color=colr, lw=3.2 if is_ctrl else 1.3, alpha=0.35 if is_ctrl else 1.0,
                         zorder=1 if is_ctrl else 3, label=nm + (" (control)" if is_ctrl else ""))
+    sw = sorted({(x, (b["train"][-1][0] + 1) if b and b["train"] else None) for ctl in {p[1] for p in pairs}
+                 for b in [R(ctl)] for x in CONTROL_SWITCHES.get(ctl, [])})
+    for k, (x, ntot) in enumerate(sw):
+        if by_fraction and not ntot:
+            continue
+        a1.axvline(x / ntot if by_fraction else x, color=GRAY, ls=":", lw=1.4, zorder=0, gid="switch",
+                   label="control's W&B record changes attempt (outage restart)" if k == 0 else None)
     a1.axhline(0, color="black", lw=1.2)
-    if not any(len(ln.get_xdata()) for ln in a1.get_lines()[:-1]):
+    if not any(len(ln.get_xdata()) for ln in a1.get_lines()[:-1] if ln.get_gid() != "switch"):
         a1.set_xlim(0, 1.0 if by_fraction else (total_steps or 1))
         a1.text(0.5, 0.5, "waiting for runs to start", transform=a1.transAxes, ha="center", va="center", fontsize=12, color=GRAY)
     if ylim:
@@ -600,8 +600,6 @@ def main():
             auto_pages(pdf, [], "Promotions · candidate − default v1 at d512 and up", "6p-promotions.png",
                        "Each candidate against default v1 at the same setting and seed; x = fraction of training.",
                        found=promo, by_fraction=True, ylim=(-0.03, 0.03))
-        page_pairs(pdf, COMBO_V1_PAIRS, "Combinations · stacked winners − default v1 (H100)", "6c-combinations.png",
-                   ylim=(-0.06, 0.06), note=H100 + " The last three rows are the parts alone.", total_steps=3030)  # 6c
         page_pairs(pdf, AAE_PAIRS, "Ladder checks 1/2 · default v1 + embed LR ×4 − default v1", "7-aae.png",
                    by_fraction=True, ylim=(-0.03, 0.03),
                    note="Embedding LR ×4 is adopted only between rounds, and only if it wins at two or more rungs.")  # 7
