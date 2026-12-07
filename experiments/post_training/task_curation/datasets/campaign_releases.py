@@ -82,6 +82,8 @@ QUALIFICATION_IS_NOT_ADMISSION = (
 )
 
 
+# The Atlas v2 qc-drop pipeline that mints these releases is not part of this repository,
+# so there is no in-repo producer revision to pin; this decodes the envelope it writes.
 def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
     """Decode an Atlas QC-drop row, whose task spec sits inside its grader envelope."""
     envelope = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
