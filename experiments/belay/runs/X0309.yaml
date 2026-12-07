@@ -1,0 +1,15 @@
+experiment: X0309
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: X0302 sparse bigrams, update step picked on host
+    flags:
+    - --model-set
+    - bigram_sparse_rows=2097152
+    - --model-set
+    - bigram_sparse_host_update=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
