@@ -672,7 +672,6 @@ def _relay_script_judge(
 
 
 def _empty_attempt_and_submissions(task: TaskSpec, grading: _SandboxGrading) -> tuple[GradingAttempt, list[StagedFile]]:
-    """An empty assistant reply and, when the grader reads an answer file, an empty staged file."""
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -727,13 +726,12 @@ async def grade_in_agent_machine(
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
-    """Grade with an ``AgentMachine`` placement in the agent's machine, after its harness has returned.
+    """Grade a submission in the supplied agent machine.
 
-    Verifier resources, the verifyit specification, the conversation and the extracted answer are
-    staged as root and ``/logs/verifier`` is emptied; then the grading command runs with the
-    machine's default user and reads the agent's files where the agent left them. Each staging
-    command and the grading command run under the grader's execution limit. Machine failures
-    propagate.
+    Stage verifier resources, the conversation, and any verifyit specification or extracted answer
+    as root. Clear ``/logs/verifier`` and run the grader as the machine's default user with access
+    to the files already on the machine. The grader's execution limit applies to each staging and
+    grading command. Machine failures propagate.
     """
     grading = _sandbox_grading(task, timeout)
     if not isinstance(grading.placement, AgentMachine):
@@ -751,7 +749,7 @@ async def grade_empty_in_agent_machine(
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
-    """Grade an empty submission in a clean ``AgentMachine`` regardless of the empty-submission policy.
+    """Grade an empty submission in the prepared agent machine, bypassing the empty-submission policy.
 
     Stages verifier resources, an empty assistant reply, and an empty answer file if the grader
     reads one. Machine failures propagate.
