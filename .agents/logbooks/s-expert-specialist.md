@@ -112,3 +112,25 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
   e384 (cut to 48/96/192 + uncut), aux 0.01/0.1 for 200 steps, aux 0.01 always, mask 1%, mask 10% vs e96 10%,
   remap 25%, S-only 50%; every pretrain dumps per-step per-layer probe(=domain)-token expert counts to
   `<output>/probe_routing.npz`.
+
+### 2026-12-07 02:40 - Math round results (sxm2-*, midtrain = Dolmino math, eval = held-out math probe)
+| run | math-probe | vs matched baseline | paloma |
+|---|---|---|---|
+| sxm2-e96-mid (1% probe) | 1.1878 | - | 3.4819 |
+| sxm2-e96-p10-mid (10% probe) | 1.1449 | - | 3.4382 |
+| **sxm2-mask-p10-cut** | **1.1259** | **-0.019 vs e96-p10** (math-mid -0.020) | 3.6556 |
+| sxm2-sonly50-cut | 1.1844 | -0.003 vs e96 | 3.4862 |
+| sxm2-remap25-cut | 1.1968 | +0.009 | 3.5220 |
+| sxm2-mask-cut | 1.1978 | +0.010 | 3.6771 |
+| sxm2-aux1-s200-cut | 1.1991 | +0.011 | 3.6520 |
+| sxm2-aux01-s200-cut | 1.2032 | +0.015 | 3.7001 |
+| sxm2-aux01-cut | 1.2118 | +0.024 | 3.7221 |
+| sxm2-e384-cut96 / 48 / 192 | 1.2190 / 1.2582 / 1.1805 | +0.031 / +0.045 (e48 1.2130) / +0.020 (e192 1.1608) | |
+| sxm2-e384-mid (uncut) | 1.1424 | -0.045 | 3.4281 |
+- Routing (probe_routing.npz): aux for only 200 steps leaves math S share 47-75% at step 2424 (free 22-32%).
+- Full-mix probe-matched baselines: sx001-e96-p5-mid 2.2359 (mask-p5-cut +0.031), sx001-e96-p10-mid 2.2084
+  (mask-p10-cut +0.018): the full-mix 10% "win" was the extra Dolmino-like data. Narrow domain flips the sign.
+- Interpretation (exploratory, 1 seed; d512 seed noise ~0.0067): first matched win = math, hard mask, 10% probe,
+  cut to 96 (-0.019), at a large general-loss cost (paloma +0.22). S-only 50% ties on math without general cost.
+- Next: seed-1 replication of mask-p10 vs e96-p10; mask-p10 at S=48 vs e48-p10; small-S sweep (e16/e24, aux st8/16/24)
+  running; code round midtrains running.
