@@ -18,6 +18,7 @@ from kernel_page import page_kernel  # noqa: E402  (OKLS kernel speed page)
 import json  # noqa: E402
 
 from calc import paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
+from ce import ce as ce_of  # noqa: E402  (../ce.py: CE vs the Belay MuonH baseline ladder)
 
 HERE = Path(__file__).resolve().parent
 OUT = wb.OPT / "figures"; OUT.mkdir(exist_ok=True)
@@ -178,9 +179,9 @@ def page_status(pdf):
              "  OKLS: 2. tuning bars (final Paloma of every setting, default v1 line)   3. OKLS on default v1 − default v1, live",
              "        4. kernel speed: step-time overhead vs default v1 per implementation (target ≤ 5%)",
              "  Sparrow: 5. default v1 + Sparrow − default v1 (H100)   6. TPU screens",
-             "  Cheap directions: 7. pre-norm, Polar Express (ORCA next) − default v1",
+             "  Cheap directions: 7. pre-norm, Polar Express, NorMuon, ORCA − default v1",
              "  Ladder: 8. default v1 + embed LR ×4 at d768/d1024/d1280   9. d1536 reference runs   10. final Paloma by rung",
-             "          11. CE vs the Belay baseline ladder   12. verdicts table",
+             "          11. CE vs the Belay baseline ladder (then the issue's own CE figure)   13. verdicts table",
              "",
              "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
              "100-step mean; below zero = candidate better. Two H100 runs of one speedrun config differed by 0.008 Paloma",
@@ -388,6 +389,60 @@ def page_ladder_paloma(pdf):
     pdf.savefig(fig); fig.savefig(OUT / "ladder.png", dpi=150); plt.close(fig)
 
 
+def page_ladder_ce(pdf):
+    """CE against the Belay MuonH baseline ladder (s7n runs; d1536 = the fit until the baseline run finishes), per rung,
+    for default v1, the reference recipes and ladder candidates. Method in ../ce.py; reproduces issue 11785's figure."""
+    comp = LADDER_REFS["compute"]
+    B = LADDER_REFS["belay_baseline"]
+    base = [(comp[r], L) for r, L in B["paloma"].items()]
+    d1536 = final(R(B["d1536_run"]))
+    if d1536:
+        base.append((comp["d1536"], d1536))
+    rungs = ["speedrun", "d512", "d768", "d1024", "d1280", "d1536"]
+    series = {"default v1": {r: f for r, rid in LADDER_REFS["default_v1_runs"].items() if (f := final(R(rid)))}}
+    series.update({k: dict(v) for k, v in LADDER_REFS["paloma"].items()})
+    for name, runs in LADDER_CANDIDATES.items():
+        series[name] = {r: f for r, rid in runs.items() if (f := final(R(rid)))}
+    cols = {"default v1": "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.6))
+    bc = sorted(base)
+    a1.plot([c for c, _ in bc], [l for _, l in bc], "o-", color=GRAY, lw=2.0, ms=5, label="Belay MuonH baseline (runs)")
+    cc = np.geomspace(comp["speedrun"] * 0.8, comp["d1536"] * 1.25, 100)
+    f = B["fit"]
+    a1.plot(cc, f["E"] + f["A"] * cc ** -f["alpha"], ":", color=GRAY, lw=1.2, label="baseline fit")
+    for i, (name, d) in enumerate(series.items()):
+        rs = [r for r in rungs if r in d]
+        if not rs:
+            continue
+        c = cols.get(name, CAT[(i + 3) % len(CAT)])
+        lw = 2.6 if name == "default v1" else 1.6
+        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=lw, ms=5, label=name)
+        ys = [ce_of(d[r], comp[r], base, f) for r in rs]
+        a2.plot([comp[r] for r in rs], ys, "o-", color=c, lw=lw, ms=5, label=name)
+        if name == "default v1":
+            for r, y in zip(rs, ys):
+                a2.annotate(f"{y:.2f}×", (comp[r], y), textcoords="offset points", xytext=(0, 7), ha="center",
+                            fontsize=8.5, color="black", weight="bold")
+    for a in (a1, a2):
+        a.set_xscale("log")
+        a.set_xticks([comp[r] for r in rungs], rungs)
+        a.minorticks_off()
+        a.set_xlabel("training compute (FLOPs), by rung")
+        style(a)
+    a1.set_ylabel("final Paloma macro loss"); a1.set_title("Ladder · final Paloma with the Belay baseline", loc="left")
+    a1.legend(frameon=False, fontsize=8.5)
+    a2.axhline(1.0, color=GRAY, lw=1.2)
+    a2.set_ylabel("compute efficiency vs the Belay MuonH baseline (×)")
+    a2.set_title("Ladder · compute efficiency (CE)", loc="left")
+    a2.legend(frameon=False, fontsize=8.5)
+    note = ("CE = baseline compute needed for the same loss ÷ the run's compute; between baseline rungs log C is interpolated "
+            "in log L. d1536: " + ("the baseline run." if d1536 else "vs the baseline fit (the Belay baseline d1536 run is "
+            "still training)."))
+    fig.text(0.01, 0.005, note, fontsize=9, color=GRAY)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    pdf.savefig(fig); fig.savefig(OUT / "ladder-ce.png", dpi=150); plt.close(fig)
+
+
 def page_verdicts(pdf):
     """VERDICTS.md (the lead's table) as a page; run ids only in the small gray lookup columns."""
     rows, header = [], None
@@ -455,7 +510,8 @@ def main():
                    ylim=None, total_steps=35568,
                    note="These fill the d1536 point of the CE plot (no extrapolation). About 50 h each on 32 H100.")  # 8
         page_ladder_paloma(pdf)                                                                # 9  Ladder 1/2
-        page_ladder(pdf)                                                                       # 10 Ladder 2/2 (CE)
+        page_ladder_ce(pdf)                                                                    # 10 Ladder 2/2 (CE)
+        page_ladder(pdf)                                                                       # 10b issue-11785 CE figure
         page_verdicts(pdf)                                                                     # 11
     print("wrote", PDF)
 
