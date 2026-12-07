@@ -48,6 +48,13 @@ trials:
   commit: 29f7042aae
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.5971
+  delta:
+  - 0.0013
+  steps: 30389
+  baseline: belay-X0281d768-seed0 2.5958 (same commit, seed 0)
+  step_time_change: -1%
 - id: t003
   variant: AttnRes blocks of 2 layers (3/4/6/8 blocks)
   rung: competitive-d1024
