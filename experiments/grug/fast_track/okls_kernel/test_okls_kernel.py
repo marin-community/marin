@@ -277,3 +277,43 @@ def test_ablate_validates():
     with pytest.raises(ValueError):
         okls_directions(beta1=B1, beta2=B2, eps=EPS, ablate=("nope",)).update(_tree(jax.random.key(0)),
                                                                                 okls_directions(beta1=B1, beta2=B2, eps=EPS).init(_tree(jax.random.key(0))))
+
+
+@pytest.mark.parametrize("k", [1, 3])
+def test_balance_keeps_directions_and_equalizes_scales(k):
+    """``balance``: at eps = 0 the directions are the unbalanced ones (the S_a / c, c S_b gauge; with refresh_every,
+    the kept roots follow it), and every pair ends with tr S_a / m = tr S_b / n."""
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    rows, m, n = 4, 6, 10
+    kw = dict(beta1=B1, beta2=B2, eps=0.0, root=exact_inv_sqrt, refresh_every=k)
+    zero = Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    state = {False: (jnp.zeros((rows, m, n)), zero), True: (jnp.zeros((rows, m, n)), zero)}
+    ratio = {}
+    for count in range(1, 13):
+        # a gradient scale that changes along the trajectory, unequal on the two sides
+        g = jax.random.normal(jax.random.key(count), (rows, m, n)) * jnp.linspace(0.2, 3.0, m)[:, None] * (1.5 ** count)
+        out = {}
+        for bal in (False, True):
+            d, mom, f = okls_update(jnp.int32(count), g, *state[bal], **kw, balance=bal)
+            state[bal], out[bal] = (mom, f), np.asarray(d, np.float64)
+            ta = np.trace(np.asarray(f.s_a), axis1=-2, axis2=-1) / m
+            tb = np.trace(np.asarray(f.s_b), axis1=-2, axis2=-1) / n
+            ratio[bal] = ta / tb
+        np.testing.assert_allclose(out[True], out[False], rtol=2e-4, atol=2e-4 * np.abs(out[False]).max())
+    np.testing.assert_allclose(ratio[True], 1.0, rtol=1e-4)
+    assert np.max(np.abs(np.log(ratio[False]))) > 1e-3  # unbalanced, the pairs are not at equal scales (non-trivial)
+
+
+def test_balance_skips_waiting_rows():
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    rows, m, n = 3, 4, 5
+    g = jax.random.normal(jax.random.key(0), (rows, m, n)).at[1].set(0.0)
+    f = Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    d, _, f = okls_update(jnp.int32(1), g, jnp.zeros((rows, m, n)), f, beta1=B1, beta2=B2, eps=EPS,
+                          root=exact_inv_sqrt, balance=True)
+    assert np.all(np.isfinite(np.asarray(d))) and np.all(np.asarray(d[1]) == 0)
+    assert np.all(np.asarray(f.s_a[1]) == 0) and np.all(np.asarray(f.s_b[1]) == 0)

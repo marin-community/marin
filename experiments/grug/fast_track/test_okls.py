@@ -290,3 +290,10 @@ def test_kernel_impl_matches_release(exact):
     extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_MM": "bf16x3", "OKLS_REFRESH": "4"})
     assert extra == ("matrix_direction=okls", "okls_impl=kernel", "okls_mm=bf16x3", "okls_refresh_every=4")
     assert suffix == "-okls-kernel-bf16x3-k4"
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_BALANCE": "1"})
+    assert extra == ("matrix_direction=okls", "okls_impl=kernel", "okls_balance=True") and suffix == "-okls-kernel-bal1"
+    with pytest.raises(ValueError):
+        okls_extras((), {"OKLS": "1", "OKLS_BALANCE": "yes"})
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_balance=True)  # kernel-only knob
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_balance=True).okls_balance

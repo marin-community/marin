@@ -116,17 +116,18 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
-    refresh_every: int = 1, expert_axis: str | None = "expert", exclude_axes=("replica_dcn",), ablate: tuple = (),
+    refresh_every: int = 1, balance: bool = False, expert_axis: str | None = "expert", exclude_axes=("replica_dcn",),
+    ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
-    shards dim 1 of 4D expert banks (None: no such leaves)."""
+    shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
             and mm in MM_MODES and refresh_every >= 1):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
                          f"mm={mm!r} refresh_every={refresh_every}")
     root_fn = ROOTS[root]
     kw = dict(beta1=beta1, beta2=beta2, eps=eps, root=root_fn, mm=mm, refresh_every=refresh_every,
-              ablate=tuple(ablate))  # ablate: benchmarks only (core.okls_update)
+              balance=bool(balance), ablate=tuple(ablate))  # ablate: benchmarks only (core.okls_update)
 
     def layout(leaves, mesh):
         axes = default_shard_axes(mesh, exclude_axes)

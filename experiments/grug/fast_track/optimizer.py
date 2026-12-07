@@ -603,6 +603,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     okls_refresh_every: int = 1
     """okls kernel: recompute the inverse roots on every k-th update only (k = 1: every update, the release; kernel
     only). Changes the algorithm."""
+    okls_balance: bool = False
+    """okls stability: rescale each matrix's factor pair to equal mean eigenvalues after every update (the direction
+    is invariant to that ratio, which otherwise drifts toward the eps floor; kernel only)."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
@@ -1051,6 +1054,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
+                    balance=self.okls_balance,
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1402,10 +1406,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if not (0.0 <= self.okls_beta1 < 1.0 and 0.0 <= self.okls_beta2 < 1.0 and self.okls_eps >= 0.0
                     and self.okls_norm in OKLS_NORMS and self.okls_impl in OKLS_IMPLS and self.okls_mm in MM_MODES
                     and self.okls_refresh_every >= 1
-                    and (self.okls_impl == "kernel" or (self.okls_mm == "highest" and self.okls_refresh_every == 1))):
+                    and (self.okls_impl == "kernel"
+                         or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance))):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
                                  f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
-                                 f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every}")
+                                 f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance}")
         if self.matrix_direction == "kl_shampoo":
             from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
 

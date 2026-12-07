@@ -18,6 +18,11 @@ nonzero gradient and returns D = 0 until then.
 Speed knobs (both change no math at their defaults):
 - ``mm``: precision of the fp32 GEMMs of the factor update and the direction. ``highest`` (the release's fp32) or
   ``bf16x3`` (three bf16 tensor-core passes, ~fp32 accuracy).
+- ``balance`` (stability; off: the release): D = S_a^-1/2 N S_b^-1/2 and the factor updates are exactly invariant
+  under S_a -> S_a / c, S_b -> c S_b (the KL rule feeds each side the other's root), and nothing pins that ratio: it
+  drifts freely, so one side's eigenvalues can sink toward the absolute eps floor while the other's grow. ``balance``
+  rescales each matrix's pair to equal mean eigenvalues (tr S_a / m = tr S_b / n) after every factor update, before
+  eps is added; at eps = 0 it changes no direction, and it makes eps act at the same relative level on both sides.
 - ``refresh_every`` k > 1: the roots are recomputed on updates t with t mod k == 0 and kept otherwise (the factors
   still update every step), so every root is at most k - 1 steps old and the root cost per step is 1/k on average.
   This changes the algorithm. (A rolling 1/k of the rows per step would smooth the step time, but which rows are
@@ -79,11 +84,22 @@ def _refresh(count, s_a, s_b, p_a, p_b, root, k: int):
     return jax.lax.cond(count % k == 0, lambda: (root(s_a), root(s_b)), lambda: (p_a, p_b))
 
 
+def balance_factors(s_a, s_b):
+    """(S_a / c, c S_b, c) with c = sqrt((tr S_a / m) / (tr S_b / n)) per matrix (c = 1 where either trace is 0):
+    equal mean eigenvalues, the same directions (see ``balance`` in the module docstring)."""
+    m, n = s_a.shape[-1], s_b.shape[-1]
+    ta = jnp.trace(s_a, axis1=-2, axis2=-1) / m
+    tb = jnp.trace(s_b, axis1=-2, axis2=-1) / n
+    ok = (ta > 0) & (tb > 0)
+    c = jnp.where(ok, jnp.sqrt(jnp.where(ok, ta, 1.0) / jnp.where(ok, tb, 1.0)), 1.0)[..., None, None]
+    return s_a / c, s_b * c, c
+
+
 ABLATIONS = ("warm", "ema", "root", "dir")
 
 
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
-                refresh_every: int = 1, ablate: tuple = ()):
+                refresh_every: int = 1, balance: bool = False, ablate: tuple = ()):
     """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32.
 
     A matrix still waiting for its first nonzero gradient (and a padding row) keeps S = 0 without any masking pass:
@@ -119,9 +135,14 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
         else:
             gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
             s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
-            s_a = add_diag(0.5 * (s_a + t(s_a)), eps * live[..., 0, 0])
             s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
-            s_b = add_diag(0.5 * (s_b + t(s_b)), eps * live[..., 0, 0])
+            s_a, s_b = 0.5 * (s_a + t(s_a)), 0.5 * (s_b + t(s_b))
+            if balance:
+                s_a, s_b, c = balance_factors(s_a, s_b)
+                # roots kept by refresh_every follow the gauge: (S / c)^-1/2 = sqrt(c) S^-1/2
+                f = f._replace(p_a=f.p_a * jnp.sqrt(c), p_b=f.p_b / jnp.sqrt(c))
+            s_a = add_diag(s_a, eps * live[..., 0, 0])
+            s_b = add_diag(s_b, eps * live[..., 0, 0])
     with jax.named_scope("okls_root"):
         if "root" in ablate:
             p_a, p_b = f.p_a, f.p_b
@@ -135,4 +156,4 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
     return d, mom, Factors(s_a, s_b, p_a, p_b)
 
 
-__all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "matmul_fn", "okls_update", "warm_start"]
+__all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "balance_factors", "matmul_fn", "okls_update", "warm_start"]
