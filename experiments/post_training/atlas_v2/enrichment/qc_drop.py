@@ -3,16 +3,23 @@
 
 """Async enrichment: qc_drop (known-defective task pruning via TaskKey).
 
-Reads the stored Stage 7 ``qc_review`` (SAMPLE or FULL) panel verdicts, joins each
-evidence row to its task row by canonical ``TaskKey`` (``<source_id>::<task_id>``),
-drops exactly the task rows whose verdict matches the configured drop policy
-(default ``bad`` / ``some_issues``), and hands off to the canonical ``atlas-improve``
-flow: selective revocation of ``dedup`` + downstream, a fresh ``dedup`` receipt over
-the pruned tasks (prompts, answers, and graders never edited), and a re-queue of the
+Supports two drop-QC approaches:
+- ``qc_panel``: reads the stored Stage 7 ``qc_review`` (SAMPLE or FULL) panel
+  verdicts, joins each evidence row to its task row by canonical ``TaskKey``
+  (``<source_id>::<task_id>``), and drops rows matching ``drop_verdicts``
+  (default ``bad`` / ``some_issues``).
+- ``math_grader_replies``: runs PR #12956 per-task math-grader reply checks
+  over eligible in-process Verifyit math tasks in ``tasks.parquet`` and drops
+  rows whose grader fails any control check.
+
+Both approaches hand off to the canonical ``atlas-improve`` flow: selective
+revocation of ``dedup`` + downstream, a fresh ``dedup`` receipt over the pruned
+tasks (prompts, answers, and graders never edited), and a re-queue of the
 remaining stages while the prior frozen Available load keeps serving.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,6 +27,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.task_key import parse_task_key
 
 from experiments.post_training.atlas_v2.db import AtlasDb
+from experiments.post_training.atlas_v2.enrichment.math_grader_qc import evaluate_math_grader_replies
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
     IntegrityError,
@@ -43,6 +51,13 @@ QC_DROP_LEASE_TTL = 300
 DEFAULT_DROP_VERDICTS: tuple[str, ...] = ("bad", "some_issues")
 
 
+class QcDropApproach(StrEnum):
+    """Drop-QC strategy used to identify defective task rows for pruning."""
+
+    QC_PANEL = "qc_panel"
+    MATH_GRADER_REPLIES = "math_grader_replies"
+
+
 @dataclass(frozen=True)
 class QcDropResult:
     source_id: str
@@ -53,6 +68,8 @@ class QcDropResult:
     drop_list_uri: str
     drop_list_sha256: str
     revocation_event: RevocationEvent
+    approach: QcDropApproach = QcDropApproach.QC_PANEL
+    check_failure_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _panel_row_verdict(row: dict[str, Any]) -> str:
@@ -151,6 +168,7 @@ def run_qc_drop(
     store: ObjectStore,
     source_id: str,
     stage_commit_sha: str,
+    approach: QcDropApproach = QcDropApproach.QC_PANEL,
     drop_verdicts: tuple[str, ...] = DEFAULT_DROP_VERDICTS,
     run_id: UUID | None = None,
     iris_job_id: str | None = None,
@@ -173,21 +191,14 @@ def run_qc_drop(
         raise PrerequisiteMissingError(f"qc_drop requires source {source_id!r} to be Available")
 
     receipts = db.get_valid_receipts(source_id)
-    required = (StageName.DEDUP, StageName.QC_REVIEW, StageName.COMMIT_DB)
+    required: tuple[StageName, ...] = (
+        (StageName.DEDUP, StageName.QC_REVIEW, StageName.COMMIT_DB)
+        if approach == QcDropApproach.QC_PANEL
+        else (StageName.DEDUP, StageName.COMMIT_DB)
+    )
     missing = [s.value for s in required if s not in receipts]
     if missing:
         raise PrerequisiteMissingError(f"Source {source_id!r} missing valid receipts: {missing}")
-
-    qc_receipt = receipts[StageName.QC_REVIEW]
-    panel_rows = store.read_parquet_verified(
-        str(qc_receipt.output_ref["panel_uri"]),
-        expected_sha256=str(qc_receipt.output_ref["panel_sha256"]),
-    )
-    dropped_keys = compute_qc_drop_keys(source_id=source_id, panel_rows=panel_rows, drop_verdicts=drop_verdicts)
-    if not dropped_keys:
-        raise ValueError(
-            f"QC panel for {source_id!r} flagged no tasks under drop verdicts {list(drop_verdicts)}; nothing to drop"
-        )
 
     parent_receipt = receipts[StageName.DEDUP]
     parent_tasks = [
@@ -197,6 +208,77 @@ def run_qc_drop(
             expected_sha256=str(parent_receipt.output_ref["tasks_sha256"]),
         )
     ]
+
+    check_failure_counts: dict[str, int] = {}
+    drop_list_extra: dict[str, Any] = {}
+    input_pin_extra: dict[str, Any] = {}
+    output_ref_extra: dict[str, Any] = {}
+
+    if approach == QcDropApproach.QC_PANEL:
+        qc_receipt = receipts[StageName.QC_REVIEW]
+        panel_rows = store.read_parquet_verified(
+            str(qc_receipt.output_ref["panel_uri"]),
+            expected_sha256=str(qc_receipt.output_ref["panel_sha256"]),
+        )
+        dropped_keys = compute_qc_drop_keys(source_id=source_id, panel_rows=panel_rows, drop_verdicts=drop_verdicts)
+        if not dropped_keys:
+            raise ValueError(
+                f"QC panel for {source_id!r} flagged no tasks under drop verdicts "
+                f"{list(drop_verdicts)}; nothing to drop"
+            )
+        drop_list_extra = {
+            "drop_verdicts": list(drop_verdicts),
+            "qc_receipt_id": str(qc_receipt.receipt_id),
+            "qc_tier": qc_receipt.output_ref.get("qc_tier"),
+        }
+        input_pin_extra = {"qc_receipt_id": str(qc_receipt.receipt_id)}
+        revoked_reason = (
+            f"qc_drop pruning {len(dropped_keys)} task(s) with QC verdicts "
+            f"{list(drop_verdicts)} @ {stage_commit_sha[:10]}"
+        )
+        audit_reason = (
+            f"dropped {len(dropped_keys)}/{len(parent_tasks)} task(s) with QC verdicts "
+            f"{list(drop_verdicts)}; dedup receipt replaced, stages 5..9 due for re-run"
+        )
+    elif approach == QcDropApproach.MATH_GRADER_REPLIES:
+        report = evaluate_math_grader_replies(source_id=source_id, tasks=parent_tasks)
+        if report.checked_math_tasks == 0:
+            raise ValueError(
+                f"Source {source_id!r} has no eligible in-process math tasks for math_grader_replies drop-QC"
+            )
+        dropped_keys = report.dropped_task_keys
+        if not dropped_keys:
+            raise ValueError(
+                f"math_grader_replies checked {report.checked_math_tasks} task(s) for {source_id!r} "
+                "and found no defective math graders; nothing to drop"
+            )
+        check_failure_counts = report.check_failure_counts
+        drop_list_extra = {
+            "math_grader_qc": {
+                "checked_math_tasks": report.checked_math_tasks,
+                "skipped_non_math_tasks": report.skipped_non_math_tasks,
+                "check_failure_counts": check_failure_counts,
+                "task_failures": {f.task_key: list(f.failed_checks) for f in report.failures},
+            }
+        }
+        input_pin_extra = {
+            "math_grader_checked_tasks": report.checked_math_tasks,
+            "math_grader_check_failure_counts": check_failure_counts,
+        }
+        if (qc_receipt := receipts.get(StageName.QC_REVIEW)) is not None:
+            input_pin_extra["qc_receipt_id"] = str(qc_receipt.receipt_id)
+        output_ref_extra = {"qc_drop_check_failure_counts": check_failure_counts}
+        revoked_reason = (
+            f"qc_drop ({approach.value}) pruning {len(dropped_keys)} task(s) "
+            f"({check_failure_counts}) @ {stage_commit_sha[:10]}"
+        )
+        audit_reason = (
+            f"dropped {len(dropped_keys)}/{len(parent_tasks)} task(s) via {approach.value} "
+            f"({check_failure_counts}); dedup receipt replaced, stages 5..9 due for re-run"
+        )
+    else:
+        raise ValueError(f"Unsupported qc_drop approach: {approach!r}")
+
     dropped_task_ids = {parse_task_key(k).task_id for k in dropped_keys}
     unknown = sorted(dropped_task_ids - {t.task_id for t in parent_tasks})
     if unknown:
@@ -214,15 +296,14 @@ def run_qc_drop(
     tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=dedup_out)
     drop_list_payload = {
         "source_id": source_id,
-        "drop_verdicts": list(drop_verdicts),
+        "approach": approach.value,
         "dropped_task_keys": sorted(dropped_keys),
         "dropped_count": len(dropped_keys),
         "parent_dedup_receipt_id": str(parent_receipt.receipt_id),
         "parent_tasks_sha256": str(parent_receipt.output_ref["tasks_sha256"]),
         "parent_task_count": len(parent_tasks),
-        "qc_receipt_id": str(qc_receipt.receipt_id),
-        "qc_tier": qc_receipt.output_ref.get("qc_tier"),
         "run_id": str(effective_run_id),
+        **drop_list_extra,
     }
     drop_list_uri, drop_list_sha256 = store.write_json_immutable(
         prefix_join(out_prefix, "drop-list.json"), drop_list_payload
@@ -240,10 +321,7 @@ def run_qc_drop(
                 source_id=source_id,
                 stages=[StageName.DEDUP],
                 revoked_by_stage="qc_drop",
-                revoked_reason=(
-                    f"qc_drop pruning {len(dropped_keys)} task(s) with QC verdicts "
-                    f"{list(drop_verdicts)} @ {stage_commit_sha[:10]}"
-                ),
+                revoked_reason=revoked_reason,
             )
             base_ref = dedup_output_ref(
                 dedup_out,
@@ -260,19 +338,22 @@ def run_qc_drop(
                 stage_commit_sha=stage_commit_sha,
                 input_pin={
                     "qc_drop": True,
+                    "qc_drop_approach": approach.value,
                     "drop_list_uri": drop_list_uri,
                     "drop_list_sha256": drop_list_sha256,
                     "dropped_task_keys": sorted(dropped_keys),
                     "dropped_count": len(dropped_keys),
                     "parent_dedup_receipt_id": str(parent_receipt.receipt_id),
-                    "qc_receipt_id": str(qc_receipt.receipt_id),
                     "dedup_version": DEFAULT_DEDUP_VERSION,
+                    **input_pin_extra,
                 },
                 output_ref=base_ref
                 | {
+                    "qc_drop_approach": approach.value,
                     "qc_drop_dropped_count": len(dropped_keys),
                     "qc_drop_parent_tasks": len(parent_tasks),
                     "qc_drop_parent_tasks_sha256": str(parent_receipt.output_ref["tasks_sha256"]),
+                    **output_ref_extra,
                 },
             )
             tx.record_source_audit_event(
@@ -280,10 +361,7 @@ def run_qc_drop(
                 source_id=source_id,
                 previous_status=SourceStatus.AVAILABLE.value,
                 new_status=SourceStatus.PENDING.value,
-                reason=(
-                    f"dropped {len(dropped_keys)}/{len(parent_tasks)} task(s) with QC verdicts "
-                    f"{list(drop_verdicts)}; dedup receipt replaced, stages 5..9 due for re-run"
-                ),
+                reason=audit_reason,
             )
             tx.release_source_lock(lock)
 
@@ -296,4 +374,6 @@ def run_qc_drop(
         drop_list_uri=drop_list_uri,
         drop_list_sha256=drop_list_sha256,
         revocation_event=revocation_event,
+        approach=approach,
+        check_failure_counts=check_failure_counts,
     )

@@ -49,6 +49,7 @@ from experiments.post_training.atlas_v2.db import (
 from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import compute_cross_source_overlap
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     DEFAULT_DROP_VERDICTS,
+    QcDropApproach,
     run_qc_drop,
 )
 from experiments.post_training.atlas_v2.iris_worker import (
@@ -289,10 +290,17 @@ def improve_cmd(
 @click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
 @click.option("--source", "source_id", required=True, help="Available source ID to prune.")
 @click.option(
+    "--approach",
+    type=click.Choice([a.value for a in QcDropApproach]),
+    default=QcDropApproach.QC_PANEL.value,
+    show_default=True,
+    help="Drop-QC approach: stored Stage 7 QC panel verdicts or PR #12956 per-task math grader reply checks.",
+)
+@click.option(
     "--drop-verdicts",
     default=",".join(DEFAULT_DROP_VERDICTS),
     show_default=True,
-    help="Comma-separated QC panel verdicts whose task rows are dropped.",
+    help="Comma-separated QC panel verdicts whose task rows are dropped (used with --approach qc_panel).",
 )
 @click.option(
     "--apply-improve",
@@ -320,13 +328,14 @@ def improve_cmd(
 def qc_drop_cmd(
     dsn: str,
     source_id: str,
+    approach: str,
     drop_verdicts: str,
     apply_improve: bool,
     storage_root: str,
     fixture_dir: Path | None,
     commit_sha: str | None,
 ) -> None:
-    """Prune known-defective task rows from the stored Stage 7 QC panel and hand off to atlas-improve."""
+    """Prune known-defective task rows via the selected drop-QC approach and hand off to atlas-improve."""
     db = _open_db(dsn)
     store = _open_cli_store(storage_root)
     resolved_sha = commit_sha or current_git_sha()
@@ -335,11 +344,13 @@ def qc_drop_cmd(
         store=store,
         source_id=source_id,
         stage_commit_sha=resolved_sha,
+        approach=QcDropApproach(approach),
         drop_verdicts=tuple(v.strip() for v in drop_verdicts.split(",") if v.strip()),
         storage_root=storage_root,
     )
     payload: dict[str, Any] = {
         "source_id": source_id,
+        "approach": result.approach.value,
         "dropped_task_keys": result.dropped_task_keys,
         "dropped_count": len(result.dropped_task_keys),
         "retained_tasks": result.retained_tasks,
@@ -348,6 +359,8 @@ def qc_drop_cmd(
         "drop_list_sha256": result.drop_list_sha256,
         "revoked_stages": [s.value for s in result.revocation_event.revoked_stages],
     }
+    if result.check_failure_counts:
+        payload["check_failure_counts"] = result.check_failure_counts
     if apply_improve:
         payload |= _improve_local_or_report(
             db=db, dsn=dsn, source_id=source_id, fixture_dir=fixture_dir, storage_root=storage_root
