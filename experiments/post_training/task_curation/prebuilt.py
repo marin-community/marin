@@ -140,10 +140,11 @@ _ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
 def _canonical_task_from_row(row: dict) -> TaskSpec:
     """The row's task spec, checked against the per-row hash the publish recorded."""
-    if TASK_SPEC_SHA256_COLUMN not in row:
+    recorded = row.get(TASK_SPEC_SHA256_COLUMN)
+    if not recorded:
         raise ValueError(f"Published row records no task hash: {row.get(ROW_PATH_COLUMN)}")
     task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-    if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
+    if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != recorded:
         raise ValueError(f"Published task differs from its recorded hash: {task.id}")
     return task
 

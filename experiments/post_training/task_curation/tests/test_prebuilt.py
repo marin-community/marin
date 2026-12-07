@@ -254,16 +254,20 @@ def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: P
         prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1), tmp_path)
 
 
-def test_a_canonical_cohort_row_without_a_recorded_hash_is_refused(tmp_path: Path, monkeypatch):
-    row = _canonical_row("a")
+def test_a_canonical_cohort_that_mixes_hashed_and_unhashed_rows_is_refused(tmp_path: Path, monkeypatch):
+    hashed = _canonical_row("a")
+    unhashed = _canonical_row("b")
     path = tmp_path / "tasks.parquet"
     pq.write_table(
         pa.Table.from_pylist(
-            [{"path": row["path"], "task_spec": row["task_spec"]}],
-            schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]),
+            [
+                {"path": hashed["path"], "task_spec": hashed["task_spec"], "task_sha256": hashed["task_sha256"]},
+                {"path": unhashed["path"], "task_spec": unhashed["task_spec"], "task_sha256": None},
+            ],
+            schema=pa.schema([("path", pa.string()), ("task_spec", pa.string()), ("task_sha256", pa.string())]),
         ),
         path,
     )
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="records no task hash"):
-        prebuilt.canonical_cohort(_cohort(1), tmp_path)
+        prebuilt.canonical_cohort(_cohort(2), tmp_path)
