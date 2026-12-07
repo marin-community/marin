@@ -346,6 +346,8 @@ class GrugModelConfig:
     """Where the fused KDA state pass's backward forms its per-chunk cotangents (``StateGrads``; same math)."""
     kda_state_block_v: int = 32
     """d_v tile of the fused KDA state pass (same math)."""
+    kda_extra_heads: int = 0
+    """Heads the KDA layers add to ``num_heads`` (same head width); the softmax/MLA layers keep theirs."""
     # Block Attention Residuals (Kimi, arXiv 2603.15031): each sublayer's input is a learned per-sublayer
     # softmax over the RMS-normalized residual-block history (embedding, block sums, running partial).
     attn_res: bool = False
@@ -1346,8 +1348,15 @@ class Block(eqx.Module):
     def init(cfg: GrugModelConfig, *, key: PRNGKeyArray, use_kda: bool = False) -> "Block":
         attn_key, mlp_key, shared_key, gn_attn_key, gn_mlp_key = random.split(key, 5)
         attn_cfg = cfg if cfg.mla_num_heads is None else dataclasses.replace(cfg, num_heads=cfg.mla_num_heads)
+        kda_cfg = cfg
+        if cfg.kda_extra_heads:
+            kda_cfg = dataclasses.replace(
+                cfg, num_heads=cfg.num_heads + cfg.kda_extra_heads, head_dim=cfg.inferred_head_dim
+            )
         attn = (
-            KimiDeltaAttention.init(cfg, key=attn_key) if use_kda else CausalSelfAttention.init(attn_cfg, key=attn_key)
+            KimiDeltaAttention.init(kda_cfg, key=attn_key)
+            if use_kda
+            else CausalSelfAttention.init(attn_cfg, key=attn_key)
         )
         # KDA blocks have no branch-output SConv (K3 has only the q/k/v convs).
         use_attn_sconv = cfg.sconv and "attn" in cfg.sconv_sites and not use_kda
