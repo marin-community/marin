@@ -22,6 +22,7 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationTrace,
     EnvironmentRequirements,
+    ExecutionRequirements,
     GraderMachine,
     GradingAttempt,
     NoGrader,
@@ -460,7 +461,7 @@ def test_only_schema_0_30_upgrades():
         TaskSpec.model_validate(payload)
 
 
-def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail():
+def test_schema_0_30_drops_sibling_nulls_and_keeps_the_launch_allocation():
     """Sibling-schema publishers serialize fields this schema never defined as explicit nulls."""
     payload = json.loads(TASK_SPEC_0_30.read_text())[0]
     payload["integrity_contract"] = None
@@ -470,8 +471,13 @@ def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail(
     baseline = TaskSpec.model_validate(json.loads(TASK_SPEC_0_30.read_text())[0])
     assert TaskSpec.model_validate(payload) == baseline
 
+    allocation = {"cpus": 1, "memory_mb": 1024, "storage_mb": 2048, "agent_timeout_sec": 60, "verifier_timeout_sec": 60}
+    payload["execution_requirements"] = allocation
+    payload["verifier_execution_requirements"] = allocation
+    assert TaskSpec.model_validate(payload).execution_requirements == ExecutionRequirements.model_validate(allocation)
+
     payload["execution_requirements"] = {"agent_timeout_sec": 60}
-    with pytest.raises(ValidationError, match=r"execution_requirements\s+Extra inputs"):
+    with pytest.raises(ValidationError, match="cpus"):
         TaskSpec.model_validate(payload)
 
 

@@ -43,6 +43,8 @@ from verifyit.spec import (
     upgrade_judge_table,
 )
 
+from taskcompendium.integrity import MultiSweDeliveryContract, RootDeliveryContract, SharedIntegrityContract
+
 SUBSET_LABEL = "subset_id"
 
 SCHEMA_VERSION = "0.31"
@@ -263,6 +265,18 @@ class ConversationTrace(BaseModel):
             if len(set(identifiers)) != len(identifiers) or historical.intersection(identifiers):
                 raise ValueError("Conversation call identifiers must be unique")
         return self
+
+
+class ExecutionRequirements(BaseModel):
+    """Task-declared machine capacity and phase deadlines, in MiB and seconds."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    cpus: int = Field(gt=0)
+    memory_mb: int = Field(gt=0)
+    storage_mb: int = Field(gt=0)
+    agent_timeout_sec: float = Field(gt=0)
+    verifier_timeout_sec: float = Field(gt=0)
 
 
 class ResourceGroups(BaseModel):
@@ -941,6 +955,13 @@ class TaskSpec(BaseModel):
     resources: ResourceGroups = Field(default_factory=ResourceGroups)
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
+    integrity_contract: SharedIntegrityContract | RootDeliveryContract | MultiSweDeliveryContract | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    execution_requirements: ExecutionRequirements | None = Field(default=None, exclude_if=lambda value: value is None)
+    verifier_execution_requirements: ExecutionRequirements | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -954,6 +975,12 @@ class TaskSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_specification(self) -> "TaskSpec":
+        if self.verifier_execution_requirements is not None:
+            if self.execution_requirements is None or any(
+                getattr(self.verifier_execution_requirements, name) != getattr(self.execution_requirements, name)
+                for name in ("agent_timeout_sec", "verifier_timeout_sec")
+            ):
+                raise ValueError("Actor and verifier allocations must share the same phase deadlines")
         if not self.id:
             raise ValueError("A task id is required")
         if len({function.name for function in self.final_tools}) != len(self.final_tools):
