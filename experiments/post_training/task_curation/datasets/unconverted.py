@@ -764,6 +764,29 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-identity-following-v4",
+                upstream_name="laion/nemotron-gym-identity-following-v4",
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
+                family="instruction-following",
+                tags=("agentic", "multi-turn", EXCLUDED_TAG),
+                notes=(
+                    "Persona is NVIDIA's; judge-only. An Atlas v2 qc-drop prunes defective tasks but leaves "
+                    "the persona untouched. The repaired release replaces it "
+                    "(TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123, 21,660 tasks); "
+                    "rebuild the qc-drop from that release before admitting this population."
+                ),
+                dataset=TASKTROVE_INPUT,
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+            )
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-instruction-following-adversarial-v5",
                 upstream_name="laion/nemotron-gym-instruction-following-adversarial-v5",
                 subset=None,

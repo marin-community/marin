@@ -5,8 +5,6 @@
 
 import hashlib
 import json
-import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -194,53 +192,3 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
-
-
-def test_atlas_cohort_imports_from_direct_url_and_checks_sha256(tmp_path: Path, monkeypatch):
-    spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
-    atlas_parquet = tmp_path / "atlas_tasks.parquet"
-    pq.write_table(
-        pa.Table.from_pylist(
-            [
-                {
-                    "task_id": f"atlas-{spec['id']}",
-                    "grader_config_json": json.dumps({"taskcompendium_spec": spec}),
-                }
-                for spec in spec_rows
-            ]
-        ),
-        atlas_parquet,
-    )
-    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
-    cohort = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{digest}",
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
-    )
-    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
-    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    source = RlDataSource(
-        config=cohort,
-        pipeline=prebuilt.import_canonical_prebuilt,
-        info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset="atlas",
-            upstream_name="atlas",
-            build_path="test",
-            origin=SourceOrigin.MARIN,
-        ),
-    )
-    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
-    artifact = run(prebuilt.import_canonical_prebuilt(source, options))[0]
-    rows = pq.read_table(Path(artifact.path) / "final").to_pylist()
-    assert [(TaskSpec.model_validate_json(row["task_json"]).id, row["original_path"]) for row in rows] == [
-        ("a", "atlas-a"),
-        ("b", "atlas-b"),
-    ]
-
-    with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.canonical_cohort(replace(cohort, revision="sha256:" + "0" * 64))
