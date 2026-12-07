@@ -82,7 +82,7 @@ def domain_datasets(domain: str) -> dict:
     }
 
 
-DOMAINS = ("code", "math")
+DOMAINS = ("code", "math", "canary")
 for _domain in DOMAINS:
     DATASETS.update({f"{_domain}_{k}": v for k, v in domain_datasets(_domain).items()})
 

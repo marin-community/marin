@@ -194,6 +194,30 @@ def _fixed_decoupled_decay(weight_decay: float) -> optax.GradientTransformation:
     return optax.GradientTransformation(lambda params: optax.EmptyState(), update_fn)
 
 
+def _expert_scaled_decoupled_decay(
+    weight_decay: float, num_experts: int, mult: float, stride: int
+) -> optax.GradientTransformation:
+    """``_fixed_decoupled_decay`` with the routed experts ``e % stride == stride - 1`` decayed ``mult`` times as hard:
+    on every ``expert_mlp`` leaf, the axis of length ``num_experts`` carries a per-expert decay multiplier."""
+    per_expert = np.where(np.arange(num_experts) % stride == stride - 1, mult, 1.0).astype(np.float32)
+
+    def leaf(path, u, p):
+        name = jax.tree_util.keystr(path)
+        if "expert_mlp" not in name or num_experts not in p.shape:
+            return u + weight_decay * p
+        axis = p.shape.index(num_experts)
+        shape = [1] * p.ndim
+        shape[axis] = num_experts
+        return u + weight_decay * jnp.asarray(per_expert).reshape(shape).astype(p.dtype) * p
+
+    def update_fn(updates, state, params=None):
+        if params is None:
+            raise ValueError("_expert_scaled_decoupled_decay requires params")
+        return jax.tree_util.tree_map_with_path(leaf, updates, params), state
+
+    return optax.GradientTransformation(lambda params: optax.EmptyState(), update_fn)
+
+
 def _matrix_decoupled_decay(weight_decay: float) -> optax.GradientTransformation:
     """``_fixed_decoupled_decay`` on the leaves of rank 2 or more only."""
 
@@ -460,6 +484,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     muonc_anneal_decay_floor_frac: float = 0.0
     """With ``muonc_anneal_decay``: the fraction ``f`` of the matrix decay held constant, ``lambda_t = lambda ((1 - f)
     lr_m / lr_max + f)`` in place of ``lambda lr_m / lr_max``. 0: off."""
+    expert_decay_mult: float = 1.0
+    """With ``muonc_anneal_decay``: the routed experts ``e % expert_decay_stride == expert_decay_stride - 1`` take this
+    multiple of the matrix decay (``expert_decay_num_experts`` experts per bank). 1: uniform."""
+    expert_decay_stride: int = 2
+    expert_decay_num_experts: int = 384
     muonc_anneal_air: bool = False
     """With ``muonc_anneal_decay``: the ``muonh`` and ``kda_beta`` matrix LR takes ``_control_matched_air_matrix_lr``
     in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
@@ -518,7 +547,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     coefficient_type=self.coefficient_type,
                     pre_norm=self.muon_pre_norm,
                 ),
-                _fixed_decoupled_decay(decay),
+                (
+                    _fixed_decoupled_decay(decay)
+                    if self.expert_decay_mult == 1.0
+                    else _expert_scaled_decoupled_decay(
+                        decay, self.expert_decay_num_experts, self.expert_decay_mult, self.expert_decay_stride
+                    )
+                ),
                 optax.scale(-lr),
                 _match_named_update_sharding(),
             )
