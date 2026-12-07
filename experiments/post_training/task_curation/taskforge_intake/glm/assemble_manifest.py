@@ -16,12 +16,8 @@ def reference(file, prefix, name):
     return {"uri": f"{ROOT}/{prefix}/{name}", "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("workdir", type=Path)
-    args = parser.parse_args()
-    temp = args.workdir
-
+def assemble_manifest(temp):
+    """Check the census and staged parts, then bind the cohort's source manifest."""
     original = json.loads((temp / "glm-candidate/manifest.json").read_bytes())
     old_inventory = (temp / "glm-candidate/inventory.jsonl").read_bytes()
     assert hashlib.sha256(old_inventory).hexdigest() == original["inventory_sha256"]
@@ -98,7 +94,15 @@ def main():
             )
         },
     }
-    dest = temp / "glm-candidate/source-manifest.json"
+    return final, Counter(row["proposal_verification"] for row in followup_rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workdir", type=Path)
+    args = parser.parse_args()
+    final, proposals = assemble_manifest(args.workdir)
+    dest = args.workdir / "glm-candidate/source-manifest.json"
     dest.write_text(json.dumps(final, indent=2) + "\n")
     print(
         json.dumps(
@@ -118,7 +122,7 @@ def main():
                         "with_at_least_8_solver_trials",
                     )
                 },
-                "proposals": Counter(row["proposal_verification"] for row in followup_rows),
+                "proposals": proposals,
             },
             indent=2,
         )
