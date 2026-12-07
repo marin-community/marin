@@ -162,13 +162,10 @@ def _canonical_cohort(
     config: CohortSource,
     info: SourceInfo,
     *,
-    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]] = (
-        import_canonical_prebuilt
-    ),
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[CohortSource]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(pipeline, config, info, lock_grader=lock_grader)
+    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
@@ -1284,7 +1281,8 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _canonical_cohort(
+        _cohort(
+            atlas_canonical_cohort,
             config=StorageCohort(
                 name=atlas_cohort,
                 version="2026.12.07.1",
@@ -1293,7 +1291,6 @@ def sources() -> list[RlDataSource]:
                 expected_rows=36715,
                 url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
             ),
-            pipeline=atlas_canonical_cohort,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="GAIR__OpenSWE__openswe_oss",

@@ -34,7 +34,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import IntendedUse, SourceStatus
+from taskcompendium.pipeline.models import SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -87,9 +87,6 @@ class CohortSource(Protocol):
     def expected_rows(self) -> int: ...
 
     @property
-    def intended_use(self) -> IntendedUse: ...
-
-    @property
     def dataset(self) -> SourceReference: ...
 
     @property
@@ -109,7 +106,6 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
-    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
@@ -137,7 +133,6 @@ class StorageCohort:
     expected_rows: int
     url: str
     sha256: str
-    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def revision(self) -> str:
@@ -248,7 +243,7 @@ def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact
             pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
     manifest = {
         "mode": invocation.mode.value,
-        "intended_use": config.intended_use.value,
+        "intended_use": "train",
         "input_rows": len(tasks),
         "converted_rows": len(tasks),
         "admitted_rows": len(tasks),
