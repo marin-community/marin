@@ -169,20 +169,16 @@ def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypat
             pytest.fail("a duplicate published task must be refused")
 
 
-@pytest.mark.parametrize(
-    "layout, rows, pipeline",
-    [
-        ("lowered", [_task("a"), _task("b")], prebuilt.import_prebuilt),
-        ("canonical", [_canonical_row("a"), _canonical_row("b")], prebuilt.import_canonical_prebuilt),
-        ("atlas", [_atlas_row("a"), _atlas_row("b")], prebuilt.canonical_prebuilt_pipeline(read_atlas_row)),
-    ],
-    ids=["lowered", "canonical", "atlas"],
-)
+@pytest.mark.parametrize("layout", ["lowered", "canonical", "atlas"])
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])
-def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
-    tmp_path, monkeypatch, mode, layout, rows, pipeline
-):
+def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_path, monkeypatch, mode, layout):
+    rows = {
+        "lowered": [_task("a"), _task("b")],
+        "canonical": [_canonical_row("a"), _canonical_row("b")],
+        "atlas": [_atlas_row("a"), _atlas_row("b")],
+    }[layout]
     published = {"lowered": _write, "canonical": _write_canonical, "atlas": _write_atlas}[layout](tmp_path, rows)
+    pipeline = prebuilt.import_prebuilt if layout == "lowered" else prebuilt.import_canonical_prebuilt
     cohort: prebuilt.CohortSource = _cohort(2)
     if layout == "atlas":
         cohort = prebuilt.StorageCohort(

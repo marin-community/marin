@@ -65,7 +65,7 @@ def read_canonical_row(row: dict) -> tuple[TaskSpec, str]:
     task = TaskSpec.model_validate_json(serialized)
     if hashlib.sha256(serialized.encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
         raise ValueError(f"Published task differs from its recorded hash: {task.id}")
-    return task, str(row.get("path") or "")
+    return task, row["path"]
 
 
 class CohortSource(Protocol):

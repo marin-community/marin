@@ -87,7 +87,7 @@ def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
     return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
 
 
-atlas_canonical_cohort = canonical_prebuilt_pipeline(read_atlas_row)
+atlas_canonical_pipeline = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -1290,7 +1290,7 @@ def sources() -> list[RlDataSource]:
                 expected_rows=412,
                 url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
             ),
-            pipeline=atlas_canonical_cohort,
+            pipeline=atlas_canonical_pipeline,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_stack-php-large-v9",
