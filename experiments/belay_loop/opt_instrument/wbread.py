@@ -146,10 +146,23 @@ def run_start(r) -> int | None:
     key = "/".join(r.path)
     if key not in _START:
         _START[key] = None
-        for row in r.scan_history(keys=["_step", "train/loss"], page_size=1):
+        # scan_history pages by STEP range (minStep..minStep+page_size), not by rows: page_size=1 on a run resumed at
+        # step 27853 made ~27853 empty requests before its first row (warn.py r14003's reference, 2026-12-07)
+        for row in r.scan_history(keys=["_step", "train/loss"], page_size=10000):
             _START[key] = int(row["_step"])
             break
     return _START[key]
+
+
+def starts(runs, per_run) -> list:
+    """Start step of each W&B run for calc.stitch. The oldest run with rows replaces nothing, so its start is never
+    looked up, nor that of a run without rows (each lookup is one more W&B scan)."""
+    out, seen = [], False
+    for r, rows in zip(runs, per_run):
+        key = "/".join(r.path)
+        out.append(run_start(r) if rows and (seen or key in _START) else _START.get(key))
+        seen = seen or bool(rows)
+    return out
 
 
 def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
@@ -162,11 +175,10 @@ def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
             rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in keys if row.get(k) is not None})
         per_run.append(rows)
         if "train/loss" in keys:
-            # the run's start is in the rows just read; run_start's own one-row scan can hang for minutes on long runs
-            # (r14297, 2026-12-07: three paired.py reads timed out there after the full scans had finished)
+            # the run's start is in the rows just read: no second scan (run_start's)
             started = [s for s, v in rows.items() if "train/loss" in v]
             _START["/".join(r.path)] = min(started) if started else None
-    return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
+    return drop_ranges(stitch(per_run, starts(runs, per_run)), spliced_ranges(rid))
 
 
 def finishing_every10(rid: str) -> dict:
@@ -215,7 +227,7 @@ def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[in
             for row in r.history(keys=gkeys, samples=samples, pandas=False):
                 rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in gkeys if row.get(k) is not None})
         per_run.append(rows)
-    return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
+    return drop_ranges(stitch(per_run, starts(runs, per_run)), spliced_ranges(rid))
 
 
 def _num_steps_from_command(cmd: str) -> int | None:

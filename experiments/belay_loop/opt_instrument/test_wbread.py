@@ -34,4 +34,14 @@ def test_history_of_other_keys_still_finds_run_start(monkeypatch):
     monkeypatch.setattr(wbread, "_START", {})
     h = wbread.history("rX", ["x"], [a, b])
     assert [h[s]["x"] for s in (9, 10)] == [1.0, 2.0]
-    assert b.scans == [10000, 1]  # the start comes from run_start's own scan here
+    # the oldest run's start is never needed; b's comes from run_start, in step pages of 10000 (scan_history pages by
+    # step range, so page_size=1 costs one request per step before the run's first row)
+    assert a.scans == [10000] and b.scans == [10000, 10000]
+
+
+def test_single_run_history_does_no_start_scan(monkeypatch):
+    a = FakeRun(("e", "p", "a"), [{"_step": s, "grad/norm/total": 1.0} for s in range(0, 30, 10)])
+    monkeypatch.setattr(wbread, "spliced_ranges", lambda rid: [])
+    monkeypatch.setattr(wbread, "_START", {})
+    h = wbread.history("rX", ["grad/norm/total"], [a])
+    assert sorted(h) == [0, 10, 20] and a.scans == [10000]
