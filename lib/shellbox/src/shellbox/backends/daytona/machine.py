@@ -221,7 +221,7 @@ class DaytonaMachine:
         timeout = None if operation.startswith("artifact.") else PROVIDER_REQUEST_TIMEOUT
         return await self.provider_wait_policy.request(operation, request, request_timeout=timeout)
 
-    async def _control_exec(self, command: str, *, cwd: str = CONTROL_CWD, timeout: float | None = None):
+    async def _control_exec(self, command: str, *, cwd: str | None = CONTROL_CWD, timeout: float | None = None):
         timeout = self.provider_wait_policy.control_timeout(timeout)
 
         async def execute():
@@ -757,14 +757,23 @@ class DaytonaMachineFactory:
                     wait_policy=self.provider_wait_policy,
                 )
                 record_sandbox_lifecycle(SandboxLifecycleEvent.CREATED, name, sandbox.id)
+            # The machine owns the typed provider-error conversion for its own execs: a
+            # sandbox that stopped or failed its build before the first control command
+            # surfaces as MachineTerminated, never as the raw provider error.
+            machine = DaytonaMachine(sandbox, spec, lifetime, self.provider_wait_policy)
             effective_spec = spec
             if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
+                # Resolve the image WORKDIR from the sandbox's default directory —
+                # the provider's own start cwd — never from the control cwd, which
+                # would pin every machine to / instead of the image's WORKDIR.
+                default_cwd = await machine._control_exec(
+                    _control_command("pwd -L"), cwd=None, timeout=INTERRUPT_TIMEOUT
+                )
                 image_workdir = default_cwd.result.removesuffix("\n")
                 if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
                     raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
                 effective_spec = replace(spec, workdir=image_workdir)
-            machine = DaytonaMachine(sandbox, effective_spec, lifetime, self.provider_wait_policy)
+            machine.spec = effective_spec
             prepared = await machine._control_exec(
                 _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
             )

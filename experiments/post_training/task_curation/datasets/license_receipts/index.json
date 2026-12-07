@@ -1,48 +1,126 @@
 {
   "repo": "open-athena/marin-license-receipts",
-  "revision": "db31863115fc480cf63722758375acedd5f84cc4",
+  "revision": "a03a6fad8b65a92beeba28808d4e94116de514ca",
   "references": [
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-000.json",
-      "sha256": "0e1116b6d033cf6950d51e514e979134313abcf2db5902b7223e73e95ad2838a"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-001.json",
+      "sha256": "855b30e06b438e75251993f8c4d8284079b2284061175c906352ca67f74fe100"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-001.json",
-      "sha256": "2861ec879032f59f42db81ca9e28ea11edcc47280e0785b68e22c4ad715afb82"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-002.json",
+      "sha256": "044ffcc969f532dc82ec337c720b11f2df56d61115f0c2d87930a21b667fbe84"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-002.json",
-      "sha256": "c57e053fb8a57fff560567b96b19ecb6aad7f64ab4a5c7eda5c52c217c9c91ce"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-003.json",
+      "sha256": "102df6db95b47f7705bc72a31db9e2120f142bec6fc3038b9d038d028eb9b4ff"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-003.json",
-      "sha256": "cc96efee539165c822987aeee24a06bae4689d816ce6b2c44a28421fe3aaeb14"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-004.json",
+      "sha256": "3ba20a94fc6adebd34f3c39c67c8a89cec07e0fd4844aed29795a195ee7cf6a3"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-004.json",
-      "sha256": "a10418b8130554e8d85a697d15b882b449595aa06cc3472f72990abdee8f44e1"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-005.json",
+      "sha256": "130f94337e9067a40910d796595fe8eb1ec18971b0e8e0ccc31500a6f41f362e"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-005.json",
-      "sha256": "12bc71f93b94e42367d1277236caec7359afc1c81fc0367c6acff56b3adb73b3"
+      "revision": "83e96f3a22c74eb3ca596639f687f5456a1861b4",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-006.json",
+      "sha256": "db6c514abec3f34f8aeac8c771d3204b45f1e556f17dff2091b1c05314ec5712"
     },
     {
       "repo": "open-athena/marin-license-receipts",
-      "revision": "db31863115fc480cf63722758375acedd5f84cc4",
-      "path": "big_math_20261127_b_v1/part-006.json",
-      "sha256": "8f1d18485718300ee07fcb3654c78c715ab048a2a647bac72dbeaff17399a06d"
+      "revision": "db1e5ec696da6bb795e5e4d9dc4f7f5e3ef987f3",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-007.json",
+      "sha256": "8946dbcb547a44d74d580e2ff3a72050865ed34b5d72ea7e551dea0cff1222dd"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "dd9095a859505843c80cd98255a72a2960d56952",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-008.json",
+      "sha256": "6219ac0e493d677c437df76cb036e1d5446571e77788ca4106841d13600698db"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "88d353f029991cea14a7552a9568910289e7eca0",
+      "path": "ingest/b59a56067c5594b49646a0b6e32aad924ddfbbbc65d149334e245cb5e94d27bf.json",
+      "sha256": "b59a56067c5594b49646a0b6e32aad924ddfbbbc65d149334e245cb5e94d27bf"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "baba4eaaf355007574097b2e069b40e81f59809c",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-000.json",
+      "sha256": "c06102395568f4018cfe373c7d988ad97433c44bce2a891b92c1f1c06d1c197d"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "85ed6f00aa1012bb8b1290e579b8435422c2f4be",
+      "path": "rebind/de0c7bd0aa154c802ad237f7a0209bcb4e38c70cc2dafb982f973b88b5bef9e0.json",
+      "sha256": "b2b0e619cf0842fbfab5544528403dbddebee77b52421ba47255eabf9ad9ac35"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "93705df5d73604049fb163f5e6ff19dfd354d5f3",
+      "path": "rebind/4e5f802944712ce6af1a616e4575e84f6324a2f681cfea4f0bbe5855b45b072f.json",
+      "sha256": "3e180869822de0eac22c75d65924215551400f03ac0f97f12006ef629a37843a"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "fe736e8241a98a5aae06c3fcd450b7b7ceb5e234",
+      "path": "rebind/6aac22a043220e8761509d4528edc3c438c04685ca71bd341a65d951177f9ee7.json",
+      "sha256": "626e2aae6ffeda011a2cacb6ff63822a75db510b064d780cfa05b0141ad65166"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "2886bc779546ce67980d3d999be92afc04162c70",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-009.json",
+      "sha256": "b0004cc62f9b40cf3996b33a4868a4ddbf2161474d7eaee022b53615ba2a68d2"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "2f0e417648d7c663c54352b33c967e2aaa708209",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-010.json",
+      "sha256": "61b012699f92b1eb7008e7f242b67e3d5673e907b8e8fbd0fe4a12b1c4a62819"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "a78a442847fa686f69fd3abf53c09b6c0a85957b",
+      "path": "open-athena/marin-license-receipts/pending_cleanup_union_20261127_v1/part-011.json",
+      "sha256": "0de6f9a6b657769b470b16b548ad2681c8b3195a477f90607dba0eadb1e5ee73"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "01a137fa2d90db88e0aa7ffd7b4db9b358a51f8e",
+      "path": "ingest/13fb0c3ffe822f1333a2abd32847fce4684654f8dd0b4b0aa582e59162a58d1b.json",
+      "sha256": "13fb0c3ffe822f1333a2abd32847fce4684654f8dd0b4b0aa582e59162a58d1b"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "3fa3e7621bf743a50be27fba6248b35e6905ea65",
+      "path": "rebind/3ae9696a6f32146ba8ceb788972cbb0ccea13385bd4c961986fa48ae6992cb03.json",
+      "sha256": "cb403f96e03ffaa2f0e7720c9a64c896bd030886a8903e779b0368cf6dd5de17"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "3fb69309cc95f95e279eed4419880989e87ffe18",
+      "path": "rebind/8234d332b3d9b17bddbe4fe2c60b8d35a40951183318006906a8bb7db98a4f69.json",
+      "sha256": "a022587d163c2c85d895acedcd1140053969379ea0f60b2ec609bad5b41e08bb"
+    },
+    {
+      "repo": "open-athena/marin-license-receipts",
+      "revision": "a03a6fad8b65a92beeba28808d4e94116de514ca",
+      "path": "rebind/f11265c95b982a7523422e56689edc77e8063861b8ea4973597263c677e2c7da.json",
+      "sha256": "b1ba6fe35273345a471ced66ac22abfc148e665ebb48599e160292ce53842710"
     }
   ]
 }

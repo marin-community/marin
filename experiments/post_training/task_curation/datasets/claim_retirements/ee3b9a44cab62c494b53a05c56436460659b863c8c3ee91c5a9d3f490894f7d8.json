@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "9e3b0cc4bc0456144bc28730ac600b19",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/9e3b0cc4bc0456144bc28730ac600b1908c575b960f334ec6d481c0f01e628af.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "3d72195220c21732172ffcd1d151c45ca69edd7b",
+    "sha256": "9e3b0cc4bc0456144bc28730ac600b1908c575b960f334ec6d481c0f01e628af"
+  },
+  "retired": [
+    {
+      "evidence_sha256": null,
+      "reason": "no-supported-backend"
+    }
+  ],
+  "source_id": "TaskTrove:laion__exp_rpt_bugsinpy-v4"
+}

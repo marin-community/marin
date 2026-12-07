@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-litmus-bench-v2",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-litmus-bench-v2-0a8e6bbb-taskspec-20261124g",
+    "revision": "98477bc7ac680e8933eb1bcd97b49a221a523176",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

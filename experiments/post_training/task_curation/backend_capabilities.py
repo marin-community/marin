@@ -48,7 +48,7 @@ from taskcompendium.backend_requirements import (
     task_demands,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import DockerBuildExecution, EnvironmentRequirements
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.catalog_identity import canonical_backend_survey, canonical_snapshot_source
@@ -58,6 +58,9 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_s
 SUPPORT_ORDER = (Support.SUPPORTED, Support.VERIFY, Support.PARTIAL, Support.UNSUPPORTED)
 APPLICABLE_ORDER = (FitSupport.SUPPORTED, FitSupport.VERIFY, FitSupport.PARTIAL, FitSupport.UNSUPPORTED)
 RESOURCE_FIELDS = ("cpus", "memory_mb", "storage_mb", "gpus")
+ENVIRONMENT_KIND_REQUIREMENTS = frozenset(
+    (Requirement.HOST_IMAGE, Requirement.PACKAGE_SPEC, Requirement.DOCKER_IMAGE, Requirement.DOCKER_BUILD)
+)
 
 
 def environment_kind(source) -> Requirement:
@@ -259,6 +262,7 @@ def source_map(
     runtime_defaults: dict[str, RuntimeProfile],
     grading_environment: dict | None = None,
     integrity_contracts: dict | None = None,
+    docker_build: DockerBuildExecution | None = None,
 ) -> BackendSourceMap:
     """Count every converted task, validating combined demands in each machine slot.
 
@@ -368,7 +372,10 @@ def source_map(
                 settings = MachineRuntimeSpec.model_validate({**shape, "backend": backend})
                 try:
                     contract = task.get("integrity_contract")
-                    if contracts_complete and _contract_covered(contract) and requirements.docker_build is not None:
+                    if requirements.docker_build is not None and (
+                        docker_build is DockerBuildExecution.DECLARATIVE
+                        or (contracts_complete and _contract_covered(contract))
+                    ):
                         # the contract ships the build context declaratively: the
                         # shared agent machine builds it at runtime, so the cell
                         # measures the backend's build capability
@@ -457,6 +464,40 @@ def source_map(
             for backend in checkers
         },
     )
+
+
+def project_backend_blocker_reasons(survey: BackendSurvey) -> BackendSurvey:
+    """Label stored typed blockers while preserving every measured value and verdict."""
+    sources = []
+    for source in survey.sources:
+        if source.basis != "converted_spec_census":
+            sources.append(source)
+            continue
+        backends = {}
+        for backend, fit in source.backends.items():
+            reasons = dict(fit.blocker_reasons)
+            missing = (fit.blockers.keys() | fit.not_applicable.keys()) - reasons.keys()
+            for key in sorted(missing):
+                role, separator, demand = key.partition(":")
+                try:
+                    if not separator or role not in ("agent", "grader"):
+                        raise ValueError("blocker must name an agent or grader demand")
+                    if key in fit.not_applicable:
+                        if Requirement(demand) not in ENVIRONMENT_KIND_REQUIREMENTS:
+                            raise ValueError("not-applicable blocker must name an environment kind")
+                        reason = BackendBlockerReason.UNSUPPORTED_ENVIRONMENT_KIND.value
+                    elif demand == "required_backend":
+                        reason = BackendBlockerReason.REQUIRED_BACKEND.value
+                    else:
+                        reason = Requirement(demand).value
+                except ValueError as error:
+                    raise ValueError(f"Cannot project backend reason for {source.source_id}/{backend}/{key}") from error
+                reasons[key] = reason
+            backends[backend] = fit.model_copy(update={"blocker_reasons": reasons})
+        sources.append(source.model_copy(update={"backends": backends}))
+    projected = survey.model_copy(update={"sources": sources})
+    verify_backend_blocker_reasons(projected)
+    return projected
 
 
 def verify_backend_blocker_reasons(survey: BackendSurvey) -> None:
@@ -557,6 +598,9 @@ def build_survey(manifest: dict, checkers: dict[str, Checker], revision: str) ->
             runtime_defaults,
             manifest.get("grading_environments", {}).get(source_id),
             manifest.get("integrity_contracts", {}).get(source_id),
+            docker_build=(
+                DockerBuildExecution(entry["docker_build_execution"]) if "docker_build_execution" in entry else None
+            ),
         )
         if measured.task_count != entry["expected_tasks"]:
             raise ValueError(f"Converted population differs from manifest: {source_id}")

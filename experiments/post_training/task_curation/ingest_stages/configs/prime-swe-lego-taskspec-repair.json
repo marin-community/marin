@@ -1,0 +1,12 @@
+{
+  "source_id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
+  "upstream": {
+    "repository": "open-athena/atlas-oracle-561824bdbebffb3f53d9-20261120swev3of3",
+    "revision": "0ac72bdc13f4aa0ba2a4c1a4c077fc82722e5b31",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

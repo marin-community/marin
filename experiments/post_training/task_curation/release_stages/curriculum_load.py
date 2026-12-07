@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -57,6 +59,8 @@ class CurriculumLoadInputs:
     expected_confidence_rows: int
     service_url: str = DEFAULT_SERVICE_URL
     applet_id: str = DEFAULT_APPLET_ID
+    target_load_id: str | None = None
+    expected_current_load_id: str | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any query or read runs."""
@@ -64,6 +68,11 @@ class CurriculumLoadInputs:
             value = getattr(self, name)
             if len(value) != 32 or any(char not in "0123456789abcdef" for char in value):
                 raise ValueError(f"{name} must be a 32-hex load ID, got {value!r}")
+        if (self.target_load_id is None) != (self.expected_current_load_id is None):
+            raise ValueError("Curriculum continuation requires both target and current selection IDs")
+        for value in (self.target_load_id, self.expected_current_load_id):
+            if value is not None and (len(value) != 32 or any(char not in "0123456789abcdef" for char in value)):
+                raise ValueError("Curriculum continuation IDs must be 32-hex")
         if not self.release_id or not self.source_revision:
             raise ValueError("release_id and source_revision are required")
         if self.expected_source_count <= 0 or self.expected_task_count <= 0:
@@ -79,7 +88,7 @@ def read_ref(ref: ArtifactRef) -> dict:
 
 
 def verify_handoff(inputs: CurriculumLoadInputs, handoff: dict) -> None:
-    """The composition handoff must describe a complete, unchanged composition."""
+    """Verify composition counts, unchanged scopes and pinned identity rewrites."""
     # The compose handoff's vocabulary: ``source_count`` counts the aligned (matched)
     # sources, ``inventory_count`` the catalog sources the plan declares.
     if handoff["source_count"] != inputs.expected_aligned_sources:
@@ -99,6 +108,7 @@ def verify_handoff(inputs: CurriculumLoadInputs, handoff: dict) -> None:
     )
     if not all(unchanged):
         raise ValueError(f"handoff reports changed composition values: {unchanged}")
+    verify_public_input_rebindings(handoff)
     rebound_matches = handoff["rebound_source"] == inputs.expected_rebound_source and (
         handoff["rebound_tasks"] == inputs.expected_rebound_tasks
     )
@@ -114,9 +124,41 @@ def verify_handoff(inputs: CurriculumLoadInputs, handoff: dict) -> None:
         )
 
 
-def verify_text_scan(
-    inputs: CurriculumLoadInputs, handoff: dict, handoff_ref: ArtifactRef, scan: dict, coverage: dict
-) -> None:
+def verify_public_input_rebindings(handoff: dict) -> None:
+    """Require complete, digest-bound task identity mappings for scoped rewrites."""
+    rebindings = handoff.get("public_input_rebindings", [])
+    if not rebindings:
+        return
+    if handoff["unchanged_scope"] != "unrebound_retained_sources" or not handoff["retained_subset_statistics_verified"]:
+        raise ValueError("Rebound handoff lacks scoped retention verification")
+    reference = handoff["release"]
+    release = read_ref(ArtifactRef(uri=reference["uri"], sha256=reference["sha256"]))
+    sources = {row["source_id"]: row for row in release["sources"]}
+    seen = set()
+    for binding in rebindings:
+        source_id = binding["source_id"]
+        if source_id in seen or source_id not in sources or not binding["all_public_inputs_unchanged"]:
+            raise ValueError("Rebound handoff repeats, omits or changes a source's public inputs")
+        seen.add(source_id)
+        encoded = manifest_bytes(ManifestReference.model_validate(binding["task_identity_mapping"]))
+        rows = pq.read_table(pa.BufferReader(encoded)).to_pylist()
+        retained = [row for row in rows if row["new_task_id"] is not None]
+        removed = [row for row in rows if row["new_task_id"] is None]
+        if (
+            len(retained) != binding["task_count"]
+            or len(retained) != sources[source_id]["task_count"]
+            or len(removed) != binding["removed_task_count"]
+            or len({row["old_task_id"] for row in rows}) != len(rows)
+            or len({row["new_task_id"] for row in retained}) != len(retained)
+            or any(not row["old_task_sha256"] for row in rows)
+            or any(not row["new_task_sha256"] or not row["public_content_sha256"] for row in retained)
+            or any(row["new_task_sha256"] is not None for row in removed)
+            or sum(row["old_task_id"] != row["new_task_id"] for row in retained) != binding["changed_task_id_count"]
+        ):
+            raise ValueError(f"Rebound task mapping does not cover the selected population: {source_id}")
+
+
+def verify_text_scan(handoff: dict, handoff_ref: ArtifactRef, scan: dict, coverage: dict) -> None:
     """The text scan must be a passing scan of exactly this handoff and coverage."""
     if scan["status"] != "PASS":
         raise ValueError(f"text scan status is {scan['status']!r}, expected PASS")
@@ -156,7 +198,7 @@ def run_curriculum_load(
         coverage = read_ref(ArtifactRef(**handoff["coverage"]))
         scan_ref = ManifestReference(uri=inputs.text_scan.uri, sha256=inputs.text_scan.sha256)
         scan = json.loads(manifest_bytes(scan_ref))
-        verify_text_scan(inputs, handoff, handoff_ref, scan, coverage)
+        verify_text_scan(handoff, handoff_ref, scan, coverage)
 
         if dry_run:
             proof = {
@@ -208,12 +250,28 @@ def _run_write(inputs, handoff, coverage, scan_ref, query, query_factory, loader
     if catalog_selection not in allowed:
         raise ValueError(f"another catalog load was selected: {catalog_selection!r}")
     curriculum_current = query("SELECT load_id,previous_load_id FROM curriculum_current WHERE name='latest'", {})["rows"]
-    resume = resume_cursor(curriculum_current, inputs.prior_curriculum_load_id)
+    selected_prior = inputs.expected_current_load_id or inputs.prior_curriculum_load_id
+    if inputs.target_load_id is None:
+        resume = resume_cursor(curriculum_current, selected_prior)
+    elif curriculum_current == [{"load_id": inputs.target_load_id, "previous_load_id": selected_prior}]:
+        resume = inputs.target_load_id
+    elif curriculum_current and curriculum_current[0]["load_id"] == selected_prior:
+        exists = query("SELECT load_id FROM curriculum_loads WHERE load_id=:load", {"load": inputs.target_load_id})[
+            "rows"
+        ]
+        resume = inputs.target_load_id if exists else None
+    else:
+        raise ValueError("Curriculum continuation selection differs from its explicit CAS boundary")
     if resume is not None:
         cursor = query("SELECT load_id FROM curriculum_loads WHERE load_id=:load", {"load": resume})["rows"]
         if len(cursor) > 1:
             raise ValueError("ambiguous curriculum resume cursor")
 
+    continuation = (
+        {"target_load_id": inputs.target_load_id, "expected_current_load_id": selected_prior}
+        if inputs.target_load_id is not None
+        else {}
+    )
     result = loader(
         handoff["release"]["uri"],
         handoff["coverage"]["uri"],
@@ -221,12 +279,22 @@ def _run_write(inputs, handoff, coverage, scan_ref, query, query_factory, loader
         confidence=ManifestReference.model_validate(handoff["confidence"]),
         text_scan=scan_ref,
         resume_load_id=resume,
+        **continuation,
     )
+    if result.get("changed") is False:
+        result["counts"] = {
+            "tasks": query(
+                "SELECT count(*) AS n FROM curriculum_tasks WHERE load_id=:load",
+                {"load": inputs.target_load_id or resume},
+            )["rows"][0]["n"]
+        }
     if result["counts"]["tasks"] != coverage["sample_task_count"]:
         raise ValueError(f"curriculum load staged {result['counts']['tasks']} tasks, expected the sample count")
 
     selected = query("SELECT load_id,previous_load_id FROM curriculum_current WHERE name='latest'", {})["rows"]
-    if selected[0]["previous_load_id"] != inputs.prior_curriculum_load_id:
+    if inputs.target_load_id is not None and (not selected or selected[0]["load_id"] != inputs.target_load_id):
+        raise ValueError("Curriculum continuation did not select its exact target load")
+    if selected[0]["previous_load_id"] != selected_prior:
         raise ValueError(
             f"curriculum selection chains from {selected[0]['previous_load_id']!r}, expected the prior load"
         )

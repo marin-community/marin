@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/campaign-release-tasktrove-curriculum-easy-rebuilt-v1-37fbdc29-retained-20261117-v1",
+      "dataset_revision": "deb90b4be20f7de4e96a55ed442cf51c94c6defa",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/campaign-release-tasktrove-curriculum-easy-rebuilt-v1-37fbdc29-retained-20261117-v1",
+  "old_output_revision": "deb90b4be20f7de4e96a55ed442cf51c94c6defa",
+  "predecessor_repository": "open-athena/tasktrove-curriculum-easy-v1-taskcompendium-20261112",
+  "predecessor_revision": "ca799448d14f9b72ac2846884f5f4c03025f8ea0",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/8401d72bdd81afad1104b20b44612ce7e9ab3f73862171463e00a45c37df0656.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "31d11c22bbc8b3cf8c623ca70a9e129dddaaedc9",
+    "sha256": "8401d72bdd81afad1104b20b44612ce7e9ab3f73862171463e00a45c37df0656"
+  },
+  "repair_output_repository": "open-athena/campaign-release-tasktrove-curriculum-37fbdc29-retained-8fdf66a3a34acd17abb9de210dccd69f79b6fabd",
+  "repair_output_revision": "0562f896da8d08f9e03397c0a7b65c29caf5c5bf",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-003.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "fedc55863fca57aa461e736212c3503b490a8bb76c95b28c4ff03d48700d6367"
+  },
+  "ruling_message_id": "8401d72bdd81afad1104b20b44612ce7",
+  "source_id": "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1"
+}

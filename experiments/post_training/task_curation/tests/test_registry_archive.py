@@ -3,6 +3,7 @@
 
 """The registry archive refuses publishes that would blank sibling shard rows."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -57,15 +58,42 @@ def test_refuses_a_publish_that_would_drop_sibling_rows(family: Path):
     assert "datasets/census/part-000.json" not in documents
 
 
-def test_allows_consolidation_when_every_sibling_row_is_staged(family: Path):
+def test_allows_consolidation_when_every_sibling_row_is_staged(family: Path, tmp_path: Path, monkeypatch):
+    """The consolidation lands its union at the lowest part number (the 2026-11-19 rule).
+
+    Every sibling row is staged, so the higher populated sibling blanks instead of
+    dropping rows; a union staged at a higher part is refused by the guard itself.
+    """
+    served = tmp_path / "served"
+    served_gamma = served / "datasets" / "census" / "part-001.json"
+    served_gamma.parent.mkdir(parents=True, exist_ok=True)
+    served_gamma.write_text(json.dumps({"gamma": {"count": 3}}, indent=2) + "\n")
+    (family / "datasets" / "census" / "part-001.json").write_text(
+        json.dumps(
+            {
+                "repo": "open-athena/example-registry",
+                "revision": "a" * 40,
+                "path": served_gamma.relative_to(tmp_path).as_posix().removeprefix("served/"),
+                "sha256": hashlib.sha256(served_gamma.read_bytes()).hexdigest(),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+    def fake_download(**kwargs):
+        return str(served / kwargs["filename"])
+
+    monkeypatch.setattr(registry, "hf_hub_download", fake_download)
+
     documents = {
-        "datasets/census/part-001.json": (
+        "datasets/census/part-000.json": (
             json.dumps({"alpha": {"count": 1}, "beta": {"count": 2}, "gamma": {"count": 3}}, indent=2).encode()
         )
     }
     _require_complete_shard_family(documents, family, Path("datasets/census"), "open-athena/example-registry", "a" * 40)
-    # the superseded sibling is blanked in the refreshed collection, as designed
-    assert json.loads(documents["datasets/census/part-000.json"]) == {}
+    # the superseded higher sibling is blanked in the refreshed collection, as designed
+    assert json.loads(documents["datasets/census/part-001.json"]) == {}
 
 
 def test_staging_the_sibling_itself_skips_the_blank(family: Path):

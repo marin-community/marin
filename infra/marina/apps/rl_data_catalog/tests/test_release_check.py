@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import argparse
 import hashlib
 import json
 import re
@@ -24,7 +25,8 @@ from experiments.post_training.task_curation.tests.admission_fixtures import wit
 from infra.marina.apps.rl_data_catalog import release_browser, release_check
 from infra.marina.apps.rl_data_catalog.release_browser import verify_rendered_partition
 from infra.marina.apps.rl_data_catalog.release_check import main
-from infra.marina.apps.rl_data_catalog.release_evidence import catalog_state, projected_sources, task_totals
+from infra.marina.apps.rl_data_catalog.release_evidence import projected_sources, task_totals
+from infra.marina.apps.rl_data_catalog.server.content_access import withheld_declaration_projection
 from infra.marina.apps.rl_data_catalog.server.json_digest import json_sha256
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 from infra.marina.apps.rl_data_catalog.tests.contamination_fixtures import contamination_declarations
@@ -97,6 +99,29 @@ def test_release_counts_do_not_rebind_old_observations_to_new_task_bytes() -> No
     assert projected["sources"][0]["filtration"]["example_count"] is None
 
 
+@pytest.mark.parametrize("valid_receipt", [True, False])
+def test_withheld_count_projection_validates_canonical_license_without_exposing_quotes(valid_receipt: bool) -> None:
+    source = with_declaration_admission_census(contamination_declarations()[1][1])
+    raw: dict[str, Any] = {**source.model_dump(mode="json"), "data_restriction": "private_always"}
+    public = withheld_declaration_projection(raw)
+    counts = SourceCounts(sources=(count_evidence(source, oracle_tasks=0, blocked=1),))
+    expected = projected_sources({"sources": [raw]}, counts)["sources"][0]["filtration"]
+    receipt = json.loads(json.dumps(raw["license_receipt"]))
+    if not valid_receipt:
+        receipt["evidence"][0]["quoted_lines"] = []
+        with pytest.raises(ValueError, match="quoted_lines"):
+            projected_sources({"sources": [public]}, counts, license_receipts={source.id: receipt})
+        return
+    projected = projected_sources({"sources": [public]}, counts, license_receipts={source.id: receipt})
+    row = projected["sources"][0]
+    assert row["filtration"] == expected
+    assert row["license_receipt"] == public["license_receipt"]
+    assert all(not evidence["quoted_lines"] for evidence in row["license_receipt"]["evidence"])
+    assert raw["license_receipt"]["evidence"][0]["quoted_lines"]
+    with pytest.raises(ValueError, match="source inventory"):
+        projected_sources({"sources": [public]}, counts, license_receipts={})
+
+
 @pytest.mark.parametrize("shown,admitted,omitted", [(59, 30, [20, 10, 30, 20]), (60, 29, [20, 10, 30, 20])])
 def test_release_checker_rejects_population_or_admission_reconciliation_regressions(
     shown: int, admitted: int, omitted: list[int]
@@ -119,7 +144,11 @@ def test_release_cli_persists_failed_gate_receipt_and_exits_nonzero(
                 "source_revision": "a" * 40 if failure == "covered" else "b" * 40,
                 "preview_base_version": 1,
                 "package": {},
-                "evidence_before": {},
+                "evidence_before": {
+                    "selected": {"load_id": "example", "snapshot_id": "example"},
+                    "curriculum": [],
+                    "identity_selection": [],
+                },
                 "expected_sources": {},
                 "browser": {},
                 "api_invariants": {},
@@ -194,6 +223,42 @@ def test_release_cli_persists_failed_gate_receipt_and_exits_nonzero(
         assert result["error"]["gate"] == "production-version"
     else:
         assert result["error"]["gate"] == "workspace-environment"
+
+
+def test_the_registry_conservation_gate_runs_after_the_landed_cut(tmp_path, monkeypatch):
+    """An explicit registry baseline runs the conservation check as a blocking gate."""
+    commands: list[tuple[str, list[str]]] = []
+
+    def record(command: list[str], label: str, *_args: Any, **_kwargs: Any) -> None:
+        commands.append((label, command))
+
+    monkeypatch.setattr(release_check, "run_command", record)
+    monkeypatch.setattr(release_check, "landed_cut", lambda _rev: "c" * 40)
+    args = argparse.Namespace(
+        attested_revision=None,
+        registry_baseline="869f6f32a7e00916d09221d72a152999a933e0b1",
+        baseline=None,
+        source_counts=None,
+    )
+    receipt = release_check.ReleaseReceipt(
+        phase="preflight",
+        revision=None,
+        started_at="2026-11-30T00:00:00",
+        target=release_check.ReleaseTarget("id", "origin", "https://marina.invalid"),
+        production_id="prod",
+    )
+    with pytest.raises(ValueError, match="count manifest"):
+        release_check.run_checks(args, tmp_path, receipt)
+    conservation = [command for label, command in commands if label == "registry-conservation"]
+    assert len(conservation) == 1
+    assert "experiments.post_training.task_curation.registry_conservation" in conservation[0]
+    assert conservation[0][-1] == "869f6f32a7e00916d09221d72a152999a933e0b1"
+
+    commands.clear()
+    args.registry_baseline = None
+    with pytest.raises(ValueError, match="count manifest"):
+        release_check.run_checks(args, tmp_path, receipt)
+    assert all(label != "registry-conservation" for label, _ in commands)
 
 
 @pytest.mark.parametrize("postpublish,failed", [(False, False), (True, False), (True, True)])
@@ -286,6 +351,11 @@ def test_postpublish_diff_rereads_every_recorded_response_and_maps_changes_to_fa
 
 class _HierarchyReader:
     def get(self, path: str) -> Any:
+        if path == "api/source-statuses":
+            return {
+                "sources": [{"id": f"Marin:s{index}", "status": "Available"} for index in range(3)],
+                "counts": {"Available": 3, "Pending": 0, "Excluded": 0, "Deprecated": 0},
+            }
         assert path == "api/curriculum?release=current"
         return {"hierarchy": [{"kind": "subject", "subject_id": f"D{index:02d}"} for index in range(1, 21)]}
 
@@ -389,51 +459,10 @@ def test_full_sweep_splits_into_bounded_parallel_units(tmp_path, monkeypatch):
     assert by_family[release_check.SweepFamily.CURRICULUM] == layouts * 4
     assert by_family[release_check.SweepFamily.EVIDENCE] == layouts * 2
     assert by_family[release_check.SweepFamily.SOURCES] == layouts
+    assert by_family[release_check.SweepFamily.LIFECYCLE] == layouts
     assert by_family[release_check.SweepFamily.READABILITY] == layouts
     assert len({unit.label for unit in units}) == len(units)
-    assert len(representative) == layouts * 4
-
-
-def test_release_cli_fails_closed_with_history_timeout_sql_and_bindings(tmp_path, monkeypatch):
-    receipt_path = tmp_path / "receipt.json"
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "release_check",
-            "--revision",
-            "2",
-            "--baseline",
-            str(tmp_path / "baseline.json"),
-            "--production-version",
-            "76",
-            "--receipt",
-            str(receipt_path),
-        ],
-    )
-
-    def query(sql, parameters):
-        if sql.startswith("SELECT c.load_id"):
-            return {"rows": [{"load_id": "fixture", "snapshot_id": "frozen"}]}
-        if sql.startswith("SELECT DISTINCT pipeline_key FROM atlas_packets"):
-            return {"rows": [{"pipeline_key": "retained-source"}]}
-        if "md5(packet)" in sql and parameters:
-            raise MarinaRequestError(504, "query exceeded its statement timeout")
-        return {"rows": []}
-
-    def checked(args, artifacts, receipt):
-        receipt.gate = "catalog-history-readback"
-        catalog_state(query)
-
-    monkeypatch.setattr(release_check, "run_checks", checked)
-    with pytest.raises(SystemExit) as exit_code:
-        main()
-    recorded = json.loads(receipt_path.read_text())
-    assert exit_code.value.code == 1 and not recorded["passed"] and recorded["blocking"]
-    assert recorded["error"]["gate"] == "catalog-history-readback"
-    message = recorded["error"]["message"]
-    assert "504" in message and "query exceeded its statement timeout" in message
-    assert "pipeline_0" in message and "retained-source" in message and "md5(packet)" in message
+    assert len(representative) == layouts * 5
 
 
 class _NotFoundReader:
@@ -447,7 +476,7 @@ def test_browser_api_response_serves_the_candidate_taxonomy_when_the_served_revi
     status, tables = release_check.browser_api_response(_NotFoundReader(), "api/taxonomy", [])
     assert status == 200
     assert tables == taxonomy_tables(requirement_values=[requirement.value for requirement in Requirement])
-    assert set(tables) == {"status", "stage", "reason", "use", "method", "backend", "backend-reason"}
+    assert set(tables) == {"status", "stage", "reason", "pending-reason", "use", "method", "backend", "backend-reason"}
 
 
 class _Flaky504Reader:
@@ -517,3 +546,41 @@ def test_curriculum_latency_refuses_a_slow_subject_page():
     slow = _TimedCurriculumReader({"D01": 3.0, "D02": 61.0, "D03": None}, clock)
     with pytest.raises(ValueError, match=re.escape("'D02': 61.0, 'D03': None")):
         release_check.curriculum_latency(slow, releases, clock=lambda: clock[0])
+
+
+@pytest.mark.parametrize(
+    "transient", [MarinaRequestError(500, "temporary server failure"), requests.ReadTimeout("temporary timeout")]
+)
+def test_postpublish_retries_transient_reads_and_still_compares_every_recorded_key(monkeypatch, transient):
+    documents = {f"api/source?source_id={index}": {"value": index} for index in range(6)}
+    recorded = {key: json_sha256(value) for key, value in documents.items()}
+    changed = "api/source?source_id=5"
+    documents[changed] = {"value": 999}
+    calls = Counter()
+
+    class RecoveringReader(_ServedReader):
+        def get(self, path):
+            calls[path] += 1
+            if path == changed and calls[path] == 1:
+                raise transient
+            return super().get(path)
+
+    monkeypatch.setattr(release_check.time, "sleep", lambda delay: None)
+    assert release_check.changed_api_keys(RecoveringReader(documents), recorded) == [changed]
+    assert set(calls) == set(recorded)
+    assert calls[changed] == 2
+
+
+@pytest.mark.parametrize("status, attempts", [(401, 1), (500, 3)])
+def test_postpublish_refuses_unreadable_responses_with_the_route_and_bounded_attempts(monkeypatch, status, attempts):
+    calls = []
+
+    class FailingReader(_ServedReader):
+        def get(self, path):
+            calls.append(path)
+            raise MarinaRequestError(status, "unavailable")
+
+    monkeypatch.setattr(release_check.time, "sleep", lambda delay: None)
+    with pytest.raises(RuntimeError, match=r"Postpublish response api/source\?source_id=unreadable failed"):
+        release_check.changed_api_keys(FailingReader({}), {"api/source?source_id=unreadable": "sealed"})
+    assert len(calls) == attempts

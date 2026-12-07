@@ -4,12 +4,16 @@
 """Bind private oracle-filtered releases independently of lexical retention."""
 
 import argparse
+import hashlib
+import json
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
 from finestore.rl.curation import (
+    CONTROL_FAILED,
+    RULED_EXCLUSION,
     OracleFiltrationEvidence,
     OraclePendingExclusionReason,
     PipelineReference,
@@ -18,8 +22,10 @@ from finestore.rl.curation import (
 from huggingface_hub import HfApi, hf_hub_download
 from pydantic import BaseModel, ConfigDict, TypeAdapter, model_validator
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import task_spec_sha256
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.oracle_filter import MechanicalOracleTaskReceipt, OracleExclusionReason, OracleFilterReceipt
 from taskcompendium.pipeline.static_retention import NoOracleSourceContext, StaticRetainedTaskReceipt
 
@@ -28,6 +34,7 @@ from experiments.post_training.task_curation.harbor_inspection import native_tas
 from experiments.post_training.task_curation.oracle_filter import row_runtime, row_runtime_hash, row_task
 from experiments.post_training.task_curation.publication_gate import require_no_restriction_downgrade
 from experiments.post_training.task_curation.receipt_shards import write_receipt_shards
+from experiments.post_training.task_curation.remediation_binding import stripped_shape_tags
 from experiments.post_training.task_curation.retained_release import (
     RETAINED_IMPORT_VERSION,
     RetainedCohort,
@@ -81,6 +88,77 @@ class OracleFilteredReleaseReceipt(BaseModel):
         return self
 
 
+def _context_digest(build: dict) -> str:
+    """The digest a sealed build-job receipt keys the row's build context under."""
+    return hashlib.sha256(json.dumps(build, sort_keys=True).encode()).hexdigest()
+
+
+def _normalized_build_fields(document: dict) -> dict:
+    """The task document with the build/image environment fields stripped, per role.
+
+    The resolution equivalence normalizes exactly one field per role: the inline
+    Dockerfile build (canonical) and the digest-pinned registry image (published)
+    are the same build in two forms; everything else must be byte-identical.
+    """
+    document = json.loads(json.dumps(document))
+    for role in ("environment_requirements", "grader", "verifier"):
+        holder = document.get(role)
+        if not isinstance(holder, dict):
+            continue
+        environment = holder.get("environment") if role in {"grader", "verifier"} else holder
+        if not isinstance(environment, dict):
+            continue
+        environment.pop("docker_build", None)
+        environment.pop("docker_image", None)
+    return document
+
+
+def verify_build_resolution(task: TaskSpec, row: dict, canonical_row: dict, inventory: dict, bindings: dict) -> None:
+    """Prove one row's only delta is its build context resolved to a pinned image.
+
+    The 2026-12-01 repaired-pin ruling (option alpha): row by row, the ONLY
+    delta from the canonical task bytes is the docker_build(context) ->
+    docker_image(digest) substitution with every other field byte-identical
+    after normalizing that one field, the pinned context equals the canonical
+    row's build context, and the sealed build-job receipt binds exactly that
+    context to exactly that image digest. Any failing row is refused.
+    """
+    entry = inventory.get(task.id)
+    if entry is None:
+        raise ValueError(f"Resolution inventory lacks row {task.id}")
+    published = json.loads(row["task_spec"])
+    canonical = json.loads(canonical_row["task_spec"])
+    for role, environment_key in (("actor", "environment_requirements"), ("grader", "grader")):
+        bound = entry.get("images", {}).get(role)
+        if not isinstance(bound, dict):
+            raise ValueError(f"Resolution inventory lacks the {role} image binding for {task.id}")
+        pinned = published.get(environment_key)
+        original = canonical.get(environment_key)
+        if environment_key == "grader":
+            pinned = pinned.get("environment") if isinstance(pinned, dict) else None
+            original = original.get("environment") if isinstance(original, dict) else None
+        if not isinstance(pinned, dict):
+            pinned = {}
+        if not isinstance(original, dict):
+            original = {}
+        if pinned.get("docker_build") is not None or original.get("docker_image") is not None:
+            raise ValueError(f"Row {task.id} does not resolve its {role} build to a pinned image")
+        if not original.get("docker_build") or not pinned.get("docker_image"):
+            raise ValueError(f"Row {task.id} lacks its {role} build/image pair")
+        if _context_digest(original["docker_build"]) != bound["context_sha256"]:
+            raise ValueError(f"Row {task.id}'s pinned context differs from its canonical build context")
+        if pinned["docker_image"] != bound["image"]:
+            raise ValueError(f"Row {task.id}'s pinned image differs from its inventory binding")
+        if bindings.get(bound["context_sha256"]) != bound["image"]:
+            raise ValueError(f"The sealed build-job receipt does not bind row {task.id}'s context to its image")
+    if _normalized_build_fields(published) != _normalized_build_fields(canonical):
+        raise ValueError(f"Row {task.id} changes more than its build substitution")
+    if row_runtime_hash(row) != canonical_row.get("runtime") and row_runtime_hash(row) != row_runtime_hash(
+        canonical_row
+    ):
+        raise ValueError(f"Row {task.id}'s runtime differs from its canonical runtime")
+
+
 def verify_oracle_release(
     evidence: OracleFiltrationEvidence,
     original_cohort: Path,
@@ -108,8 +186,10 @@ def verify_oracle_release(
     ):
         raise ValueError("Canonical oracle receipt belongs to another complete input")
     seen = set()
+    canonical_rows: dict[str, dict] = {}
     for batch in pq.ParquetFile(original_cohort).iter_batches(batch_size=16):
         for row in batch.to_pylist():
+            canonical_rows[row_task(row).id] = row
             task = row_task(row)
             if task.id in seen or task.id not in receipt.tasks:
                 raise ValueError("Original task coverage is duplicated or incomplete")
@@ -124,21 +204,76 @@ def verify_oracle_release(
             seen.add(task.id)
     if seen != receipt.tasks.keys() or len(seen) != evidence.original_count:
         raise ValueError("Oracle receipt omits original IDs")
+    ruled = {entry.task_id: entry for entry in evidence.ruled_exclusions}
+    controls = {entry.task_id: entry for entry in evidence.control_verifications}
+    for entry in ruled.values():
+        receipt_entry = receipt.tasks.get(entry.task_id)
+        if receipt_entry is None or not receipt_entry.passed:
+            raise ValueError(f"A ruled exclusion removes an unpassing or unknown task: {entry.task_id}")
+        for reference in entry.evidence:
+            if file_sha256(StoragePath(reference.uri)) != reference.sha256:
+                raise ValueError(f"Ruled exclusion evidence bytes changed: {entry.task_id}")
+    resolution = evidence.build_resolutions
+    inventory: dict[str, dict] = {}
+    bindings: dict[str, str] = {}
+    if resolution is not None:
+        if file_sha256(StoragePath(resolution.inventory.uri)) != resolution.inventory.sha256:
+            raise ValueError("Resolution inventory bytes changed")
+        if file_sha256(StoragePath(resolution.bindings.uri)) != resolution.bindings.sha256:
+            raise ValueError("Build-binding receipt bytes changed")
+        inventory = {
+            row["id"]: row
+            for row in (json.loads(line) for line in StoragePath(resolution.inventory.uri).read_text().splitlines())
+        }
+        bindings = json.loads(StoragePath(resolution.bindings.uri).read_text())["bindings"]
     kept = set()
     for batch in pq.ParquetFile(output_cohort).iter_batches(batch_size=16):
         for row in batch.to_pylist():
             task = row_task(row)
-            checksum = native_task_checksums((task,)).get(task.id) if source_context is not None else None
-            if task.id in kept or not receipt.admits(
-                task, row_runtime(row), source_context=source_context, native_task_checksum=checksum
-            ):
-                raise ValueError("Published task/runtime lacks exact canonical admission")
+            if task.id in kept:
+                raise ValueError("Published task duplicated")
+            if task.id in ruled:
+                raise ValueError(f"A ruled exclusion's row is published: {task.id}")
+            entry = receipt.tasks.get(task.id)
+            if entry is None:
+                raise ValueError(f"Oracle filter receipt omits task {task.id}")
+            # The 2026-12-01 repaired-pin ruling: unchanged rows keep the canonical
+            # byte-level admission; a changed row verifies only through its fresh
+            # oracle/noop control pair run at the current bytes.
+            unchanged = task_spec_sha256(task) == entry.task_sha256 and row_runtime_hash(row) == entry.runtime_sha256
+            if unchanged:
+                checksum = native_task_checksums((task,)).get(task.id) if source_context is not None else None
+                if not receipt.admits(
+                    task, row_runtime(row), source_context=source_context, native_task_checksum=checksum
+                ):
+                    raise ValueError("Published task/runtime lacks exact canonical admission")
+            else:
+                control = controls.get(task.id)
+                if control is not None:
+                    if control.task_sha256 != task_spec_sha256(task) or control.runtime_sha256 != row_runtime_hash(row):
+                        raise ValueError(f"Fresh control verifies other bytes: {task.id}")
+                    if not control.passing:
+                        raise ValueError(f"A published row's fresh control failed: {task.id}")
+                    if file_sha256(StoragePath(control.evidence.uri)) != control.evidence.sha256:
+                        raise ValueError(f"Fresh control evidence bytes changed: {task.id}")
+                elif resolution is not None:
+                    verify_build_resolution(task, row, canonical_rows[task.id], inventory, bindings)
+                else:
+                    raise ValueError(f"Changed bytes without a fresh control: {task.id}")
             kept.add(task.id)
-    if kept != {tid for tid, entry in receipt.tasks.items() if entry.passed} or len(kept) != evidence.admitted_count:
+    failed_controls = {entry.task_id for entry in evidence.control_verifications if not entry.passing}
+    expected_kept = {tid for tid, entry in receipt.tasks.items() if entry.passed} - set(ruled) - failed_controls
+    if kept != expected_kept or len(kept) != evidence.admitted_count:
         raise ValueError("Published subset differs from canonical passing outcomes")
     counts = Counter(
         entry.exclusion_reason.value for entry in receipt.tasks.values() if entry.exclusion_reason is not None
     )
+    if ruled:
+        counts[RULED_EXCLUSION] = len(ruled)
+    if failed_controls:
+        counts[CONTROL_FAILED] = len(failed_controls)
+        if failed_controls & kept:
+            raise ValueError("A row with a failing fresh control is published")
     if dict(counts) != evidence.exclusion_counts:
         raise ValueError("Published exclusions differ from canonical typed outcomes")
     pending = {
@@ -175,7 +310,7 @@ def bind_oracle_filtered_release(
         intended_use=source.config.intended_use,
         evidence_url=evidence.validation.uri,
     )
-    tags = source.info.tags
+    tags = tuple(tag for tag in source.info.tags if tag not in SHAPE_TAGS)
     if evidence.admitted_count == 0:
         tags = tuple(tag for tag in tags if tag != "deprecated")
         if "excluded" not in tags:
@@ -241,7 +376,7 @@ def main() -> None:
         receipt = OracleFilteredReleaseReceipt(
             source_id=item.source_id,
             original_pipeline=source.pipeline_reference,
-            original_info=source.info,
+            original_info=stripped_shape_tags(source.info),
             filtration=item.filtration,
             output_dedup=item.output_dedup,
         )

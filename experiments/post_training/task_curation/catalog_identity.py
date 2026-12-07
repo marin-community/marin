@@ -6,7 +6,15 @@
 from collections.abc import Callable
 from copy import deepcopy
 
-from finestore.rl.curation import Assessment, AssessmentAttempt, SnapshotSource, SourceDeclaration, source_identifier
+from finestore.rl.curation import (
+    Assessment,
+    AssessmentAttempt,
+    SnapshotSource,
+    SourceDeclaration,
+    SourceOrigin,
+    source_display_name,
+    source_identifier,
+)
 from taskcompendium.backend_requirements import BackendSurvey
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
@@ -20,7 +28,7 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import (
 def canonical_declaration(declaration: SourceDeclaration) -> SourceDeclaration:
     identifier = canonical_source_id(declaration.id)
     if identifier != source_identifier(
-        declaration.origin, declaration.upstream_dataset, declaration.subset, declaration.variant
+        SourceOrigin(declaration.origin), declaration.upstream_dataset, declaration.subset, declaration.variant
     ):
         raise ValueError("Source ID differs from generated identity")
     receipt = declaration.license_receipt
@@ -34,7 +42,9 @@ def canonical_declaration(declaration: SourceDeclaration) -> SourceDeclaration:
                 ],
             }
         )
-    return declaration.model_copy(update={"id": identifier, "license_receipt": receipt})
+    return declaration.model_copy(
+        update={"id": identifier, "display_name": source_display_name(identifier), "license_receipt": receipt}
+    )
 
 
 def canonical_snapshot_source(source: SnapshotSource) -> SnapshotSource:
@@ -98,3 +108,20 @@ def backend_survey_payload(survey: BackendSurvey) -> dict:
     for source in document["sources"]:
         source["source_id"] = original_source_id(source["source_id"])
     return document
+
+
+def verify_population_coverage(declarations: dict[str, dict], fingerprints: set[str], backend: set[str]) -> None:
+    """Require identity evidence for populations and backend evidence for all inventory."""
+    missing = sorted(
+        source_id
+        for source_id in declarations.keys() - fingerprints
+        if declarations[source_id].get("status") != "Excluded"
+        or declarations[source_id].get("actor_census_input") is not None
+    )
+    extra = sorted(fingerprints - declarations.keys())
+    if missing or extra:
+        raise ValueError(
+            f"identity fingerprints do not cover the declared populations (missing {missing}, extra {extra})"
+        )
+    if backend != declarations.keys():
+        raise ValueError("backend sources do not cover exactly the current declarations")

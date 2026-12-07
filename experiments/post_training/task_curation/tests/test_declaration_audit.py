@@ -6,8 +6,10 @@
 import json
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
+from finestore.rl.curation import QualifiedSourceDeclaration
 from finestore.rl.status_taxonomy import SourceStatus
 
 from experiments.post_training.task_curation import declaration_audit, ensure_current_projections
@@ -16,6 +18,7 @@ from experiments.post_training.task_curation.declaration_audit import (
     CanonicalLayer,
     DeclaredPin,
     ReleasePin,
+    RuledSubsetLineage,
     audit_families,
 )
 
@@ -218,6 +221,38 @@ def test_a_filtration_superseded_retained_receipt_binds():
     assert notes == []
 
 
+@pytest.mark.parametrize("change", ["none", "source", "pin", "converter", "output"])
+def test_ruled_subset_archives_only_exact_parent_pin_and_converter_at_its_validated_output(change):
+    source_id = "Test:subset"
+    parent = pin(source_id, revision="2" * 40)
+    selected = release(repo="open-athena/subset", revision="3" * 40)
+    predecessor = parent
+    if change == "source":
+        predecessor = replace(parent, source_id="Test:foreign")
+    elif change == "pin":
+        predecessor = replace(parent, dataset_revision="4" * 40)
+    elif change == "converter":
+        predecessor = replace(parent, converter_version="foreign")
+    subset = layer(
+        source_ids=frozenset({source_id}),
+        declared={source_id: pin(source_id)},
+        selected={source_id: selected},
+        ruled_subsets={
+            source_id: RuledSubsetLineage(predecessor, release(revision="5" * 40) if change == "output" else selected)
+        },
+    )
+    families = {
+        family: {source_id: parent}
+        for family in ("census receipts", "within-source dedup", "lexical receipts", "grading census receipts")
+    }
+    findings, notes = audit_families(families, layer=subset)
+    if change == "none":
+        assert not findings
+        assert len(notes) == 4 and all("superseded-by-ruled-subset" in note for note in notes)
+    else:
+        assert len(findings) == 4
+
+
 def test_a_pending_source_retained_release_is_reported_staged_for_intake():
     pending = layer(
         source_ids=frozenset({"Test:declared-source", "Test:pending-source"}),
@@ -279,7 +314,7 @@ def waived_audit_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(
         declaration_audit,
         "canonical_layer",
-        lambda: (
+        lambda **_: (
             layer(),
             {
                 "census receipts": {"Test:declared-source": pin("Test:declared-source", revision="9" * 40)},
@@ -301,8 +336,13 @@ def waived_audit_cli(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(declaration_audit, "atlas_contract_receipts", lambda: {})
-    monkeypatch.setattr(declaration_audit, "atlas_curriculum_rows", lambda: {})
-    monkeypatch.setattr(declaration_audit, "served_declaration_pins", lambda selection: [])
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda sources, selection, contracts: declaration_audit.PublishedProjectionAudit(
+            (), (), (), "lagging", "lagging"
+        ),
+    )
     return declaration_audit.main
 
 
@@ -312,13 +352,49 @@ def test_projection_waivers_cannot_clear_declaration_drift(waived_audit_cli, cap
     assert "but the canonical layer declares" in capsys.readouterr().out
 
 
-def test_typed_status_audit_reports_each_violation(monkeypatch):
-    """The typed status audit measures the plain-JSON extras rows.
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_post_cut_declarations_are_pending_without_projection_waivers(waived_audit_cli, monkeypatch, capsys, in_flight):
+    families = {
+        name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
+    }
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit(
+            (), (), ("Test:new-source",), "published" if in_flight else "lagging", "lagging"
+        ),
+    )
+    waived_audit_cli()
+    result = json.loads(capsys.readouterr().out)
+    assert result["pending_next_build"] == ["Test:new-source"]
+    assert result["in_flight"] is in_flight
+    assert result["projection_waivers"] == []
+    assert result["waived_projection_count"] == 0
+    assert result["state"] == "ok-pending-next-build"
 
-    The registry layer validates through the typed models, so this fixture
-    polices the strings the extras artifact publishes: every status, stage,
-    Use, Format and Method value must come from its enum.
-    """
+
+def test_published_mismatch_cannot_be_waived(waived_audit_cli, monkeypatch, capsys):
+    families = {
+        name: {} for name in ("census receipts", "lexical receipts", "grading census receipts", "within-source dedup")
+    }
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_serving_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit(
+            ("published catalog load is unsealed",), (), (), "lagging", "lagging"
+        ),
+    )
+    with pytest.raises(SystemExit, match="1 mismatches"):
+        waived_audit_cli()
+    result = json.loads(capsys.readouterr().out)
+    assert result["projection_waivers"] == []
+    assert result["waived_projection_count"] == 0
+
+
+def test_typed_status_audit_reports_each_violation(monkeypatch):
+    """Invalid lifecycle values are caught without consulting retired side-file states."""
     from experiments.post_training.task_curation import declaration_audit as audit_module  # noqa: PLC0415
 
     extras = {
@@ -382,13 +458,31 @@ def test_typed_status_audit_reports_each_violation(monkeypatch):
             },
         ],
     }
-    monkeypatch.setattr("experiments.post_training.task_curation.source_status.status_extras", lambda: extras)
+
+    def retired_side_file():
+        raise AssertionError("Lifecycle audit must not read status extras")
+
+    monkeypatch.setattr("experiments.post_training.task_curation.source_status.status_extras", retired_side_file)
+    monkeypatch.setattr("experiments.post_training.task_curation.source_status.pending_rows", lambda: extras["pending"])
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.source_status.remediation_rows", lambda: extras["remediation_queue"]
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.source_status.metadata_rows", lambda: extras["metadata_exclusions"]
+    )
     findings = audit_module.audit_typed_status()
-    assert "extras stage 'Hand-entered' is outside PendingStage: Test:free-stage" in findings
-    assert "extras Use 'unknown' is outside SourceUse: Test:free-use" in findings
-    assert "extras Method tag 'distillation' is outside SourceMethod: Test:free-method" in findings
-    assert "extras status 'Not selectable' is outside SourceStatus: Test:free-status" in findings
-    assert len(findings) == 4
+    assert "lifecycle stage 'Hand-entered' is outside PendingStage: Test:free-stage" in findings
+    assert "lifecycle Use 'unknown' is outside SourceUse: Test:free-use" in findings
+    assert "lifecycle Method tag 'distillation' is outside SourceMethod: Test:free-method" in findings
+    assert "lifecycle status 'Not selectable' is outside SourceStatus: Test:free-status" in findings
+    # The claim-evidence invariant is part of the same audit: both metadata rows
+    # carry a license-ban claim with no evidence at all.
+    assert "Test:meta claim 0 (license-ban): evidence kind None is not a member of ExclusionEvidenceKind" in findings
+    assert (
+        "Test:free-method claim 0 (license-ban): evidence kind None "
+        "is not a member of ExclusionEvidenceKind" in findings
+    )
+    assert len(findings) == 6
 
 
 def test_projection_waivers_cannot_clear_a_served_query_failure(waived_audit_cli, monkeypatch):
@@ -451,7 +545,7 @@ def test_only_a_passing_strict_finalizer_records_the_refresh_seal(waived_audit_c
         "grading census receipts": {},
         "within-source dedup": {},
     }
-    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda: (layer(), families, {}, {}))
+    monkeypatch.setattr(declaration_audit, "canonical_layer", lambda **_: (layer(), families, {}, {}))
     waived_audit_cli()
     receipt = json.loads(path.read_text())
     assert len(calls) == 1
@@ -486,3 +580,63 @@ def test_the_census_demand_exemption_names_exactly_excluded_empty_sources():
     assert declaration_audit.exempt_unmeasured_sources(sources) == frozenset(
         {"Test:zero-excluded", "Test:none-excluded", "Test:deprecated-empty"}
     )
+
+
+def test_registry_index_gaps_name_every_uncovered_declared_source():
+    """The admission flow registers each newly declared source's identity document in
+    the registry index (the compose reads its targets there); the landing gate names
+    every declared source the index does not cover, and only those."""
+    index = {"sources": {"Test:covered": {"uri": "s3://example/covered.json", "sha256": "a" * 64}}}
+    declared = frozenset({"Test:covered", "Test:uncovered-a", "Test:uncovered-b"})
+    assert declaration_audit.registry_index_gaps(declared, index) == ["Test:uncovered-a", "Test:uncovered-b"]
+
+
+def test_registry_index_gaps_refuse_a_shapeless_index():
+    declared = frozenset({"Test:declared-source"})
+    assert declaration_audit.registry_index_gaps(declared, {}) == ["Test:declared-source"]
+    assert declaration_audit.registry_index_gaps(declared, {"sources": "not-a-mapping"}) == ["Test:declared-source"]
+
+
+def test_registry_index_gaps_pass_when_every_declared_source_is_covered():
+    index = {
+        "sources": {
+            source_id: {"uri": "s3://example/x.json", "sha256": "b" * 64}
+            for source_id in (
+                "Test:one",
+                "Test:two",
+                "Test:unrelated-retained-source",
+            )
+        }
+    }
+    assert declaration_audit.registry_index_gaps(frozenset({"Test:one", "Test:two"}), index) == []
+
+
+def test_post_cut_available_source_without_qualification_is_blocking(monkeypatch):
+    # A typed current declaration alone cannot qualify a newly admitted source.
+    declaration = QualifiedSourceDeclaration.model_construct(
+        id="Test:new-source",
+        status=SourceStatus.AVAILABLE,
+        dataset_id="open-athena/test",
+        intended_use=None,
+        actor_census_input=None,
+    )
+    cut = SimpleNamespace(
+        reference="selected", release=SimpleNamespace(canonical=SimpleNamespace(declarations="sealed"))
+    )
+    monkeypatch.setattr(declaration_audit, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(declaration_audit, "atlas_applet_query", lambda: None)
+    monkeypatch.setattr(declaration_audit, "read_current_publication", lambda *args: cut)
+    monkeypatch.setattr(declaration_audit, "read_ref", lambda ref: {})
+    monkeypatch.setattr(
+        declaration_audit,
+        "audit_published_projections",
+        lambda *args: declaration_audit.PublishedProjectionAudit((), (), (declaration.id,), "published", "in-flight"),
+    )
+    result = declaration_audit.audit_serving_projections(
+        {declaration.id: SimpleNamespace(declaration=declaration)},
+        SimpleNamespace(applet_id="preview", load_id="in-flight"),
+        {},
+    )
+    assert len(result.findings) == 1
+    assert result.findings[0].startswith("current qualification Test:new-source:")
+    assert result.pending_next_build == ()

@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-math_oracle-qa",
+  "upstream": {
+    "repository": "open-athena/tasktrove-math_oracle-taskcompendium-20261112",
+    "revision": "1ac3735fcbd85bb059053b37d1c5891622e4fc5a",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.math_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

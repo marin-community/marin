@@ -12,6 +12,7 @@ from finestore.rl.curation import (
     AssessmentPopulation,
     JudgmentStatus,
     OversightLevel,
+    QualifiedSourceDeclaration,
     QualityResultFinalization,
     SourceDeclaration,
     SourceQualityResult,
@@ -79,6 +80,8 @@ def review_completeness(
     declaration: SourceDeclaration, populations: list[AssessmentPopulation], items: list[AssessmentItem]
 ) -> dict[str, Any] | None:
     """Bind Result completeness to its required review panel, independently of Quality."""
+    if not isinstance(declaration, QualifiedSourceDeclaration):
+        return None
     aggregate = declaration.quality_result
     if aggregate is not None:
         assert aggregate.sample_count is not None
@@ -218,14 +221,11 @@ def issue_rate(declaration: dict[str, Any], review: dict[str, Any] | None) -> fl
     return measured.issue_rate if measured is not None else None
 
 
-def intended_use(declaration: dict[str, Any]) -> SourceUse:
-    """Return the converter's explicit Use policy, refusing any other value.
-
-    The catalog writer resolves Use from the registered converter and the load
-    refuses a declaration without one, so a missing or free-string value here
-    is a serving bug, never a display fallback.
-    """
+def intended_use(declaration: dict[str, Any]) -> SourceUse | None:
+    """Return the declared Use; metadata awaiting admission may leave it unknown."""
     value = declaration.get("intended_use")
     if value is None:
-        raise ValueError(f"Declaration carries no intended_use: {declaration.get('id')}")
+        if declaration["status"] == "Available":
+            raise ValueError(f"Declaration carries no intended_use: {declaration.get('id')}")
+        return None
     return SourceUse(value)

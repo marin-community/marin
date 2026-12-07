@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.review_quality import quality_resul
 from experiments.post_training.task_curation.sample_qc import panel_tasks
 from experiments.post_training.task_curation.sample_qc_artifacts import (
     SAMPLE_REVIEWER_SHA256_BY_PAYLOAD_REVISION,
+    SampleCampaignSource,
     SampleQCReview,
 )
 from experiments.post_training.task_curation.sample_qc_binding import (
@@ -31,7 +32,40 @@ from experiments.post_training.task_curation.sample_qc_binding import (
 )
 
 
-def sample_qc_receipt(path: str) -> SampleQCReceipt:
+def review_record_path(panel_root: str) -> str:
+    """The completed review record under a SAMPLE panel's output root.
+
+    The maintained campaign writes each review attempt under ``attempts/<uuid>/``
+    (``write_observations``) and seals the attempt's artifact record only when the
+    attempt completes, so the recorded attempts under a panel root are its completed
+    reviews. A root carrying several completed records is ambiguous — the reader
+    holds one frozen request whose outcome must be one review — and a root with
+    none has no completed review to read.
+    """
+    attempts = StoragePath(panel_root) / "attempts"
+    records = sorted(str(record.parent) for record in (attempts / "*" / RECORD_FILENAME).glob())
+    if not records:
+        raise ValueError(f"The SAMPLE panel root carries no completed review record: {panel_root}")
+    if len(records) > 1:
+        raise ValueError(
+            f"The SAMPLE panel root carries several completed review records: {panel_root} ({len(records)})"
+        )
+    return records[0]
+
+
+def campaign_source(output_root: str, source_id: str) -> SampleCampaignSource | None:
+    """Resolve the sole producer campaign pointer; never infer the review's attempt path."""
+    selected = []
+    for path in (StoragePath(output_root) / "campaigns/*/*.json").glob():
+        record = SampleCampaignSource.model_validate_json(path.read_bytes())
+        if record.source_id == source_id:
+            selected.append(record)
+    if len(selected) > 1:
+        raise ValueError("SAMPLE output has ambiguous campaign records for this source")
+    return selected[0] if selected else None
+
+
+def sample_qc_observations(path: str) -> SampleQCReceipt:
     """Recompute counts from immutable observations with the exact pinned panel contracts."""
     record = read_record(path)
     if record is None or record.result is None:
@@ -87,6 +121,12 @@ def sample_qc_receipt(path: str) -> SampleQCReceipt:
         artifact_sha256=file_sha256(StoragePath(path) / RECORD_FILENAME),
         missing_observations=tuple(missing),
     )
+    return receipt
+
+
+def sample_qc_receipt(path: str) -> SampleQCReceipt:
+    """Require the observation-verified panel to clear the standard SAMPLE threshold."""
+    receipt = sample_qc_observations(path)
     require_sample_qualification(receipt)
     return receipt
 

@@ -1,0 +1,16 @@
+{
+  "source_id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+  "upstream": {
+    "repository": "open-athena/primeintellect-primeintellect-scale-s-9aff2d3c-retained-79a03757ecdc58af80965bfd2b19977663f15a22",
+    "revision": "cd66a7fa14c91f819dfe89c5576dc4b4763300a5",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.scale_swe_retained_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-scaleswe-9aff2d3c-20261201a",
+    "cluster": "cw-us-east-02a"
+  }
+}

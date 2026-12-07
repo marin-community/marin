@@ -13,6 +13,9 @@
 #   $6 = concurrent task machines (default 4)
 #   $7 = optional comma-separated base filter (empty = every base)
 #   $8 = optional sampling seed (empty = the module default)
+#   $9 = optional keep-only release repo (empty = the module default)
+#  $10 = optional keep-only release revision (empty = the module default)
+#  $11 = optional pinned population the licence verification binds (empty = the module default)
 # Env:
 #   WORKDIR = the scratch directory (default /workspace)
 set -euo pipefail
@@ -27,6 +30,9 @@ PER_BASE="${5:-20}"
 CONCURRENCY="${6:-4}"
 BASES="${7:-}"
 SEED="${8:-}"
+RELEASE_REPO="${9:-}"
+RELEASE_REVISION="${10:-}"
+PINNED_POPULATION="${11:-}"
 
 WORKDIR="${WORKDIR:-/workspace}"
 mkdir -p "$WORKDIR"
@@ -47,7 +53,17 @@ if [ -n "$BASES" ]; then
 fi
 SEED_ARGS=()
 if [ -n "$SEED" ]; then
-  SEED_ARGS+=(--seed "$SEED")
+  BASE_ARGS+=(--seed "$SEED")
+fi
+RELEASE_ARGS=()
+if [ -n "$RELEASE_REPO" ]; then
+  RELEASE_ARGS+=(--release-repo "$RELEASE_REPO")
+fi
+if [ -n "$RELEASE_REVISION" ]; then
+  RELEASE_ARGS+=(--release-revision "$RELEASE_REVISION")
+fi
+if [ -n "$PINNED_POPULATION" ]; then
+  RELEASE_ARGS+=(--pinned-population "$PINNED_POPULATION")
 fi
 
 uv run --frozen --prerelease=allow --with-editable ./lib/taskcompendium[pipeline] \
@@ -59,7 +75,7 @@ uv run --frozen --prerelease=allow --with-editable ./lib/taskcompendium[pipeline
   --per-base "$PER_BASE" \
   --concurrency "$CONCURRENCY" \
   "${BASE_ARGS[@]+"${BASE_ARGS[@]}"}" \
-  "${SEED_ARGS[@]+"${SEED_ARGS[@]}"}" || GATE_STATUS=$?
+  "${RELEASE_ARGS[@]+"${RELEASE_ARGS[@]}"}" || GATE_STATUS=$?
 
 # Stage the per-row evidence before propagating the gate's verdict: a failed
 # gate is exactly when its evidence matters.

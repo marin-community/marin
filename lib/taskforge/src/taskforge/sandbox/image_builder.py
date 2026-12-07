@@ -36,7 +36,9 @@ serve back what was pushed. No Dockerfile change fixes those.
 
 The builder takes the credential at construction and reads no secret store itself, so it runs on
 a host without ``gcloud`` or Google credentials, such as a coordinator in an Iris task. The
-credential is the Secret Manager secret ``SECRET_NAME``, a JSON object with ``registry``, ``user``
+in-task client retains that task's native identity; external callers use the resolved desktop
+credentials. Neither path forwards unrelated mounted secrets to the image jobs.
+The credential is the Secret Manager secret ``SECRET_NAME``, a JSON object with ``registry``, ``user``
 and ``password``. ``registry_credential_json`` reads it with ``gcloud`` and is for laptops only:
 ``scripts/build_image_job.py`` parses its result in process. A coordinator job receives it as the
 Iris secret ``REGISTRY_CREDENTIAL_ENV``, a file under ``rigging.secrets.SECRETS_DIR``
@@ -83,7 +85,7 @@ from iris.rpc import job_pb2
 from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, get_secret
 from rigging.timing import Duration
 
-from taskforge.sandbox import image_push
+from taskforge.sandbox import image_archive, image_build, image_prefetch, image_push
 from taskforge.sandbox.images import (
     BUILD_LIMITS,
     REPOSITORY,
@@ -99,13 +101,12 @@ logger = logging.getLogger(__name__)
 SECRET_PROJECT = "hai-gcp-models"
 SECRET_NAME = "capability-registry-publisher"
 SECRET_VERSION = "1"
+# python:3.14-slim-bookworm, linux/amd64 manifest; both jobs run stdlib-only python
+# drivers (the build archives its image tar to object storage, the push uploads it).
 BUILD_IMAGE = (
-    "docker.io/library/bash:5.2-alpine3.22@sha256:a54fb4422b18f05dd3107c36f39d67b26334fda7ec89f4126052b45e228e2f15"
-)
-# python:3.14-slim-bookworm, linux/amd64 manifest. 3.14 for stdlib zstd.
-PUSH_IMAGE = (
     "docker.io/library/python:3.14-slim-bookworm@sha256:d1e795fbdab8a4744432467f32f348c6baa99f07abc05ffde710913f65c8261d"
 )
+PUSH_IMAGE = BUILD_IMAGE
 # v1.26.1-debug, linux/amd64 manifest
 KANIKO_IMAGE = "ghcr.io/osscontainertools/kaniko@sha256:5403600dff8ed44de5d643b07e4962dfed1078d188dcc52f8719f79ae6a4d482"
 CRANE_URL = (
@@ -114,9 +115,23 @@ CRANE_URL = (
 CRANE_SHA256 = "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
 TARGET_CLUSTER = "cw-us-east-02a"
 CONTEXT_FILE = "context.tar.gz"
+BUILD_SOURCE = Path(image_build.__file__)
+"""``image_build``, shipped to the build job as a workdir file: its pinned image has no Taskforge."""
+ARCHIVE_SOURCE = Path(image_archive.__file__)
+"""``image_archive``, shipped beside ``image_build``: the build driver imports it as a
+sibling workdir module."""
 PUSH_SOURCE = Path(image_push.__file__)
 """``image_push``, shipped to the push job as a workdir file: its pinned image has no Taskforge."""
-BUILD_SETUP_FAILED_EXIT = 125
+PREFETCH_SOURCE = Path(image_prefetch.__file__)
+"""``image_prefetch``, shipped to the prefetch job as a workdir file: its pinned image has no
+Taskforge either, and the job carries the read-only pull credential the build must not."""
+ARCHIVE_BUCKET = "marin-us-east-02a"
+"""The in-region CoreWeave bucket the build job archives its image tar into, matching the
+target cluster's region; the object key is content-addressed by the tar's sha256."""
+MIRROR_REGISTRY = "envreg.208261-marin-gpu.coreweave.app"
+"""The in-cluster registry a private pinned base is mirrored into: it serves pulls to the
+cluster without credentials, so the build job — which must never see a registry
+credential — pulls the exact pinned bytes from it."""
 POLL_INTERVAL = 5.0
 MANIFEST_TYPES = (
     "application/vnd.oci.image.manifest.v1+json",
@@ -130,24 +145,6 @@ REGISTRY_CREDENTIAL_SOURCE = f"gcp-secret://projects/{SECRET_PROJECT}/secrets/{S
 
 # Runs under bash in BUILD_IMAGE. kaniko replaces the container's root filesystem while it builds,
 # so it is exec'd last; its exit code is the job's. The EXIT trap marks failures before exec.
-BUILD_SCRIPT = r"""
-set -euo pipefail
-trap 'exit "$BUILD_SETUP_FAILED_EXIT"' EXIT
-K=/kaniko
-mkdir -p "$K/context" /tmp/kroot "$IRIS_OUTPUT_DIR"
-wget -q -O /tmp/crane.tgz "$CRANE_URL"
-echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum -c - > /dev/null
-tar xzf /tmp/crane.tgz -C /tmp crane
-/tmp/crane export "$KANIKO_IMAGE" - | tar x -C /tmp/kroot kaniko
-cp -a /tmp/kroot/kaniko/. "$K/"
-mkdir -p "$K/ssl/certs"
-cp /etc/ssl/certs/ca-certificates.crt "$K/ssl/certs/"
-tar xzf "/app/$CONTEXT_FILE" -C "$K/context"
-# /kaniko is excluded from cleanup; the source context must survive bootstrap removal.
-SSL_CERT_DIR="$K/ssl/certs" exec "$K/executor" --context "dir://$K/context" --dockerfile "$K/context/$DOCKERFILE" \
-  --pre-cleanup --destination "$DESTINATION" --no-push --tar-path "$IRIS_OUTPUT_DIR/image.tar" \
-  --custom-platform linux/amd64
-"""
 
 
 @dataclass(frozen=True)
@@ -202,6 +199,20 @@ class BuildFailed(RuntimeError):
 
 class ImageJobFailed(RuntimeError):
     """A publish failed for a host reason, so no change to the Dockerfile helps (see the module docstring)."""
+
+
+@dataclass(frozen=True)
+class BuildSubmitted:
+    """A build job submitted without waiting; nothing is pinned until its push job runs.
+
+    The caller tracks the job through the controller (a watchdog) and drives the push from
+    the finished build's output archive.
+    """
+
+    job_id: str
+    destination: str
+    build_digest: str
+    tag: str
 
 
 @dataclass(frozen=True)
@@ -271,7 +282,11 @@ def manifest_readback(credential: RegistryCredential, repository: str, tag: str)
 
 
 def output_archive(job: Job) -> TaskOutputArchive:
-    """The uploaded output archive of a one-task job's single attempt."""
+    """The uploaded output archive of a one-task job's single attempt.
+
+    The archive carries only the image manifest now (the tarball went to object
+    storage); the push job — the only zstd-capable side — unpacks it there.
+    """
     [attempt] = job.task(0).status().attempts
     archive = attempt.output_archive
     if archive is None or archive.state != TaskOutputArchiveState.UPLOADED:
@@ -288,8 +303,10 @@ def submit_job(
     image: str,
     env: dict[str, str],
     secrets: dict[str, str],
-    target_cluster: str,
+    target_cluster: str | None,
     policy: ImageJobPolicy,
+    memory_bytes: int | None = None,
+    disk_bytes: int | None = None,
 ) -> Job:
     """Submit an image job with explicit values and the storage credentials it needs.
 
@@ -311,10 +328,14 @@ def submit_job(
             secrets={**storage, **secrets},
             secret_behavior=SecretBehavior.ISOLATE,
         ),
-        resources=ResourceSpec(cpu=2, memory=4 * 1024**3, disk=20 * 1024**3),
+        resources=ResourceSpec(cpu=2, memory=memory_bytes or 4 * 1024**3, disk=disk_bytes or 20 * 1024**3),
         task_image=image,
         container_profile=job_pb2.CONTAINER_PROFILE_DEFAULT,
-        constraints=[Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=target_cluster)],
+        constraints=(
+            []
+            if target_cluster is None
+            else [Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=target_cluster)]
+        ),
         scheduling_timeout=policy.scheduling_timeout,
         timeout=policy.timeout,
         priority_band=policy.priority_band,
@@ -327,8 +348,10 @@ class IrisImageBuilder:
     """Publish DockerBuilds through a build job and a separate push job (see the module docstring).
 
     The jobs are submitted through the controller of the named Iris ``cluster`` or at
-    ``controller_url`` (exactly one), run on ``target_cluster``, and push to ``credential.registry``
-    with ``credential``. Constructing a builder contacts nothing.
+    ``controller_url`` (exactly one), run on ``target_cluster`` — or inherit the submitting
+    job's placement when ``target_cluster`` is ``None``, which is how a task already running
+    on the target cluster builds without pinning itself as a federation peer — and push to
+    ``credential.registry`` with ``credential``. Constructing a builder contacts nothing.
     """
 
     def __init__(
@@ -336,7 +359,7 @@ class IrisImageBuilder:
         *,
         cluster: str | None = None,
         controller_url: str | None = None,
-        target_cluster: str,
+        target_cluster: str | None = None,
         credential: RegistryCredential,
         policy: ImageJobPolicy,
     ):
@@ -357,8 +380,148 @@ class IrisImageBuilder:
         # A publish waits through both declared deadlines; keep the event loop free.
         return (await asyncio.to_thread(self.publish_with_timings, build, repository)).image
 
-    def publish_with_timings(self, build: DockerBuild, repository: str) -> Published:
-        """Publish ``build`` under ``repository``, blocking until the image is pushed and read back."""
+    def submit_build_with_timings(
+        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None, disk_bytes: int | None = None
+    ) -> BuildSubmitted:
+        """Submit the build job without waiting, for submitters that track completion elsewhere.
+
+        The job's environment and context are exactly the publish path's; nothing waits and
+        nothing is cancelled, so a submit that returned leaves the build running. The push job
+        and the digest pinning continue from the finished build's output archive.
+        ``memory_bytes`` raises the build job's memory above the default 4 GiB for heavy
+        dependency installs (an OOMKilled build is under-sized, not a class defect).
+        """
+        check_build_limits(build, BUILD_LIMITS)
+        if not REPOSITORY.fullmatch(repository):
+            raise ValueError(f"not an OCI repository name: {repository!r}")
+        digest = build_digest(build)
+        run_id = uuid.uuid4().hex[:12]
+        tag = f"build-{digest.removeprefix('sha256:')[:32]}-{run_id}"
+        destination = f"{self.credential.registry}/{repository}:{tag}"
+        with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
+            try:
+                build_job = submit_job(
+                    client,
+                    name=f"taskforge-image-build-{run_id}",
+                    entrypoint=Entrypoint(
+                        command=["python3", "-m", BUILD_SOURCE.stem],
+                        workdir_files={
+                            CONTEXT_FILE: build_context_archive(build),
+                            BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                            ARCHIVE_SOURCE.name: ARCHIVE_SOURCE.read_bytes(),
+                        },
+                    ),
+                    image=BUILD_IMAGE,
+                    env={
+                        "CRANE_URL": CRANE_URL,
+                        "CRANE_SHA256": CRANE_SHA256,
+                        "KANIKO_IMAGE": KANIKO_IMAGE,
+                        image_build.CONTEXT_FILE_ENV: CONTEXT_FILE,
+                        image_build.DOCKERFILE_ENV: "Dockerfile",
+                        image_build.DESTINATION_ENV: destination,
+                        image_build.BUCKET_ENV: ARCHIVE_BUCKET,
+                    },
+                    secrets={},
+                    target_cluster=self.target_cluster,
+                    policy=self.policy,
+                    memory_bytes=memory_bytes,
+                    disk_bytes=disk_bytes,
+                )
+            finally:
+                client.shutdown()
+        logger.info("submitted build job %s for %s (no wait)", build_job.job_id, destination)
+        return BuildSubmitted(str(build_job.job_id), destination, digest, tag)
+
+    async def submit_build(
+        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None
+    ) -> BuildSubmitted:
+        """The async form of :meth:`submit_build_with_timings`; the event loop stays free."""
+        return await asyncio.to_thread(self.submit_build_with_timings, build, repository, memory_bytes=memory_bytes)
+
+    def mirror_private_base(self, reference: str, *, pull_config: str) -> str:
+        """Mirror one digest-pinned private base into the credential-free in-cluster registry.
+
+        The bake composes model-authored Dockerfiles whose ``FROM`` names a private
+        registry (ghcr's ``atlas-repair-actor-*`` images), and no registry credential may
+        reach the container that runs the model-authored Dockerfile. This submits the
+        trusted prefetch job instead: it alone holds the registry identities in the same
+        file-only Iris secret discipline the push job uses — the source registry's
+        read-only pull identity (``pull_config``, a docker config JSON text) merged with
+        the builder's own publisher identity for the destination — and ``crane copy``
+        streams the pinned digest between registries without the bytes touching the
+        job's disk. The job then verifies the mirrored digest: a ``crane digest`` on
+        the destination that answers anything but the pinned digest fails the mirror,
+        so the receipt's "identical digest" is checked, not assumed. The mirror serves
+        pulls to the cluster without credentials, and the copy preserves the digest —
+        the manifest bytes move verbatim — so the returned reference names the same
+        bytes as ``reference``.
+
+        Returns the mirrored, digest-pinned reference. Raises ``ImageJobFailed`` for
+        host failures and ``BuildFailed`` when the job ran and failed.
+        """
+        repository, _, digest = reference.partition("@")
+        if not digest.startswith("sha256:"):
+            raise ValueError(f"a private base must be digest-pinned to mirror: {reference}")
+        if not repository.count("/") >= 1:
+            raise ValueError(f"a private base must name a repository: {reference}")
+        # The mirror keeps the source's repository path below the registry host, so the
+        # mirrored reference is readable as the same name and the digest matches.
+        mirrored = f"{MIRROR_REGISTRY}/{repository.split('/', 1)[1]}@{digest}"
+        # crane needs both identities in one config: the read-only pull for the source
+        # registry and the builder's publisher for the destination. Auths are keyed by
+        # registry host, so the two never overlap.
+        merged = {
+            **json.loads(pull_config).get("auths", {}),
+            **json.loads(self.credential.docker_config()).get("auths", {}),
+        }
+        run_id = uuid.uuid4().hex[:12]
+        with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
+            try:
+                prefetch_job = submit_job(
+                    client,
+                    name=f"taskforge-image-prefetch-{run_id}",
+                    entrypoint=Entrypoint(
+                        command=["python3", "-m", PREFETCH_SOURCE.stem],
+                        workdir_files={PREFETCH_SOURCE.name: PREFETCH_SOURCE.read_bytes()},
+                    ),
+                    image=PUSH_IMAGE,
+                    env={
+                        image_prefetch.CRANE_URL_ENV: CRANE_URL,
+                        image_prefetch.CRANE_SHA256_ENV: CRANE_SHA256,
+                        image_prefetch.SOURCE_ENV: reference,
+                        image_prefetch.DESTINATION_ENV: mirrored,
+                        image_prefetch.DESTINATION_DIGEST_ENV: digest,
+                    },
+                    secrets={image_prefetch.REGISTRY_AUTH_SECRET: json.dumps({"auths": merged})},
+                    target_cluster=self.target_cluster,
+                    policy=self.policy,
+                )
+                logger.info("submitted prefetch job %s for %s", prefetch_job.job_id, mirrored)
+                wait_succeeded(prefetch_job, BuildFailed, self.policy)
+            finally:
+                if not is_job_finished(prefetch_job.state):
+                    prefetch_job.cancel()
+                client.shutdown()
+        return mirrored
+
+    def publish_with_timings(
+        self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None, disk_bytes: int | None = None
+    ) -> Published:
+        """Publish ``build`` under ``repository``, blocking until the image is pushed and read back.
+
+        ``memory_bytes`` raises the build job's memory above the default 4 GiB for heavy
+        builds (the same override ``submit_build_with_timings`` and the CLI take).
+        """
         check_build_limits(build, BUILD_LIMITS)
         if not REPOSITORY.fullmatch(repository):
             raise ValueError(f"not an OCI repository name: {repository!r}")
@@ -370,29 +533,39 @@ class IrisImageBuilder:
         destination = f"{credential.registry}/{repository}:{tag}"
         start = time.monotonic()
         with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
-            client = IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
             jobs: list[Job] = []
             try:
                 build_job = submit_job(
                     client,
                     name=f"taskforge-image-build-{run_id}",
                     entrypoint=Entrypoint(
-                        command=["bash", "-c", BUILD_SCRIPT],
-                        workdir_files={CONTEXT_FILE: build_context_archive(build)},
+                        command=["python3", "-m", BUILD_SOURCE.stem],
+                        workdir_files={
+                            CONTEXT_FILE: build_context_archive(build),
+                            BUILD_SOURCE.name: BUILD_SOURCE.read_bytes(),
+                            ARCHIVE_SOURCE.name: ARCHIVE_SOURCE.read_bytes(),
+                        },
                     ),
                     image=BUILD_IMAGE,
                     env={
                         "CRANE_URL": CRANE_URL,
                         "CRANE_SHA256": CRANE_SHA256,
                         "KANIKO_IMAGE": KANIKO_IMAGE,
-                        "CONTEXT_FILE": CONTEXT_FILE,
-                        "DOCKERFILE": "Dockerfile",
-                        "BUILD_SETUP_FAILED_EXIT": str(BUILD_SETUP_FAILED_EXIT),
-                        "DESTINATION": destination,
+                        image_build.CONTEXT_FILE_ENV: CONTEXT_FILE,
+                        image_build.DOCKERFILE_ENV: "Dockerfile",
+                        image_build.DESTINATION_ENV: destination,
+                        image_build.BUCKET_ENV: ARCHIVE_BUCKET,
                     },
                     secrets={},
                     target_cluster=self.target_cluster,
                     policy=self.policy,
+                    memory_bytes=memory_bytes,
+                    disk_bytes=disk_bytes,
                 )
                 jobs.append(build_job)
                 logger.info("submitted build job %s for %s", build_job.job_id, destination)
@@ -411,8 +584,8 @@ class IrisImageBuilder:
                     env={
                         image_push.CRANE_URL_ENV: CRANE_URL,
                         image_push.CRANE_SHA256_ENV: CRANE_SHA256,
-                        image_push.ARCHIVE_URI_ENV: archive.uri,
-                        image_push.ARCHIVE_SHA256_ENV: archive.sha256,
+                        image_push.OUTPUTS_URI_ENV: archive.uri,
+                        image_push.OUTPUTS_SHA256_ENV: archive.sha256,
                         image_push.DESTINATION_ENV: destination,
                     },
                     secrets={image_push.REGISTRY_AUTH_SECRET: credential.docker_config()},
@@ -458,6 +631,6 @@ def wait_succeeded(job: Job, failed: type[BuildFailed | ImageJobFailed], policy:
         return
     # The controller's JobStatus carries aggregate counts only: no per-task statuses and a job-level
     # exit code of 0, so the build's exit code is read from its one task.
-    host_failed = status.state in HOST_JOB_STATES or job.task(0).status().exit_code == BUILD_SETUP_FAILED_EXIT
+    host_failed = status.state in HOST_JOB_STATES
     error = ImageJobFailed if host_failed else failed
     raise error(f"job {job.job_id} ended {status.state}: {status.error_message}")

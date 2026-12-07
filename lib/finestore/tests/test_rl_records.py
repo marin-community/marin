@@ -5,6 +5,7 @@
 
 import json
 
+import pyarrow as pa
 import pytest
 from finestore.rl.curation import (
     INVENTORY,
@@ -29,9 +30,59 @@ from finestore.rl.licenses import (
     check_license,
     require_license,
 )
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionReason,
+    RemediationOwner,
+    remediation_owner,
+    taxonomy_tables,
+)
+from finestore.schema import arrow_schema
 from finestore.store import DataStore
 
 ISSUE_URL = "https://github.com/marin-community/marin/issues/11497"
+
+
+@pytest.mark.parametrize(
+    "reasons,expected",
+    [
+        (
+            (
+                ExclusionReason.GRADER_DEFECT,
+                ExclusionReason.ACTOR_CENSUS_MISSING,
+                ExclusionReason.NOT_TASKSPEC_CONVERTED,
+            ),
+            RemediationOwner.TASKSPEC,
+        ),
+        (
+            (ExclusionReason.ACTOR_CENSUS_MISSING, ExclusionReason.STATIC_RETENTION_ZERO),
+            RemediationOwner.ENV_GRADER_LEXICAL,
+        ),
+        ((ExclusionReason.LEXICAL_RECEIPT_MISSING, ExclusionReason.GRADING_CENSUS_INCOMPLETE), RemediationOwner.CENSUS),
+        ((ExclusionReason.LICENSE_BAN, ExclusionReason.NOT_RL_TASK_DATA), RemediationOwner.NONE),
+    ],
+)
+def test_remediation_routes_follow_unresolved_pipeline_order(reasons, expected):
+    assert remediation_owner(reasons) is expected
+    assert remediation_owner(tuple(reversed(reasons))) is expected
+
+
+def test_static_zero_claim_roundtrips_into_the_served_reason_contract():
+    claim = ExclusionClaim.model_validate(
+        {
+            "reason": "static-retention-zero",
+            "evidence": {
+                "kind": "receipt",
+                "uri": "s3://fixture/static-audit.json",
+                "sha256": "a" * 64,
+                "message": "Every retained task has a verified typed static blocker",
+            },
+        }
+    )
+    served = taxonomy_tables(requirement_values=[])["reason"][claim.reason.value]
+    assert served["label"] == "Static retention zero"
+    assert served["owner"] == "repair-env-grader-lexical"
+    assert ExclusionClaim.model_validate_json(claim.model_dump_json()).evidence.uri == "s3://fixture/static-audit.json"
 
 
 def evidence(license_ids: tuple[str, ...], **overrides) -> LicenseEvidence:
@@ -229,6 +280,36 @@ def qualified_source():
     }
 
 
+@pytest.mark.parametrize("retired_value", [None, "meaningful-old-value"])
+def test_catalog_reader_removes_nested_struct_fill_but_rejects_nonnull_extras(archive_root, retired_value):
+    declaration = QualifiedSourceDeclaration.model_validate(qualified_source())
+    row = SnapshotSource(
+        snapshot_id="nested-fill",
+        id=declaration.id,
+        declaration=declaration,
+        assessment_key=None,
+        latest_attempt_key=None,
+        latest_attempt_status="skipped",
+        reason=None,
+    ).model_dump(mode="json")
+    row["declaration"]["pipeline"]["retired_field"] = retired_value
+    historical = pa.schema(
+        [pa.field("declaration", pa.struct([pa.field("pipeline", pa.struct([pa.field("retired_field", pa.string())]))]))]
+    )
+    schema = pa.unify_schemas([arrow_schema(SnapshotSource), historical])
+    with DataStore.open(archive_root, writer_id="historical") as store:
+        store.table(INVENTORY, primary_key=("snapshot_id", "id"), schema=schema)
+        with store.transaction() as transaction:
+            transaction.table(INVENTORY).add(row)
+    if retired_value is not None:
+        with pytest.raises(ValueError):
+            list(CurationCatalog(archive_root).sources("nested-fill"))
+        return
+    restored = list(CurationCatalog(archive_root).sources("nested-fill"))
+    assert restored[0].declaration == declaration
+    assert restored[0].declaration.pipeline.files == declaration.pipeline.files
+
+
 def test_qualified_source_preserves_current_input_and_rejects_stale_evidence():
     row = qualified_source()
     declaration = QualifiedSourceDeclaration.model_validate_json(json.dumps(row))
@@ -254,7 +335,7 @@ def test_require_license_applies_a_registry_ban():
         issue_url=ISSUE_URL,
     )
     with pytest.raises(ValueError, match="blocks ingest and admission"):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-1", "ingest", ban=ban)
+        require_license(receipt([evidence(("mit",))]), source_id, "ingest", ban=ban)
 
 
 def test_policy_reward_measurement_binds_and_validates():
@@ -348,21 +429,26 @@ def test_source_declaration_carries_policy_reward_measurements():
 def test_require_license_fails_closed_on_each_missing_prerequisite():
     source_id = "nemotron_sft_v3/math_v2/medium"
     with pytest.raises(ValueError):
-        require_license(None, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(None, source_id, "ingest", ban=None)
     stale = receipt([evidence(("mit",))])
     stale = stale.model_copy(update={"resolver_version": "atlas-license-v1"})
     with pytest.raises(ValueError):
-        require_license(stale, source_id, "math", "rev-1", "ingest", ban=None)
-    with pytest.raises(ValueError):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-2", "ingest", ban=None)
+        require_license(stale, source_id, "ingest", ban=None)
+    foreign = receipt([evidence(("mit",))]).model_copy(update={"source_id": "other/source"})
+    with pytest.raises(ValueError, match="belongs to another source"):
+        require_license(foreign, source_id, "ingest", ban=None)
+    # A revision at another pin inherits the source's record (ruling 2026-11-27): the
+    # check evaluates the record's own pin and never compares the published revision.
+    revision = receipt([evidence(("mit",))]).model_copy(update={"revision": "rev-2"})
+    require_license(revision, source_id, "ingest", ban=None)
     banned = receipt([evidence(("mit",))], [decision(LicenseDecisionKind.BAN, True)])
     with pytest.raises(ValueError):
-        require_license(banned, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(banned, source_id, "ingest", ban=None)
     failing = receipt([evidence(("mit",), restrictive_terms=True)])
     with pytest.raises(ValueError):
-        require_license(failing, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(failing, source_id, "ingest", ban=None)
     excepted = receipt(
         [evidence(("mit",), restrictive_terms=True)],
         [decision(LicenseDecisionKind.EXCEPTION, True)],
     )
-    require_license(excepted, source_id, "math", "rev-1", "ingest", ban=None)
+    require_license(excepted, source_id, "ingest", ban=None)

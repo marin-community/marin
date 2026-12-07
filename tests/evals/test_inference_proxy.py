@@ -324,6 +324,49 @@ class _SessionJob:
         return self.job_status
 
 
+def test_broker_environment_owns_setup(monkeypatch) -> None:
+    """The broker actor's callable runner imports cloudpickle before anything else runs.
+
+    iris reuses the parent job's resolved setup for a child that owns none, and a
+    driver launched with `iris job run --no-sync` resolves to none at all - so an
+    all-defaults environment leaves the actor on the bare task image (the rno2a V6
+    review launch, 2026-11-29: ModuleNotFoundError on the first import, 0/1 actors
+    ready). The broker must claim the workspace default sync explicitly.
+    """
+    captured = {}
+
+    class FakeClient:
+        def create_actor_group(self, *args, **kwargs):
+            captured.update(kwargs)
+            raise TimeoutError("stop after capturing the broker submission")
+
+        def submit(self, request):
+            raise AssertionError("worker jobs must not be submitted before the broker environment is declared")
+
+    monkeypatch.setattr(iris_module, "get_job_info", lambda: SimpleNamespace(advertise_host="127.0.0.1"))
+    monkeypatch.setattr(iris_module, "current_client", FakeClient)
+
+    config = RemoteInferenceConfig(
+        model=ServedModelConfig(weights="gpt2"),
+        engine=VllmEngineConfig(),
+        iris=IrisConfig(
+            worker_resources=ResourceConfig.with_tpu("v6e-4"),
+            worker_environment=create_environment(extras=["tpu"]),
+        ),
+        broker=BrokerConfig(),
+        instances=1,
+    )
+    with pytest.raises(RemoteInferenceStartupError):
+        with remote_inference(config):
+            pass
+
+    environment = captured["environment"]
+    assert environment is not None
+    assert environment.setup_scripts, "the broker environment must own its setup scripts"
+    assert "--all-packages" in environment.setup_scripts[0]
+    assert "--extra" not in environment.setup_scripts[0]
+
+
 def _remote_session(job_status: JobStatus = JobStatus.RUNNING) -> RemoteInferenceSession:
     return RemoteInferenceSession(
         model=RunningModel(endpoint=OpenAIEndpoint(base_url="https://iris.example/capability/v1", model="model")),

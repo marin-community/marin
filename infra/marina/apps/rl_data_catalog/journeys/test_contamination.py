@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID
 
 import pytest
+from finestore.rl.status_taxonomy import PendingStage
 from marina.applets import applet_schema
 from marina.db import DatabaseSpec, engine_for
 from marina.journeys import Journey
@@ -18,7 +19,9 @@ from playwright.sync_api import expect
 from sqlalchemy import text
 from taskcompendium.pipeline.models import Confidence, Defect, Quality, ReferenceStatus, ReviewRecord, ReviewVerdict
 
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_row
 from experiments.post_training.task_curation.review_quality import quality_result as recompute_review_result
+from experiments.post_training.task_curation.tests.admission_fixtures import with_declaration_admission_census
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from infra.marina.apps.rl_data_catalog.readability import inspect_state
 from infra.marina.apps.rl_data_catalog.release_browser import (
@@ -30,7 +33,9 @@ from infra.marina.apps.rl_data_catalog.release_browser import (
     evidence_sweep,
 )
 from infra.marina.apps.rl_data_catalog.server.app import migrate
+from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
 from infra.marina.apps.rl_data_catalog.server.quality import review_completeness
+from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
 from infra.marina.apps.rl_data_catalog.tests.review_fixtures import review_declarations
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
 
@@ -46,6 +51,27 @@ def served_source_ids(journey: Journey) -> list[str]:
     response = journey.page.request.get(f"{journey.origin}/a/{CATALOG_APP}/api/sources")
     assert response.ok, f"{response.status}: {response.text()[:200]}"
     return [source["id"] for source in response.json()["sources"]]
+
+
+@pytest.mark.parametrize("interval", [None, {"low": 0.2, "high": 0.8}])
+def test_partial_measured_difficulty_row_renders_without_optional_provenance(
+    journey: Journey, interval: dict | None
+) -> None:
+    page = journey.page
+    page.set_content("<main></main>")
+    page.add_script_tag(path=str(Path(__file__).parents[1] / "dist" / "difficulty.js"))
+    page.evaluate(
+        """interval => document.querySelector('main').append(AtlasDifficulty.comparison({models: [{
+            solver: 'small', status: 'measured', solved: 1, n: 2, solve_rate: 0.5,
+            wilson_95: interval, model: null, sample: null
+        }]}))""",
+        interval,
+    )
+    expect(page.locator(".difficulty-model")).to_have_count(4)
+    title = page.locator(".difficulty-small").get_attribute("title")
+    assert title is not None and "50.0% solved" in title
+    assert ("Wilson 95% CI" in title) is (interval is not None)
+    assert "undefined" not in title
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -119,6 +145,11 @@ def test_filtering_canonical_keeps_unmeasured_siblings_separate(journey: Journey
     for row in rows:
         row.update(
             duplicate_group=group,
+            # This browser-only projection tests containment among three
+            # admitted siblings, independently of their admission fixtures.
+            status="Available",
+            stage=None,
+            pending_claims=[],
             quality="SAMPLE",
             result="GOOD",
             intended_use="train" if row["id"] == "Marin:clean" else "eval",
@@ -871,9 +902,9 @@ def test_header_distinguishes_catalog_totals_from_displayed_rows(journey: Journe
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{journey.origin}/a/fb11c931-5861-4878-8bb5-a964d652b45f/")
     expect(page.locator("#rows tr").first).to_be_visible()
-    sources = page.evaluate("async () => (await (await fetch('api/sources')).json()).sources")
+    payload = page.evaluate("async () => (await (await fetch('api/sources')).json())")
     # A complete 110-task partition, including hidden admissions and folded EVAL tasks.
-    selected = {source["id"]: source for source in sources}
+    selected = {source["id"]: source for source in payload["sources"]}
     rows = []
     for name, population, admitted, excluded, quality, use in [
         ("clean", 40, 30, 10, "SAMPLE", "train"),
@@ -883,7 +914,14 @@ def test_header_distinguishes_catalog_totals_from_displayed_rows(journey: Journe
         ("stale-clean", 10, 10, 0, "QUICK", "train"),
     ]:
         row = selected[f"Marin:{name}"]
-        row.update(quality=quality, result="BAD" if name == "filtered-zero" else "GOOD", intended_use=use)
+        row.update(
+            quality=quality,
+            result="BAD" if name == "filtered-zero" else "GOOD",
+            intended_use=use,
+            status="Excluded" if name == "filtered-zero" else "Pending" if admitted is None else "Available",
+            stage=PendingStage.MEASUREMENTS_PENDING.value if admitted is None else None,
+            pending_claims=row.get("pending_claims", []) if admitted is None else [],
+        )
         row["filtration"] = {
             "population_count": population,
             "admitted_count": admitted,
@@ -902,31 +940,43 @@ def test_header_distinguishes_catalog_totals_from_displayed_rows(journey: Journe
                 ],
             }
         rows.append(row)
-    page.route("**/api/sources*", lambda route: route.fulfill(json={"sources": rows, "synced_at": "2026-11-14"}))
+    page.route(
+        "**/api/sources*",
+        lambda route: route.fulfill(
+            json={
+                **payload,
+                "sources": rows,
+                "synced_at": "2026-11-14",
+                "counts": {"Available": 3, "Pending": 1, "Excluded": 1, "Deprecated": 0},
+            }
+        ),
+    )
     page.reload()
     total = "60 tasks admitted (TRAIN 40 · EVAL 20) · 20 tasks pending oracle filtration · 30 tasks excluded"
     expect(page.locator("#metric-examples")).to_have_text(total)
-    expect(page.locator("#metric-sources")).to_have_text("110 / 60")
+    expect(page.locator("#metric-sources")).to_have_text("110 / 40")
     expect(page.locator("#metric-quality")).to_have_text("20 / 60 / 30")
-    expect(page.locator("#metric-quality-shown")).to_have_text("Shown 0 / 60 / 0")
+    expect(page.locator("#metric-quality-shown")).to_have_text("Shown 0 / 40 / 0")
     expect(page.locator("#task-reconciliation")).to_have_text(
-        "10 tasks hidden (excluded status); 0 admitted · 10 tasks hidden (QUICK/BAD); 10 admitted · "
+        "10 tasks hidden (excluded status); 0 admitted · 20 tasks hidden (pending status); 0 admitted · "
+        "10 tasks hidden (QUICK/BAD); 10 admitted · "
         "30 tasks folded (duplicates/subsets); 20 admitted"
     )
     expect(page.locator("#metric-examples-shown")).to_have_text(
-        "Shown 30 tasks admitted (TRAIN 30 · EVAL 0) · 20 tasks pending oracle filtration · 10 tasks excluded"
+        "Shown 30 tasks admitted (TRAIN 30 · EVAL 0) · 0 tasks pending oracle filtration · 10 tasks excluded"
     )
     # Read the rendered counts; both populations must reconcile, not only the text labels.
     shown = [int(value) for value in re.findall(r"\d+", page.locator("#metric-sources").inner_text())]
     omitted = [int(value) for value in re.findall(r"\d+", page.locator("#task-reconciliation").inner_text())]
-    assert shown[1] + omitted[0] + omitted[2] + omitted[4] == shown[0]
+    assert shown[1] + sum(omitted[0::2]) == shown[0]
     admitted_shown = int(re.findall(r"\d+", page.locator("#metric-examples-shown").inner_text())[0])
     admitted_total = int(re.findall(r"\d+", page.locator("#metric-examples").inner_text())[0])
-    assert admitted_shown + omitted[1] + omitted[3] + omitted[5] == admitted_total
+    assert admitted_shown + sum(omitted[1::2]) == admitted_total
     page.locator("#difficulty-model").select_option("small")
     page.locator("#use").select_option("train")
     expect(page.locator("#task-reconciliation")).to_have_text(
-        "10 tasks hidden (excluded status); 0 admitted · 10 tasks hidden (QUICK/BAD); 10 admitted · "
+        "10 tasks hidden (excluded status); 0 admitted · 20 tasks hidden (pending status); 0 admitted · "
+        "10 tasks hidden (QUICK/BAD); 10 admitted · "
         "30 tasks filtered; 20 admitted"
     )
     page.locator("#show-everything").click()
@@ -941,7 +991,7 @@ def test_header_distinguishes_catalog_totals_from_displayed_rows(journey: Journe
     expect(page.locator("#metric-sources")).to_have_text("110 / 110")
     expect(page.locator("#metric-examples-shown")).to_have_text("Shown " + total)
     page.locator("#clear-filters").click()
-    expect(page.locator("#rows tr")).to_have_count(2)
+    expect(page.locator("#rows tr")).to_have_count(1)
     expect(page.locator("#difficulty-model")).to_have_value("all")
     assert page.locator(".metrics > div").evaluate_all(
         """cards => cards.every((card, i) => {
@@ -1237,16 +1287,17 @@ def full_review_catalog(marina_kernel, marina_database: DatabaseSpec) -> Iterato
     result = recompute_review_result(records)
     waiver = {"uri": "https://example.org/full-browse-waiver.json", "sha256": "a" * 64}
     base = next(declaration for _, declaration in review_declarations() if declaration.id == "Marin:full-waiver")
+    assert base.dataset_revision is not None
     declaration = base.model_copy(
         update={
             "id": FULL_BROWSE_SOURCE,
             "license_receipt": fixture_license(FULL_BROWSE_SOURCE, base.dataset_id, base.dataset_revision),
             "name": "full-browse",
-            "display_name": "full-browse",
+            "display_name": "Marin · full-browse",
             "upstream_dataset": "full-browse",
             "upstream_name": "full-browse",
             "task_count": FULL_BROWSE_POPULATION,
-            "within_source_dedup": deduplication_evidence("fixture", "1", "1", FULL_BROWSE_POPULATION),
+            "within_source_dedup": deduplication_evidence("fixture", base.dataset_revision, "1", FULL_BROWSE_POPULATION),
             "quality_result": result,
             "quality_result_finalization": "accepted_incomplete",
             "quality_result_waiver": waiver,
@@ -1258,6 +1309,7 @@ def full_review_catalog(marina_kernel, marina_database: DatabaseSpec) -> Iterato
             },
         }
     )
+    declaration = with_declaration_admission_census(declaration)
     completeness = review_completeness(declaration, [], [])
     engine = engine_for(marina_database, applet_schema(UUID(FULL_BROWSE_APP)))
     with engine.begin() as connection:
@@ -1274,6 +1326,16 @@ def full_review_catalog(marina_kernel, marina_database: DatabaseSpec) -> Iterato
                 "key": FULL_BROWSE_KEY,
                 "completeness": json.dumps(completeness),
             },
+        )
+        payload = declaration.model_dump(mode="json")
+        stored = lifecycle_row({**payload, **variant_projection(payload, None)}).storage_row()
+        connection.execute(
+            text("INSERT INTO atlas_source_lifecycle VALUES ('lexical',:id,:status,:stage,CAST(:record AS JSONB))"),
+            {**stored, "record": json.dumps(stored["record"])},
+        )
+        connection.execute(
+            text("INSERT INTO atlas_source_count_evidence VALUES ('lexical',:id,CAST(:record AS JSONB))"),
+            {"id": FULL_BROWSE_SOURCE, "record": count_evidence(declaration, 0, 0).model_dump_json()},
         )
         connection.execute(
             text(
@@ -1326,6 +1388,11 @@ def full_review_catalog(marina_kernel, marina_database: DatabaseSpec) -> Iterato
             connection.execute(
                 text("DELETE FROM atlas_sources WHERE load_id='lexical' AND id=:source"), {"source": FULL_BROWSE_SOURCE}
             )
+            for table in ["atlas_source_lifecycle", "atlas_source_count_evidence"]:
+                connection.execute(
+                    text(f"DELETE FROM {table} WHERE load_id='lexical' AND id=:source"),
+                    {"source": FULL_BROWSE_SOURCE},
+                )
             for table in ["atlas_audit_judgments", "atlas_audit_sample_tasks"]:
                 connection.execute(
                     text(

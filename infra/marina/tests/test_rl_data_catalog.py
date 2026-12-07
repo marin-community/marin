@@ -34,6 +34,7 @@ from finestore.rl.curation import (
     Assessment,
     AssessmentItem,
     AssessmentPopulation,
+    AssessmentStatus,
     CatalogSnapshot,
     Confidence,
     ConsumerDecision,
@@ -58,6 +59,9 @@ from finestore.rl.curation import (
 from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
+from finestore.rl.curation import (
+    SourceDeclaration as MetadataSourceDeclaration,
+)
 from finestore.rl.difficulty import (
     MEASUREMENTS,
     DifficultyAttempt,
@@ -65,6 +69,18 @@ from finestore.rl.difficulty import (
     Solver,
     measurement_from_attempts,
     register_difficulty,
+)
+from finestore.rl.lifecycle import LifecycleRow
+from finestore.rl.status_taxonomy import (
+    ExclusionClaim,
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+    PendingClaim,
+    PendingReason,
+    PendingStage,
+    SourceMethod,
+    SourceStatus,
 )
 from finestore.store import DataStore
 from marina.applets import (
@@ -77,6 +93,7 @@ from marina.applets import (
     validate_query,
 )
 from marina.client import AppletQuery, MarinaRequestError
+from pydantic import ValidationError
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import Requirement, Support
@@ -100,6 +117,9 @@ from taskcompendium.source_fingerprints import SourceFingerprint, SourceIdentity
 from experiments.post_training.task_curation import registry, retirement
 from experiments.post_training.task_curation.catalog_identity import backend_survey_payload, canonical_backend_survey
 from experiments.post_training.task_curation.full_content_results import FullContentResultBinding
+from experiments.post_training.task_curation.release_stages.catalog_load import CatalogLoadInputs, run_catalog_load
+from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_inventory
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.review_quality import quality_result
 from experiments.post_training.task_curation.review_quality import quality_result as recompute_review_result
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleInventory
@@ -107,10 +127,14 @@ from experiments.post_training.task_curation.tests.admission_fixtures import (
     actor_census_input,
     consumer_receipt,
     grading_evidence,
+    stage_fixture_lifecycle,
     with_declaration_admission_census,
 )
 from experiments.post_training.task_curation.tests.admission_fixtures import (
     isolated_admission_census as isolated_admission_census,
+)
+from experiments.post_training.task_curation.tests.admission_fixtures import (
+    load_fixture_catalog as load_surveyed_catalog,
 )
 from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from experiments.post_training.task_curation.tests.license_fixtures import isolated_license_bans as isolated_license_bans
@@ -120,23 +144,17 @@ from infra.marina.apps.rl_data_catalog.load import (
     ensure_curriculum_analyze_settings,
     full_review_pipeline_key,
 )
-from infra.marina.apps.rl_data_catalog.load import (
-    load_catalog as load_surveyed_catalog,
-)
 from infra.marina.apps.rl_data_catalog.load_curriculum import load_curriculum
 from infra.marina.apps.rl_data_catalog.load_difficulty import load_measurements, read_measurements
 from infra.marina.apps.rl_data_catalog.load_identity import load_identity
 from infra.marina.apps.rl_data_catalog.load_reviews import load_content_reviews
 from infra.marina.apps.rl_data_catalog.load_rollouts import load_rollouts
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import CURRICULUM_ANALYZED_TABLES, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID, PRODUCTION_APP_ID, prepare_preview
 from infra.marina.apps.rl_data_catalog.release_curriculum import check_curriculum_document
 from infra.marina.apps.rl_data_catalog.release_evidence import (
-    HISTORY_PIPELINE_BATCH,
-    catalog_state,
     projected_duplicate_inventory,
-    retained_packet_checksums,
     stored_duplicate_groups,
-    verify_preservation,
 )
 from infra.marina.apps.rl_data_catalog.release_gateway import CandidateApi
 from infra.marina.apps.rl_data_catalog.role_projection import ManifestReference
@@ -154,7 +172,7 @@ from infra.marina.apps.rl_data_catalog.server.evidence_content import pack_conte
 from infra.marina.apps.rl_data_catalog.server.methods import rl_variant
 from infra.marina.apps.rl_data_catalog.server.quality import result
 from infra.marina.apps.rl_data_catalog.server.review_content import task_request_evidence
-from infra.marina.apps.rl_data_catalog.server.schema import CURRICULUM_ANALYZED_TABLES, SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 from infra.marina.apps.rl_data_catalog.tests.contamination_fixtures import contamination_declarations
 from infra.marina.apps.rl_data_catalog.tests.difficulty_fixtures import difficulty_measurement
@@ -165,126 +183,6 @@ from lib.taskcompendium.tests.decontamination_fixtures import decontamination_ev
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
 
 pytestmark = pytest.mark.usefixtures("isolated_admission_census")
-
-
-def test_history_checksums_cover_each_confidence_load_and_detect_archived_edits(catalog_query, tmp_path):
-    root = str(tmp_path / "confidence-history")
-    publish_sample(root, "confidence-history")
-    load_catalog(CurationCatalog(root), catalog_query)
-    for load in ("archived", "current", "empty"):
-        catalog_query(
-            "INSERT INTO curriculum_loads(load_id,release_id,release_uri,manifest) "
-            "VALUES (:load,:load,'s3://fixture/release.json','{}')",
-            {"load": load},
-        )
-    catalog_query(
-        "INSERT INTO curriculum_confidence VALUES "
-        "('archived','z','placement','math','algebra',ARRAY[9,3]),"
-        "('archived','a','denominator','','',ARRAY[10,10]),"
-        "('current','a','denominator','','',ARRAY[11,11])",
-        {},
-    )
-    expected = catalog_query(
-        "SELECT l.load_id,"
-        "(SELECT COUNT(*) FROM curriculum_confidence v WHERE v.load_id=l.load_id) AS vectors,"
-        "(SELECT md5(COALESCE(string_agg(md5(to_jsonb(v)::text),'' ORDER BY v.scope_id,v.metric,"
-        "v.subject_id,v.node_id),'')) FROM curriculum_confidence v WHERE v.load_id=l.load_id) AS checksum "
-        "FROM curriculum_loads l ORDER BY l.load_id",
-        {},
-    )["rows"]
-    observed_loads = []
-
-    def bounded_query(sql, parameters):
-        if "FROM curriculum_confidence" in sql:
-            assert parameters.get("load_id") in {"archived", "current", "empty"}
-            observed_loads.append(parameters["load_id"])
-        return catalog_query(sql, parameters)
-
-    before = catalog_state(bounded_query)
-    assert before["confidence_vectors"] == expected
-    assert observed_loads == ["archived", "current", "empty"]
-    catalog_query("UPDATE curriculum_confidence SET instances=ARRAY[8,3] WHERE load_id='archived' AND scope_id='z'", {})
-    with pytest.raises(ValueError, match="Historical confidence_vectors"):
-        verify_preservation(before, catalog_state(bounded_query))
-
-
-def test_release_gate_preserves_archived_packets_even_during_an_explicit_catalog_refresh(
-    catalog_database, catalog_query, tmp_path
-):
-    root = str(tmp_path / "release-catalog")
-    publish_sample(root, "before")
-    load_catalog(CurationCatalog(root), catalog_query)
-    before = catalog_state(catalog_query)
-    verify_preservation(before, catalog_state(catalog_query))
-    assert before["archives"][0]["sources"] == 1
-    assert before["archives"][0]["packets"] == 3
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_sources SET duplicate_group='{}'::jsonb"))
-    with pytest.raises(ValueError):
-        verify_preservation(before, catalog_state(catalog_query))
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_sources SET duplicate_group=NULL"))
-    verify_preservation(before, catalog_state(catalog_query))
-    publish_sample(root, "after")
-    load_catalog(CurationCatalog(root), catalog_query)
-    after = catalog_state(catalog_query)
-    retained = {row["load_id"]: row for row in after["archives"]}
-    for archive in before["archives"]:
-        assert retained[archive["load_id"]] == archive
-    with pytest.raises(ValueError):
-        verify_preservation(before, after)
-    verify_preservation(before, after, refresh_snapshot="after")
-    with catalog_database.begin() as connection:
-        connection.execute(text("UPDATE atlas_packets SET packet=packet || ' '"))
-    with pytest.raises(ValueError):
-        verify_preservation(before, catalog_state(catalog_query), refresh_snapshot="after")
-
-
-def test_history_packet_batches_preserve_distinct_variants_across_loads(catalog_database, catalog_query):
-    packets = []
-    for pipeline in range(HISTORY_PIPELINE_BATCH + 3):
-        for load in ("older", "current"):
-            packets.extend(
-                [
-                    {
-                        "load_id": load,
-                        "pipeline_key": f"pipeline-{pipeline:02}",
-                        "task_id": "same",
-                        "packet": "identical",
-                    },
-                    {"load_id": load, "pipeline_key": f"pipeline-{pipeline:02}", "task_id": "changed", "packet": load},
-                ]
-            )
-    with catalog_database.begin() as connection:
-        connection.execute(text("INSERT INTO atlas_packets VALUES (:load_id,:pipeline_key,:task_id,:packet)"), packets)
-    statements = []
-
-    def query(sql, parameters):
-        statements.append((sql, parameters))
-        return catalog_query(sql, parameters)
-
-    actual = retained_packet_checksums(query)
-    expected = []
-    for pipeline in sorted({row["pipeline_key"] for row in packets}):
-        variants = sorted(
-            {
-                (row["task_id"], hashlib.md5(row["packet"].encode()).hexdigest())
-                for row in packets
-                if row["pipeline_key"] == pipeline
-            }
-        )
-        expected.append(
-            {
-                "pipeline_key": pipeline,
-                "packets": len(variants),
-                "checksum": hashlib.md5("".join(digest for _, digest in variants).encode()).hexdigest(),
-            }
-        )
-    assert actual == expected
-    checksums = [(sql, values) for sql, values in statements if "md5(packet)" in sql]
-    assert len(checksums) == 2
-    assert all(0 < len(values) <= HISTORY_PIPELINE_BATCH for _, values in checksums)
-    assert {key for _, values in checksums for key in values.values()} == {row["pipeline_key"] for row in packets}
 
 
 def catalog_backend_map(catalog: CurationCatalog) -> BackendSurvey:
@@ -338,11 +236,7 @@ def catalog_backend_map(catalog: CurationCatalog) -> BackendSurvey:
                     else {}
                 ),
                 role_backend_assignments={},
-                grading_environment=(
-                    source.declaration.grading_environment.model_dump(mode="json")
-                    if source.declaration.grading_environment is not None
-                    else None
-                ),
+                grading_environment=(source.declaration.model_dump(mode="json").get("grading_environment")),
             )
             for source in catalog.sources(snapshot.snapshot_id)
         ],
@@ -364,6 +258,20 @@ def catalog_identity_map(catalog: CurationCatalog) -> SourceIdentitySurvey:
         groups=[],
         judge=None,
     )
+
+
+def test_loader_refuses_an_incomplete_lifecycle_inventory_before_selecting_the_load(catalog_query, tmp_path):
+    root = str(tmp_path / "incomplete-lifecycle")
+    publish_sample(root, "snapshot")
+    catalog = CurationCatalog(root)
+    before = catalog_query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
+    # The frozen-lifecycle guard runs before staging, so an empty inventory is
+    # refused there first: every source is absent from the frozen lifecycle.
+    with pytest.raises(ValueError, match="Frozen payload/lifecycle mismatch"):
+        load_surveyed_catalog(
+            catalog, catalog_query, catalog_backend_map(catalog), catalog_identity_map(catalog), lifecycle=()
+        )
+    assert catalog_query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"] == before
 
 
 @pytest.mark.parametrize("decision_status", [None, "Pending", "Excluded"])
@@ -434,15 +342,73 @@ def test_retained_rows_require_a_user_decision_before_consumer_status_changes(
         },
     )
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        unchanged = {row["id"]: row for row in client.get("/source-statuses").json()["sources"]}
+    assert unchanged["Marin:bespoke"]["status"] == "Available"
+    # The expected decisions, declared explicitly: the advisory finding rides the
+    # lifecycle row for the bespoke source whatever the ruling, and only an
+    # approved Excluded ruling changes the status and carries its typed claim.
+    catalog = CurationCatalog(root)
+    declarations = {source.id: source.declaration for source in catalog.sources("combined")}
+    expected_rows = []
+    for source_id, declaration in declarations.items():
+        expected_rows.append(
+            LifecycleRow(
+                id=source_id,
+                display_name=declaration.display_name,
+                status=(
+                    SourceStatus.EXCLUDED
+                    if source_id == "Marin:bespoke" and decision_status == "Excluded"
+                    else SourceStatus.AVAILABLE
+                ),
+                stage=None,
+                owner=None,
+                exclusion_claims=(
+                    (
+                        ExclusionClaim(
+                            reason=ExclusionReason.CONSUMER_REJECTED,
+                            evidence=ExclusionEvidence(
+                                kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                                message="fixture user ruling for this source",
+                                expected="consumer-receipt",
+                            ),
+                        ),
+                    )
+                    if source_id == "Marin:bespoke" and decision_status == "Excluded"
+                    else tuple(declaration.exclusion_claims)
+                ),
+                consumer_findings=(
+                    (ConsumerReason.TOOL_UNREGISTERED,)
+                    if source_id == "Marin:bespoke"
+                    else tuple(declaration.consumer_findings)
+                ),
+                intended_use=declaration.intended_use,
+                data_restriction=declaration.data_restriction,
+                content_withheld=False,
+                method_tags=(SourceMethod.RL,),
+                notes=declaration.notes,
+            )
+        )
+    assert load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        catalog_backend_map(catalog),
+        catalog_identity_map(catalog),
+        lifecycle=tuple(expected_rows),
+    )["changed"]
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         table = {row["id"]: row for row in client.get("/sources", params={"projection": "table"}).json()["sources"]}
         compact = {row["id"]: row for row in client.get("/source-statuses").json()["sources"]}
-    assert table["Marin:bespoke"]["status"] == compact["Marin:bespoke"]["status"] == (decision_status or "Available")
+    assert (
+        table["Marin:bespoke"]["status"]
+        == compact["Marin:bespoke"]["status"]
+        == ("Excluded" if decision_status == "Excluded" else "Available")
+    )
     assert (
         table["Marin:bespoke"]["consumer_findings"]
         == compact["Marin:bespoke"]["consumer_findings"]
         == [ConsumerReason.TOOL_UNREGISTERED.value]
     )
-    if decision_status is None:
+    if decision_status != "Excluded":
         assert table["Marin:bespoke"]["filtration"] == before["Marin:bespoke"]["filtration"]
     else:
         assert table["Marin:bespoke"]["filtration"]["admitted_count"] == (0 if decision_status == "Excluded" else None)
@@ -472,9 +438,11 @@ def test_status_inventory_matches_source_statuses_without_loading_task_evidence(
         "data_restriction",
         "intended_use",
         "method_tags",
-        "updated_at",
     )
-    assert compact["sources"] == [{key: source.get(key) for key in fields} for source in complete["sources"]]
+    assert [{key: source.get(key) for key in fields} for source in compact["sources"]] == [
+        {key: source.get(key) for key in fields} for source in complete["sources"]
+    ]
+    assert compact["counts"] == complete["counts"] == {"Available": 1, "Pending": 0, "Excluded": 0, "Deprecated": 0}
     assert compact["snapshot_id"] == complete["snapshot_id"]
     assert compact["synced_at"] == complete["synced_at"]
 
@@ -548,15 +516,14 @@ def test_catalog_upgrade_materializes_summaries_and_new_load_refreshes_results(
         )
 
 
-def test_filtered_zero_is_visible_without_admission_and_positive_output_still_needs_census(
+def test_filtered_zero_is_excluded_and_positive_output_without_census_is_pending(
     catalog_database, catalog_query, tmp_path
 ):
     root = str(tmp_path / "filtered")
     for retained in (0, 1):
         declaration = filtered_declaration(retained)
         if retained:
-            # A positive retained population that still needs admission stays Available;
-            # Excluded rows load as metadata without population admission.
+            # The loader must remove admission until the current population is qualified.
             declaration = declaration.model_copy(update={"status": "Available"})
         snapshot_id = f"filtered-{retained}"
         source = SnapshotSource(
@@ -580,12 +547,60 @@ def test_filtered_zero_is_visible_without_admission_and_positive_output_still_ne
                 tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id=snapshot_id).model_dump())
         catalog = CurationCatalog(root)
         if retained:
-            with pytest.raises(ValueError, match="Admission census belongs to another current population"):
-                load_catalog(catalog, catalog_query)
-            continue
-        load_catalog(catalog, catalog_query)
+            # The expected decision, declared explicitly: the loader holds an
+            # admitted-but-unqualified population Pending on Measurements with
+            # both typed admission claims, and the count evidence names none.
+            expected = LifecycleRow(
+                id=declaration.id,
+                display_name=declaration.display_name,
+                status=SourceStatus.PENDING,
+                stage=PendingStage.MEASUREMENTS_PENDING,
+                owner="fixture-pending-owner",
+                pending_claims=(
+                    PendingClaim(
+                        reason=PendingReason.EXAMPLES_UNMEASURED,
+                        evidence=ExclusionEvidence(
+                            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                            message="Admission projection examples=None, filtration='pending'",
+                            expected="count-evidence",
+                        ),
+                    ),
+                    PendingClaim(
+                        reason=PendingReason.FILTRATION_INCOMPLETE,
+                        evidence=ExclusionEvidence(
+                            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                            message="Admission projection examples=None, filtration='pending'",
+                            expected="admission-receipt",
+                        ),
+                    ),
+                ),
+                intended_use=declaration.intended_use,
+                data_restriction=declaration.data_restriction,
+                content_withheld=False,
+                method_tags=(SourceMethod.RL,),
+                notes=declaration.notes,
+            )
+            load_surveyed_catalog(
+                catalog,
+                catalog_query,
+                catalog_backend_map(catalog),
+                catalog_identity_map(catalog),
+                lifecycle=(expected,),
+            )
+        else:
+            load_catalog(catalog, catalog_query)
         with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
             row = client.get("/sources").json()["sources"][0]
+            if retained:
+                lifecycle = client.get("/source-statuses").json()
+                assert row["status"] == lifecycle["sources"][0]["status"] == "Pending"
+                assert lifecycle["counts"] == {"Available": 0, "Pending": 1, "Excluded": 0, "Deprecated": 0}
+                assert {claim["reason"] for claim in lifecycle["sources"][0]["pending_claims"]} == {
+                    "examples-unmeasured",
+                    "filtration-incomplete",
+                }
+                assert row["filtration"]["example_count"] is None
+                continue
             assert row["filtration"]["state"] == "excluded"
             assert row["filtration"]["admitted_count"] == 0
             assert row["status"] == "Excluded"
@@ -593,7 +608,7 @@ def test_filtered_zero_is_visible_without_admission_and_positive_output_still_ne
             assert detail["filtration"] == row["filtration"]
             assert detail["declaration"]["oracle_filtration"] == declaration.oracle_filtration.model_dump(mode="json")
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
-        assert client.get("/sources").json()["snapshot_id"] == "filtered-0"
+        assert client.get("/sources").json()["snapshot_id"] == "filtered-1"
 
 
 def test_backend_survey_refresh_and_failed_staging_preserve_selected_map(catalog_database, catalog_query, tmp_path):
@@ -772,9 +787,12 @@ def test_source_cache_reuses_unchanged_evidence_and_invalidates_previous_pin_cou
             connection.execute(text("SELECT declaration FROM atlas_sources WHERE id='Marin:cached'")).scalar_one()
         )
     observation = count_evidence(declaration, oracle_tasks=0, blocked=1)
-    monkeypatch.setattr(
-        "infra.marina.apps.rl_data_catalog.server.app.SOURCE_COUNTS",
-        json.dumps({"version": 1, "sources": [observation.model_dump(mode="json")]}),
+    load_surveyed_catalog(
+        CurationCatalog(root),
+        catalog_query,
+        catalog_backend_map(CurationCatalog(root)),
+        catalog_identity_map(CurationCatalog(root)),
+        source_counts=SourceCounts(sources=(observation,)),
     )
     deny_evidence_read = False
 
@@ -807,10 +825,8 @@ def test_source_cache_reuses_unchanged_evidence_and_invalidates_previous_pin_cou
                     ),
                     {"revision": json.dumps("e" * 40)},
                 )
-            changed = client.get("/sources", params={"projection": "table"}).json()["sources"][0]
-            assert changed["dataset_revision"] == "e" * 40
-            assert changed["filtration"]["admitted_count"] is None
-            assert changed["filtration"]["example_count"] is None
+            with pytest.raises(ValidationError, match="AvailableAdmission"):
+                client.get("/sources", params={"projection": "table"})
     finally:
         observed_engine.dispose()
 
@@ -1423,6 +1439,7 @@ def test_curriculum_precomputed_population_samples_pagination_and_atomic_load(
                     "jsonb_set(declaration, '{dataset_revision}', '\"new-current-pin\"'::jsonb)"
                 )
             )
+            connection.execute(text("UPDATE atlas_source_lifecycle SET status='Pending',stage='Measurements pending'"))
         # The stale-pin projection names the last-computed revision instead of clearing:
         # the alignment exists but predates the pin, so it cannot present as current.
         stale = {
@@ -1546,6 +1563,237 @@ def test_source_list_reads_materialized_areas_while_statistics_are_locked(catalo
                 assert client.get("/sources").json() == before
         finally:
             event.remove(catalog_database, "begin", bounded_lock_wait)
+
+
+@pytest.mark.parametrize("claim_only", [False, True])
+def test_release_load_keeps_unpopulated_excluded_inventory_without_fingerprint(
+    catalog_database, catalog_query, tmp_path, claim_only
+):
+    root = str(tmp_path / "inventory")
+    publish_sample(root, "population")
+    catalog = CurationCatalog(root)
+    populated = next(catalog.sources("population"))
+    excluded_id = "Marin:metadata"
+    declaration = SourceDeclaration.model_validate(
+        {
+            **populated.declaration.model_dump(mode="json"),
+            "id": excluded_id,
+            "display_name": source_display_name(excluded_id),
+            "upstream_dataset": "metadata",
+            "status": "Excluded",
+            "task_count": 0,
+            "actor_census_input": None,
+            "consumer_receipt": None,
+            "within_source_dedup": (
+                deduplication_evidence(FIXTURE_DATASET, FIXTURE_REVISION, "1", 0).model_dump(mode="json")
+            ),
+            "exclusion_claims": [
+                {
+                    "reason": "environment-artifact-missing",
+                    "evidence": {
+                        "kind": "missing-artifact",
+                        "message": "No population was published.",
+                        "expected": "population-release-receipt",
+                    },
+                }
+            ],
+        }
+    )
+    if claim_only:
+        declaration = MetadataSourceDeclaration.model_validate(
+            {
+                **{
+                    key: value
+                    for key, value in declaration.model_dump(mode="json").items()
+                    if key in MetadataSourceDeclaration.model_fields
+                },
+                "dataset_id": None,
+                "dataset_revision": None,
+                "url": None,
+                "pipeline": None,
+                "task_count": None,
+                "intended_use": None,
+                "data_restriction": "private_always",
+            }
+        )
+    excluded = populated.model_copy(
+        update={
+            "snapshot_id": "combined",
+            "id": excluded_id,
+            "declaration": declaration,
+            "assessment_key": None,
+            "latest_attempt_key": None,
+            "latest_attempt_status": AssessmentStatus.SKIPPED,
+            "curation": None,
+        }
+    )
+    with DataStore.open(root, writer_id="inventory") as store:
+        register_catalog(store)
+        with store.transaction() as tx:
+            tx.table(INVENTORY).extend(
+                [
+                    populated.model_copy(update={"snapshot_id": "combined"}).model_dump(mode="json"),
+                    excluded.model_dump(mode="json"),
+                ]
+            )
+            tx.table(SNAPSHOTS).add(
+                CatalogSnapshot(
+                    snapshot_id="combined",
+                    created_at="2026-11-28T00:00:00Z",
+                    source_count=2,
+                ).model_dump()
+            )
+            tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id="combined").model_dump())
+    catalog = CurationCatalog(root)
+    prior, target = "a" * 32, "b" * 32
+    catalog_query(
+        "INSERT INTO atlas_loads(load_id,catalog_root,snapshot_id,created_at) "
+        "VALUES (:load,'prior','prior','2026-11-27T00:00:00Z')",
+        {"load": prior},
+    )
+    catalog_query("UPDATE atlas_current SET load_id=:load WHERE name='latest'", {"load": prior})
+    backend = catalog_backend_map(catalog)
+    identities = catalog_identity_map(catalog).model_copy(update={"fingerprints": {populated.id: None}})
+
+    def seal(name, document):
+        path = tmp_path / (name + ".json")
+        raw = json.dumps(document).encode()
+        path.write_bytes(raw)
+        return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+
+    binding = populated.declaration.actor_census_input
+    assert binding is not None
+    inventory = SampleInventory(
+        source_id=populated.id,
+        dataset_id=binding.dataset_id,
+        dataset_revision=binding.dataset_revision,
+        converter_version=binding.converter_version,
+        input_artifact="https://example.test/population",
+        task_specs_sha256=binding.task_specs_sha256,
+        scanned_task_specs_sha256="f" * 64,
+        retained_tasks=3,
+        sample_seed=0,
+        sample_size=3,
+        panel_path="https://example.test/panel",
+        panel_sha256="b" * 64,
+        evidence_url="https://example.test/inventory",
+        oracle_tasks=0,
+        execution_qualification="not_assessed",
+    )
+    observation = count_evidence(populated.declaration, 0, 0).model_dump(mode="json")
+    observation["actorless_policy"] = {
+        "uri": "https://example.test/actorless",
+        "sha256": "b02c3b3565e4baee24092fd6faa5c24da54c8712576f6a16e2b979e9e22da118",
+    }
+    census = seal(
+        "census",
+        {
+            "sources": 2,
+            "results": [
+                {
+                    "source_id": populated.id,
+                    "declaration": populated.declaration.model_dump(mode="json"),
+                    "inventory": inventory.model_dump(mode="json"),
+                    "inventory_reference": seal("inventory", inventory.model_dump(mode="json")).model_dump(),
+                    "oracle_tasks": 0,
+                    "static_blocked_tasks": 0,
+                    "static_reason_counts": {},
+                    "static_audit": observation["static_audit"],
+                },
+                {
+                    "source_id": excluded.id,
+                    "declaration": excluded.declaration.model_dump(mode="json"),
+                    "inventory": None,
+                },
+            ],
+        },
+    )
+    inputs = CatalogLoadInputs(
+        release_id="fixture",
+        census=census,
+        prior_source_counts=seal("counts", {"version": 1, "sources": [observation]}),
+        lifecycle=lifecycle_inventory(
+            {row.id: row.declaration.model_dump(mode="json") for row in catalog.sources("combined")}, (), ()
+        ),
+        prior_load_id=prior,
+        target_load_id=target,
+        snapshot_id="combined",
+        source_revision="test",
+        catalog_root=root,
+        receipt_root=str(tmp_path / "release"),
+        publication=seal(
+            "publication",
+            {
+                "backend": seal("backend", backend.model_dump(mode="json")).model_dump(),
+                "identity": seal("identity", identities.model_dump(mode="json")).model_dump(),
+            },
+        ),
+        staging={
+            "contracts": seal("contracts", {"contracts": []}),
+            "prior_qc_completion": seal(
+                "browse",
+                {
+                    "status": "PASS",
+                    "source_count": 0,
+                    "target_load_id": target,
+                    "source_load_id": prior,
+                    "results": [],
+                },
+            ),
+            "fresh_qc_index": seal("qc", {"load_id": target, "snapshot_id": "combined", "receipts": []}),
+            "history_receipt": seal(
+                "history",
+                {
+                    "load_id": target,
+                    "prior_load_id": prior,
+                    "selected_pointer_changed": False,
+                    "prior_assessment_headers": 0,
+                    "prior_item_count": 1,
+                },
+            ),
+        },
+        expected_source_count=2,
+        expected_contract_count=0,
+        expected_contract_tasks=0,
+        expected_selected_panels=0,
+        expected_browse_source_count=0,
+        measured_module=__file__,
+        measured_revision="test",
+        measured_sha256=hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest(),
+        measured_schema_sha256=backend.schema_sha256,
+    )
+    result = run_catalog_load(
+        inputs,
+        dry_run=False,
+        query=catalog_query,
+        query_factory=lambda: catalog_query,
+        retain=lambda *args: {},
+        coverage_publisher=lambda *args: {},
+        compatibility_probe_factory=lambda query, **_: (lambda load_id, snapshot_id: {"served_sources": 2}),
+        hosted_smoke=lambda payload: {"served_sources": 2, "snapshot_id": payload["snapshot_id"]},
+        feeds=(tmp_path / "alerts.jsonl",),
+    )
+    assert result["result"]["counts"]["sources"] == 2
+    assert catalog_query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"] == [{"load_id": target}]
+    row = catalog_query(
+        "SELECT source_fingerprint,declaration->>'status' AS status FROM atlas_sources "
+        "WHERE load_id=:load AND id=:id",
+        {"load": target, "id": excluded_id},
+    )["rows"][0]
+    assert row == {"source_fingerprint": None, "status": "Excluded"}
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        statuses = client.get("/source-statuses").json()
+        metadata = next(row for row in client.get("/sources").json()["sources"] if row["id"] == excluded_id)
+        assert metadata["status"] == "Excluded" and statuses["counts"]["Excluded"] == 1
+        if claim_only:
+            assert metadata["filtration"]["state"] == "unmeasured"
+            assert metadata["filtration"]["example_count"] is None
+            assert metadata["dataset_revision"] is None and metadata["intended_use"] is None
+            assert metadata["data_restriction"] == "private_always"
+    missing_population = identities.model_copy(update={"fingerprints": {}})
+    with pytest.raises(ValueError, match="declared populations"):
+        load_surveyed_catalog(catalog, catalog_query, backend, missing_population)
+    assert catalog_query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"] == [{"load_id": target}]
 
 
 def test_atlas_load_serves_grades_packets_and_archive_without_object_storage(
@@ -1859,10 +2107,23 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
         assert sources["Marin:eval"]["issue_rate"] == 0.0
         assert sources["Marin:required"]["intended_use"] == "train"
 
-    # A declaration without a Use no longer serves as free text: the loader
-    # refuses it at admission, so no row can reach the page without a typed
-    # SourceUse value.
+    # A missing Use prevents qualification; the lifecycle writer records Pending.
     root = str(tmp_path / "lexical-historical")
+    historical_declaration = SourceDeclaration.model_validate(
+        {
+            **historical,
+            "id": "Marin:historical",
+            "display_name": source_display_name("Marin:historical"),
+            "consumer_receipt": (
+                consumer_receipt("Marin:historical", benchmark_train.actor_census_input).model_dump(mode="json")
+            ),
+            "upstream_dataset": "historical",
+            "is_benchmark": True,
+            "license_receipt": fixture_license(
+                "Marin:historical", historical["dataset_id"], historical["dataset_revision"]
+            ),
+        }
+    )
     with DataStore.open(root, writer_id="lexical-historical") as store:
         register_catalog(store)
         with store.transaction() as tx:
@@ -1870,23 +2131,7 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
                 SnapshotSource(
                     snapshot_id="lexical-historical",
                     id="Marin:historical",
-                    declaration=SourceDeclaration.model_validate(
-                        {
-                            **historical,
-                            "id": "Marin:historical",
-                            "display_name": source_display_name("Marin:historical"),
-                            "consumer_receipt": (
-                                consumer_receipt("Marin:historical", benchmark_train.actor_census_input).model_dump(
-                                    mode="json"
-                                )
-                            ),
-                            "upstream_dataset": "historical",
-                            "is_benchmark": True,
-                            "license_receipt": fixture_license(
-                                "Marin:historical", historical["dataset_id"], historical["dataset_revision"]
-                            ),
-                        }
-                    ),
+                    declaration=historical_declaration,
                     assessment_key=None,
                     latest_attempt_key=None,
                     latest_attempt_status="skipped",
@@ -1900,10 +2145,53 @@ def test_loaded_lexical_evidence_drives_contamination_states(catalog_database, c
                 ).model_dump()
             )
             tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id="lexical-historical").model_dump())
-    # No previously-available seeding: the row is a new Available admission and the
-    # declaration-license gate must reject it before any grandfathering applies.
-    with pytest.raises(ValueError, match="Admission requires an explicit intended_use"):
-        load_catalog(CurationCatalog(root), catalog_query)
+    catalog = CurationCatalog(root)
+    # The expected decision, declared explicitly: a missing Use prevents
+    # qualification, so the lifecycle writer records the historical row Pending
+    # on Measurements with both typed admission claims.
+    historical_expected = LifecycleRow(
+        id="Marin:historical",
+        display_name=source_display_name("Marin:historical"),
+        status=SourceStatus.PENDING,
+        stage=PendingStage.MEASUREMENTS_PENDING,
+        owner="fixture-pending-owner",
+        pending_claims=(
+            PendingClaim(
+                reason=PendingReason.EXAMPLES_UNMEASURED,
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                    message="Admission projection examples=None, filtration='pending'",
+                    expected="count-evidence",
+                ),
+            ),
+            PendingClaim(
+                reason=PendingReason.FILTRATION_INCOMPLETE,
+                evidence=ExclusionEvidence(
+                    kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                    message="Admission projection examples=None, filtration='pending'",
+                    expected="admission-receipt",
+                ),
+            ),
+        ),
+        data_restriction=historical_declaration.data_restriction,
+        content_withheld=False,
+        method_tags=(SourceMethod.RL,),
+        notes=historical_declaration.notes,
+    )
+    load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        catalog_backend_map(catalog),
+        catalog_identity_map(catalog),
+        lifecycle=(historical_expected,),
+    )
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        lifecycle = client.get("/source-statuses").json()
+        row = client.get("/sources").json()["sources"][0]
+        assert row["status"] == lifecycle["sources"][0]["status"] == "Pending"
+        assert lifecycle["counts"] == {"Available": 0, "Pending": 1, "Excluded": 0, "Deprecated": 0}
+        assert row["intended_use"] is None and row["filtration"]["example_count"] is None
+        assert "filtration-incomplete" in {claim["reason"] for claim in lifecycle["sources"][0]["pending_claims"]}
 
 
 def test_loaded_assemblies_keep_inflight_and_uncertain_results_provisional(catalog_database, catalog_query, tmp_path):
@@ -2004,6 +2292,27 @@ def test_a_new_catalog_snapshot_during_import_leaves_the_serving_load_unchanged(
         {"snapshot_id": "first"}
     ]
     assert load_catalog(CurationCatalog(root), catalog_query)["changed"]
+
+
+def test_resuming_selected_load_cannot_rewrite_its_snapshot_provenance(catalog_query, tmp_path):
+    root = str(tmp_path / "catalog")
+    publish_sample(root, "first")
+    catalog = CurationCatalog(root)
+    loaded = load_catalog(catalog, catalog_query)
+    selected = loaded["load_id"]
+    publish_sample(root, "next")
+    catalog = CurationCatalog(root)
+    with pytest.raises(ValueError, match="catalog load is immutable"):
+        load_surveyed_catalog(
+            catalog,
+            catalog_query,
+            catalog_backend_map(catalog),
+            catalog_identity_map(catalog),
+            resume_load_id=selected,
+        )
+    assert catalog_query("SELECT l.snapshot_id FROM atlas_current c JOIN atlas_loads l USING(load_id)", {})["rows"] == [
+        {"snapshot_id": "first"}
+    ]
 
 
 def test_atlas_selection_preserves_a_load_started_after_its_cutover(catalog_query, tmp_path):
@@ -2552,6 +2861,7 @@ def test_difficulty_archive_load_and_source_pin_change_preserve_history(
             ),
             {"id": declaration.id, "declaration": declaration.model_dump_json()},
         )
+        stage_fixture_lifecycle(connection, "difficulty")
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         source = client.get("/sources").json()["sources"][0]
         model = source["difficulty"]["models"][0]
@@ -2591,6 +2901,10 @@ def test_difficulty_archive_load_and_source_pin_change_preserve_history(
             connection.execute(
                 text("UPDATE atlas_sources SET declaration=CAST(:value AS JSONB)"), {"value": json.dumps(changed)}
             )
+            if changed_input == "population":
+                connection.execute(
+                    text("UPDATE atlas_source_lifecycle SET status='Pending',stage='Measurements pending'")
+                )
         source = client.get("/sources").json()["sources"][0]
         assert all(row["solve_rate"] is None for row in source["difficulty"]["models"])
         assert source["difficulty"]["historical"][0]["measurement_id"] == measurement.measurement_id
@@ -2755,6 +3069,14 @@ def test_preview_bundles_current_count_evidence_into_the_served_api(
         }
     count_file = tmp_path / "counts.json"
     count_file.write_text(json.dumps({"version": 1, "sources": [observation]}))
+    catalog = CurationCatalog(root)
+    load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        catalog_backend_map(catalog),
+        catalog_identity_map(catalog),
+        source_counts=SourceCounts.model_validate_json(count_file.read_bytes()),
+    )
     output = tmp_path / "preview"
     prepare_preview(Path(__file__).resolve().parents[3], output, source_counts=count_file)
     # the sealed preview ships prebuilt assets and omits build_command: the
@@ -2764,7 +3086,7 @@ def test_preview_bundles_current_count_evidence_into_the_served_api(
     assert "build_command" not in staged_manifest
     assert (output / "dist/index.html").exists()
     extras = json.loads((output / "dist/measurements/source-status-extras.json").read_text())
-    assert extras["stages"], "the source build must have generated the status extras"
+    assert "pending" not in extras and "metadata_exclusions" not in extras
     provenance = json.loads((output / "dist/bundled-model-provenance.json").read_text())["build_command"]
     assert provenance["prebuilt"] is True and "omits build_command" in provenance["transformation"]
     package = read_applet_package(package_applet(output))
@@ -2985,9 +3307,17 @@ def test_frozen_catalog_projects_measured_math_folds_and_directional_notes(catal
             declaration = {
                 **template["declaration"],
                 "id": source["id"],
+                "display_name": source_display_name(source["id"]),
+                "task_count": source["task_count"],
+                "actor_census_input": {
+                    **template["declaration"]["actor_census_input"],
+                    "measured_tasks": source["task_count"],
+                },
                 "within_source_dedup": {
                     **template["declaration"]["within_source_dedup"],
+                    "raw_count": source["task_count"],
                     "unique_count": source["task_count"],
+                    "within_source_duplicates": 0,
                 },
             }
             connection.execute(
@@ -3008,6 +3338,7 @@ def test_frozen_catalog_projects_measured_math_folds_and_directional_notes(catal
                 },
             )
         connection.execute(text("DELETE FROM atlas_sources WHERE id = :id"), {"id": template["id"]})
+        stage_fixture_lifecycle(connection, template["load_id"])
         for review in evidence["reviews"]:
             connection.execute(
                 text("INSERT INTO atlas_duplicate_reviews VALUES (:load_id, :left, :right, CAST(:review AS JSONB))"),
@@ -3104,7 +3435,7 @@ def test_confidence_export_reconciles_real_source_vectors_at_every_level(tmp_pat
         assert totals["subject_only"] == [0, 100]
 
 
-def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalog_database, catalog_query, tmp_path):
+def test_overlap_refresh_binds_frozen_inputs_and_serves_selected_measurement(catalog_database, catalog_query, tmp_path):
     root = str(tmp_path / "catalog")
     publish_sample(root, "frozen")
     load_catalog(CurationCatalog(root), catalog_query)
@@ -3137,9 +3468,17 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
             declaration = {
                 **template["declaration"],
                 "id": source["id"],
+                "display_name": source_display_name(source["id"]),
+                "task_count": source["task_count"],
+                "actor_census_input": {
+                    **template["declaration"]["actor_census_input"],
+                    "measured_tasks": source["task_count"],
+                },
                 "within_source_dedup": {
                     **template["declaration"]["within_source_dedup"],
+                    "raw_count": source["task_count"],
                     "unique_count": source["task_count"],
+                    "within_source_duplicates": 0,
                 },
             }
             connection.execute(
@@ -3160,6 +3499,7 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
                 },
             )
         connection.execute(text("DELETE FROM atlas_sources WHERE id=:source"), {"source": template["id"]})
+        stage_fixture_lifecycle(connection, template["load_id"])
     # An empty Parquet population still has a pinned manifest path and digest.
     empty_fingerprint = SourceFingerprint(
         version=1,
@@ -3198,6 +3538,7 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
                 )
             },
         )
+        stage_fixture_lifecycle(connection, template["load_id"])
     fingerprints["Marin:empty"] = None
     survey = {
         "version": 1,
@@ -3231,13 +3572,10 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
                 "source": evidence["sources"][0]["id"],
             },
         )
-    before = catalog_state(catalog_query)
+    catalog_query("SELECT atlas_seal_load('catalog', :load)", {"load": template["load_id"]})
     first = load_identity(reference, catalog_query)
     assert first["excluded_empty_sources"] == ["Marin:empty"]
     assert load_identity(reference, catalog_query) == first
-    after = catalog_state(catalog_query)
-    assert before["archives"] == after["archives"]
-    assert before["packets"] == after["packets"]
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         rows = {row["id"]: row for row in client.get("/sources").json()["sources"]}
         assert rows["AI-MO:numina_math"]["duplicate_group"] is None
@@ -3912,22 +4250,24 @@ def _source_load_row(catalog_query: AppletQuery, load_id: str, source_id: str) -
     return row[0]
 
 
-def test_new_verify_source_materializes_as_pending_with_marker(catalog_database, catalog_query, tmp_path):
-    """A new admission whose only positive production outcome is VERIFY loads as Pending."""
+def test_new_verify_source_is_available_with_evidence(catalog_database, catalog_query, tmp_path):
+    """A new source with a positive VERIFY outcome is Available and keeps the survey evidence."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "new-verify", source_id="Marin:newverify")
     catalog = CurationCatalog(root)
-    flipped = _verify_pending_survey(catalog_backend_map(catalog), "Marin:newverify")
+    flipped = _verify_pending_survey(catalog_backend_map(catalog), "Marin:newverify").model_copy(
+        update={"snapshot_id": "prior-source-revision", "catalog_root": "prior:catalog"}
+    )
     result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
     row = _source_load_row(catalog_query, result["load_id"], "Marin:newverify")
-    assert row["status"] == "Pending"
-    assert "Backend verification pending" in row["notes"]
+    assert row["status"] == "Available"
     assert row["backend_verification_pending"] == ["daytona", "iris", "local"]
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         served = next(
             source for source in client.get("/source-statuses").json()["sources"] if source["id"] == "Marin:newverify"
         )
-        assert served["stage"] == "Backend verification pending"
+        assert served["stage"] is None
+        assert served["status"] == "Available"
 
 
 def test_admitted_source_stays_available_when_every_production_backend_is_verify(
@@ -4022,33 +4362,39 @@ def _unsupported_profile_survey(
     )
 
 
-def test_grader_profile_conflict_ships_as_typed_pending(catalog_database, catalog_query, tmp_path):
-    """A source whose grader needs network under deny defaults loads as Pending with the stage note."""
+def test_declared_grader_network_is_available_with_survey_evidence(catalog_database, catalog_query, tmp_path):
+    """Declared grader network needs do not create a separate profile gate."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "profile-conflict", source_id="Marin:orshape")
     catalog = CurationCatalog(root)
-    flipped = _unsupported_profile_survey(catalog, "Marin:orshape", grader_demands_network=True)
+    flipped = _unsupported_profile_survey(catalog, "Marin:orshape", grader_demands_network=True).model_copy(
+        update={"snapshot_id": "prior-source-revision", "catalog_root": "prior:catalog"}
+    )
     result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
     row = _source_load_row(catalog_query, result["load_id"], "Marin:orshape")
-    assert row["status"] == "Pending"
-    assert "Backend profile pending: grader needs network allow." in row["notes"]
-    # no VERIFY cells here: the marker stays unset; the typed stage note is the visibility
+    assert row["status"] == "Available"
+    # The original unsupported survey evidence remains visible.
     assert row["backend_verification_pending"] is None
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         served = next(
             source for source in client.get("/source-statuses").json()["sources"] if source["id"] == "Marin:orshape"
         )
-        assert served["stage"] == "Backend profile pending"
+        assert served["stage"] is None
+        assert served["status"] == "Available"
+        details = next(source for source in client.get("/sources").json()["sources"] if source["id"] == "Marin:orshape")
+        assert details["backend_capabilities"]["demands"] == next(
+            row.demands for row in flipped.sources if row.source_id == "Marin:orshape"
+        )
 
 
-def test_all_unsupported_without_a_profile_conflict_still_blocks(catalog_database, catalog_query, tmp_path):
-    """An all-unsupported Available source with no network demand keeps the hard blocker."""
+def test_backend_runtime_fit_does_not_hold_catalog_admission(catalog_database, catalog_query, tmp_path):
+    """Backend feasibility is enforced when executing the declared TaskSpec."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "plain-unsupported", source_id="Marin:plain")
     catalog = CurationCatalog(root)
     flipped = _unsupported_profile_survey(catalog, "Marin:plain", grader_demands_network=False)
-    with pytest.raises(ValueError, match="Backend admission blocked"):
-        load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    assert _source_load_row(catalog_query, result["load_id"], "Marin:plain")["status"] == "Available"
 
 
 def test_docker_build_preparation_gate_ships_as_typed_pending(catalog_database, catalog_query, tmp_path):
@@ -4086,10 +4432,31 @@ def test_docker_build_preparation_gate_ships_as_typed_pending(catalog_database, 
             ]
         }
     )
-    result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    # The expected decision, declared explicitly: the unresolved grader Docker
+    # build context holds the source Pending on Backend preparation, with no
+    # pending claims — the gate is preparation work, not a typed admission claim.
+    declaration = next(source.declaration for source in catalog.sources(catalog.current().snapshot_id))
+    buildgate_expected = LifecycleRow(
+        id="Marin:buildgate",
+        display_name=declaration.display_name,
+        status=SourceStatus.PENDING,
+        stage=PendingStage.BACKEND_PREPARATION_PENDING,
+        owner="fixture-pending-owner",
+        intended_use=declaration.intended_use,
+        data_restriction=declaration.data_restriction,
+        content_withheld=False,
+        method_tags=(SourceMethod.RL,),
+        notes="Grader Docker build context is unresolved; prepare the grader image.",
+    )
+    result = load_surveyed_catalog(
+        catalog,
+        catalog_query,
+        flipped,
+        catalog_identity_map(catalog),
+        lifecycle=(buildgate_expected,),
+    )
     served = _source_load_row(catalog_query, result["load_id"], "Marin:buildgate")
     assert served["status"] == "Pending"
-    assert "Backend preparation pending: the grader Docker build context is unresolved" in served["notes"]
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         served_row = next(
             source for source in client.get("/source-statuses").json()["sources"] if source["id"] == "Marin:buildgate"
@@ -4097,9 +4464,8 @@ def test_docker_build_preparation_gate_ships_as_typed_pending(catalog_database, 
         assert served_row["stage"] == "Backend preparation pending"
 
 
-def test_docker_build_gate_with_other_validation_errors_still_blocks(catalog_database, catalog_query, tmp_path):
-    """An all-unsupported source whose grader fails on something besides the build gate
-    keeps the hard blocker: only the source preparation gate downgrades."""
+def test_network_policy_validation_is_runtime_evidence(catalog_database, catalog_query, tmp_path):
+    """Network policy validation does not create a preparation hold."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "other-gate", source_id="Marin:othergate")
     catalog = CurationCatalog(root)
@@ -4128,8 +4494,8 @@ def test_docker_build_gate_with_other_validation_errors_still_blocks(catalog_dat
             ]
         }
     )
-    with pytest.raises(ValueError, match="Backend admission blocked"):
-        load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    result = load_surveyed_catalog(catalog, catalog_query, flipped, catalog_identity_map(catalog))
+    assert _source_load_row(catalog_query, result["load_id"], "Marin:othergate")["status"] == "Available"
 
 
 def test_new_train_admission_without_lexical_clearance_is_refused(catalog_database, catalog_query, tmp_path):
@@ -4141,8 +4507,8 @@ def test_new_train_admission_without_lexical_clearance_is_refused(catalog_databa
         load_surveyed_catalog(catalog, catalog_query, catalog_backend_map(catalog), catalog_identity_map(catalog))
 
 
-def test_archived_lineage_panel_grandfathered_with_marker(catalog_database, catalog_query, tmp_path):
-    """The SAMPLE pin gate: new ARCHIVED_LINEAGE admissions refuse; grandfathered rows keep the marker."""
+def test_archived_lineage_panel_admits_with_marker(catalog_database, catalog_query, tmp_path):
+    """SAMPLE history remains visible without holding a prepared source."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "stale-panel", source_id="Marin:stalepanel")
     catalog = CurationCatalog(root)
@@ -4180,10 +4546,6 @@ def test_archived_lineage_panel_grandfathered_with_marker(catalog_database, cata
             )
             tx.table(CURRENT).add(CurrentCatalog(name="latest", snapshot_id="stale-panel").model_dump())
     stale_catalog = CurationCatalog(root)
-    with pytest.raises(ValueError, match="older population pin"):
-        load_surveyed_catalog(stale_catalog, catalog_query, survey, catalog_identity_map(stale_catalog))
-    # grandfathering: seed the previous load with the same Available source, then reload
-    seed_previous_available(catalog_database, ["Marin:stalepanel"])
     result = load_surveyed_catalog(stale_catalog, catalog_query, survey, catalog_identity_map(stale_catalog))
     row = _source_load_row(catalog_query, result["load_id"], "Marin:stalepanel")
     assert row["status"] == "Available"
@@ -4237,7 +4599,7 @@ def test_additive_sample_browse_preserves_catalog_and_exposes_raw_reviews(
     catalog_database, catalog_query, tmp_path, shared_batch
 ):
     root = str(tmp_path / "sample-browse")
-    publish_sample(root, "sample-browse")
+    publish_sample(root, "qc:" + "a" * 64)
     load_catalog(CurationCatalog(root), catalog_query)
     catalog_query(
         "UPDATE atlas_sources SET declaration=jsonb_set(declaration,'{independent_qc}',"
@@ -4251,6 +4613,14 @@ def test_additive_sample_browse_preserves_catalog_and_exposes_raw_reviews(
     ][0]
     old_key = before["assessment_key"]
     load_id = before["load_id"]
+    catalog_query(
+        "INSERT INTO atlas_review_current VALUES (:load,'Marin:math',:key,CAST(:receipt AS JSONB))",
+        {
+            "load": load_id,
+            "key": old_key,
+            "receipt": json.dumps({"artifact": {"uri": "s3://fixture/old-panel/.artifact.json", "sha256": "a" * 64}}),
+        },
+    )
     catalog_query(
         "INSERT INTO atlas_sources SELECT (jsonb_populate_record(NULL::atlas_sources, "
         "to_jsonb(s)||jsonb_build_object('id','Marin:unreviewed','assessment_key',NULL))).* "
@@ -4272,6 +4642,7 @@ def test_additive_sample_browse_preserves_catalog_and_exposes_raw_reviews(
         "SELECT * FROM atlas_items WHERE load_id=:load AND pipeline_key=:key ORDER BY task_id",
         {"load": load_id, "key": old_key},
     )["rows"]
+    historical_items = json.loads(json.dumps(items))
     for row in [*populations, *items]:
         row.pop("load_id", None)
         row["pipeline_key"] = key
@@ -4367,6 +4738,21 @@ def test_additive_sample_browse_preserves_catalog_and_exposes_raw_reviews(
         "rows"
     ][0]
     assert after == before
+    assert (
+        catalog_query(
+            "SELECT * FROM atlas_items WHERE load_id=:load AND pipeline_key=:key ORDER BY task_id",
+            {"load": load_id, "key": old_key},
+        )["rows"]
+        == historical_items
+    )
+    unselected = json.loads(json.dumps(staged))
+    unselected["receipt"]["artifact"]["uri"] = "s3://fixture/unselected/.artifact.json"
+    with pytest.raises(ValueError):
+        load_content_reviews(unselected, load_id, "Marin:math", catalog_query)
+    assert catalog_query(
+        "SELECT pipeline_key,receipt FROM atlas_review_current WHERE load_id=:load AND source_id='Marin:math'",
+        {"load": load_id},
+    )["rows"] == [{"pipeline_key": key, "receipt": receipt}]
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         page = client.get("/assessment", params={"source_id": "Marin:math", "defect": "ambiguity"}).json()
         assert page["report"]["evidence"]["total"] == 1

@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__codeelo-v2",
+  "upstream": {
+    "repository": "open-athena/laion__codeelo-v2-53de531c-taskspec-20261124g",
+    "revision": "f54c1cdc1f2733af2e80cdd0aafd82d31f13da8c",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

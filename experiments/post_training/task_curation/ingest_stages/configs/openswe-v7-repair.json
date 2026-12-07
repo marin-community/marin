@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-openswe-tasks-patched-v7-oracle-success-e8190b4c-taskcompendium-20261112",
+    "revision": "6178d686e6b736a9b112f7d06262b488da131ed2",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.openswe.v7_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

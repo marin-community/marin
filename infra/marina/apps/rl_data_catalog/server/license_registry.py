@@ -4,7 +4,7 @@
 """Versioned user decisions; Python packaging preserves this registry in hosted backends."""
 
 LICENSE_BANS = r"""{
-  "version": "2026.11.26.b-license-exceptions.2",
+  "version": "2026.12.02.a-license-exceptions.1",
   "bans": [
     {
       "source_id": "FWeindel:validated-tasks/tmax11-v1.1",
@@ -172,7 +172,20 @@ LICENSE_BANS = r"""{
       ],
       "decided_at": "2026-11-15T17:27:51.574606+00:00",
       "decision_by": "user via coordinator",
-      "issue_url": "https://github.com/marin-community/marin/issues/11497"
+      "issue_url": "https://github.com/marin-community/marin/issues/11497",
+      "exception": {
+        "upstream_revision": "bd2a93551b503a395fadd1a740d957559cfe6f3c",
+        "use": "train",
+        "receipt_sha256": "b1ba6fe35273345a471ced66ac22abfc148e665ebb48599e160292ce53842710",
+        "rationale": "Lifted by user ruling 2026-12-02 (#11497): the pinned RLVR-MATH rows are contained in the upstream combined release allenai/RLVR-GSM-MATH-IF-Mixed-Constraints @ 7dbd180f54, which declares ODC-BY-1.0 for the collection (MIT code notices); the receipt binds that release's pinned primary evidence.",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/allenai/RLVR-GSM-MATH-IF-Mixed-Constraints/resolve/7dbd180f5440c0b90f2944e6efea934b85437a95/README.md",
+          "https://huggingface.co/datasets/allenai/RLVR-GSM-MATH-IF-Mixed-Constraints/resolve/7dbd180f5440c0b90f2944e6efea934b85437a95/ai2_impact_lr_license.md",
+          "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-a/2026.12.02.1/inputs/rlvr-math-licence-lift-receipt-v1.json"
+        ],
+        "decided_at": "2026-12-02T18:30:00-05:00",
+        "decision_by": "user via coordinator (Claude session b610073d)"
+      }
     },
     {
       "source_id": "Evalchemy:aime24",
@@ -448,8 +461,8 @@ LICENSE_BANS = r"""{
     },
     {
       "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
-      "upstream_id": "unverified-origin:2ac88a442692",
-      "upstream_revision": "dc6df1f3f949439ad1fdd27ffa034a913184405c",
+      "upstream_id": "GAIR/OpenSWE",
+      "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
       "classification": "unknown",
       "license_ids": [
         "apache-2.0",
@@ -463,12 +476,24 @@ LICENSE_BANS = r"""{
       ],
       "decided_at": "2026-11-15T17:27:51.574674+00:00",
       "decision_by": "user via coordinator",
-      "issue_url": "https://github.com/marin-community/marin/issues/11497"
+      "issue_url": "https://github.com/marin-community/marin/issues/11497",
+      "exception": {
+        "decided_at": "2026-11-27T00:00:00+00:00",
+        "decision_by": "user via coordinator (Claude session b610073d)",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/open-athena/openswe-oss-keep-only-20261126a/tree/20a87df9d9baddf70572d7f0d236b31e46e1384",
+          "https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7"
+        ],
+        "rationale": "Ruling 48 (2026-11-27): keep-only release only, train use; resolved upstream pinned in evidence.",
+        "receipt_sha256": "30d53f89f82f62d484a663dbd8cf34523374b2d221a22185ae2deefe1e1ae5b1",
+        "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+        "use": "train"
+      }
     },
     {
       "source_id": "TaskTrove:GAIR__OpenSWE__openswe_other",
-      "upstream_id": "unverified-origin:7ec063219ea6",
-      "upstream_revision": "aec964ce07a928fbd7c6ba21e5c1dfbd54e38285",
+      "upstream_id": "GAIR/OpenSWE",
+      "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
       "classification": "unknown",
       "license_ids": [
         "apache-2.0",
@@ -482,7 +507,19 @@ LICENSE_BANS = r"""{
       ],
       "decided_at": "2026-11-15T17:27:51.574676+00:00",
       "decision_by": "user via coordinator",
-      "issue_url": "https://github.com/marin-community/marin/issues/11497"
+      "issue_url": "https://github.com/marin-community/marin/issues/11497",
+      "exception": {
+        "decided_at": "2026-11-29T00:00:00+00:00",
+        "decision_by": "user via coordinator (Claude session b610073d)",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+          "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/base-commit-license-verification-other.json"
+        ],
+        "rationale": "Ruling 48 (2026-11-17), sibling source file, via the later-wave word: train use, verified pin.",
+        "receipt_sha256": "96a4357cafb5df14abe70e7b2d58e5820fe99c384d98f2c445b15a0661a277e7",
+        "upstream_revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+        "use": "train"
+      }
     },
     {
       "source_id": "pafitis:hardmath",

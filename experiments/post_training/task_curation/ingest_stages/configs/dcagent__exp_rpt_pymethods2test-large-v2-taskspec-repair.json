@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2",
+  "upstream": {
+    "repository": "open-athena/pymethods-large-72ea1618-oracle-filter-20261114-v1",
+    "revision": "9bb2b58153faa81e9ef156425be4054cffefe0e4",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_oracle_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

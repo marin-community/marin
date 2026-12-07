@@ -29,6 +29,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -144,14 +145,8 @@ def checker_baseline(phase_document: dict, phase: str = "preflight") -> bytes:
     return raw
 
 
-def checker_work_dir(inputs: ReleaseCheckInputs) -> Path:
-    """The phase's local checker directory: staged inputs, receipt, logs, screenshots."""
-    return Path(inputs.work_root) / f"release-check-{inputs.phase}"
-
-
-def local_checker_paths(inputs: ReleaseCheckInputs) -> dict[str, Path]:
+def local_checker_paths(inputs: ReleaseCheckInputs, work: Path) -> dict[str, Path]:
     """Where the checker reads each staged input and writes its receipt."""
-    work = checker_work_dir(inputs)
     paths = {"receipt": work / CHECKER_RECEIPT_PATTERN.format(phase=inputs.phase)}
     if inputs.phase == "preflight":
         paths["source_counts"] = work / "inputs" / "source-counts.json"
@@ -320,7 +315,8 @@ def run_release_check(
         if inputs.hosted_receipt is not None:
             hosted_document = verify_phase_receipt(inputs.hosted_receipt, "hosted", inputs.source_revision)
             staged["hosted_receipt"] = checker_baseline(hosted_document, "hosted")
-        paths = local_checker_paths(inputs)
+        work = Path(inputs.work_root) / f"release-check-{inputs.phase}" / "attempts" / uuid.uuid4().hex
+        paths = local_checker_paths(inputs, work)
         receipt_path = str(paths["receipt"])
         live = live_applet_module.live_applet(inputs.service_url, inputs.applet_id)
         argv = planned_checker_arguments(inputs, package_document, paths, attested_revision(), live)
@@ -343,9 +339,7 @@ def run_release_check(
         if dry_run:
             alerts.stage_finished(inputs.release_id, "release_check", {"mode": mode, "phase": inputs.phase}, alert_feeds)
             return proof
-        work = checker_work_dir(inputs)
-        if work.exists():
-            raise ValueError(f"checker work directory {work} exists; the checker never overwrites a receipt")
+        work.mkdir(parents=True, exist_ok=False)
         for name, raw in staged.items():
             _stage_local(paths[name], raw)
         (checker if checker is not None else subprocess_checker)(repo_root, argv, receipt_path)

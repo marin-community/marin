@@ -15,7 +15,7 @@ import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, NoReturn
@@ -658,8 +658,33 @@ class VerifyitGrader(BaseModel):
         return self
 
 
-def verifyit_spec(grader: VerifyitGrader) -> Spec:
-    """Build the verifyit specification; in-process modes also pass their mode's validation."""
+def deliverable_roots(output_paths: tuple[str, ...], workspace: str | None) -> tuple[str, ...]:
+    """The task's declared output paths, relative to its working directory.
+
+    An output path equal to the workspace itself resolves to ``.`` (the whole
+    delivered tree); paths under it resolve to their sub-roots. Paths outside
+    the working directory are not deliverable declarations.
+    """
+    if not workspace:
+        return ()
+    prefix = workspace.rstrip("/") + "/"
+    roots = []
+    for path in output_paths:
+        if path == workspace.rstrip("/"):
+            roots.append(".")
+        elif path.startswith(prefix):
+            roots.append(path[len(prefix) :].rstrip("/") or ".")
+    return tuple(roots)
+
+
+def verifyit_spec(grader: VerifyitGrader, *, output_paths: tuple[str, ...] = (), workspace: str | None = None) -> Spec:
+    """Build the verifyit specification; in-process modes also pass their mode's validation.
+
+    The task's declared output paths flow into the pytest spec as deliverable
+    roots: a pytest import failure naming a module under a declared output path
+    grades as a failed submission (score 0), not an InvalidTask environment
+    complaint (the 2026-11-30 shared-grader-bug ruling).
+    """
     try:
         _require_finite_json(grader.parameters)
         if grader.mode == "judge":
@@ -673,7 +698,11 @@ def verifyit_spec(grader: VerifyitGrader) -> Spec:
             return candidate_spec(grader.mode, grader.parameters)
         if "mode" in grader.parameters:
             raise ValueError("Verifier parameters must not override the mode")
-        return spec_from_table({"mode": grader.mode, **grader.parameters})
+        spec = spec_from_table({"mode": grader.mode, **grader.parameters})
+        roots = deliverable_roots(output_paths, workspace)
+        if roots and isinstance(spec, PytestSpec):
+            spec = replace(spec, deliverable_roots=roots)
+        return spec
     except (ValueError, InvalidTask) as error:
         raise ValueError(f"Invalid {grader.mode!r} verifier parameters: {error}") from error
 
@@ -886,6 +915,21 @@ class Boxed(BaseAnswerFormat):
         return TextSubmission(text if boxed is None else boxed)
 
 
+class StatedFormat(BaseAnswerFormat):
+    r"""The whole final assistant message, with no appended answer-format instruction.
+
+    For conversations whose own text already states the answer contract, such as a boxed
+    requirement, an option-letter marker, a JSON schema, or a fenced code block. The
+    solver follows the source's stated contract; the grader reads the whole message.
+    """
+
+    kind: Literal["stated_format"] = "stated_format"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
@@ -948,7 +992,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -997,7 +1041,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 

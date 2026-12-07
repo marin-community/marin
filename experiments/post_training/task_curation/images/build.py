@@ -159,11 +159,12 @@ def environment_artifact(
     )
 
 
-def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
+def compile_lock(requirements: tuple[str, ...], output: Path, *, python_version: str = PYTHON_VERSION) -> None:
     """Compile exact pins into a lock with hashes for the workers' Python version and platform.
 
     Transitive packages resolve to the newest release before ``EXCLUDE_NEWER``, so two builds of one
-    identity resolve the same lock.
+    identity resolve the same lock. ``python_version`` must match the base image's interpreter: a
+    lock compiled for one interpreter cannot install on another (the TaskTrove python:3.10 bases).
     """
     with TemporaryDirectory() as directory:
         source = Path(directory) / "requirements.in"
@@ -179,7 +180,7 @@ def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
                 "--exclude-newer",
                 EXCLUDE_NEWER,
                 "--python-version",
-                PYTHON_VERSION,
+                python_version,
                 "--python-platform",
                 PYTHON_PLATFORM,
                 "--output-file",

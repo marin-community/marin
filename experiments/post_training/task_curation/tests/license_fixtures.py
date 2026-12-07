@@ -6,11 +6,12 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
 
-from experiments.post_training.task_curation import license_binding, reference_data
+from experiments.post_training.task_curation import license_binding, license_resolution, reference_data
 from experiments.post_training.task_curation.datasets.lean import numina
 from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.source import CatalogConfig, RlDataSource
@@ -52,6 +53,30 @@ def with_license[ConfigT: CatalogConfig](source: RlDataSource[ConfigT]) -> RlDat
     )
 
 
+@pytest.fixture
+def pinned_dataset_metadata(monkeypatch):
+    """Pinned metadata and small document reads at the HF network boundary."""
+    repositories = {}
+    fetched = []
+    license_resolution._primary_license.cache_clear()
+
+    def info(_api, repository, revision):
+        documents = repositories[repository, revision]
+        return SimpleNamespace(sha=revision, siblings=[SimpleNamespace(rfilename=name) for name in documents])
+
+    def fetch(url, **_kwargs):
+        path = url.split("/datasets/", 1)[1]
+        repository, location = path.split("/resolve/", 1)
+        revision, filename = location.split("/", 1)
+        fetched.append((repository, revision, filename))
+        return repositories[repository, revision][filename]
+
+    monkeypatch.setattr(license_resolution.HfApi, "dataset_info", info)
+    monkeypatch.setattr(license_resolution, "_fetch", fetch)
+    yield repositories, fetched
+    license_resolution._primary_license.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def isolated_license_bans(monkeypatch, request):
     if request.node.get_closest_marker("data_integration") is not None:
@@ -71,10 +96,10 @@ def isolated_license_registry(monkeypatch, request):
     would touch the network. Binding behavior in the default lane is exercised
     through locally attached fixture receipts and empty reference documents.
     """
-    # The passing-proof cache outlives a single test: clear it so a default-lane test
-    # never inherits a real read from an integration test in the same worker, and an
+    # The derived proofs document's cache outlives a single test: clear it so a default-lane
+    # test never inherits a real read from an integration test in the same worker, and an
     # integration test never inherits an empty isolated read.
-    numina.passing_proofs.cache_clear()
+    numina.proofs_document.cache_clear()
     if request.node.get_closest_marker("data_integration") is not None:
         yield
         return

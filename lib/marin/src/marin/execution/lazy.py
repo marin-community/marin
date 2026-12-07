@@ -226,14 +226,13 @@ class ArtifactStep(Generic[T]):
         return fingerprint_hash(self.fingerprint_payload())
 
     def path(self, prefix: str | None = None) -> str:
-        resolved_prefix = prefix or marin_prefix()
-        # An adopted artifact resolves to its source; a pin to its location; else the
-        # canonical name@version address.
+        # Absolute adopted and pinned locations need no default cluster config.
         location = self.adopt_source if self.adopt_source is not None else self.override_path
-        if location is not None:
-            if _is_relative_path(location):
-                return prefix_join(resolved_prefix, location)
+        if location is not None and not _is_relative_path(location):
             return location
+        resolved_prefix = prefix or marin_prefix()
+        if location is not None:
+            return prefix_join(resolved_prefix, location)
         # The explicit, hash-free ``{prefix}/{name}/{version}`` address.
         return prefix_join(resolved_prefix, f"{self.name}/{self.version}")
 

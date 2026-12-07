@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "1d36806c98ab753d8441835fb5f06d00",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/1d36806c98ab753d8441835fb5f06d00a6cd63fc42b78fbd2a1916ae7f5df2c5.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "9e2ddd32fb7523c86f0fe59abbe434836a5734d2",
+    "sha256": "1d36806c98ab753d8441835fb5f06d00a6cd63fc42b78fbd2a1916ae7f5df2c5"
+  },
+  "retired": [
+    {
+      "evidence_sha256": "534f34d33e600a11e42d22cf66579df7c76e9ce5756b7da77ec214d76edf94d0",
+      "reason": "grader-missing"
+    }
+  ],
+  "source_id": "Nemotron:nemotron_ultra_mopd/hs3_multi"
+}

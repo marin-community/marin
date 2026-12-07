@@ -12,7 +12,7 @@
     const models = [...evidence.difficulty.models, ...evidence.difficulty.historical].filter(model => model.measurement_id);
     const label = node('label', 'Solver measurement ', 'measurement-picker'), select = node('select');
     for (const model of models) {
-      const option = node('option', `${model.solver} · ${model.created_at} · ${model.status}`);
+      const option = node('option', `${model.solver} · ${model.sealed_snapshot_id ? 'aggregate' : (model.created_at || 'date not recorded')} · ${model.status}`);
       option.value = model.measurement_id; select.append(option);
     }
     measurement ||= models[0]?.measurement_id;
@@ -22,6 +22,16 @@
     previous.type = next.type = 'button'; pager.append(previous, next);
     const results = node('section'); $('content').append(pager, results);
     async function render() {
+      const model = models.find(item => item.measurement_id === measurement);
+      $('title').textContent = `Difficulty ${model?.sealed_snapshot_id ? 'aggregate' : 'attempts'} · ${evidence.declaration.display_name}`;
+      pager.hidden = Boolean(model?.sealed_snapshot_id);
+      if (model?.sealed_snapshot_id) {
+        $('message').textContent = model.status === 'measured'
+          ? `Aggregate measurement · ${model.solved}/${model.n} solved · ${(100 * model.solve_rate).toFixed(1)}% solve rate`
+          : `Aggregate measurement · ${model.reason || 'Not measured for this pinned release.'}`;
+        results.replaceChildren(node('p', 'Per-task attempts and rollouts are not attached to this aggregate measurement.'));
+        return;
+      }
       const data = await json(`api/difficulty-attempts?${new URLSearchParams({source_id: source, measurement_id: measurement, limit: PAGE, offset})}`);
       if (contentWithheld(data)) { $('message').textContent = contentWithheldMessage(data); results.replaceChildren(); return; }
       $('message').textContent = data.status === 'not_loaded' ? 'Attempt artifacts have not been loaded for this measurement.'

@@ -4,11 +4,10 @@
 """Submit the acceptance-control jobs for published conversion releases in-region.
 
 The acceptance runs the recorded negative controls against the converted graders
-on the Daytona RL org (the backend the Harbor trials used). The job environment
-carries the org's API key and the judge keys directly: the Daytona SDK and the
-harnesses read plain environment variables, so the launcher resolves each value
-at submission (the RL key from the operator environment, the judge keys through
-GSM first) and the CLI redacts secret-shaped values from its submit record.
+on the Daytona EVAL account (ruling 2026-11-29). The job environment carries the
+eval org's API key and the judge keys: Iris resolves each secret spec at
+submission — the submitting host has ADC, the worker does not — and delivers the
+values as file secrets or environment variables the harnesses read.
 """
 
 import argparse
@@ -18,6 +17,7 @@ import subprocess
 from rigging.secrets import resolve_secret_spec
 
 RAW_SCRIPT = "https://raw.githubusercontent.com/marin-community/marin/{revision}/experiments/post_training/task_curation/run_acceptance.sh"
+EVAL_KEY_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest"
 JUDGE_KEY_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/OPENAI_API_KEY/versions/latest"
 TOGETHER_KEY_SPEC = "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest"
 
@@ -36,13 +36,19 @@ def main() -> None:
     parser.add_argument("--release-repo", required=True, help="The published conversion release repo.")
     parser.add_argument("--job-name", required=True, help="The Iris job name.")
     parser.add_argument("--sample", default="12", help="How many tasks to accept.")
+    parser.add_argument(
+        "--offset", default="0", help="Skip this many tasks before sampling (a mixed cohort's tail family)."
+    )
     parser.add_argument("--cpu", default="8")
     parser.add_argument("--memory", default="32GB")
     parser.add_argument("--disk", default="128GB")
     parser.add_argument("--timeout", default="259200", help="Job timeout in seconds (default: three days).")
     args = parser.parse_args()
 
-    daytona_key = _required_env("DAYTONA_RL_API_KEY", "the Daytona RL org key")
+    # The controls' task machines run on the Daytona EVAL account (ruling
+    # 2026-11-29): Iris resolves the eval key spec at submission — the submitting
+    # host has ADC, the worker does not — and delivers the key to the worker as
+    # a file secret, which is the get_secret path the factory reads first.
     # The judge keys come from GSM; a missing key is a tooling bug, not a reason to skip.
     # The Together key serves the Together-judged harness families (magicoder, the
     # nemotron-gym judged cohorts, cfbench); their graders read it from the host env.
@@ -52,7 +58,8 @@ def main() -> None:
     script_url = RAW_SCRIPT.format(revision=args.revision)
     command = (
         f"mkdir -p /workspace && curl -fsSL {script_url} -o /workspace/run_acceptance.sh && "
-        f"bash /workspace/run_acceptance.sh {args.revision} {args.source_id} {args.release_repo} {args.sample}"
+        f"bash /workspace/run_acceptance.sh {args.revision} {args.source_id} {args.release_repo}"
+        f" {args.sample} {args.offset}"
     )
     argv = [
         "uv",
@@ -65,9 +72,9 @@ def main() -> None:
         "--secret",
         "HF_TOKEN",
         "env:HF_TOKEN",
-        "--env-vars",
-        "DAYTONA_API_KEY",
-        daytona_key,
+        "--secret",
+        "DAYTONA_EVAL_API_KEY",
+        EVAL_KEY_SPEC,
         "--env-vars",
         "DAYTONA_API_URL",
         "https://app.daytona.io/api",

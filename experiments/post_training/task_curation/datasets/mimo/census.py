@@ -22,7 +22,6 @@ from finestore.rl.curation import (
     ActorCensusInput,
     ContentEvidenceReference,
     DatasetRelease,
-    NoOracleExecutabilityPolicy,
     SourceUse,
 )
 from huggingface_hub import hf_hub_download
@@ -53,7 +52,11 @@ from experiments.post_training.task_curation.grading_census import (
 )
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus, SourceTextPopulation
 from experiments.post_training.task_curation.published_census import CensusConfig, measure_population
-from experiments.post_training.task_curation.static_retention import NoOracleSourceContext, collect_static_retention
+from experiments.post_training.task_curation.static_retention import (
+    NO_ORACLE_POLICY,
+    NoOracleSourceContext,
+    collect_static_retention,
+)
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 logger = logging.getLogger(__name__)
@@ -68,14 +71,6 @@ EXPECTED_TASKS = 2501
 EXPECTED_TASKS_PARQUET_SHA256 = "e320474a633072e760e171227c928fd2de6cadde1813771d95ceeeed7d80c05e"
 POPULATION_RECORD = (
     REGIONAL_PREFIX + "/rl-data/atlas/ingest-b/fweindel-mimo-v1/2026.11.23.1/measurements-2026.11.25.3/population-v1"
-)
-NO_ORACLE_POLICY = NoOracleExecutabilityPolicy(
-    decision=ContentEvidenceReference(
-        uri="s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/policy/no-oracle-executability-policy-20261114.md",
-        sha256="028c7dfbc7800350eb6bf1ccb2be61b1810447f3d7fb76596318764c0e2f3953",
-    ),
-    executability_proof_required_for_no_oracle=False,
-    version=1,
 )
 MANIFEST_BOUND_CATALOG_ROOT = "manifest-bound:mimo-repaired-census"
 """The census survey binds no catalog snapshot: the release pins its own manifest scope."""

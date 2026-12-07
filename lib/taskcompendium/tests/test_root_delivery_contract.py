@@ -190,7 +190,10 @@ def test_root_delivery_task_exports_through_the_harbor_adapter(tmp_path) -> None
     bridged = task.model_copy(update={"integrity_contract": None})
     assert unsupported_harbor_contract(bridged) is None
 
-    # A UID-demotion shared contract stays rejected: it needs a different executor.
+    # The shared-source contract is the image-enforced shared-executor opt-in (ruling
+    # 2026-11-28): the shared runner's protected identities and root are enforced by the
+    # image, the in-sandbox protection probe records the evidence, and test-path
+    # tampering stays detection-enforced at grading.
     demotion = task.model_copy(
         update={
             "integrity_contract": SharedIntegrityContract(
@@ -200,7 +203,7 @@ def test_root_delivery_task_exports_through_the_harbor_adapter(tmp_path) -> None
             )
         }
     )
-    assert unsupported_harbor_contract(demotion) == "task_spec_shared_executor_required"
+    assert unsupported_harbor_contract(demotion) is None
 
 
 def test_declared_build_opt_in_exports_root_delivery_tasks_with_their_original_context(tmp_path) -> None:

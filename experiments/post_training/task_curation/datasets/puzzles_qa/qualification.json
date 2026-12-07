@@ -1,0 +1,34 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "44528e65eee00f092ab971a0099f61e6ae4e27ce",
+        "converter_version": "2026.11.13.1",
+        "dataset_id": "open-athena/tasktrove-tasktrove-puzzles-qa-ab46b3ff-retained-20261116-v1",
+        "dataset_revision": "4b557369b6c2db6b0dd00b56c13c8e43ea2fefdb",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/retained-census/2026.11.16.1-r9/ab46b3ff4a2ac6a14bd7/actor/.artifact.json",
+        "measured_tasks": 6921,
+        "task_specs_sha256": "8542395bb886f09d1d075edeecc6e8f6963c9da5dc04fb8336f991bb4957c6a3"
+      },
+      "summary": {
+        "agentic_count": 0,
+        "grader_type_counts": {
+          "exact-match": 3871,
+          "math-verify": 3050
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 6921,
+        "single_turn_count": 6921,
+        "task_count": 6921,
+        "workspace_graded_count": 0
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/derived-contract/2026.11.18.1-r2/ac2a4f24b9a765b71fbc/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "TaskTrove:tasktrove-puzzles-qa",
+  "source_revision": "4b557369b6c2db6b0dd00b56c13c8e43ea2fefdb"
+}

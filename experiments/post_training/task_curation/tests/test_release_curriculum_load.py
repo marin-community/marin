@@ -124,7 +124,7 @@ def test_verify_text_scan_refuses_wrong_handoff(tmp_path):
     }
     inputs = _inputs(tmp_path)
     with pytest.raises(ValueError, match="different handoff"):
-        cul.verify_text_scan(inputs, handoff, inputs.handoff, scan, {"sample_task_count": 7})
+        cul.verify_text_scan(handoff, inputs.handoff, scan, {"sample_task_count": 7})
 
 
 def test_verify_text_scan_refuses_codec_drift(tmp_path):
@@ -142,7 +142,7 @@ def test_verify_text_scan_refuses_codec_drift(tmp_path):
     handoff = json.loads((tmp_path / "handoff.json").read_text())
     scan = json.loads((tmp_path / "text-scan.json").read_text())
     with pytest.raises(ValueError, match="loader codec"):
-        cul.verify_text_scan(inputs, handoff, inputs.handoff, scan, {"sample_task_count": 7})
+        cul.verify_text_scan(handoff, inputs.handoff, scan, {"sample_task_count": 7})
 
 
 def test_dry_run_validates_with_zero_sql(tmp_path):
@@ -182,3 +182,37 @@ def test_resume_cursor_starts_fresh_while_the_prior_curriculum_is_selected():
     assert cul.resume_cursor([earlier_attempt], PRIOR_CURRICULUM) == "f" * 32
     with pytest.raises(ValueError, match="unrelated load"):
         cul.resume_cursor([{"load_id": "f" * 32, "previous_load_id": "e" * 32}], PRIOR_CURRICULUM)
+
+
+def test_continuation_load_keeps_composition_prior_and_replaces_unpublished_candidate(tmp_path):
+    selected_candidate, target = "e" * 32, "f" * 32
+    inputs = _inputs(tmp_path, target_load_id=target, expected_current_load_id=selected_candidate)
+    handoff = cul.read_ref(inputs.handoff)
+    selected = [{"load_id": selected_candidate, "previous_load_id": PRIOR_CURRICULUM}]
+    observed = {}
+
+    def query(sql, bound):
+        if "FROM atlas_current" in sql:
+            return {"rows": [{"load_id": CATALOG_PRIOR}]}
+        if "FROM curriculum_current" in sql:
+            return {"rows": selected}
+        if "FROM curriculum_loads" in sql:
+            return {"rows": []}
+        if "alignment->>" in sql:
+            return {"rows": [{"n": 2}]}
+        for table, count in {"sources": 3, "tasks": 7, "statistics": 5, "confidence": 11}.items():
+            if f"FROM curriculum_{table}" in sql:
+                return {"rows": [{"n": count}]}
+        raise AssertionError(sql)
+
+    def loader(*args, **kwargs):
+        observed.update(kwargs)
+        selected[:] = [{"load_id": target, "previous_load_id": selected_candidate}]
+        return {"counts": {"tasks": 7}}
+
+    result = cul._run_write(inputs, handoff, {"sample_task_count": 7}, None, query, lambda: query, loader, ())
+    assert observed["resume_load_id"] is None
+    assert observed["target_load_id"] == target
+    assert observed["expected_current_load_id"] == selected_candidate
+    assert result["prior_curriculum_load_id"] == PRIOR_CURRICULUM
+    assert result["curriculum_load_id"] == target

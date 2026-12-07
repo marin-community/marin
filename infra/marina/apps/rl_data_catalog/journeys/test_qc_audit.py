@@ -191,6 +191,62 @@ def test_quality_chip_reaches_review_list_and_raw_review(
     page.screenshot(path=str(journey.shots / f"qc-raw-{theme}-{width}.png"))
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.timeout(120)
+def test_aggregate_difficulty_evidence_keeps_raw_attempt_browsing_separate(journey: Journey, width: int) -> None:
+    page = journey.page
+    page.set_viewport_size({"width": width, "height": 1000})
+    root = f"{journey.origin}/a/{APP_ID}/"
+    page.goto(root)
+    root = page.url
+    evidence = page.request.get(root + "api/source?source_id=Marin%3Aclean").json()
+    recorded = next(model for model in evidence["difficulty"]["models"] if model.get("attempts_receipt"))
+    solver = "hosted" if recorded["solver"] != "hosted" else "large"
+    aggregate = {
+        "solver": solver,
+        "measurement_id": "fixture-seal:aggregate",
+        "sealed_snapshot_id": "fixture-seal",
+        "status": "measured",
+        "n": 20,
+        "solved": 15,
+        "solve_rate": 0.75,
+    }
+    evidence["difficulty"]["models"] = [
+        aggregate,
+        *[model for model in evidence["difficulty"]["models"] if model["solver"] != solver],
+    ]
+    evidence["difficulty"]["sealed_snapshot"] = {"uri": "s3://fixture/atlas/difficulty/" + "a" * 64 + "/manifest.json"}
+    page.route("**/api/source?*", lambda route: route.fulfill(json=evidence))
+    aggregate_requests = []
+
+    def attempts(route):
+        if "fixture-seal" in route.request.url:
+            aggregate_requests.append(route.request.url)
+            route.fulfill(status=404, json={"detail": "No raw attempt measurement for this aggregate"})
+        else:
+            route.continue_()
+
+    page.route("**/api/difficulty-attempts?*", attempts)
+    page.goto(root + "source.html#source_id=Marin%3Aclean")
+    expect(page.get_by_role("link", name="View aggregate measurement →")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("link", name="View aggregate measurement →").click()
+    expect(page.get_by_role("heading", name="Difficulty aggregate · Marin · clean")).to_be_visible()
+    expect(page.locator("#message")).to_contain_text("15/20 solved")
+    expect(page.locator("#message")).not_to_have_class("error")
+    expect(page.locator("#content")).to_contain_text("Per-task attempts and rollouts are not attached")
+    expect(page.locator(".review-pager")).to_be_hidden()
+    assert not aggregate_requests
+    assert "undefined" not in page.locator("select").inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator("select").select_option(recorded["measurement_id"])
+    expect(page.get_by_role("heading", name="Difficulty attempts · Marin · clean")).to_be_visible()
+    expect(page.locator("#message")).to_contain_text("attempt/outcome records")
+    expect(page.locator(".review-pager")).to_be_visible()
+    expect(page.get_by_role("link", name="0", exact=True)).to_be_visible()
+    assert not aggregate_requests
+
+
 @pytest.mark.parametrize("entry", ["table", "source"])
 @pytest.mark.parametrize("width,theme", [(1440, "light"), (1440, "dark"), (390, "light"), (390, "dark")])
 @pytest.mark.timeout(600)

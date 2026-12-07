@@ -10,7 +10,7 @@ from dataclasses import replace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.curation import ActorCensusInput, SourceQualityResult
+from finestore.rl.curation import ActorCensusInput, SamplePanelCurrency, SourceQualityResult
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from pydantic import ValidationError
 from taskcompendium.pipeline.models import IntendedUse
@@ -27,6 +27,7 @@ from experiments.post_training.task_curation.lexical_artifacts import SourceText
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import (
+    RetainedPlanIdentity,
     SampleQCReceipt,
     bind_sample_result,
     sample_matches_lineage,
@@ -252,6 +253,101 @@ def test_lineage_refuses_identity_for_another_pin(reserialized_pair, tmp_path):
     receipt = panel_receipt(original.task_specs_sha256)
     moved = identity_receipt(original, reissued, tmp_path).model_copy(update={"dataset_revision": "b" * 40})
     assert not sample_matches_lineage(receipt, lineage, moved)
+
+
+SERVED_PIN = "open-athena/identity-release-example-retained"
+SERVED_REVISION = "b" * 40
+SERVED_VERSION = "2026.11.14.2"
+
+
+def retained_release_source(retained_count, served_sha256):
+    """A declared source whose census binds the served (post-retention) pin."""
+    actor = ActorCensusInput(
+        dataset_id=SERVED_PIN,
+        dataset_revision=SERVED_REVISION,
+        converter_version=SERVED_VERSION,
+        converter_revision="2f4b27ba2e",
+        measured_tasks=retained_count,
+        task_specs_sha256=served_sha256,
+        evidence_url="memory://census/artifact.json",
+    )
+    info = SourceInfo(
+        id=SOURCE_ID,
+        origin=SourceOrigin.OPENATHENA,
+        upstream_dataset="identity-source",
+        upstream_name="identity-source",
+        build_path="Test",
+        actor_census_input=actor,
+        within_source_dedup=deduplication_evidence(SERVED_PIN, SERVED_REVISION, SERVED_VERSION, retained_count),
+    )
+    config = PrebuiltCohort(
+        intended_use=IntendedUse.TRAIN,
+        name="identity-source",
+        version=SERVED_VERSION,
+        repo=SERVED_PIN,
+        revision=SERVED_REVISION,
+        expected_rows=retained_count,
+    )
+    return RlDataSource(info=replace(info, dataset=config.dataset), config=config, pipeline=None)
+
+
+def retention_plan(unique_count, retained_count, combined_drop_count, task_specs_sha256):
+    """The plan identity sealing the pre-retention population the panel reviewed."""
+    return RetainedPlanIdentity(
+        source_id=SOURCE_ID,
+        dataset_id=PIN,
+        dataset_revision=REVISION,
+        converter_version=CONVERTER_VERSION,
+        task_specs_sha256=task_specs_sha256,
+        unique_count=unique_count,
+        retained_count=retained_count,
+        combined_drop_count=combined_drop_count,
+        evidence_url="memory://plan/evidence.json",
+    )
+
+
+def test_retention_plan_identity_refuses_inverted_counts():
+    with pytest.raises(ValidationError, match="cannot serve more tasks"):
+        retention_plan(2, 3, 1, "a" * 64)
+
+
+def test_retention_plan_accepts_superset_panel():
+    """A panel drawn before the retention decision binds the served pin through the plan.
+
+    The declare flow draws SAMPLE on the pre-retention population, so the panel's pin
+    and digest are the plan's input while the bound census measures the retained output
+    (the code-contests and selfinstruct declare failures). Content identity is
+    authoritative: the panel binds and records the typed-drop delta and both pins.
+    """
+    source = retained_release_source(4, "3" * 64)
+    receipt = panel_receipt("a" * 64)
+    plan = retention_plan(len(TASKS), 4, 1, "a" * 64)
+    with pytest.raises(ValueError, match="another current population"):
+        bind_sample_result(source, receipt)
+    bound = bind_sample_result(source, receipt, retention_plan=plan)
+    assert bound.info.quality_result == receipt.review.result
+    assert bound.info.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
+    method = bound.info.independent_qc.method
+    assert "typed drops" in method
+    assert PIN in method and SERVED_PIN in method
+
+
+def test_retention_plan_refuses_served_count_outside_the_plan():
+    """A census measuring beyond the plan's retained count is not the plan's served output."""
+    source = retained_release_source(5, "3" * 64)
+    receipt = panel_receipt("a" * 64)
+    plan = retention_plan(len(TASKS), 4, 1, "a" * 64)
+    with pytest.raises(ValueError, match="another current population"):
+        bind_sample_result(source, receipt, retention_plan=plan)
+
+
+def test_retention_plan_refuses_panel_outside_the_plan():
+    """A panel whose digest differs from the plan's frozen input is not plan evidence."""
+    source = retained_release_source(4, "3" * 64)
+    receipt = panel_receipt("9" * 64)
+    plan = retention_plan(len(TASKS), 4, 1, "a" * 64)
+    with pytest.raises(ValueError, match="another current population"):
+        bind_sample_result(source, receipt, retention_plan=plan)
 
 
 def declared_source(reissued, tmp_path):

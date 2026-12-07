@@ -5,22 +5,44 @@
 
 import json
 import os
+import shlex
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from google.auth import default as default_credentials
+from google.oauth2.credentials import Credentials
 from marin.execution import lazy
 from rigging.filesystem.step_status import read_step_status
-from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import forwarded_secrets
 
 from experiments.post_training.task_curation.release_stages import __main__ as entry_point
 from experiments.post_training.task_curation.release_stages import graph as release_graph_module
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
 from experiments.post_training.task_curation.release_stages import preflight_slices
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftReport
+from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
 from experiments.post_training.task_curation.release_stages.graph import write_plan
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.plan_derivation import DerivedRelease
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
+from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
 
-EXPECTED_NODE_COUNT = 32
+EXPECTED_NODE_COUNT = 34
+
+
+@pytest.fixture(autouse=True)
+def fixture_admission(monkeypatch):
+    monkeypatch.setattr(
+        entry_point, "build_gate", lambda *args, **kwargs: DriftReport(checks=(), admitted_source_ids=())
+    )
+    monkeypatch.setattr(entry_point, "all_sources", lambda: {})
+    monkeypatch.setattr(entry_point, "pending_rows", lambda: [])
+    monkeypatch.setattr(entry_point, "metadata_rows", lambda: [])
+    # No standing build-route ruling in this world: the modes under test here
+    # model drift mechanics, not the current deferral ruling's data.
+    monkeypatch.setattr(entry_point, "build_route_deferral_decisions", lambda: {})
 
 
 @pytest.fixture
@@ -77,10 +99,13 @@ def test_preflight_mode_runs_a_slice_and_seals_a_fresh_receipt(tmp_path, plan_do
     assert exit_code == 0
     assert "OK census_inputs:" in output
     assert checked == ["experiments/post_training/task_curation/release_stages/graph.py"]
-    receipt = json.loads(
-        StoragePath(f"{tmp_path / 'release'}/preflight/census_inputs/preflight-receipt.json").read_text()
+    receipt = preflight_module.read_receipt(
+        str(tmp_path / "release"),
+        "census_inputs",
+        entry_point.repo_head(entry_point.REPO_ROOT),
+        preflight_module.input_digests({"node": "census_inputs"}),
     )
-    assert receipt["ok"] is True and receipt["slice_evidence"]["node"] == "census_inputs"
+    assert receipt is not None and receipt.ok and receipt.slice_evidence["node"] == "census_inputs"
     # A second preflight serves the fresh receipt without re-running the slice.
     exit_code = entry_point.main(_argv(plan_document, "preflight", "--stage", "census_inputs"))
     assert exit_code == 0
@@ -140,6 +165,19 @@ def test_run_mode_gates_on_the_submission_guard(tmp_path, plan_document, monkeyp
     assert "not landed" in capsys.readouterr().err
 
 
+def test_regional_run_finishes_the_data_audit_before_workstation_publication(plan_document, monkeypatch, capsys):
+    captured = []
+    monkeypatch.setenv("ATLAS_RELEASE_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(entry_point, "assert_submission_allowed", lambda *a, **k: None)
+    monkeypatch.setattr(entry_point, "run_handles", lambda *handles, **kwargs: captured.extend(handles))
+
+    assert entry_point.main(_argv(plan_document, "run")) == 0
+    built = release_graph_module.release_graph(entry_point.load_plan(plan_document))
+    assert captured[1].name == built.stages["strict_audit_before"].name
+    assert all(handle.name != built.terminal.name for handle in captured)
+    assert "REGIONAL_DATA_READY testrelease" in capsys.readouterr().out
+
+
 def test_run_mode_is_the_idempotent_verb(tmp_path, plan_document, monkeypatch, capsys):
     """Run is the one verb: it re-runs failed steps (force_run_failed=True).
 
@@ -175,6 +213,100 @@ def test_resubmission_is_the_same_submit_command(tmp_path, plan_document, monkey
     assert captured == {"cluster": "cw-us-east-02a"}
 
 
+def test_root_job_submission_carries_no_execution_deadline(tmp_path, plan_document, monkeypatch):
+    """The root launcher leaves the execution timeout unset; Iris enforces no deadline.
+
+    Ruling (2026-12-04): no artificial timeouts on jobs. The .1815 v11 root
+    died of "Execution timeout exceeded" at exactly 24h with its embed child at
+    82.2% (832,718 of 1,012,630 texts done) — the launcher's own
+    _ROOT_JOB_TIMEOUT_HOURS was the only bound on the whole graph. The root now
+    carries no execution deadline at all: retries and preemption caps bound the
+    job's failure behavior, not a wall-clock kill.
+    """
+    plan = entry_point.load_plan(plan_document)
+    captured = {}
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="fixture/job")
+
+    class FakeEndpoint:
+        url = "https://fixture.invalid"
+        credentials = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+    receipt = ArtifactRef(uri="https://fixture.invalid/receipt.json", sha256="0" * 64)
+    monkeypatch.setattr(
+        entry_point,
+        "build_gate",
+        lambda *args, **kwargs: DriftReport(checks=(), admitted_source_ids=(), build_receipt=receipt),
+    )
+    monkeypatch.setattr(entry_point, "_bundle_revision", lambda plan, path: plan.source_revision)
+    monkeypatch.setattr(entry_point, "connect_controller", lambda cluster_name: FakeEndpoint())
+    monkeypatch.setattr(entry_point, "IrisClient", SimpleNamespace(remote=lambda *a, **k: FakeClient()))
+    monkeypatch.setattr(entry_point, "_submit_environment", lambda: {"PATH": "/bin"})
+    monkeypatch.setattr(entry_point, "_submit_secrets", lambda: {})
+    monkeypatch.setattr(entry_point, "assert_submission_allowed", lambda *a: None)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=plan.source_revision, stderr=""),
+    )
+    monkeypatch.setattr(entry_point, "_plan_argument", lambda plan_path: "https://fixture.invalid/plan.json")
+    monkeypatch.setattr(entry_point.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "bundle"))
+    (tmp_path / "bundle").mkdir(exist_ok=True)
+
+    submission = SimpleNamespace(
+        version=plan.release_id,
+        plan=str(plan_document),
+        cluster="cw-us-east-02a",
+        stage=[],
+        job_name="fixture-root",
+    )
+    assert entry_point._submit_root(submission) == 0
+    assert "timeout" not in captured
+
+
+def test_submit_consistency_check_accepts_a_plan_carrying_the_ruled_deferrals(tmp_path, monkeypatch, capsys):
+    """The submit path compares the plan against the same merged demotions the derive path seals.
+
+    Regression: mode_submit compared the measured gate demotions alone, so a
+    plan sealed with the ruled build-route deferrals was refused at submission
+    with "Admission drift decisions changed" although derive and run accepted
+    it. The check runs early in _submit_root; a later, distinctive refusal
+    proves the drift equality passed.
+    """
+    plan = fixture_plan(release_root=str(tmp_path / "release"), slice_output_root=str(tmp_path / "slice"))
+    plan = plan.model_copy(update={"drift_demotions": build_route_deferral_decisions()})
+    plan_document = Path(write_plan(plan, plan.release_root)["uri"])
+    # The autouse fixture neutralizes the standing ruling for the mode tests;
+    # this test exercises it, so restore the real one (the later setattr wins).
+    # With it, the measured gate returns no demotions of its own — the
+    # deferrals are ruled data, not measured drift — so the merge is the only
+    # source of the equality under test.
+    monkeypatch.setattr(entry_point, "build_route_deferral_decisions", build_route_deferral_decisions)
+
+    def past_the_drift_check(plan, plan_path):
+        raise ValueError("MARKER: drift equality passed")
+
+    monkeypatch.setattr(entry_point, "_bundle_revision", past_the_drift_check)
+    exit_code = entry_point.main(_argv(plan_document, "submit", "--cluster", "cw-us-east-02a"))
+    assert exit_code == 2
+    assert "MARKER: drift equality passed" in capsys.readouterr().err
+
+
 def test_submit_environment_carries_the_hf_login(monkeypatch, tmp_path):
     """The private registry archive needs the submitter's HF token in the root job."""
     monkeypatch.setattr(entry_point.Path, "home", staticmethod(lambda: tmp_path))
@@ -184,6 +316,54 @@ def test_submit_environment_carries_the_hf_login(monkeypatch, tmp_path):
     monkeypatch.setattr(entry_point, "get_token", lambda: None)
     with pytest.raises(ValueError, match="Hugging Face login"):
         entry_point._submit_environment()
+
+
+@pytest.mark.parametrize("credential_source", ["explicit", "gcloud", "configured_gcloud"])
+def test_submitted_adc_authenticates_root_and_stage_children(tmp_path, monkeypatch, credential_source):
+    """The private difficulty manifest must use ADC in both root and stage jobs."""
+    monkeypatch.setattr(entry_point.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.delenv("CLOUDSDK_CONFIG", raising=False)
+    monkeypatch.delenv("MARIN_IAP_CREDENTIAL_JSON", raising=False)
+    if credential_source == "explicit":
+        adc = tmp_path / "explicit-adc.json"
+        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+    else:
+        sdk = tmp_path / ("custom-gcloud" if credential_source == "configured_gcloud" else ".config/gcloud")
+        if credential_source == "configured_gcloud":
+            monkeypatch.setenv("CLOUDSDK_CONFIG", str(sdk))
+        adc = sdk / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True, exist_ok=True)
+    adc.write_text(
+        json.dumps(
+            {
+                "type": "authorized_user",
+                "client_id": "fixture-client",
+                "client_secret": "fixture-secret",
+                "refresh_token": "fixture-refresh",
+            }
+        )
+    )
+    submitted = entry_point._submit_secrets()
+    mounted = tmp_path / "mounted-secrets"
+    mounted.mkdir()
+    for name, value in submitted.items():
+        (mounted / name).write_text(value)
+    adc.unlink()  # The submitter's filesystem is absent in-region.
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(mounted))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "no-cloud-sdk"))
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    release_graph_module.materialize_job_credentials()
+    root_credentials, _ = default_credentials()
+    assert isinstance(root_credentials, Credentials)
+    assert root_credentials.refresh_token == "fixture-refresh"
+    assert forwarded_secrets()[release_graph_module.ADC_SECRET_NAME] == submitted[release_graph_module.ADC_SECRET_NAME]
+    child_env = release_graph_module._stage_child_env()
+    assert child_env["GOOGLE_APPLICATION_CREDENTIALS"] == str(mounted / release_graph_module.ADC_SECRET_NAME)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", child_env["GOOGLE_APPLICATION_CREDENTIALS"])
+    child_credentials, _ = default_credentials()
+    assert isinstance(child_credentials, Credentials)
+    assert child_credentials.refresh_token == "fixture-refresh"
 
 
 def test_submit_mode_submits_the_run_job(tmp_path, plan_document, monkeypatch):
@@ -207,10 +387,27 @@ def test_root_command_runs_the_one_idempotent_verb():
     removed the mapping entirely: run is idempotent.
     """
     plan = fixture_plan()
-    script = entry_point._root_command(plan, "p/r40.json")[-1]
+    script = entry_point._root_command(plan, "p/r40.json", plan.source_revision)[-1]
     assert ' "$VERB"' not in script
     assert "ATTEMPT=" not in script
     assert script.rstrip().endswith(" run")
+
+
+def test_selected_submission_enters_only_the_requested_graph_stage(plan_document, monkeypatch):
+    plan = entry_point.load_plan(plan_document)
+    bundle_revision = "f" * 40
+    script = entry_point._root_command(plan, str(plan_document), bundle_revision, ("snapshot_publication",))[-1]
+    arguments = shlex.split(script.split(" exec ", 1)[1])[4:]
+    captured = []
+    attested = []
+    monkeypatch.setattr(entry_point, "_attest_revision", lambda args, plan: attested.append(args.source_revision))
+    monkeypatch.setattr(entry_point, "assert_submission_allowed", lambda *args: None)
+    monkeypatch.setattr(entry_point, "run_handles", lambda *handles, **kwargs: captured.extend(handles))
+
+    assert entry_point.main(arguments) == 0
+    assert len(captured) == 2
+    assert captured[-1].name.endswith("-snapshot_publication")
+    assert attested == [bundle_revision] and bundle_revision != plan.source_revision
 
 
 def test_interrupted_graph_resumes_and_skips_sealed_nodes(tmp_path, monkeypatch):
@@ -263,7 +460,7 @@ def test_status_mode_reports_missing_state(tmp_path, plan_document, capsys):
     document = json.loads(output)
     assert document["release_id"] == "testrelease"
     nodes = {row["node"]: row for row in document["nodes"]}
-    assert len(nodes) == 31
+    assert len(nodes) == EXPECTED_NODE_COUNT - 1
     assert nodes["main_source_sync"]["preflight"] == "missing"
     assert nodes["census"]["preflight"] == "missing"
     assert nodes["census"]["artifact"] in ("absent", "unknown-prefix")
@@ -297,6 +494,73 @@ def test_ensure_preflight_serves_a_fresh_receipt_without_rerunning(tmp_path, pla
     assert out.ok and out.input_digests == digests
 
 
+def test_changed_upstream_preflight_appends_evidence_and_reuses_each_context(tmp_path, monkeypatch):
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    root = Path(plan.release_root)
+    legacy = root / "preflight" / "snapshot_publication" / "preflight-receipt.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"historical": true}\n')
+    original = legacy.read_bytes()
+    upstream = {"contract_census": "a" * 64}
+    revision = ["b" * 40]
+    monkeypatch.setattr(preflight_slices, "repo_head", lambda *args: revision[0])
+    monkeypatch.setattr(preflight_slices, "_upstream_witness", lambda *args: (dict(upstream), {}))
+    first = preflight_slices.ensure_preflight("snapshot_publication", plan)
+    upstream["contract_census"] = "c" * 64
+    second = preflight_slices.ensure_preflight("snapshot_publication", plan)
+    assert second.input_digests != first.input_digests
+    assert preflight_slices.ensure_preflight("snapshot_publication", plan) == second
+    upstream["contract_census"] = "a" * 64
+    assert preflight_slices.ensure_preflight("snapshot_publication", plan) == first
+    revision[0] = "d" * 40
+    third = preflight_slices.ensure_preflight("snapshot_publication", plan)
+    assert third.repo_sha == revision[0] and third != first
+    assert legacy.read_bytes() == original
+    assert preflight_module.read_receipt(str(root), first.stage, first.repo_sha, first.input_digests) == first
+
+
+def test_upstream_witness_hashes_records_and_detects_a_changed_receipt(tmp_path, monkeypatch):
+    prefix = str(tmp_path / "artifacts")
+    monkeypatch.setenv("MARIN_PREFIX", prefix)
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    built = preflight_slices.release_graph(plan)
+    snapshot = built.stages["snapshot_publication"]
+    for dep in snapshot.deps:
+        _write_dep(dep, prefix, "fixture", plan.release_id, {"uri": str(tmp_path / "receipt.json"), "sha256": "a" * 64})
+    first, _ = preflight_slices._upstream_witness("snapshot_publication", plan)
+    assert set(first.values()) != {"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+    changed = built.stages["contract_census"]
+    _write_dep(changed, prefix, "fixture", plan.release_id, {"uri": str(tmp_path / "new.json"), "sha256": "b" * 64})
+    second, _ = preflight_slices._upstream_witness("snapshot_publication", plan)
+    assert first[changed.name] != second[changed.name]
+    assert {key: value for key, value in first.items() if key != changed.name} == {
+        key: value for key, value in second.items() if key != changed.name
+    }
+
+
+def test_preflight_checks_current_upstreams_instead_of_prior_state_when_available(
+    tmp_path, plan_document, monkeypatch, capsys
+):
+    prefix = str(tmp_path / "artifacts")
+    monkeypatch.setenv("MARIN_PREFIX", prefix)
+    plan = entry_point.load_plan(plan_document)
+    built = preflight_slices.release_graph(plan)
+    for dep in built.stages["snapshot_publication"].deps:
+        _write_dep(dep, prefix, "fixture", plan.release_id, {"uri": str(tmp_path / "receipt.json"), "sha256": "a" * 64})
+
+    def no_prior_witness(*args, **kwargs):
+        raise AssertionError("Current upstreams are ready; check them without executing the stage")
+
+    monkeypatch.setattr(preflight_slices, "run_prior_witness", no_prior_witness)
+    assert entry_point.main(_argv(plan_document, "preflight", "--stage", "snapshot_publication")) == 0
+    assert "OK snapshot_publication:" in capsys.readouterr().out
+    digests, _ = preflight_slices._upstream_witness("snapshot_publication", plan)
+    receipt = preflight_module.read_receipt(
+        plan.release_root, "snapshot_publication", entry_point.repo_head(entry_point.REPO_ROOT), digests
+    )
+    assert receipt is not None and receipt.ok and receipt.mode == "upstream"
+
+
 def test_slice_inputs_are_digest_stable(plan_document):
     plan = entry_point._plan_document(type("Args", (), {"version": "testrelease", "plan": str(plan_document)})())
     selection = preflight_slices.SliceSelection()
@@ -305,6 +569,89 @@ def test_slice_inputs_are_digest_stable(plan_document):
     assert first == second
     assert preflight_module.input_digests(first) == preflight_module.input_digests(second)
     assert first["only"] == "Marin:fixture"
+
+
+def test_admission_preflight_uses_the_backend_in_the_graph_proof(tmp_path, monkeypatch):
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    backend = {"uri": str(tmp_path / "backend.json"), "sha256": "b" * 64}
+    envelope = {
+        "kind": release_graph_module.GRAPH_RECEIPT_KIND,
+        "node": "identity_backend_compose",
+        "receipt": {"uri": str(tmp_path / "receipt.json"), "sha256": "c" * 64},
+        "proof": {"documents": {"backend_map": backend}},
+        "documents": {"backend_map": {"uri": "foreign.json", "sha256": "f" * 64}},
+    }
+    path = Path(plan.release_root) / "graph" / "identity_backend_compose.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(envelope))
+    selection = preflight_slices.SliceSelection()
+    assert preflight_slices.slice_inputs("admission_check", plan, selection)["backend"] == backend
+    reviewed = []
+
+    def review(inputs, *, dry_run):
+        assert dry_run is True
+        reviewed.append(inputs.backend.model_dump(mode="json"))
+        return {"review_source_count": 1, "previously_available": 1, "blocked": {}}
+
+    monkeypatch.setattr(preflight_slices.admission_check_stage, "run_admission_check", review)
+    result = preflight_slices.slice_runner("admission_check", plan, selection)()
+    assert reviewed == [backend]
+    assert result["blocked"] == {}
+    del envelope["proof"]
+    path.write_text(json.dumps(envelope))
+    with pytest.raises(KeyError, match="proof"):
+        preflight_slices.slice_inputs("admission_check", plan, selection)
+
+
+def test_admission_preflight_reads_the_release_declarations_once_the_step_has_run(tmp_path, monkeypatch):
+    """A fresh release's slice reviews the release's own sealed declarations.
+
+    The .1230 root failed here: the slice kept the plan's prior_declarations
+    pin (the prior release's 222-row served state) as its declarations document
+    while the plan expected 258, so the in-job preflight refused the count the
+    run-mode stage would never see. Once the declarations step has run, the
+    slice must review exactly the document that step sealed.
+    """
+    prefix = str(tmp_path / "artifacts")
+    monkeypatch.setenv("MARIN_PREFIX", prefix)
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    built = preflight_slices.release_graph(plan)
+    prior = plan.pins.prior_declarations.model_dump(mode="json")
+    # Before the step runs, the slice keeps the pre-submit fallback: the plan's
+    # re-bound served export.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == prior
+    sealed = {"uri": str(tmp_path / "declarations.json"), "sha256": "e" * 64}
+    _write_dep(built.stages["declarations"], prefix, "declarations", plan.release_id, sealed)
+    # After the step runs, the slice reviews the release's own sealed document.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == sealed
+
+
+def test_package_slice_follows_the_graph_namespace_with_an_existing_legacy_package(tmp_path, monkeypatch):
+    plan = fixture_plan(package_output_root=str(tmp_path / "packages"))
+    legacy = Path(plan.package_output_root) / "preview-package"
+    legacy.mkdir(parents=True)
+    census = {"uri": "s3://fixture/census.json", "sha256": "a" * 64}
+    monkeypatch.setattr(preflight_slices, "_graph_receipt_receipt", lambda *args: census)
+    captured = []
+
+    def preview(inputs, **kwargs):
+        captured.append(inputs)
+        assert not (Path(inputs.output_root) / "preview-package").exists()
+        return {"packaged": None, "census_sources": 1, "counted_sources": 1}
+
+    monkeypatch.setattr(preflight_slices.package_preview_stage, "run_package_preview", preview)
+    selection = preflight_slices.SliceSelection()
+    configured = preflight_slices.slice_inputs("package_preview", plan, selection)
+    preflight_slices.slice_runner("package_preview", plan, selection)()
+    prefix = str(tmp_path / "artifacts")
+    built = release_graph_module.release_graph(plan)
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census)
+    handle = built.stages["package_preview"]
+    context = lazy.StepContext.for_run(output_path=handle.path(prefix), prefix=prefix, deps=handle.deps)
+    actual = handle.build_config(context)["output_root"]
+    assert captured[0].output_root == configured["package_output_root"] == actual
+    assert actual != plan.package_output_root
+    assert legacy.is_dir()
 
 
 def test_module_path_resolves_the_stage_module():
@@ -335,6 +682,9 @@ def _release_config(tmp_path: Path, release_id: str = "testrelease") -> Path:
         },
         "production_version": 41,
         "preview_base_version": 30,
+        # the prior snapshot id the re-cut detection compares the catalog's served
+        # snapshot against (the fixture plan's prior snapshot id)
+        "prior_snapshot_id": "assembly-prior-v1",
     }
     path = tmp_path / "release-config.json"
     path.write_text(json.dumps(config))
@@ -437,10 +787,17 @@ def test_preflight_mode_runs_the_prior_witness(tmp_path, plan_document, monkeypa
     output = capsys.readouterr().out
     assert exit_code == 0
     assert "WITNESS-OK snapshot_publication:" in output
-    witness_path = StoragePath(f"{tmp_path / 'release'}/preflight/snapshot_publication/prior-witness-receipt.json")
-    receipt = json.loads(witness_path.read_text())
-    assert receipt["ok"] is True and receipt["mode"] == "prior-witness"
-    assert receipt["slice_evidence"] == {"witness": True}
+    plan = entry_point.load_plan(plan_document)
+    digests = preflight_module.input_digests(preflight_slices.witness_inputs("snapshot_publication", plan))
+    receipt = preflight_module.read_receipt(
+        str(tmp_path / "release"),
+        "snapshot_publication",
+        entry_point.repo_head(entry_point.REPO_ROOT),
+        digests,
+        preflight_slices.WITNESS_RECEIPT_NAME,
+    )
+    assert receipt is not None and receipt.ok and receipt.mode == "prior-witness"
+    assert receipt.slice_evidence == {"witness": True}
     # A second preflight serves the fresh witness without re-running it.
     exit_code = entry_point.main(_argv(plan_document, "preflight", "--stage", "snapshot_publication"))
     assert exit_code == 0
@@ -450,7 +807,15 @@ def test_preflight_mode_runs_the_prior_witness(tmp_path, plan_document, monkeypa
     with pytest.raises(ValueError, match="slice is blocked"):
         preflight_slices.ensure_preflight("snapshot_publication", plan)
     # The run-gate receipt document was never written.
-    assert not StoragePath(f"{tmp_path / 'release'}/preflight/snapshot_publication/preflight-receipt.json").exists()
+    assert (
+        preflight_module.read_receipt(
+            str(tmp_path / "release"),
+            "snapshot_publication",
+            receipt.repo_sha,
+            digests,
+        )
+        is None
+    )
 
 
 def test_preflight_mode_reports_a_failed_witness_and_exits_nonzero(tmp_path, plan_document, monkeypatch, capsys):
@@ -525,3 +890,46 @@ def test_landing_log_flag_points_the_guard_default(plan_document, tmp_path):
     assert exit_code == 0
     assert entry_point.guard.landing_log_path() == log
     del os.environ["ATLAS_PUSH_LOG"]
+
+
+def test_plan_argument_preserves_storage_uris():
+    """The sealed derived plan travels by storage URI, and --plan must carry it to
+    load_plan verbatim: pathlib collapses an embedded s3:// to s3:/ (a mid-path
+    double slash), which made the first URI-carried submission open the sealed plan
+    as a local file and refuse."""
+    args = entry_point.build_parser().parse_args(
+        [
+            "--version",
+            "atlas-2026.11.27",
+            "--plan",
+            "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.27-2026.11.27.0505/release-plan.json",
+            "run",
+        ]
+    )
+    assert args.plan == (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.27-2026.11.27.0505/release-plan.json"
+    )
+    assert isinstance(args.plan, str)
+    # the collapse this regression guards against
+    assert str(Path("s3://bucket/plan.json")) == "s3:/bucket/plan.json"
+
+
+def test_bundled_landing_log_attests_a_bundle_this_machine_never_landed(tmp_path):
+    """The atlas-push landing log is per-machine: a bundle revision another checkout landed
+    never appears in it, so the submitter composes the bundle's log with its own
+    git-verified attestation entry — and leaves a log that already records the
+    revision byte-for-byte unchanged."""
+    bundle_revision = "4575c6990764595891d0ea1cb513f9268152170b"
+    log = tmp_path / "landings.jsonl"
+    log.write_text('{"at": "2026-11-27T00:00:00+00:00", "sha": "' + "b" * 64 + '", "who": "other"}\n')
+
+    bundled = entry_point._bundled_landing_log(log, bundle_revision).decode()
+    entries = [json.loads(line) for line in bundled.splitlines()]
+    assert len(entries) == 2
+    assert entries[0]["sha"] == "b" * 64
+    assert entries[1]["sha"] == bundle_revision
+    assert entries[1]["who"] == "atlas-release submit"
+
+    # a log that already records the bundle revision travels unchanged
+    log.write_text(bundled)
+    assert entry_point._bundled_landing_log(log, bundle_revision).decode() == bundled

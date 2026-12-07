@@ -8,6 +8,7 @@ import contextlib
 import logging
 import math
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -1078,12 +1079,26 @@ def _start_brokered_inference(
     worker_jobs: list[JobHandle] = []
     started = False
     try:
+        # The broker actor's callable runner imports cloudpickle at task start, and the
+        # task image carries no venv of its own. An environment must own its setup for
+        # the child to run it: iris reuses the parent's resolved setup otherwise, and a
+        # driver launched with `iris job run --no-sync` resolves to none at all - which
+        # is exactly the outer SAMPLE QC job (the rno2a V6 review launch, 2026-11-29,
+        # RemoteInferenceStartupError with 0/1 actors ready). An all-defaults
+        # environment owns nothing, so claim the workspace default sync explicitly (no
+        # extras); iris's runtime script then appends cloudpickle and the profiler deps.
         broker_group = client.create_actor_group(
             InferenceBroker,
             name=f"inference-broker-{run_id}",
             count=1,
             request_lease_timeout_seconds=broker.request_lease_timeout_seconds,
             resources=broker.broker_resources,
+            environment=create_environment(
+                extras=(),
+                setup_scripts=[
+                    default_setup_script(python_version=f"{sys.version_info.major}.{sys.version_info.minor}")
+                ],
+            ),
             actor_config=ActorConfig(
                 max_concurrency=_BROKER_ACTOR_MAX_CONCURRENCY,
                 max_restarts=0,

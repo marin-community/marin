@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-jest-v5",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_stack-jest-v5-644a7439-taskspec-20261124g",
+    "revision": "b42246e1b7a4ad8d0e821efbb296c4e5a65d6e56",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

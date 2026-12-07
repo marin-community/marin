@@ -4,12 +4,13 @@
 import json
 from pathlib import Path
 
+import pytest
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets import leetcode_dataset
+from experiments.post_training.task_curation.datasets import leetcode_dataset, leetcode_dataset_admitted
 
 NATIVE = json.loads((Path(__file__).parent / "fixtures/leetcode_problem.json").read_text())
 
@@ -24,10 +25,13 @@ def converted(native):
     )
     result = leetcode_dataset.convert_problem(
         row,
+        # The census compiles the recipe's pinned requirements to a hash lock and supplies its URL;
+        # the test needs a structurally valid requirements-only grading environment.
         ConversionContext(
             {},
             EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=leetcode_dataset.GRADER_IMAGE
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="s3://test/leetcode-requirements.lock",
             ),
         ),
     )
@@ -48,7 +52,8 @@ def rejected(native):
         ConversionContext(
             {},
             EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=leetcode_dataset.GRADER_IMAGE
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="s3://test/leetcode-requirements.lock",
             ),
         ),
     )
@@ -61,11 +66,12 @@ def grader_config(task):
     return json.loads(resource_bytes(config))
 
 
-def test_context_is_the_native_prompt_with_the_completion_instruction_recorded():
+def test_context_is_the_native_query_framing_with_the_completion_instruction_recorded():
     result = converted(NATIVE)
     task = result.task
     (user,) = task.context.events
-    assert user.role == "user" and user.content == NATIVE["prompt"] + leetcode_dataset.COMPLETION_INSTRUCTION
+    assert user.role == "user" and user.content == NATIVE["query"] + leetcode_dataset.COMPLETION_INSTRUCTION
+    assert NATIVE["problem_description"] in user.content  # the framing carries the actual problem
     assert len(result.changes) == 1 and "completion format instruction" in result.changes[0].reason
     assert task.labels["native_task_id"] == "two-sum" and task.labels["difficulty"] == "Easy"
     assert not task.resources.worker and not task.resources.oracle
@@ -75,18 +81,43 @@ def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
     task = converted(NATIVE).task
     assert isinstance(task.grader, ScriptGrader) and task.grader.judge is None
     config = grader_config(task)
-    assert config["starter_code"] == NATIVE["starter_code"]
+    assert config["preamble"] == NATIVE["prompt"]
+    assert config["starter_code"] == NATIVE["starter_code"]  # provenance; the runner never execs it
     assert config["entry_point"] == "Solution().twoSum"
     assert config["test_source"] == NATIVE["test"]
     assert "reference solution" not in json.dumps(config)
     grade = next(resource for resource in task.resources.verifier if resource.path == "grade.py")
     script = resource_bytes(grade).decode()
-    assert ("check(candidate)" in script and "assert" not in script.split("def main")[0].split("namespace")[-1]) or True
-    assert "print(1)" in script and "raise SystemExit(0)" in script
+    assert "harness_reward" in script and "/tests/config.json" in script
+
+
+def test_context_carries_the_problem_statement():
+    """Coordinator-required regression: the context must carry the actual problem statement.
+
+    The v1 converter bound the boilerplate prompt field, which contains the problem in 0/2,869
+    native rows; this test fails if the context ever loses the problem statement again.
+    """
+    (user,) = converted(NATIVE).task.context.events
+    assert NATIVE["problem_description"] in user.content
+    assert "Given an array of integers" in user.content
+
+
+def test_the_reference_qualification_rejects_a_broken_harness():
+    broken = {**NATIVE, "test": "def check(candidate):\n    this is not python ==="}
+    result = rejected(broken)
+    assert result.reason.startswith("harness_defect")
+    assert "two-sum" in leetcode_dataset.REFERENCE_QUALIFICATION_EVIDENCE
+
+
+def test_the_reference_qualification_rejects_when_the_reference_fails():
+    failing = {**NATIVE, "test": NATIVE["test"] + "\n    assert candidate([1, 2], 3) == [99]\n"}
+    result = rejected(failing)
+    assert result.reason.startswith("harness_rejects_reference_solution")
+    assert "two-sum" in leetcode_dataset.REFERENCE_QUALIFICATION_EVIDENCE
 
 
 def test_contract_defects_fail_closed():
-    assert rejected({**NATIVE, "prompt": ""}).reason.startswith("incomplete_leetcode_contract")
+    assert rejected({**NATIVE, "query": ""}).reason.startswith("incomplete_leetcode_contract")
     assert rejected({**NATIVE, "test": ""}).reason.startswith("incomplete_leetcode_contract")
     assert rejected(
         {
@@ -96,7 +127,7 @@ def test_contract_defects_fail_closed():
         }
     ).reason.startswith("entry_point_not_in_starter")
     assert rejected({**NATIVE, "test": "def verify(x):\n    pass"}).reason.startswith("missing_check_harness")
-    assert rejected({"prompt": NATIVE["prompt"]}).reason.startswith("incomplete_leetcode_contract")
+    assert rejected({"prompt": NATIVE["prompt"]}).reason.startswith("incomplete_leetcode_contract")  # no query
 
 
 def test_source_module_binds_the_train_split():
@@ -105,4 +136,64 @@ def test_source_module_binds_the_train_split():
     assert source.info.count == 2641
     assert source.info.origin.value == "Newfacade"
     assert source.config.source.revision == leetcode_dataset.REVISION
+    assert source.config.grader.requirements == leetcode_dataset.GRADER_REQUIREMENTS
     assert "harness" in source.info.notes and "private provenance" in source.info.notes
+
+
+def test_version_binds_the_retained_release_qualification():
+    """The converter version must match what the retained release was measured under.
+
+    #12588 bumped the version to v3 without the reconversion its own message
+    requires, so the v2-measured qualification refused the intake and every
+    ``all_sources()`` path failed at the landed tip. A future converter bump
+    lands together with its reconversion and fresh qualification, which updates
+    this assertion with the new measured version.
+    """
+    assert leetcode_dataset.VERSION == "leetcode-harness-grader-v2"
+
+
+def _qualification_record(converter_version: str) -> dict:
+    """A fixture registry document whose census measures the given converter."""
+    return {
+        "source_id": leetcode_dataset.SOURCE_ID,
+        "original_converted_tasks": 2639,
+        "original_task_specs_sha256": "a" * 64,
+        "original_info": {
+            "id": leetcode_dataset.SOURCE_ID,
+            "origin": "Newfacade",
+            "upstream_dataset": "LeetCodeDataset",
+            "upstream_name": "LeetCodeDataset",
+            "build_path": converter_version,
+            "actor_census_input": {
+                "dataset_id": leetcode_dataset.REPO,
+                "dataset_revision": leetcode_dataset.REVISION,
+                "converter_version": converter_version,
+                "converter_revision": "f" * 40,
+                "measured_tasks": 2639,
+                "task_specs_sha256": "a" * 64,
+                "evidence_url": "https://example.test/census",
+            },
+        },
+    }
+
+
+def test_intake_binding_rejects_a_converter_version_bump(monkeypatch):
+    """The admitted intake refuses a version its qualification never measured.
+
+    Exercises the intake contract that failed at 420b6c0a54: the pinned
+    qualification binds the measured converter version, so #12588's bump
+    without reconversion raises instead of serving the retained release.
+    """
+    monkeypatch.setattr(
+        leetcode_dataset_admitted, "read_registry_json", lambda path: _qualification_record(leetcode_dataset.VERSION)
+    )
+    sources = leetcode_dataset_admitted.sources()
+    assert [source.info.id for source in sources] == [leetcode_dataset.SOURCE_ID]
+
+    monkeypatch.setattr(
+        leetcode_dataset_admitted,
+        "read_registry_json",
+        lambda path: _qualification_record("leetcode-harness-grader-v3"),
+    )
+    with pytest.raises(ValueError, match="LeetCode intake differs from its measured source conversion"):
+        leetcode_dataset_admitted.sources()

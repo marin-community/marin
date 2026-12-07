@@ -50,6 +50,7 @@ from experiments.post_training.task_curation.license_binding import LICENSE_RECE
 from experiments.post_training.task_curation.oracle_filter import NegativeControlPolicy, calibrate_cohort, filter_cohort
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.registry import read_registry_json
+from experiments.post_training.task_curation.registry_images import pinned_registry_reference
 from experiments.post_training.task_curation.repair_candidates import (
     CANDIDATE_REPO,
     load_candidate_population,
@@ -1225,16 +1226,8 @@ def build_and_push_actor_image(
             return ""
         # Without no_push, kaniko pushed to the destination itself with its DOCKER_CONFIG
         # credential and wrote no tar: the docker-archive push would only fail on it.
-    inspect = subprocess.run(
-        ["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{repository}:{tag}"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    digest = inspect.stdout.strip()
-    if not digest.startswith("sha256:"):
-        raise ValueError(f"The pushed actor image has no digest: {digest!r}")
-    reference = f"{repository}@{digest}"
+    pinned = pinned_registry_reference(f"{repository}:{tag}")
+    reference = f"{repository}@{pinned.rsplit('@', 1)[1]}"
     logger.info("Prepared actor image %s (base %s)", reference, base_ref)
     return reference
 

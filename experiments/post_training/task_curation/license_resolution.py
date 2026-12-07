@@ -109,18 +109,23 @@ def _license_ids(text: str, kind: str) -> list[str]:
         metadata = _card_metadata(text)
         value = metadata.get("license")
         if value is None:
-            return ["missing"]
-        if value == "other" and _license_alias(str(metadata.get("license_name", ""))) == "cc0-1.0":
-            return ["cc0-1.0"]
+            # The front matter declares no licence: the card body's own licence
+            # declaration (a "## License" section) is part of the card document.
+            # An unrecognized body scan stays "missing" — the fail-closed gate owns it.
+            body = text.split("---", 2)[2] if text.startswith("---") and text.count("---") >= 2 else text
+            body_ids = _license_ids(body, "license_file")
+            if body_ids in (["missing"], ["custom"]):
+                return ["missing"]
+            return body_ids
         values = [str(item) for item in value] if isinstance(value, list) else [str(value)]
-        return [_license_alias(value) for value in values]
+        return values
     if kind == "package_metadata":
         return [json.loads(text)["info"].get("license_expression") or "missing"]
     if kind in {"repository_tree", "github_license_api", "readme_notice"}:
         return []
     spdx = re.findall(r"SPDX-License-Identifier:\s*([^\n]+)", text)
     if spdx:
-        return [_license_alias(value.strip()) for value in spdx]
+        return [value.strip() for value in spdx]
     lowered = text.lower()
     if cc := CC_LICENSE_TITLE.search(text):
         conditions = cc["conditions"].lower()
@@ -157,18 +162,6 @@ def _license_ids(text: str, kind: str) -> list[str]:
     if not text.strip():
         return ["missing"]
     return ["custom"]
-
-
-def _license_alias(value: str) -> str:
-    if value.strip().lower() in {
-        "cc0",
-        "cc0-with-notice",
-        "cc0-1.0-with-notice",
-        "cc0 with notice",
-        "cc0-with-bytedance-notice",
-    }:
-        return "cc0-1.0"
-    return value
 
 
 def _readme_license_lines(text: str) -> list[tuple[int, str]]:
@@ -217,8 +210,18 @@ def license_evidence(url: str, content: bytes, kind: str) -> LicenseEvidence:
     relevant = lines
     unidentified = []
     if kind == "dataset_card":
-        closing = next((i for i, line in lines[1:] if line.strip() == "---"), 0) if text.startswith("---") else 0
+        front_matter = text.startswith("---")
+        closing = next((i for i, line in lines[1:] if line.strip() == "---"), 0) if front_matter else 0
         relevant = [(i, line) for i, line in lines if i <= closing]
+        if front_matter and not _card_metadata(text).get("license"):
+            # The front matter declares no licence: quote the body's own licence
+            # declaration too, so the evidence points at the actual document text.
+            body_lines = [
+                (i, line)
+                for i, line in _readme_license_lines(scoped_text)
+                if line.strip().lstrip("#").strip().lower() not in LICENSE_SECTION_HEADINGS
+            ]
+            relevant = relevant + body_lines
     elif kind == "readme_license":
         relevant = [
             (i, line)

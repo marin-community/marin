@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from infra.marina.apps.rl_data_catalog.load_difficulty import MEASUREMENT_READBACK_BATCH, load_measurements
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.tests.test_difficulty_coverage import _measurement_record
 
 

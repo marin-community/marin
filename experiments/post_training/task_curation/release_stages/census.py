@@ -20,7 +20,7 @@ import json
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from multiprocessing import get_context
@@ -38,16 +38,30 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import DockerBuildExecution, TaskSpec
 from taskcompendium.pipeline.oracle_filter import has_oracle_solution
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
 from experiments.post_training.task_curation.admission_inventory import inventory_source
+
+# The actorless exemption the static classifier applies before the STATIC_REASONS gate.
+from experiments.post_training.task_curation.calibration_inventory import (
+    CALIBRATION_SOLUTION_BLOCKER as ACTORLESS_EXEMPTION,
+)
 from experiments.post_training.task_curation.calibration_inventory import task_blockers
 from experiments.post_training.task_curation.curriculum_backfill import FrozenCoverageSource, prepare_source
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
+from experiments.post_training.task_curation.release_stages.executed_admission_route import (
+    ExecutedAdmissionRoute,
+)
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification_static_evidence import static_summary_route
+from experiments.post_training.task_curation.release_stages.reverification_static_producer import (
+    DerivedStaticRoute,
+    admission_static_summary,
+)
 from experiments.post_training.task_curation.release_stages.sizing import StageResources, census_sizing
 from experiments.post_training.task_curation.sources import all_sources
 from experiments.post_training.task_curation.static_retention import STATIC_REASONS
@@ -55,8 +69,7 @@ from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_s
 
 INPUTS_KIND = "atlas-population-census-inputs"
 RECEIPT_SUFFIX = "admission-population-census"
-# The actorless exemption the static classifier applies before the STATIC_REASONS gate.
-ACTORLESS_EXEMPTION = "requires_calibration_solution_and_empty_liveness"
+
 CLASSIFIER = "calibration_inventory.task_blockers with actorless exemption; static_retention.STATIC_REASONS"
 _PARQUET_BATCH_ROWS = 16
 
@@ -68,6 +81,7 @@ class CensusSourceRow:
     source_id: str
     declaration: dict
     population_path: str
+    build_route: ArtifactRef | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +97,7 @@ class CensusInputs:
     # Explicit per-source worker count, sized by the graph from StageResources.
     workers: int
     slice_output_root: str | None = None
+    drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -122,7 +137,12 @@ def read_census_rows(inputs: ArtifactRef, revision: str) -> list[CensusSourceRow
         raise ValueError(f"census inputs kind is {document.get('kind')!r}, expected {INPUTS_KIND!r}")
     if document.get("source_revision") != revision:
         raise ValueError(f"census inputs pin revision {document.get('source_revision')!r}, expected {revision!r}")
-    rows = [CensusSourceRow(**row) for row in document["rows"]]
+    rows = [
+        CensusSourceRow(
+            **{**row, "build_route": ArtifactRef.model_validate(row["build_route"]) if row.get("build_route") else None}
+        )
+        for row in document["rows"]
+    ]
     if not rows:
         raise ValueError("census inputs carry no rows")
     if len({row.source_id for row in rows}) != len(rows):
@@ -148,6 +168,63 @@ def population_documents(population: SourceTextPopulation):
             for batch in pq.ParquetFile(stream).iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=["task_spec"]):
                 for row in batch.to_pylist():
                     yield json.loads(row["task_spec"])
+
+
+def static_build_route(declaration: dict, reference: ArtifactRef) -> DockerBuildExecution:
+    """Verify the source's recorded route instead of assuming a Docker build policy."""
+    summary = read_ref(reference)
+    if summary.get("kind") == "atlas-static-route-executed-admission-v1":
+        return _executed_admission_route(declaration, summary)
+    if summary.get("kind") == "atlas-static-route-derived-from-ingest-v1":
+        summary = admission_static_summary(declaration, DerivedStaticRoute.model_validate(summary))
+    return DockerBuildExecution(static_summary_route(declaration, summary))
+
+
+def _executed_admission_route(declaration: dict, summary: dict) -> DockerBuildExecution:
+    """Verify an executed-admission route binds this declaration's exact published population."""
+    route = ExecutedAdmissionRoute.model_validate(summary)
+    if route.source_id != declaration.get("id"):
+        raise ValueError("Executed-admission route belongs to another source")
+    actor = declaration.get("actor_census_input") or {}
+    if actor.get("dataset_id") != route.dataset_id or actor.get("dataset_revision") != route.dataset_revision:
+        raise ValueError("Executed-admission route population differs from the declared census input")
+    if actor.get("measured_tasks") != route.measured_tasks:
+        raise ValueError("Executed-admission route measured tasks differ from the declared census input")
+    if route.docker_build_execution != DockerBuildExecution.DECLARATIVE.value:
+        raise ValueError("Executed-admission route must record the declarative execution")
+    return DockerBuildExecution.DECLARATIVE
+
+
+def recorded_static_route(declaration: dict) -> ArtifactRef | None:
+    """Freeze an existing bounded route summary beside its exact qualification filter."""
+    binding = declaration.get("no_oracle_static_retention")
+    if binding is None:
+        return None
+    path = StoragePath(binding["oracle_filter"]["uri"]).parent / "static-retention.json"
+    if path.scheme not in (None, "file", "s3", "gs") or not path.exists():
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Static route summary exceeds the metadata budget")
+    reference = ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    if "docker_build_execution" not in json.loads(raw):
+        return None
+    static_build_route(declaration, reference)
+    return reference
+
+
+def static_task_blockers(task: TaskSpec, route: DockerBuildExecution | None) -> set[str]:
+    """A shipped build requires a recorded route; pinned images need no build policy."""
+    grader_environment = task.grader.environment if task.grader.kind != "none" else None
+    environments = (task.environment_requirements, grader_environment)
+    if route is None and any(
+        environment is not None and environment.docker_build is not None for environment in environments
+    ):
+        raise ValueError(f"Build route unrecorded for task {task.id}")
+    return task_blockers(task, docker_build=route if route is not None else DockerBuildExecution.REJECT) - {
+        ACTORLESS_EXEMPTION
+    }
 
 
 def declared_binding(declaration: QualifiedSourceDeclaration, source_id: str) -> ActorCensusInput:
@@ -246,6 +323,7 @@ def measure_source(
     partitions: Counter[tuple[str, ...]] = Counter()
     count = oracle_count = blocked_count = 0
     identifiers: set[str] = set()
+    route = static_build_route(row.declaration, row.build_route) if row.build_route is not None else None
     for document in population_documents(population):
         task = TaskSpec.model_validate(document)
         if task.id in identifiers:
@@ -255,7 +333,7 @@ def measure_source(
         count += 1
         oracle_count += int(oracle)
         if not oracle:
-            blockers = task_blockers(task) - {ACTORLESS_EXEMPTION}
+            blockers = static_task_blockers(task, route)
             unclassified = blockers - STATIC_REASONS.keys()
             if unclassified:
                 raise ValueError(f"unclassified static blockers for {row.source_id}: {sorted(unclassified)}")
@@ -283,6 +361,8 @@ def measure_source(
             {"reasons": list(key), "tasks": value} for key, value in sorted(partitions.items())
         ],
         "classifier": CLASSIFIER,
+        "docker_build_execution": route.value if route is not None else None,
+        "build_route": row.build_route.model_dump(mode="json") if row.build_route is not None else None,
         "source_commands": 0,
         "provider_creations": 0,
         "model_requests": 0,
@@ -362,6 +442,15 @@ class _WorkerRegistry:
     def __reduce__(self):
         # A fresh cache per worker process, even if the parent built one already.
         return (_WorkerRegistry, (self._fn,))
+
+
+@dataclass(frozen=True)
+class DriftRegistry:
+    sources_fn: Callable[[], dict]
+    demotions: dict[str, DriftDecision]
+
+    def __call__(self) -> dict:
+        return apply_demotions(self.sources_fn(), self.demotions)
 
 
 def _initialize_census_worker() -> None:
@@ -454,7 +543,7 @@ def run_census(
             inputs.source_revision,
             inputs.region_prefix,
             workers=inputs.workers,
-            sources_fn=sources_fn,
+            sources_fn=DriftRegistry(sources_fn, inputs.drift_demotions),
             inventory_fn=inventory_fn,
         )
         proof: dict[str, Any] = {

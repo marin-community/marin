@@ -15,22 +15,34 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from finestore.rl.curation import CurationCatalog
+from finestore.rl.curation import SourceDeclaration as CatalogSourceDeclaration
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
-from experiments.post_training.task_curation.catalog_identity import canonical_declaration
-from experiments.post_training.task_curation.catalog_snapshot import publish_assembly_snapshot
-from experiments.post_training.task_curation.datasets.derived_contract_measurements import derived_contract_receipts
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.catalog_identity import verify_population_coverage
+from experiments.post_training.task_curation.catalog_snapshot import (
+    PublicationSource,
+    publish_assembly_snapshot,
+)
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
+from experiments.post_training.task_curation.release_stages.declarations import payload_declarations
+from experiments.post_training.task_curation.release_stages.manifest import (
+    ArtifactRef,
+    sealed_contract_rows,
+)
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import (
+    SourceRefreshRule,
+    require_refresh_inclusions,
+)
+from experiments.post_training.task_curation.source import SourceInfo
 from experiments.post_training.task_curation.source_duplicate_ci import fingerprint_input
 from experiments.post_training.task_curation.sources import all_sources
-from infra.marina.apps.rl_data_catalog.server.admission import require_catalog_declaration
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 
@@ -52,6 +64,12 @@ class SnapshotPublicationInputs:
     census_receipt: ArtifactRef
     identity_receipt: ArtifactRef
     backend_receipt: ArtifactRef
+    contracts: ArtifactRef
+    deliberate_exclusions: tuple[str, ...] = ()
+    drift_demotions: dict[str, DriftDecision] = field(default_factory=dict)
+    refresh_rules: tuple[SourceRefreshRule, ...] = ()
+    catalog_source_ids: tuple[str, ...] = ()
+    policy_recut: ArtifactRef | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -74,8 +92,12 @@ def _seal(release_root: str, name: str, value: dict) -> ArtifactRef:
     raw = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
     path = StoragePath(f"{release_root}/{name}")
     if path.exists():
-        raise ValueError(f"snapshot artifact already exists at {path}; bump the release prefix instead of overwriting")
-    path.write_bytes(raw, auto_mkdir=True)
+        if path.read_bytes() != raw:
+            raise ValueError(
+                f"snapshot artifact already exists at {path}; bump the release prefix instead of overwriting"
+            )
+    else:
+        path.write_bytes(raw, auto_mkdir=True)
     if path.read_bytes() != raw:
         raise ValueError(f"seal readback mismatch at {path}")
     return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
@@ -117,18 +139,85 @@ def verify_repo_state(repo_root: Path, inputs: SnapshotPublicationInputs) -> str
     return revision
 
 
+class _CarriedDeclarationSource:
+    """A source view whose declaration is the served row (a deliberate exclusion):
+    the assembly publication projects the served declaration verbatim."""
+
+    def __init__(self, source: PublicationSource, served_declaration: CatalogSourceDeclaration) -> None:
+        self._source = source
+        self._served_declaration = served_declaration
+
+    @property
+    def info(self) -> SourceInfo:
+        return self._source.info
+
+    @property
+    def declaration(self) -> CatalogSourceDeclaration:
+        return self._served_declaration
+
+
 def verify_current_declarations(inputs: SnapshotPublicationInputs) -> dict[str, dict]:
     """Current declarations must cover exactly the release population with no drift."""
-    sources = all_sources()
-    current = {
-        canonical_source_id(source.info.id): canonical_declaration(source.declaration).model_dump(mode="json")
-        for source in sources.values()
-    }
+    if inputs.policy_recut is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import payload  # noqa: PLC0415
+
+        current = payload(inputs.policy_recut)
+        if len(current) != inputs.expected_source_count:
+            raise ValueError("Policy snapshot source count differs from its frozen payload")
+        return current
+    sources = apply_demotions(all_sources(), inputs.drift_demotions)
+    current = payload_declarations(lambda: sources)
     if len(current) != inputs.expected_source_count:
         raise ValueError(f"{len(current)} current declarations, expected {inputs.expected_source_count}")
-    for source in sources.values():
-        require_catalog_declaration(source.declaration)
     return current
+
+
+def frozen_publication_sources(inputs: SnapshotPublicationInputs, live_sources: dict) -> list:
+    """Resolve the admitted payload; lifecycle metadata remains in its separate inventory."""
+    if inputs.policy_recut is None:
+        raise ValueError("Frozen publication requires its policy decision")
+    sources = []
+    from finestore.rl.curation import QualifiedSourceDeclaration  # noqa: PLC0415
+
+    from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+        payload,
+        verified,
+    )
+
+    parent = verified(inputs.policy_recut).parent
+    if parent["source_revision"] != inputs.source_revision:
+        raise ValueError("Policy snapshot source execution changed")
+    frozen = payload(inputs.policy_recut)
+    by_id = {canonical_source_id(source.info.id): source for source in live_sources.values()}
+    missing = set(frozen) - by_id.keys()
+    if missing:
+        raise ValueError(f"Frozen snapshot sources cannot resolve their identity: {sorted(missing)}")
+    for source_id, row in sorted(frozen.items()):
+        if row["status"] != "Available":
+            raise ValueError(f"Snapshot payload source is not Available: {source_id}")
+        sources.append(_CarriedDeclarationSource(by_id[source_id], QualifiedSourceDeclaration.model_validate(row)))
+    return sources
+
+
+def carry_deliberate_exclusions(
+    inputs: SnapshotPublicationInputs, current: dict[str, dict], prior_declarations_uri: str
+) -> dict[str, dict]:
+    """A deliberately excluded source carries the prior release's declaration verbatim.
+
+    The frozen layer's re-pin is not adopted (the reason lives in the policy config's
+    DELIBERATE_EXCLUSIONS), so the served row substitutes — the same substitution the
+    declarations stage seals into the release's declarations document.
+    """
+    if not inputs.deliberate_exclusions:
+        return current
+    prior = json.loads(StoragePath(prior_declarations_uri).read_text())
+    missing = sorted(set(inputs.deliberate_exclusions) - set(prior))
+    if missing:
+        raise ValueError(f"deliberate exclusions the prior release never declared: {missing[:5]}")
+    return {
+        **current,
+        **{source_id: prior[source_id] for source_id in inputs.deliberate_exclusions},
+    }
 
 
 def verify_no_prior_drift(
@@ -141,6 +230,7 @@ def verify_no_prior_drift(
     """
     prior = json.loads(StoragePath(prior_declarations_uri).read_text())
     still_declared = sorted(set(inputs.removed_sources) & set(current))
+    require_refresh_inclusions(set(current) | set(inputs.catalog_source_ids), prior, inputs.refresh_rules)
     if still_declared:
         raise ValueError(f"planned removals are still declared: {still_declared[:4]}")
     drift = []
@@ -154,13 +244,15 @@ def verify_no_prior_drift(
 
 
 def verify_survey_alignment(inputs: SnapshotPublicationInputs, current: dict[str, dict]) -> tuple[dict, dict]:
-    """Identity fingerprints and backend sources must cover exactly the population."""
+    """Bind both surveys; only Excluded sources without a population may lack identity evidence."""
     identity = _read_ref(inputs.identity_receipt)
     backend = _read_ref(inputs.backend_receipt)
-    if set(identity["fingerprints"]) != set(current):
-        raise ValueError("identity fingerprints do not cover exactly the current declarations")
-    if {row["source_id"] for row in backend["sources"]} != set(current):
-        raise ValueError("backend sources do not cover exactly the current declarations")
+    verify_population_coverage(current, set(identity["fingerprints"]), {row["source_id"] for row in backend["sources"]})
+    expected = (inputs.catalog_root, inputs.snapshot_id)
+    for name, document in (("identity", identity), ("backend", backend)):
+        binding = (document.get("catalog_root"), document.get("snapshot_id"))
+        if binding != expected:
+            raise ValueError(f"{name} survey publication binding {binding!r} differs from {expected!r}")
     return identity, backend
 
 
@@ -175,18 +267,18 @@ def seal_contracts(inputs: SnapshotPublicationInputs) -> ArtifactRef:
     uncensused = sorted(set(inputs.targets) - set(declarations))
     if uncensused:
         raise ValueError(f"targets missing from the census: {uncensused}")
-    receipts = derived_contract_receipts()
+    receipts = {row["source_id"]: row for row in sealed_contract_rows(_read_ref(inputs.contracts))}
     unregistered = sorted(set(inputs.targets) - set(receipts))
     if unregistered:
         raise ValueError(f"targets without a derived-contract receipt: {unregistered}")
     rows = []
     for source_id in inputs.targets:
         receipt = receipts[source_id]
-        if receipt.input.model_dump(mode="json") != declarations[source_id]["actor_census_input"]:
+        if receipt["input"] != declarations[source_id]["actor_census_input"]:
             raise ValueError(
                 f"derived-contract receipt actor binding does not match the frozen declaration: {source_id}"
             )
-        rows.append(receipt.model_dump(mode="json"))
+        rows.append(receipt)
     if len(rows) != inputs.expected_contract_count:
         raise ValueError(f"{len(rows)} sealed contracts, expected {inputs.expected_contract_count}")
     if sum(row["input"]["measured_tasks"] for row in rows) != inputs.expected_contract_tasks:
@@ -210,9 +302,10 @@ def run_snapshot_publication(
     alerts.stage_started(inputs.release_id, "snapshot_publication", {"mode": mode}, alert_feeds)
     try:
         revision = verify_repo_state(repo_root, inputs)
-        current = verify_current_declarations(inputs)
+        current = carry_deliberate_exclusions(inputs, verify_current_declarations(inputs), prior_declarations_uri)
         verify_no_prior_drift(inputs, current, prior_declarations_uri)
         _identity, _backend = verify_survey_alignment(inputs, current)
+        frozen_sources = frozen_publication_sources(inputs, all_sources()) if inputs.policy_recut is not None else None
         proof: dict[str, object] = {
             "kind": "snapshot-publication",
             "release_id": inputs.release_id,
@@ -220,6 +313,8 @@ def run_snapshot_publication(
             "prior_snapshot": inputs.prior_snapshot_id,
             "source_revision": revision,
             "source_count": len(current),
+            "contract_count": inputs.expected_contract_count,
+            "contract_tasks": inputs.expected_contract_tasks,
             "new_admissions": sorted(inputs.targets),
             "identity": {"uri": inputs.identity_receipt.uri, "sha256": inputs.identity_receipt.sha256},
             "backend": {"uri": inputs.backend_receipt.uri, "sha256": inputs.backend_receipt.sha256},
@@ -239,7 +334,8 @@ def run_snapshot_publication(
             return proof
         configure_coreweave_s3()
         contracts_ref = seal_contracts(inputs)
-        binding = _seal(inputs.release_root, "snapshot-binding-receipt.json", proof)
+        binding_digest = hashlib.sha256((json.dumps(proof, sort_keys=True, indent=2) + "\n").encode()).hexdigest()
+        binding = _seal(inputs.release_root, f"snapshot-bindings/{binding_digest}.json", proof)
         catalog = CurationCatalog(inputs.catalog_root)
         if catalog.current().snapshot_id != inputs.prior_snapshot_id:
             raise ValueError(
@@ -247,7 +343,19 @@ def run_snapshot_publication(
                 f" {inputs.prior_snapshot_id!r}"
             )
         publish = publish if publish is not None else publish_assembly_snapshot
-        result = publish(inputs.catalog_root, inputs.snapshot_id, all_sources().values(), assembly_commit=revision)
+        # The publication writes the carried declarations: an excluded source's served
+        # row publishes verbatim, not the frozen layer's re-pin.
+        sources = frozen_sources if frozen_sources is not None else []
+        live_sources = {} if frozen_sources is not None else all_sources()
+        for source in (() if inputs.policy_recut else live_sources.values()):
+            source_id = canonical_source_id(source.info.id)
+            if source_id in inputs.deliberate_exclusions and source_id in current:
+                sources.append(
+                    _CarriedDeclarationSource(source, type(source.declaration).model_validate(current[source_id]))
+                )
+            else:
+                sources.append(source)
+        result = publish(inputs.catalog_root, inputs.snapshot_id, sources, assembly_commit=revision)
         if CurationCatalog(inputs.catalog_root).current().snapshot_id != inputs.snapshot_id:
             raise ValueError(f"catalog pointer did not move to {inputs.snapshot_id!r}")
         final = {
@@ -282,9 +390,10 @@ def main() -> None:
     parser.add_argument("--mode", choices=("check-only", "write"), default="check-only")
     args = parser.parse_args()
     document = json.loads(args.inputs.read_text(encoding="utf-8"))
-    for field in ("census_receipt", "identity_receipt", "backend_receipt"):
-        document[field] = ArtifactRef(**document[field])
+    for name in ("census_receipt", "identity_receipt", "backend_receipt", "contracts"):
+        document[name] = ArtifactRef(**document[name])
     inputs = SnapshotPublicationInputs(**document)
+    configure_coreweave_s3()
     proof = run_snapshot_publication(
         inputs,
         check_only=args.mode == "check-only",

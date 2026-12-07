@@ -371,3 +371,7 @@ shared by MarinSkyRL producers and Marin's mismatch reports. Tokenizer identity,
 relative updates and absolute trainer steps are typed provenance fields. This
 contract sits next to `finestore.eval` so producers need only `marin-finestore`
 and CPU report readers need no trainer or inference-engine dependencies.
+
+The optional `postgres` extra provides the [Atlas database foundation](src/finestore/atlas/README.md):
+versioned metadata, typed workflow command contracts, and a real-PostgreSQL
+failure-injection plan. It does not change the live catalog's writer authority.

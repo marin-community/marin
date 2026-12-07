@@ -3,7 +3,10 @@
 
 """A filtered native pin selects only its own measured population and content panel."""
 
+import hashlib
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from finestore.rl.curation import (
@@ -12,11 +15,14 @@ from finestore.rl.curation import (
     DaytonaMeasurement,
     LexicalContaminationEvidence,
     LexicalUse,
+    NoOracleExecutabilityPolicy,
+    NoOracleStaticRetentionEvidence,
     OracleFiltrationEvidence,
     OraclePendingExclusion,
     OraclePendingExclusionReason,
     OracleValidation,
     QualityResultFinalization,
+    RuledTaskExclusion,
     SamplePanelCurrency,
     SourceQualityResult,
     SourceUse,
@@ -37,9 +43,18 @@ from experiments.post_training.task_curation.prebuilt import (
     import_oracle_harbor_prebuilt,
     import_taskcompendium_prebuilt,
 )
+from experiments.post_training.task_curation.registry import RegistryReference
+from experiments.post_training.task_curation.release_stages import drift_bindings
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
+from experiments.post_training.task_curation.remediation_binding import StaticRetentionBinding
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt
+from experiments.post_training.task_curation.ruled_subset_evidence import (
+    RetainedTaskIdentity,
+    RuledSubsetBinding,
+    RuledSubsetProof,
+)
 from experiments.post_training.task_curation.sample_qc_artifacts import SamplePanel, SampleQCReview
-from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
+from experiments.post_training.task_curation.sample_qc_binding import RetainedPlanIdentity, SampleQCReceipt
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.tests.admission_fixtures import (
     actor_census_input,
@@ -47,9 +62,14 @@ from experiments.post_training.task_curation.tests.admission_fixtures import (
     with_consumer_receipt,
 )
 from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
+from infra.marina.apps.rl_data_catalog.load import served_declaration_projection
 from infra.marina.apps.rl_data_catalog.release_evidence import projected_sources, task_totals
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
-from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
+from infra.marina.apps.rl_data_catalog.server.source_counts import (
+    NO_ORACLE_POLICY_SHA256,
+    SourceCountEvidence,
+    SourceCounts,
+)
 from infra.marina.apps.rl_data_catalog.tests.filtration_fixtures import count_evidence
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
 
@@ -165,6 +185,166 @@ def admitted_release(tmp_path):
     return source, receipt
 
 
+def subset_receipt_population(receipt, release, count):
+    raw = receipt.model_dump(mode="json")
+    raw["original_info"]["count"] = 102
+    raw["original_info"]["within_source_dedup"].update(raw_count=102, unique_count=102)
+    raw["filtration"].update(
+        original_count=102,
+        admitted_count=count,
+        filtered_release=release.model_dump(mode="json"),
+        exclusion_counts={"negative_control_passed": 102 - count},
+    )
+    current = {
+        **raw["actor"]["input"],
+        "dataset_id": release.repo,
+        "dataset_revision": release.revision,
+        "measured_tasks": count,
+    }
+    raw["actor"]["input"] = current
+    raw["actor"]["measurement"].update(dataset_id=release.repo, dataset_revision=release.revision)
+    raw["grading"].update(input=current, evidence=grading_evidence(count).model_dump(mode="json"))
+    raw["output_dedup"].update(
+        source_dataset_id=release.repo, source_revision=release.revision, raw_count=count, unique_count=count
+    )
+    raw["lexical"] = (
+        decontamination_evidence(release.repo, release.revision, count)
+        .model_copy(update={"converter_revision": current["converter_revision"]})
+        .model_dump(mode="json")
+    )
+    raw["sample"]["review"]["panel"].update(
+        dataset_id=release.repo,
+        dataset_revision=release.revision,
+        retained_tasks=count,
+        sample_size=100,
+    )
+    raw["sample"]["review"].update(
+        attempted_count=100,
+        result=SourceQualityResult(reviewed=100, issue_count=0, issues=[], repair_recommendation="None").model_dump(
+            mode="json"
+        ),
+    )
+    return raw
+
+
+def test_ruled_subset_preserves_parent_oracle_and_physical_sample_lineage(admitted_release, tmp_path, monkeypatch):
+    _, base = admitted_release
+    old_release = base.filtration.filtered_release.model_copy(
+        update={"revision": "b" * 40, "url": base.filtration.filtered_release.url.replace("f" * 40, "b" * 40)}
+    )
+    parent = OracleAdmittedReleaseReceipt.model_validate(subset_receipt_population(base, old_release, 101))
+    parent_file = tmp_path / "parent.json"
+    parent_file.write_text(json.dumps({base.source_id: parent.model_dump(mode="json")}))
+    reference = RegistryReference(
+        repo="fixture/registry",
+        revision="c" * 40,
+        path="parent.json",
+        sha256=hashlib.sha256(parent_file.read_bytes()).hexdigest(),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.registry.hf_hub_download", lambda **kwargs: str(parent_file)
+    )
+    raw = subset_receipt_population(base, base.filtration.filtered_release, 100)
+    current = OracleAdmittedReleaseReceipt.model_validate(raw)
+    rows = tuple(
+        RetainedTaskIdentity(
+            task_id=f"task-{index}",
+            serialized_task_sha256="a" * 64,
+            task_sha256="b" * 64,
+            runtime_sha256="c" * 64,
+            public_text_sha256="d" * 64,
+        )
+        for index in range(101)
+    )
+    exclusion = RuledTaskExclusion(
+        task_id=rows[-1].task_id, reason="environment-build-failed", ruling="Fixture ruling", evidence=[base.consumer]
+    )
+    proof = RuledSubsetProof(
+        source_id=base.source_id,
+        producer_revision="e" * 40,
+        execution_job="registered-fixture",
+        parent_receipt=reference,
+        parent_qualification=parent.consumer,
+        original_input=parent.actor.input,
+        current_input=current.actor.input,
+        original_tasks=parent.filtration.tasks_parquet,
+        current_tasks=current.filtration.tasks_parquet,
+        original=rows,
+        retained=rows[:-1],
+        exclusions=(exclusion,),
+    )
+    proof_ref = ContentEvidenceReference.model_validate(
+        seal(str(tmp_path / "subset-proof.json"), proof.model_dump(mode="json")).model_dump()
+    )
+    count_ref = ContentEvidenceReference.model_validate(
+        seal(
+            str(tmp_path / "counts.json"),
+            {
+                "source_id": base.source_id,
+                "input": current.actor.input.model_dump(mode="json"),
+                "tasks": 100,
+                "oracle_tasks": 100,
+            },
+        ).model_dump()
+    )
+    raw["filtration"].update(
+        exclusion_counts={"negative_control_passed": 1, "ruled_exclusion": 1},
+        ruled_exclusions=[exclusion.model_dump(mode="json")],
+    )
+    raw["ruled_subset"] = RuledSubsetBinding(
+        parent_receipt=reference,
+        parent_qualification=parent.consumer,
+        proof=proof_ref,
+        counts=count_ref,
+        count_evidence=SourceCountEvidence(
+            source_id=base.source_id,
+            input=current.actor.input,
+            intended_use=current.intended_use,
+            oracle_tasks=100,
+            policy=ContentEvidenceReference(uri="memory://no-oracle-policy", sha256=NO_ORACLE_POLICY_SHA256),
+            oracle_inventory=count_ref,
+            static_audit=count_ref,
+        ),
+    ).model_dump(mode="json")
+    accepted = OracleAdmittedReleaseReceipt.model_validate(raw)
+    accepted.verify_ruled_subset()
+    stored_proof = Path(proof_ref.uri)
+    proof_bytes = stored_proof.read_bytes()
+    stored_proof.unlink()
+    loaded = OracleAdmittedReleaseReceipt.model_validate(raw)
+    assert loaded.actor.input == current.actor.input
+    with pytest.raises(FileNotFoundError):
+        loaded.verify_ruled_subset()
+    stored_proof.write_bytes(proof_bytes)
+    foreign_counts = json.loads(json.dumps(raw))
+    foreign_counts["ruled_subset"]["count_evidence"]["input"] = parent.actor.input.model_dump(mode="json")
+    with pytest.raises(ValueError, match="typed counts belong to another"):
+        OracleAdmittedReleaseReceipt.model_validate(foreign_counts)
+    assert accepted.filtration.admitted_count == 100 and parent.filtration.admitted_count == 101
+    assert accepted.filtration.oracle_filter == parent.filtration.oracle_filter
+    assert accepted.sample.review.records_path == parent.sample.review.records_path
+    monkeypatch.setattr(drift_bindings, "oracle_admitted_release_receipts", lambda: {base.source_id: accepted})
+    stale_count = accepted.ruled_subset.count_evidence.model_copy(update={"input": parent.actor.input})
+    current_counts = drift_bindings.current_count_evidence(
+        {base.source_id: accepted.actor.input}, {base.source_id: stale_count}
+    )
+    assert current_counts[base.source_id].input == accepted.actor.input
+    assert current_counts[base.source_id].static_audit == count_ref
+    assert stale_count.input.measured_tasks == 101
+    changed = json.loads(json.dumps(raw))
+    changed["filtration"]["oracle_filter"]["sha256"] = "9" * 64
+    with pytest.raises(ValueError, match="full original oracle ledger"):
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
+    changed = json.loads(json.dumps(raw))
+    changed["sample"]["review"]["records_sha256"] = "9" * 64
+    with pytest.raises(ValueError, match="physical SAMPLE"):
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
+    changed = json.loads(json.dumps(raw))
+    changed["lexical"]["eval_corpus_version"] = "foreign-corpus"
+    with pytest.raises(ValueError, match="frozen lexical corpus"):
+        OracleAdmittedReleaseReceipt.model_validate(changed).verify_ruled_subset()
+
+
 def test_native_filtered_pin_is_selectable_with_fresh_qualification(admitted_release):
     source, receipt = admitted_release
     bound = with_consumer_receipt(bind_oracle_admitted_release(source, receipt))
@@ -211,12 +391,31 @@ def test_harbor_oracle_admitted_receipt_binds_but_cannot_admit(admitted_release)
 
 
 @pytest.mark.parametrize("missing_grading", [False, True])
-def test_served_oracle_rows_keep_real_qualification_independent_of_display_fields(admitted_release, missing_grading):
+@pytest.mark.parametrize("projected_pending_list", [False, True])
+def test_served_oracle_rows_keep_real_qualification_independent_of_display_fields(
+    admitted_release, missing_grading, projected_pending_list
+):
     source, receipt = admitted_release
+    if projected_pending_list:
+        receipt = OracleAdmittedReleaseReceipt.model_validate(
+            {
+                **receipt.model_dump(mode="json"),
+                "filtration": {
+                    **receipt.filtration.model_dump(mode="json"),
+                    "exclusion_counts": {OraclePendingExclusionReason.INFRASTRUCTURE.value: 1},
+                    "pending_exclusions": [
+                        {
+                            "task_id": "excluded-infrastructure-row",
+                            "reason": OraclePendingExclusionReason.INFRASTRUCTURE.value,
+                        }
+                    ],
+                },
+            }
+        )
     bound = bind_derived_oversight(
         with_consumer_receipt(bind_oracle_admitted_release(source, receipt)), receipt.sample, None
     )
-    declaration = bound.declaration.model_dump(mode="json")
+    declaration = served_declaration_projection(bound.declaration.model_dump(mode="json"))
     served = {
         **declaration,
         "quality": "QUICK",  # A display label cannot grant or remove admission.
@@ -342,6 +541,51 @@ def test_byte_identical_repin_panel_binds_the_selected_pin_without_a_lineage(adm
     assert bound.info.quality_result == repinned.review.result
     assert bound.info.independent_qc.panel_currency is SamplePanelCurrency.CURRENT_PIN
     assert "re-pin" in bound.info.independent_qc.method
+
+
+def test_retention_plan_superset_panel_binds_the_selected_pin(admitted_release):
+    """A typed-drop retention binds its pre-retention panel through the plan identity.
+
+    The retained release dropped a task, so no zero-drop lineage exists and the
+    panel's digest differs from the served census; the plan's frozen input identity
+    pins the reviewed population and ties it to the served count.
+    """
+    source, receipt = admitted_release
+    selected = with_consumer_receipt(bind_oracle_admitted_release(source, receipt))
+    panel = receipt.sample.review.panel
+    pre_retention = receipt.sample.model_copy(
+        update={
+            "review": receipt.sample.review.model_copy(
+                update={
+                    "panel": panel.model_copy(
+                        update={
+                            "dataset_id": "open-thoughts/TaskTrove",
+                            "dataset_revision": "0" * 40,
+                            "converter_version": "c" * 40,
+                            "task_specs_sha256": "e" * 64,
+                            "retained_tasks": panel.retained_tasks + 1,
+                        }
+                    )
+                }
+            )
+        }
+    )
+    plan = RetainedPlanIdentity(
+        source_id=source.info.id,
+        dataset_id="open-thoughts/TaskTrove",
+        dataset_revision="0" * 40,
+        converter_version="c" * 40,
+        task_specs_sha256="e" * 64,
+        unique_count=panel.retained_tasks + 1,
+        retained_count=panel.retained_tasks,
+        combined_drop_count=1,
+        evidence_url="memory://plan/evidence.json",
+    )
+    bound = bind_selected_source_content(source, selected, pre_retention, None, retention_plan=plan)
+
+    assert bound.info.quality_result == pre_retention.review.result
+    assert bound.info.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
+    assert "typed drops" in bound.info.independent_qc.method
 
 
 def test_archived_original_sample_does_not_replace_filtered_sample(admitted_release):
@@ -537,3 +781,48 @@ def test_passing_population_is_selectable_with_pending_originals(admitted_releas
     assert bound.current_release == filtration.filtered_release
     assert bound.info.oracle_filtration == filtration
     assert filtration.exclusion_counts == {reason: 1}
+
+
+@pytest.mark.parametrize("binding", ["current", "missing", "foreign-input", "foreign-cohort"])
+def test_complete_mixed_filtration_requires_both_current_oracle_and_static_receipts(admitted_release, binding):
+    source, receipt = admitted_release
+    policy = NoOracleExecutabilityPolicy(
+        version=1,
+        executability_proof_required_for_no_oracle=False,
+        decision=ContentEvidenceReference(uri="https://example.org/static-policy", sha256="a" * 64),
+    )
+    retained = NoOracleStaticRetentionEvidence(
+        source_id=receipt.source_id,
+        source_release=receipt.filtration.filtered_release,
+        current_input=receipt.actor.input,
+        intended_use=receipt.intended_use,
+        retained_cohort=receipt.filtration.tasks_parquet,
+        retained_count=1,
+        static_retained_count=0,
+        oracle_retained_count=1,
+        exclusion_counts={},
+        oracle_filter=receipt.filtration.oracle_filter,
+        policy_sha256=policy.sha256,
+    )
+    mixed_receipt = OracleAdmittedReleaseReceipt.model_validate(
+        {
+            **receipt.model_dump(mode="json"),
+            "filtration": {**receipt.filtration.model_dump(mode="json"), "oracle_filter_version": 6},
+            "static_retention": StaticRetentionBinding(policy=policy, evidence=retained),
+        }
+    )
+    bound = bind_derived_oversight(
+        with_consumer_receipt(bind_oracle_admitted_release(source, mixed_receipt)),
+        receipt.sample,
+        None,
+    )
+    declaration = bound.declaration.model_dump(mode="json")
+    if binding == "missing":
+        declaration["no_oracle_static_retention"] = None
+    elif binding == "foreign-input":
+        declaration["no_oracle_static_retention"]["current_input"]["task_specs_sha256"] = "f" * 64
+    elif binding == "foreign-cohort":
+        declaration["no_oracle_static_retention"]["retained_cohort"]["sha256"] = "f" * 64
+    projected = filtration(declaration)
+    assert projected["state"] == ("complete" if binding == "current" else "pending")
+    assert projected["example_count"] == (1 if binding == "current" else None)

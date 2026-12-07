@@ -28,7 +28,8 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 
 from experiments.post_training.task_curation.census_binding import (
-    check_receipt_evidence,
+    evidence_record,
+    receipt_evidence_mismatches,
     receipt_from_census,
     write_receipt_shards,
 )
@@ -64,7 +65,17 @@ def pq_read(path: Path) -> list[tuple[dict, dict]]:
     documents = []
     for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
         for row in batch.to_pylist():
-            documents.append((json.loads(row["task_spec"]), json.loads(row.get("runtime") or "{}")))
+            if "task_spec" in row:
+                documents.append((json.loads(row["task_spec"]), json.loads(row.get("runtime") or "{}")))
+            elif "lowered_task_spec" in row:
+                # The lowered rebuild envelope is already the (task, runtime-shapes)
+                # pair the census consumes.
+                envelope = json.loads(row["lowered_task_spec"])
+                documents.append((envelope["task"], envelope.get("runtime") or {}))
+            else:
+                raise KeyError(
+                    f"The carrier row carries neither task_spec nor lowered_task_spec: {row.get('path', '?')}"
+                )
     return documents
 
 
@@ -313,18 +324,22 @@ def main() -> None:
     )
     record, census = staged.record, staged.census
     args.output.mkdir(parents=True, exist_ok=True)
-    # Validate against the pod-local copy: the published location does not hold the
-    # artifact until the script copies it (the step right after this check).
     census["path"] = str(args.output)
     (args.output / ".artifact.json").write_text(
         json.dumps({"result": {**record, "path": str(args.output)}}, indent=2, sort_keys=True) + "\n"
     )
-    receipt = receipt_from_census(census, None)
-    check_receipt_evidence(receipt)
-    # Ship the receipt bound to the published location: the script's copy lands the
-    # validated bytes there immediately after this step.
+    # Ship the receipt bound to the published location (receipts record durable
+    # actor-artifact paths only), and validate its claims against the pod-local
+    # artifact bytes just written: the published location does not hold them until
+    # the copy step below.
     census["path"] = str(args.published_artifact)
     receipt = receipt_from_census(census, None)
+    mismatches = receipt_evidence_mismatches(receipt, evidence_record(str(args.output / ".artifact.json")))
+    if mismatches:
+        raise ValueError(
+            "The staged census receipt disagrees with its pod-local evidence artifact "
+            f"({', '.join(sorted(mismatches))}): re-run the census instead of shipping it"
+        )
     args.receipts_output.mkdir(parents=True, exist_ok=True)
     write_receipt_shards(args.receipts_output, {receipt.source_id: receipt.model_dump(mode="json")})
     result_payload = (

@@ -6,7 +6,7 @@
 import hashlib
 from typing import Any
 
-from finestore.rl.licenses import LicenseDecisionKind, LicenseReceipt
+from finestore.rl.licenses import LicenseDecisionKind, LicenseReceipt, require_license
 from finestore.rl.status_taxonomy import ExclusionReason
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -42,6 +42,22 @@ def license_content_excluded(declaration: dict[str, Any]) -> bool:
 
 def content_is_withheld(declaration: dict[str, Any]) -> bool:
     return is_private(declaration) or license_content_excluded(declaration)
+
+
+def lifecycle_content_is_withheld(declaration: dict[str, Any]) -> bool:
+    """Materialize content policy from full evidence before lifecycle rows omit receipts."""
+    if content_is_withheld(declaration):
+        return True
+    use = declaration.get("intended_use")
+    if use is None:
+        return True
+    raw = declaration.get("license_receipt")
+    receipt = LicenseReceipt.model_validate(raw) if raw is not None else None
+    try:
+        require_license(receipt, declaration["id"], use, ban=None)
+    except ValueError:
+        return True
+    return False
 
 
 def content_marker(declaration: dict[str, Any]) -> dict[str, Any]:

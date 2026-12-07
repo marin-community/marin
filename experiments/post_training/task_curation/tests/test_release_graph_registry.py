@@ -17,8 +17,10 @@ import pytest
 from fray.types import CpuConfig, GpuConfig
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from marin.execution.lazy import StepContext
+from marin.execution.lazy import run as run_handles
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.derived_contract_census import DerivedContractReceipt
 from experiments.post_training.task_curation.release_stages import census as census_stage
 from experiments.post_training.task_curation.release_stages import graph as release_graph_module
 from experiments.post_training.task_curation.release_stages import release_check
@@ -28,6 +30,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     GRAPH_RECEIPT_KIND,
     REPO_ROOT,
     ComposeManifestDocument,
+    PreflightPolicy,
     StageReceipt,
     _execute_stage_node,
     _plan_document_data,
@@ -38,11 +41,13 @@ from experiments.post_training.task_curation.release_stages.graph import (
     release_graph,
     typed_inputs,
 )
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.tests.admission_fixtures import actor_census_input
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from infra.marina.apps.rl_data_catalog.server.publication_scope import PUBLICATION_DECISIONS
 
 EXPECTED_NODES = (
+    "embedding_execution",
     "declarations",
     "main_source_sync",
     "main_grader_drift",
@@ -54,6 +59,7 @@ EXPECTED_NODES = (
     "compose_manifest",
     "curriculum_compose",
     "identity_backend_compose",
+    "identity_review_binding",
     "history_staging",
     "text_scan_region[alpha]",
     "text_scans",
@@ -62,6 +68,7 @@ EXPECTED_NODES = (
     "qc_browse_plan",
     "qc_browse",
     "snapshot_publication",
+    "contract_census",
     "catalog_stage",
     "catalog_load",
     "curriculum_load",
@@ -74,10 +81,16 @@ EXPECTED_NODES = (
     "marina_release",
     "hosted_check",
     "exposure_probe",
+    "published_release",
 )
 
-# The two configuration-document nodes take dash-separated artifact names.
-DOC_NODE_DASH_NAMES = {"census_inputs": "census-inputs", "compose_manifest": "compose-manifest"}
+# Document and package schemas retain separate artifact names for earlier seals.
+DOC_NODE_DASH_NAMES = {
+    "census_inputs": "census-inputs",
+    "compose_manifest": "compose-manifest-served-prior-v2",
+    "package_preview": "package_preview-aggregate-evidence-v6",
+    "exposure_probe": "exposure_probe-public-display-v2",
+}
 
 
 def _receipt_ref(tmp_path: Path, name: str, document: dict) -> dict:
@@ -129,13 +142,51 @@ def test_registry_covers_every_stage_and_the_terminal_closure():
     assert {handle.name for handle in built.stages.values()} == expected_names
     # The lowered graph adds the sealed plan document ahead of every stage.
     assert {node["name"] for node in graph_nodes(built)} == expected_names | {"atlas-release-testrelease-plan"}
-    assert built.terminal is built.stages["exposure_probe"]
+    assert built.terminal is built.stages["published_release"]
+
+
+@pytest.mark.parametrize("refuse_upstream", [False, True])
+def test_selected_document_stage_gates_its_dependencies(tmp_path, monkeypatch, refuse_upstream):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    events = []
+
+    def ensure(node):
+        events.append(("preflight", node))
+        if refuse_upstream and node == "declarations":
+            raise ValueError("upstream preflight refused")
+
+    def execute(stage, config):
+        events.append(("execute", stage))
+        ref = {"uri": str(tmp_path / "sealed.json"), "sha256": "a" * 64}
+        if stage == "declarations":
+            return {"release_id": plan.release_id, "declarations": ref}
+        assert stage == "census_inputs"
+        return {**ref, "source_count": 1}
+
+    monkeypatch.setattr(release_graph_module, "_execute_stage", execute)
+    built = release_graph(plan, preflight=PreflightPolicy(ensure=ensure))
+    assert built.terminal is built.stages["published_release"]
+    assert graph_nodes(built) == graph_nodes(release_graph(plan))
+    if refuse_upstream:
+        with pytest.raises(RuntimeError, match="step\\(s\\) failed"):
+            run_handles(built.census_inputs_handle)
+        assert events == [("preflight", "declarations")]
+        return
+    result = run_handles(built.census_inputs_handle)
+    assert result[0].source_count == 1
+    assert events == [
+        ("preflight", "declarations"),
+        ("execute", "declarations"),
+        ("preflight", "census_inputs"),
+        ("execute", "census_inputs"),
+    ]
 
 
 def test_independent_stages_run_as_siblings():
     """The parallel stages share no edges: the runner schedules them concurrently."""
     built = release_graph(fixture_plan())
-    names = {handle.name for handle in built.stages.values()}
+    names = {node["name"] for node in graph_nodes(built)}
     for key in ("identity_backend_compose", "history_staging", "qc_browse_plan", "census"):
         handle = built.stages[key]
         for dep in handle.deps:
@@ -150,7 +201,7 @@ def test_fingerprint_configs_are_io_free_identity_payloads():
     plan = fixture_plan()
     built = release_graph(plan)
     for key, handle in built.stages.items():
-        payload = handle.build_config(StepContext.for_fingerprint())
+        payload = handle.build_config(StepContext.for_fingerprint(deps=handle.deps))
         assert payload["node"] == key
         assert payload["release_root"] == plan.release_root
 
@@ -295,6 +346,125 @@ def test_census_inputs_node_seals_one_row_per_declared_source(tmp_path):
         )
 
 
+@pytest.mark.parametrize("contract_state", ["fresh", "stale", "missing", "served_prior", "missing_inventory"])
+def test_compose_manifest_uses_frozen_contracts_and_preserves_legacy_output(tmp_path, contract_state, monkeypatch):
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    prior = _receipt_ref(tmp_path, "prior-release.json", {"inventory": []})
+    plan = plan.model_copy(update={"pins": plan.pins.model_copy(update={"prior_release": ArtifactRef(**prior)})})
+    built = release_graph(plan)
+    prefix = str(tmp_path / "artifacts")
+    source_id = plan.targets[0]
+    binding = actor_census_input("fixture", "new-pin", "1", 3)
+    declaration = {"id": source_id, "actor_census_input": binding.model_dump(mode="json")}
+    declared = {source_id: declaration}
+    served_release = None
+    if contract_state in {"served_prior", "missing_inventory"}:
+        declared["Marin:retained"] = {"id": "Marin:retained"}
+    if contract_state == "served_prior":
+        served_release = _receipt_ref(
+            tmp_path,
+            "served-release.json",
+            {
+                "release_id": "served-release",
+                "curriculum_key": "fixture",
+                "task_count": 9,
+                "inventory": [{"id": "Marin:retained"}],
+            },
+        )
+        coverage = _receipt_ref(
+            tmp_path,
+            "served-coverage.json",
+            {
+                "coverage_id": "served-coverage",
+                "alignment_release_id": "served-release",
+                "curriculum_key": "fixture",
+                "task_count": 9,
+            },
+        )
+        confidence = _receipt_ref(tmp_path, "served-confidence.json", {"release": served_release, "coverage": coverage})
+        plan = plan.model_copy(update={"recut": True})
+        built = release_graph(plan)
+
+        def query(sql, parameters):
+            assert "FROM curriculum_loads WHERE load_id=:load" in sql
+            assert parameters == {"load": plan.prior_curriculum_load_id}
+            return {
+                "rows": [
+                    {
+                        "load_id": plan.prior_curriculum_load_id,
+                        "release_id": "served-coverage",
+                        "release_uri": served_release["uri"],
+                        "confidence": confidence,
+                    }
+                ]
+            }
+
+        monkeypatch.setattr(release_graph_module, "open_paced_query", lambda *args: query)
+    declarations = _receipt_ref(tmp_path, "declarations.json", declared)
+    _declarations_dep(built, prefix, plan, declarations)
+    aligned = _receipt_ref(tmp_path, "alignment.json", {"aligned": True})
+    _write_dep(
+        built.stages["embed"],
+        prefix,
+        "embed",
+        plan.release_id,
+        aligned,
+        release_receipt=aligned,
+        coverage_receipt=aligned,
+    )
+    receipt = DerivedContractReceipt(
+        source_id=source_id,
+        input=binding if contract_state != "stale" else binding.model_copy(update={"dataset_revision": "old-pin"}),
+        population_path=str(tmp_path / "population"),
+        scanned_task_specs_sha256=binding.task_specs_sha256,
+        summary={
+            "task_count": 3,
+            "grader_type_counts": {"string_match": 3},
+            "agentic_count": 0,
+            "single_turn_count": 3,
+            "reply_only_count": 3,
+            "workspace_graded_count": 0,
+            "judge_rubric_counts": {},
+            "judge_reference_count": 0,
+            "judge_no_reference_count": 0,
+        },
+        evidence_url=str(tmp_path / "contract-receipt.json"),
+    )
+    contracts = _receipt_ref(
+        tmp_path,
+        "contracts.json",
+        {
+            "contracts": [] if contract_state == "missing" else [receipt.model_dump(mode="json")],
+        },
+    )
+    _write_dep(
+        built.stages["contract_census"], prefix, "contract_census", plan.release_id, contracts, contracts=contracts
+    )
+    legacy = Path(plan.release_root) / "compose/composition-manifest.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"legacy":true}\n')
+    handle = built.compose_manifest_handle
+    inputs = _materialized_inputs(handle, prefix)
+    if contract_state in {"stale", "missing", "missing_inventory"}:
+        error = "does not conserve" if contract_state == "missing_inventory" else "composition contract does not bind"
+        with pytest.raises(ValueError, match=error):
+            handle.run(inputs)
+        assert list(legacy.parent.iterdir()) == [legacy]
+        return
+    result = handle.run(inputs)
+    manifest = read_ref(ArtifactRef(uri=result.uri, sha256=result.sha256))
+    if served_release is not None:
+        assert manifest["old_release"] == served_release
+        assert manifest["old_release"] != prior
+    sealed_contracts = read_ref(ArtifactRef(**manifest["target_contracts"]))
+    assert sealed_contracts[source_id]["input"] == declaration["actor_census_input"]
+    assert legacy.read_text() == '{"legacy":true}\n'
+    assert result.uri != str(legacy)
+    assert handle.path(prefix) != str(
+        Path(prefix) / f"atlas-release-{plan.release_id}-compose-manifest" / plan.artifact_version
+    )
+
+
 def test_curriculum_compose_fresh_total_comes_from_the_census_receipt(tmp_path):
     plan = fixture_plan()
     built = release_graph(plan)
@@ -369,13 +539,68 @@ def test_catalog_load_staging_flows_from_the_catalog_stage_proof(tmp_path):
         plan.release_id,
         staged_refs["publication"],
         refs=staged_refs,
+        contract_tasks=23,
     )
+    census = {"uri": "s3://bucket/census.json", "sha256": "d" * 64}
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census)
     inputs = _materialized_inputs(built.stages["catalog_load"], prefix)
+    assert inputs["census"] == census
+    assert inputs["prior_source_counts"] == plan.pins.source_counts.model_dump(mode="json")
     assert inputs["publication"] == staged_refs["publication"]
     assert sorted(inputs["staging"]) == ["contracts", "fresh_qc_index", "history_receipt", "prior_qc_completion"]
     assert inputs["target_load_id"] == plan.catalog_target_load_id
     assert inputs["measured_module"] == str(release_graph_module.REPO_ROOT / plan.measured.module)
     assert inputs["previously_available"] == plan.previously_available
+    assert inputs["expected_contract_tasks"] == 23
+
+
+def test_qc_inputs_replace_changed_panels_and_preserve_policy_exclusions(tmp_path):
+    def declaration(source_id, revision, evidence):
+        return {
+            "id": source_id,
+            "dataset_id": source_id,
+            "dataset_revision": revision,
+            "pipeline": None,
+            "data_restriction": "open",
+            "independent_qc": {"evidence_url": evidence},
+        }
+
+    review = _receipt_ref(tmp_path, "review.artifact.json", {"review": "selected"})
+    current = {
+        sid: declaration(sid, "current", review["uri"]) for sid in ("Marin:carried", "Marin:changed", "Marin:excluded")
+    }
+    prior = {**current, "Marin:changed": {**current["Marin:changed"], "dataset_revision": "old"}}
+    prior_ref = _receipt_ref(tmp_path, "prior-declarations.json", prior)
+    declarations = _receipt_ref(tmp_path, "declarations.json", current)
+    plan = fixture_plan(
+        qc_exclusions=("Marin:excluded",),
+        # The derivation measures the copy exclusions against the served state and
+        # carries them on the plan; the graph stage no longer recomputes them from
+        # the prior/current declaration pair, so the panel count check uses one set.
+        panel_copy_exclusions=("Marin:changed", "Marin:excluded"),
+    )
+    plan = plan.model_copy(
+        update={"pins": plan.pins.model_copy(update={"prior_declarations": ArtifactRef(**prior_ref)})}
+    )
+    built = release_graph(plan)
+    prefix = str(tmp_path / "prefix")
+    _declarations_dep(built, prefix, plan, declarations)
+    copy_inputs = _materialized_inputs(built.stages["qc_browse_plan"], prefix)
+    assert set(copy_inputs["exclusions"]) == {"Marin:changed", "Marin:excluded"}
+
+    completion = _receipt_ref(tmp_path, "completion.json", {"status": "PASS"})
+    _write_dep(
+        built.stages["qc_browse"],
+        prefix,
+        "qc_browse",
+        plan.release_id,
+        completion,
+        results=[{"source_id": "Marin:carried"}],
+    )
+    fresh_inputs = _materialized_inputs(built.stages["fresh_qc_index"], prefix)
+    assert fresh_inputs["fresh_panels"] == {"Marin:changed": review}
+    typed = typed_inputs(release_graph_module.fresh_qc_index_stage.FreshQcIndexInputs, fresh_inputs)
+    assert typed.fresh_panels["Marin:changed"].sha256 == review["sha256"]
 
 
 def test_curriculum_load_expected_counts_come_from_the_compose_handoff(tmp_path):
@@ -409,8 +634,9 @@ def test_curriculum_load_expected_counts_come_from_the_compose_handoff(tmp_path)
     assert inputs["expected_rebound_source"] == ""
 
 
-def test_release_check_phases_bind_their_receipts(tmp_path):
-    plan = fixture_plan()
+@pytest.mark.parametrize("recut", [False, True])
+def test_release_check_phases_bind_their_receipts(tmp_path, recut):
+    plan = fixture_plan(recut=recut)
     built = release_graph(plan)
     prefix = str(tmp_path / "prefix")
     declarations_receipt = {"uri": "s3://bucket/declarations.json", "sha256": "9" * 64}
@@ -494,7 +720,23 @@ def test_release_check_phases_bind_their_receipts(tmp_path):
     assert postpublish_inputs["published_revision"] == 31
     assert postpublish_inputs["hosted_receipt"] == hosted_check_receipt
     census_receipt = {"uri": "s3://bucket/census.json", "sha256": "c" * 64}
-    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census_receipt, tasks=17)
+    _write_dep(built.stages["census"], prefix, "census", plan.release_id, census_receipt, tasks=2 if recut else 17)
+    full_receipt = census_receipt
+    if recut:
+        full_receipt = {"uri": "s3://bucket/full-census.json", "sha256": "4" * 64}
+        _write_dep(
+            built.stages["publication_census"], prefix, "publication_census", plan.release_id, full_receipt, tasks=17
+        )
+    # A re-cut's small fresh census cannot replace its full publication count view.
+    assert _materialized_inputs(built.stages["strict_audit_before"], prefix)["retained_tasks"] == 17
+    package_inputs = _materialized_inputs(built.stages["package_preview"], prefix)
+    assert package_inputs["census"] == full_receipt
+    # A repaired package has a fresh local namespace; every checker follows it.
+    assert package_inputs["output_root"] != plan.package_output_root
+    assert Path(package_inputs["output_root"]).is_relative_to(plan.package_output_root)
+    assert preflight_inputs["work_root"] == package_inputs["output_root"]
+    assert hosted_inputs["work_root"] == package_inputs["output_root"]
+    assert postpublish_inputs["work_root"] == package_inputs["output_root"]
     hosted_check_inputs = _materialized_inputs(built.stages["hosted_check"], prefix)
     assert hosted_check_inputs["revision"] == 31
     assert hosted_check_inputs["root"] == "https://applets.example.test"
@@ -508,6 +750,16 @@ def test_snapshot_publication_binds_the_composed_surveys(tmp_path):
     prefix = str(tmp_path / "prefix")
     census_receipt = {"uri": "s3://bucket/census.json", "sha256": "c" * 64}
     _write_dep(built.stages["census"], prefix, "census", plan.release_id, census_receipt, tasks=17, results=[])
+    contracts_ref = {"uri": "s3://bucket/fresh-contracts.json", "sha256": "a" * 64}
+    _write_dep(
+        built.stages["contract_census"],
+        prefix,
+        "contract_census",
+        plan.release_id,
+        contracts_ref,
+        contracts=contracts_ref,
+        contract_tasks=23,
+    )
     documents = {
         "backend_map": {"uri": "s3://bucket/backend-map.json", "sha256": "d" * 64},
         "identity_survey": {"uri": "s3://bucket/identity.json", "sha256": "e" * 64},
@@ -527,6 +779,8 @@ def test_snapshot_publication_binds_the_composed_surveys(tmp_path):
     assert inputs["backend_receipt"] == documents["backend_map"]
     assert inputs["prior_snapshot_id"] == plan.prior_snapshot_id
     assert inputs["prior_declarations_uri"] == plan.pins.prior_declarations.uri
+    assert inputs["contracts"] == contracts_ref
+    assert inputs["expected_contract_tasks"] == 23
 
 
 def _exposure_declarations() -> dict[str, dict]:
@@ -573,12 +827,15 @@ def test_exposure_probe_derives_its_lists_from_the_declaration_cut(tmp_path):
     assert inputs["root"] == plan.service.public_root
 
 
-def test_exposure_lists_refuse_a_grant_declared_at_another_release():
+def test_exposure_lists_do_not_transfer_a_historical_grant_to_another_release():
     declarations = _exposure_declarations()
     granted = PUBLICATION_DECISIONS[0].source_id
     declarations[granted] = {**declarations[granted], "dataset_revision": "0" * 40}
-    with pytest.raises(ValueError, match="does not match its declared release"):
-        exposure_lists(declarations)
+    lists = exposure_lists(declarations)
+    assert lists.withheld_sources == ("Marin:secret",)
+    assert granted not in {grant["source_id"] for grant in lists.publication_grants}
+    assert lists.inapplicable_publication_grants[0]["declaration"] == declarations[granted]
+    assert lists.inapplicable_publication_grants[0]["historical_decision"]["dataset_revision"] != "0" * 40
 
 
 def test_exposure_lists_refuse_a_withheld_grant():
@@ -714,7 +971,18 @@ def test_cpu_embed_dispatch_installs_the_torch_cpu_extra(tmp_path, monkeypatch):
         lambda _config: {"release_id": plan.release_id, "receipt": receipt_ref},
     )
     monkeypatch.setattr(release_graph_module, "remote", fake_remote)
-    release_graph(plan).stages["embed"].run({"graph_receipt_root": f"{release_root}/graph"})
+    release_graph(plan).stages["embed"].run(
+        {
+            "graph_receipt_root": f"{release_root}/graph",
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "corpus": receipt_ref,
+            "artifact_root": f"{release_root}/embed",
+            "cache_root": plan.embed_cache_root,
+            "expected_source_count": 1,
+            "expected_task_count": 3,
+        }
+    )
     assert captured["pip_dependency_groups"] == [release_graph_module.EMBED_CPU_DEPENDENCY_GROUP]
 
 
@@ -746,10 +1014,10 @@ def test_materialize_job_credentials_writes_the_marin_record(monkeypatch, tmp_pa
     raw = json.dumps({"cluster": "marin", "endpoint": "https://marina.oa.dev", "edge_refresh_token": "tok"})
     monkeypatch.setenv("MARIN_IAP_CREDENTIAL_JSON", raw)
     monkeypatch.setattr(release_graph_module.Path, "home", staticmethod(lambda: tmp_path))
-    release_graph_module._materialize_job_credentials()
+    release_graph_module.materialize_job_credentials()
     record = tmp_path / ".config/marin/credentials/marin.json"
     assert record.read_text() == raw
-    release_graph_module._materialize_job_credentials()  # idempotent: the record stays
+    release_graph_module.materialize_job_credentials()  # idempotent: the record stays
     assert record.read_text() == raw
 
 

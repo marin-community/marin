@@ -9,13 +9,13 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Protocol
 
-from shellbox.machine import Command, MachineFactory, MachineSpec
+from shellbox.machine import Command, Machine, MachineFactory, MachineSpec
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
 
 from taskcompendium.chat import CONTROL_REPLY_STATUS
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     ConversationTrace,
@@ -55,7 +55,7 @@ from taskcompendium.runtime.oracle import (
 from taskcompendium.runtime.shell import ShellEnvironment, upload_resources
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "21"
+CONTROLS_REVISION = "23"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
@@ -108,6 +108,10 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
         "golden": callable_identity(controls.golden) if controls.golden is not None else None,
         "negative": callable_identity(controls.negative) if controls.negative is not None else None,
         "negative_reward": callable_identity(controls.negative_reward) if controls.negative_reward is not None else None,
+        "negative_ceiling": (
+            callable_identity(controls.negative_ceiling) if controls.negative_ceiling is not None else None
+        ),
+        "golden_floor": callable_identity(controls.golden_floor) if controls.golden_floor is not None else None,
         "memory_mb": controls.memory_mb,
     }
 
@@ -180,10 +184,12 @@ async def _control_checks(
         )
     golden = controls.golden(task) if controls.golden is not None else None
     if golden is not None:
-        check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection)
+        floor = controls.golden_floor(task) if controls.golden_floor is not None else None
+        check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection, floor=floor)
     elif controls.negative is not None and (negative := controls.negative(task)) is not None:
         expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
-        check = await _control(task, "negative", negative, expected, sandbox, judge_connection)
+        ceiling = controls.negative_ceiling(task) if controls.negative_ceiling is not None else None
+        check = await _control(task, "negative", negative, expected, sandbox, judge_connection, ceiling=ceiling)
     elif sandbox is not None:
         check = await _empty_sandbox_control(task, sandbox, judge_connection)
     else:
@@ -210,6 +216,20 @@ class _Sandbox:
     grader: tuple[MachineFactory, MachineSpec]
 
 
+def _empty_arm_fail_closed(name: str, grade: GradeResult) -> bool:
+    """Whether the noop arm's local grade is itself the fail-closed proof.
+
+    The source-judge-substitution ruling (coordinator, 2026-11-30): an empty reply
+    scored 0 locally, or rejected at submission, IS the empty arm's fail-closed
+    proof — a judge grades nothing on an empty candidate, so the remote-verdict
+    demand applies only to non-empty judged submissions. A nonzero local score on
+    the empty arm is not a fail-closed zero and still refuses.
+    """
+    if name != "empty":
+        return False
+    return grade.status == Outcome.SUBMISSION_FAILURE or (grade.status == Outcome.GRADED and grade.reward == 0.0)
+
+
 async def _control(
     task: TaskSpec,
     name: str,
@@ -217,6 +237,8 @@ async def _control(
     expected: float,
     sandbox: _Sandbox | None,
     judge_connection: JudgeConnection | None,
+    ceiling: float | None = None,
+    floor: float | None = None,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
         if sandbox is None:
@@ -246,13 +268,14 @@ async def _control(
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
+        and not _empty_arm_fail_closed(name, grade)
     ):
         return CheckResult(
             check=name,
             status=CheckStatus.FAIL,
             detail=f"Judge control was decided by a local gate without a remote verdict: {grade.detail}",
         )
-    return control_result(grade, name, expected)
+    return control_result(grade, name, expected, ceiling=ceiling, floor=floor)
 
 
 async def _empty_sandbox_control(
@@ -267,6 +290,42 @@ async def _empty_sandbox_control(
     except (RuntimeError, OSError) as error:
         return CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error))
     return control_result(grade, "empty", 0.0)
+
+
+async def oracle_attempt_on_machine(
+    task: TaskSpec,
+    command: OracleCommand,
+    machine: Machine,
+    *,
+    workspace: str,
+    timeout: float = ORACLE_TIMEOUT,
+) -> GradingAttempt:
+    """Run the oracle command on a running machine and capture its submission attempt.
+
+    The machine must already carry the task's resources (``upload_resources``) and,
+    for a fresh oracle machine, its environment setup. A nonzero oracle exit or an
+    unreadable answer file is an ``OracleFailed``; the caller decides how a control
+    reports it.
+    """
+    result = await run_oracle_command(
+        machine, command, cwd=workspace, timeout=timeout, output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
+    )
+    if result.exit_code != 0:
+        raise OracleFailed(f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}")
+    if command.answer_file is None:
+        evidence = await ShellEnvironment(machine, task.output_paths, timeout, ORACLE_OUTPUT_LIMIT_BYTES).evidence()
+        return GradingAttempt(ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), evidence.files)
+    try:
+        answer = await read_oracle_answer(
+            machine,
+            command.answer_file,
+            cwd=workspace,
+            timeout=timeout,
+            output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+        )
+    except OracleAnswerError as error:
+        raise OracleFailed(str(error)) from error
+    return oracle_answer_attempt(task, answer)
 
 
 async def _oracle_attempt(
@@ -305,30 +364,6 @@ async def _oracle_attempt(
                 raise OracleFailed(
                     f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}"
                 )
-        result = await run_oracle_command(
-            machine, command, cwd=workspace, timeout=ORACLE_TIMEOUT, output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES
-        )
-        if result.exit_code != 0:
-            raise OracleFailed(
-                f"Oracle command exited {result.exit_code}: {result.stderr.decode(errors='replace')[-2000:]}"
-            )
-        if command.answer_file is None:
-            evidence = await ShellEnvironment(
-                machine, task.output_paths, ORACLE_TIMEOUT, ORACLE_OUTPUT_LIMIT_BYTES
-            ).evidence()
-            return GradingAttempt(
-                ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), evidence.files
-            )
-        try:
-            answer = await read_oracle_answer(
-                machine,
-                command.answer_file,
-                cwd=workspace,
-                timeout=ORACLE_TIMEOUT,
-                output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
-            )
-        except OracleAnswerError as error:
-            raise OracleFailed(str(error)) from error
-        return oracle_answer_attempt(task, answer)
+        return await oracle_attempt_on_machine(task, command, machine, workspace=workspace)
     finally:
         await machine.close()

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from marin.processing.embeddings.harrier import HarrierConfig, load_harrier
+from marin.processing.embeddings.harrier import CUDA_NUMERICS, CudaNumerics, HarrierConfig, cuda_numerics, load_harrier
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -33,6 +33,7 @@ class HarrierRuntime:
     torch: str
     cuda: str | None
     gpu: str
+    numerics: CudaNumerics
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class AcceptedParity:
 def cuda_runtime() -> HarrierRuntime:
     import torch  # noqa: PLC0415 - optional GPU inference dependency
 
-    return HarrierRuntime(str(torch.__version__), torch.version.cuda, torch.cuda.get_device_name())
+    return HarrierRuntime(str(torch.__version__), torch.version.cuda, torch.cuda.get_device_name(), cuda_numerics())
 
 
 def accepted_parity(receipt_uri: str, spec: EmbeddingSpec) -> AcceptedParity:
@@ -54,6 +55,8 @@ def accepted_parity(receipt_uri: str, spec: EmbeddingSpec) -> AcceptedParity:
     receipt = json.loads(encoded)
     if (
         not receipt["accepted"]
+        or receipt["measurement"]["rows"] != PARITY_SAMPLE_SIZE
+        or receipt["numerics"] != asdict(CUDA_NUMERICS)
         or receipt["embedding_spec_sha256"] != canonical_sha256(spec.model_dump(mode="json"))
         or receipt["thresholds"] != {"min_vector_cosine": MIN_VECTOR_COSINE, "min_area_agreement": MIN_AREA_AGREEMENT}
     ):
@@ -62,7 +65,7 @@ def accepted_parity(receipt_uri: str, spec: EmbeddingSpec) -> AcceptedParity:
     return AcceptedParity(
         receipt_uri,
         hashlib.sha256(encoded).hexdigest(),
-        HarrierRuntime(receipt["torch"], receipt["cuda"], receipt["gpu"]),
+        HarrierRuntime(receipt["torch"], receipt["cuda"], receipt["gpu"], CudaNumerics(**receipt["numerics"])),
     )
 
 
@@ -113,6 +116,27 @@ def measure_parity(reference: np.ndarray, candidate: np.ndarray, curriculum: Cur
             for facet in facets
         },
     )
+
+
+def area_flips(reference: np.ndarray, candidate: np.ndarray, curriculum: CurriculumVectors) -> list[dict]:
+    """Record changed assignments and their two leading subject scores."""
+    rows, dimensions = reference.shape
+    reference = normalized_vectors(reference, rows, dimensions)
+    candidate = normalized_vectors(candidate, rows, dimensions)
+    old, new = rank_task_batch(curriculum, reference), rank_task_batch(curriculum, candidate)
+    changes = []
+    for index, (left, right) in enumerate(zip(old, new, strict=True)):
+        for a, b in zip(left.subjects, right.subjects, strict=True):
+            if a.subject_id != b.subject_id:
+                changes.append(
+                    {
+                        "row": index,
+                        "facet": str(a.facet),
+                        "reference": [x.model_dump(mode="json") for x in a.subject_candidates[:2]],
+                        "candidate": [x.model_dump(mode="json") for x in b.subject_candidates[:2]],
+                    }
+                )
+    return changes
 
 
 def validate_bundle(bundle_uri: str, output_uri: str) -> None:
@@ -182,11 +206,15 @@ def validate_bundle(bundle_uri: str, output_uri: str) -> None:
         "source_counts": bundle["source_counts"],
         "thresholds": {"min_vector_cosine": MIN_VECTOR_COSINE, "min_area_agreement": MIN_AREA_AGREEMENT},
         "measurement": asdict(measured),
+        "area_flips": area_flips(
+            np.asarray([row["reference_embedding"] for row in tasks], dtype=np.float32), vectors, curriculum
+        ),
         "accepted": measured.min_cosine >= MIN_VECTOR_COSINE and measured.area_agreement >= MIN_AREA_AGREEMENT,
         "inference_seconds": inference_seconds,
         "torch": torch.__version__,
         "cuda": torch.version.cuda,
         "gpu": torch.cuda.get_device_name(),
+        "numerics": asdict(cuda_numerics()),
     }
     output.write_text(json.dumps(receipt, indent=2), auto_mkdir=True)
     logging.info("Harrier parity receipt: %s", json.dumps(receipt, sort_keys=True))

@@ -12,6 +12,7 @@ import json
 import logging
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -34,6 +35,7 @@ from marina.testing import test_database_environment
 from playwright.sync_api import Page, Route, sync_playwright
 from shellbox.requirements import Requirement
 
+from .build_assets import GENERATED_ASSETS, build_assets
 from .prepare_preview import (
     APP_SOURCE,
     IMPORT_RELOCATIONS,
@@ -59,12 +61,14 @@ from .release_browser import (
 from .release_curriculum import curriculum_invariants
 from .release_evidence import (
     SqlQuery,
-    catalog_state,
+    catalog_selections,
     projected_contract_inventory,
     projected_duplicate_inventory,
     projected_sources,
+    seal_release_selection,
+    selected_license_receipts,
     stored_duplicate_groups,
-    verify_preservation,
+    verify_selection_preservation,
 )
 from .release_gateway import CandidateApi, bounded_read_query
 from .release_receipts import (
@@ -93,6 +97,7 @@ from .server.curriculum import (
 )
 from .server.derived_contract import PROFILE_FIELDS
 from .server.json_digest import json_sha256
+from .server.lifecycle import LIFECYCLE_SELECT, require_lifecycle_counts
 from .server.source_counts import SourceCounts
 
 LOGGER = logging.getLogger(__name__)
@@ -170,6 +175,10 @@ def check_package(package: Path, head: str, count_raw: bytes, inventory_raw: byt
     packaged_counts = ast.literal_eval(assignment.value)
     if SourceCounts.model_validate_json(packaged_counts) != SourceCounts.model_validate_json(count_raw):
         raise ValueError("Packaged count observations differ from their explicit inputs")
+    with tempfile.TemporaryDirectory(prefix="atlas-check-assets-") as temporary:
+        generated_root = Path(temporary)
+        build_assets(ROOT, generated_root)
+        generated = {relative: (generated_root / relative).read_bytes() for relative in GENERATED_ASSETS}
     for tracked in git("ls-files", str(APP_SOURCE)).splitlines():
         relative = str(Path(tracked).relative_to(APP_SOURCE))
         if "tests" in Path(relative).parts or relative in {
@@ -178,7 +187,7 @@ def check_package(package: Path, head: str, count_raw: bytes, inventory_raw: byt
             "dist/measurements/oracle-inventory.json",
         }:
             continue
-        expected = (ROOT / tracked).read_bytes()
+        expected = generated[relative] if relative in generated else (ROOT / tracked).read_bytes()
         if relative in RELOCATED_SERVER_FILES:
             for before, after in IMPORT_RELOCATIONS.items():
                 expected = expected.replace(before.encode(), after.encode())
@@ -440,6 +449,7 @@ class SweepFamily(StrEnum):
     """The browser sweep's page families; a post-publish diff re-sweeps a changed family in full."""
 
     SOURCES = "sources"
+    LIFECYCLE = "lifecycle"
     CURRICULUM = "curriculum"
     EVIDENCE = "evidence"
     READABILITY = "readability"
@@ -471,16 +481,29 @@ def hosted_sweep_baseline(path: Path, revision: int) -> dict[str, Any]:
     return browser
 
 
-POSTPUBLISH_READ_WORKERS = 16
+POSTPUBLISH_READ_WORKERS = 4
+POSTPUBLISH_READ_ATTEMPTS = 3
+POSTPUBLISH_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
 
 
 def changed_api_keys(reader: CatalogReader, recorded: dict[str, str]) -> list[str]:
-    """Every response the hosted sweep read whose served content has changed since, re-read uncached."""
+    """Return recorded route keys whose uncached response content or status has changed."""
 
     def current(key: str) -> str:
-        reader.cache.pop(key, None)
-        status, data = browser_api_response(reader, key, [])
-        return json_sha256(data) if status == 200 else f"status:{status}"
+        for attempt in range(POSTPUBLISH_READ_ATTEMPTS):
+            reader.cache.pop(key, None)
+            try:
+                status, data = browser_api_response(reader, key, [])
+                return json_sha256(data) if status == 200 else f"status:{status}"
+            except (MarinaRequestError, requests.Timeout, requests.ConnectionError) as error:
+                transient = (
+                    not isinstance(error, MarinaRequestError) or error.status_code in POSTPUBLISH_TRANSIENT_STATUS
+                )
+                if not transient or attempt + 1 == POSTPUBLISH_READ_ATTEMPTS:
+                    raise RuntimeError(f"Postpublish response {key} failed on attempt {attempt + 1}: {error}") from error
+                LOGGER.warning("Retry postpublish response %s after transient failure: %s", key, error)
+                time.sleep(attempt + 1)
+        raise AssertionError("Postpublish read attempts must be positive")
 
     keys = sorted(recorded)
     with ThreadPoolExecutor(max_workers=POSTPUBLISH_READ_WORKERS) as pool:
@@ -493,7 +516,9 @@ def sweep_family(key: str) -> SweepFamily:
     path = urlsplit(key).path
     if path.startswith("api/curriculum"):
         return SweepFamily.CURRICULUM
-    if path in ("api/sources", "api/source-statuses", "api/source-labels"):
+    if path == "api/source-statuses":
+        return SweepFamily.LIFECYCLE
+    if path in ("api/sources", "api/source-labels"):
         return SweepFamily.SOURCES
     if path.startswith("api/"):
         return SweepFamily.EVIDENCE
@@ -613,6 +638,7 @@ def browser_checks(
         "seconds": time.monotonic() - started,
         "readability": {"violations": violations, "views": len(readability_views)},
         "source_views": by_family[SweepFamily.SOURCES],
+        "lifecycle_views": by_family[SweepFamily.LIFECYCLE],
         "curriculum_views": by_family[SweepFamily.CURRICULUM],
         "evidence_views": by_family[SweepFamily.EVIDENCE],
         "api_response_sha256": {key: json_sha256(value) for key, value in list(reader.cache.items())},
@@ -647,6 +673,7 @@ def sweep_units(
         }
     )
     cases = evidence_cases(sources, pending)
+    lifecycle_counts = require_lifecycle_counts(reader.get("api/source-statuses"))
     for layout in LAYOUTS:
         layouts = (layout,)
         name = f"{layout[0]}-{layout[1]}"
@@ -655,6 +682,13 @@ def sweep_units(
                 SweepFamily.SOURCES,
                 f"sources {name}",
                 partial(source_sweep, root=root, sources=sources, shots=shots, layouts=layouts),
+            )
+        )
+        units.append(
+            SweepUnit(
+                SweepFamily.LIFECYCLE,
+                f"lifecycle counts {name}",
+                partial(_lifecycle_view, root=root, counts=lifecycle_counts, layout=layout),
             )
         )
         if SweepFamily.CURRICULUM in full:
@@ -707,6 +741,24 @@ def sweep_units(
             )
         )
     return units
+
+
+def _lifecycle_view(page: Page, *, root: str, counts: dict[str, int], layout: tuple) -> list[dict[str, Any]]:
+    """Read the rendered header, including Pending intake with no payload row."""
+    page.set_viewport_size({"width": layout[1], "height": 900})
+    page.emulate_media(color_scheme=layout[0])
+    page.goto(root + "status.html")
+    page.locator("#status-counts button[data-status='Pending']").wait_for()
+    observed = {}
+    for button in page.locator("#status-counts button").all():
+        status = button.get_attribute("data-status")
+        value = int(button.get_attribute("data-count"))
+        if not button.inner_text().endswith(f" {value}"):
+            raise ValueError(f"Rendered lifecycle count differs for {status}")
+        observed[status] = value
+    if observed != counts:
+        raise ValueError(f"Status page lifecycle counts {observed} differ from DB/API {counts}")
+    return [{"view": "lifecycle-counts", "counts": observed}]
 
 
 def _readability_views(sweep: Callable[..., dict[str, Any]], page: Page, **kwargs: Any) -> list[dict[str, Any]]:
@@ -791,6 +843,25 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
     receipt.gate = "landed-cut"
     head = landed_cut(args.attested_revision)
     receipt.source_revision = head
+    if args.registry_baseline:
+        # Registry conservation (ruling 2026-11-30): every registry entry the prior
+        # release's landed cut carried must survive into this cut, unless named as a
+        # removal. Catches a wholesale publish that silently erases other entries.
+        run_command(
+            [
+                "uv",
+                "run",
+                "--no-sync",
+                "python",
+                "-m",
+                "experiments.post_training.task_curation.registry_conservation",
+                "--baseline",
+                args.registry_baseline,
+            ],
+            "registry-conservation",
+            artifacts,
+            receipt,
+        )
     baseline = PreflightBaseline.model_validate_json(args.baseline.read_bytes()) if args.baseline else None
     if baseline and baseline.production_version != args.production_version:
         raise ValueError("The production hold must match the preflight baseline")
@@ -872,18 +943,34 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         )
         if reader.candidate_api is not None:
             resources.callback(reader.candidate_api.close)
-        receipt.gate = "catalog-history-baseline"
-        before = catalog_state(query)
+        receipt.gate = "catalog-selection-baseline"
+        before = catalog_selections(query)
+        load_id = before.selected.load_id
+        if baseline:
+            verify_selection_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
         if args.identity_measurement:
-            selected = [row for row in before["identity_selection"] if row["load_id"] == before["selected"]["load_id"]]
-            if selected != [{"load_id": before["selected"]["load_id"], "measurement_id": args.identity_measurement}]:
+            selected = [row.measurement_id for row in before.identity_selection if row.load_id == load_id]
+            if selected != [args.identity_measurement]:
                 raise ValueError("Selected overlap evidence differs from the explicitly pinned measurement")
+        if receipt.phase != "preflight":
+            receipt.gate = "catalog-selection-seal"
+            if revision != details["current_version"]:
+                raise ValueError("Only the current app revision can seal the selected loads")
+            seal_release_selection(query, before)
+            receipt.sealed_loads = True
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
             expected = projected_duplicate_inventory(
-                projected_contract_inventory(projected_sources(actual, counts), query),
+                projected_contract_inventory(
+                    projected_sources(
+                        actual,
+                        counts,
+                        license_receipts=selected_license_receipts(query, load_id),
+                    ),
+                    query,
+                ),
                 query,
-                before["selected"]["load_id"],
+                load_id,
             )
         else:
             if baseline is None:
@@ -895,15 +982,22 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.expected_sources = expected
         receipt.gate = "curriculum-api-invariants"
         receipt.api_invariants = curriculum_invariants(reader.get, reader.get("api/curriculum/releases")["releases"])
+        lifecycle = reader.get("api/source-statuses")
+        database = query(LIFECYCLE_SELECT, {"load_id": load_id})["rows"][0]
+        if (
+            require_lifecycle_counts(lifecycle) != database["counts"]
+            or reader.get("api/sources")["counts"] != database["counts"]
+        ):
+            raise ValueError("Page inventory API counts differ from the DB lifecycle row count")
+        receipt.api_invariants["lifecycle_counts"] = database["counts"]
         receipt.api_invariants["evidence_browsers"] = browse_invariants(reader.get, expected["sources"])
         if package:
             receipt.gate = "curriculum-latency"
             receipt.api_invariants["curriculum_latency"] = curriculum_latency(
                 reader, reader.get("api/curriculum/releases")["releases"]
             )
-        stored_groups = stored_duplicate_groups(query, before["selected"]["load_id"])
+        stored_groups = stored_duplicate_groups(query, load_id)
         if baseline:
-            verify_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
             provenance = reader.get("bundled-model-provenance.json")
             if provenance != baseline.package:
                 raise ValueError("Hosted package provenance differs from the checked preflight package")
@@ -952,10 +1046,10 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             )
             if receipt.browser["inventory_sha256"] != baseline.browser["inventory_sha256"]:
                 raise ValueError("Hosted oracle inventory differs from the preflight input")
-        receipt.gate = "catalog-history-readback"
-        after = catalog_state(query)
-        receipt.gate = "history-preservation"
-        verify_preservation(before, after)
+        receipt.gate = "catalog-selection-readback"
+        after = catalog_selections(query)
+        receipt.gate = "selection-preservation"
+        verify_selection_preservation(before, after)
         receipt.evidence_after = after
         receipt.gate = "production-version-after"
         production_after = app_details(args.service_url, PRODUCTION_APP_ID, session)
@@ -972,6 +1066,10 @@ def main() -> None:
     parser.add_argument("--oracle-inventory", type=Path, help="Explicit pinned inventory (required for --dist)")
     parser.add_argument(
         "--identity-measurement", help="Explicit selected overlap survey SHA-256 for an intended refresh"
+    )
+    parser.add_argument(
+        "--registry-baseline",
+        help="The prior release's landed cut: registry entries must conserve from it (the v10 cut for v11)",
     )
     parser.add_argument("--baseline", type=Path, help="Successful preflight receipt (required for --revision)")
     parser.add_argument("--production-version", type=int, required=True)

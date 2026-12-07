@@ -22,6 +22,7 @@ from finestore.rl.curation import (
     WithinSourceDedupEvidence,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.census_binding import ActorCensusReceipt, bind_actor_census
@@ -37,6 +38,7 @@ from experiments.post_training.task_curation.retained_release import (
     import_retained,
     import_taskspec_carry,
 )
+from experiments.post_training.task_curation.sample_qc_binding import RetainedPlanIdentity
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceReference
 from experiments.post_training.task_curation.within_source_binding import bind_within_source_dedup
 from infra.marina.apps.rl_data_catalog.server.admission import require_private_release
@@ -94,11 +96,13 @@ class PublicationReceipt(BaseModel):
             raise ValueError("Publication lexical evidence differs from the frozen input")
         lexical_drops = plan.unique_lexical_count if plan.lexical_use is LexicalUse.TRAIN else 0
         if (
-            plan.raw_count != plan.retained_count + plan.combined_drop_count
+            plan.raw_count != plan.retained_count + plan.combined_drop_count + plan.ruled_drop_count
             or plan.raw_count != plan.unique_count + plan.within_source_duplicates
             or plan.combined_drop_count != plan.within_source_duplicates + lexical_drops
         ):
             raise ValueError("Publication counts do not conserve the frozen population")
+        if plan.ruled_drop_count != len(plan.ruled_exclusions):
+            raise ValueError("Publication ruled-drop count differs from its ruled-exclusion records")
         return self
 
 
@@ -259,13 +263,21 @@ def release_lexical_evidence(publication: PublicationReceipt) -> LexicalContamin
     """Keep raw measurements and attach disjoint duplicate-first retention accounting."""
     plan = publication.plan
     if plan.lexical_use is not LexicalUse.TRAIN:
-        return publication.lexical
+        # Bind the benchmark measurement at the retained release pin: a zero-drop eval
+        # retention re-publishes the measured population, so the unchanged measurement is
+        # at the current pin (the oracle-filtration path binds the same way at its
+        # conversion release). The benchmark receipt stays measurement-only with no
+        # release: benchmarks retain every task and never remediate.
+        return publication.lexical.model_copy(
+            update={"input_dataset_id": publication.repo, "input_dataset_revision": publication.revision}
+        )
     receipt = LexicalReceipt(
         use=LexicalUse.TRAIN,
         status=DeconReceiptStatus.REMEDIATED if plan.raw_lexical_count else DeconReceiptStatus.CLEAN,
         retained_tasks=plan.retained_count,
         dropped_tasks=plan.unique_lexical_count,
         duplicate_dropped_tasks=plan.within_source_duplicates,
+        ruled_dropped_tasks=plan.ruled_drop_count,
         release=DecontaminatedRelease(
             private=True,
             format="taskcompendium",
@@ -285,6 +297,16 @@ def release_lexical_evidence(publication: PublicationReceipt) -> LexicalContamin
     return LexicalContaminationEvidence.model_validate(
         {**publication.lexical.model_dump(mode="json"), "receipt": receipt}
     )
+
+
+def stripped_shape_tags(info: SourceInfo) -> SourceInfo:
+    """Drop stored shape tags from an archived ``SourceInfo`` copy.
+
+    Shape tags are build-time derived from the measured contract; archived
+    ``original_info`` copies keep whatever they froze, and this strip keeps
+    those stale copies from re-entering the live catalog as declarations.
+    """
+    return replace(info, tags=tuple(tag for tag in info.tags if tag not in SHAPE_TAGS))
 
 
 def retained_lineage(receipt: RetainedReleaseReceipt) -> RetainedLineageProof | None:
@@ -309,6 +331,29 @@ def retained_lineage(receipt: RetainedReleaseReceipt) -> RetainedLineageProof | 
         original_input=actor,
         original_unique_count=dedup.unique_count,
         retained_content_sha256=publication.retained_content_sha256,
+    )
+
+
+def retained_plan_identity(receipt: RetainedReleaseReceipt) -> RetainedPlanIdentity:
+    """The retention plan's frozen input-population identity for SAMPLE panel binding.
+
+    Every retained release seals its reviewed input population (the plan's source
+    pin, converter version, digest and unique count) and the typed drops that
+    produced the served population, so a panel drawn before the retention decision
+    still binds exactly through the plan.
+    """
+    plan, publication = receipt.publication.plan, receipt.publication
+    return RetainedPlanIdentity(
+        source_id=receipt.source_id,
+        dataset_id=plan.source_dataset_id,
+        dataset_revision=plan.source_revision,
+        converter_version=plan.converter_version,
+        task_specs_sha256=plan.task_specs_sha256,
+        unique_count=plan.unique_count,
+        retained_count=plan.retained_count,
+        combined_drop_count=plan.combined_drop_count,
+        ruled_drop_count=plan.ruled_drop_count,
+        evidence_url=publication.evidence_url,
     )
 
 
@@ -413,7 +458,7 @@ def bind_archived_retained_release(binding: ArchivedRetainedBinding) -> RlDataSo
         f"https://huggingface.co/datasets/{pipeline.source}/tree/{pipeline.revision}",
     )
     return _retained_population(
-        record.original_info,
+        stripped_shape_tags(record.original_info),
         record,
         name=pipeline.name,
         dataset=dataset,
@@ -469,12 +514,12 @@ def main() -> None:
     )
     # Registry loading depends on this module once retained receipts are installed.
     from experiments.post_training.task_curation.sources import (  # noqa: PLC0415
-        PENDING_MEASUREMENT_SOURCES,
         all_sources,
+        pending_measurement_sources,
     )
 
     sources = all_sources()
-    pending = {source.info.id: source for source in PENDING_MEASUREMENT_SOURCES}
+    pending = {source.info.id: source for source in pending_measurement_sources()}
     if unknown := set(args.pending_source) - pending.keys():
         raise ValueError(f"Unknown pending source IDs: {sorted(unknown)}")
     original_actors = actor_census_receipts() if args.pending_source else {}
@@ -498,7 +543,7 @@ def main() -> None:
                 actor=ActorCensusReceipt.model_validate(measured["actor"]),
                 grading=grading[publication.source_id],
                 original_pipeline=source.pipeline_reference,
-                original_info=source.info,
+                original_info=stripped_shape_tags(source.info),
                 retained_dedup=WithinSourceDedupEvidence.model_validate(measured["dedup"]),
                 static_retention=static_retention.get(publication.source_id),
             )

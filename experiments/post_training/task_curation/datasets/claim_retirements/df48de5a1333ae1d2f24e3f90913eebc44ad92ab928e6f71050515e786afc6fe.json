@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "0000111e3336a81f6449223590e00236",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/0000111e3336a81f6449223590e00236745cac0a91c2cf7f9829e244ab4f9d6c.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "ec4b0a31721b40df4379856ac4d80fa63b23ad24",
+    "sha256": "0000111e3336a81f6449223590e00236745cac0a91c2cf7f9829e244ab4f9d6c"
+  },
+  "retired": [
+    {
+      "evidence_sha256": "87a5db38089c95c373490140016835c003c0aee213a19ebf3bc455fca550fa25",
+      "reason": "delivery-contract-missing"
+    }
+  ],
+  "source_id": "Marin:forge-main-20261117"
+}

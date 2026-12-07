@@ -4,6 +4,7 @@
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import asdict, replace
 
 import pyarrow as pa
@@ -20,12 +21,13 @@ from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, TextMessage
 from taskcompendium.pipeline.models import ReviewRecord
 from taskcompendium.pipeline.oracle_filter import OracleTaskReceipt
 from taskcompendium.pipeline.review import ChatReviewer
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 
+import experiments.post_training.task_curation.sample_qc as sample_qc_module
 from experiments.post_training.task_curation.admission_inventory import PANEL_SCHEMA
 from experiments.post_training.task_curation.difficulty_samples import (
     OracleFilterBinding,
@@ -35,61 +37,23 @@ from experiments.post_training.task_curation.difficulty_samples import (
 from experiments.post_training.task_curation.full_content_binding import RetainedLineageProof
 from experiments.post_training.task_curation.full_qc import REVIEW_RUBRIC, ReviewerVersion, local_reviewer
 from experiments.post_training.task_curation.full_qc_review import ContractBatch, write_observations
+from experiments.post_training.task_curation.judges import PinnedLocalJudgeEndpoint
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.lexical_contamination import write_text_population
-from experiments.post_training.task_curation.published_census import population_documents, population_rows
+from experiments.post_training.task_curation.published_census import population_rows
 from experiments.post_training.task_curation.review_quality import quality_result
-from experiments.post_training.task_curation.sample_qc import SamplePanel, panel_tasks, review_panel
+from experiments.post_training.task_curation.sample_qc import panel_tasks, review_panel
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleInventory, SampleQCReview
 from experiments.post_training.task_curation.sample_qc_binding import bind_sample_result
-from experiments.post_training.task_curation.sample_qc_receipts import sample_qc_receipt
+from experiments.post_training.task_curation.sample_qc_receipts import (
+    review_record_path,
+    sample_qc_observations,
+    sample_qc_receipt,
+)
 from experiments.post_training.task_curation.source import SourceOrigin, SourceReference
 from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
 from lib.taskcompendium.tests.oracle_filter_fixtures import oracle_receipt
-
-
-@pytest.fixture
-def sample_panel(qc_inputs, tmp_path):
-    config, _ = qc_inputs
-    population = SourceTextPopulation.raw_load(config.population_path)
-    path = tmp_path / "panel.parquet"
-    rows = [
-        {
-            "task_id": task["id"],
-            "task_spec": TaskSpec.model_validate(task).model_dump_json(),
-            "runtime": json.dumps(runtime),
-        }
-        for task, runtime in population_documents(population)
-    ]
-    pq.write_table(pa.Table.from_pylist(rows, schema=PANEL_SCHEMA), path)
-    summary = tmp_path / "summary.json"
-    panel = SamplePanel(
-        source_id=population.source_id,
-        dataset_id=population.dataset_id,
-        dataset_revision=population.dataset_revision,
-        converter_version=population.source_version,
-        input_artifact=population.path,
-        task_specs_sha256=population.task_specs_sha256,
-        scanned_task_specs_sha256=population.task_specs_sha256,
-        retained_tasks=len(rows),
-        sample_seed=0,
-        sample_size=len(rows),
-        panel_path=str(path),
-        panel_sha256=file_sha256(StoragePath(str(path))),
-        evidence_url=str(summary),
-    )
-    inventory = SampleInventory(
-        **panel.model_dump(),
-        oracle_tasks=1,
-        execution_qualification="not_assessed",
-        runnable_grader_tasks=3,
-        no_grader_tasks=0,
-        grader_kinds={"script": 3},
-        missing_grader_reasons={},
-    )
-    summary.write_text(inventory.model_dump_json(exclude_none=True))
-    return panel
 
 
 def test_sample_filter_proof_must_cover_unselected_retained_tasks(sample_panel, tmp_path):
@@ -198,13 +162,22 @@ def test_sample_filter_proof_must_cover_unselected_retained_tasks(sample_panel, 
             assert result.sample.oracle_filter_receipt == reference
 
 
-@pytest.mark.parametrize("payload_revision", ["4", "5", "6"])
+@pytest.mark.parametrize(
+    ("reviewer_version", "payload_revision"),
+    [
+        (ReviewerVersion.V3, "4"),
+        (ReviewerVersion.V3, "5"),
+        (ReviewerVersion.V3, "6"),
+        (ReviewerVersion.V4, "6"),
+        (ReviewerVersion.V5, "6"),
+    ],
+)
 def test_sample_review_keeps_full_population_identity_and_reuses_exact_panel_evidence(
-    sample_panel, review_server, tmp_path, payload_revision
+    sample_panel, review_server, tmp_path, reviewer_version, payload_revision
 ):
     reviewer = ChatReviewer(
         OpenAIChatClient(f"http://127.0.0.1:{review_server.server_port}/v1", "unused", timeout=2),
-        local_reviewer(ReviewerVersion.V3, payload_revision=payload_revision),
+        local_reviewer(reviewer_version, payload_revision=payload_revision),
         query_cache_root=str(tmp_path / "cache"),
     )
     output = str(tmp_path / "reviews")
@@ -353,8 +326,9 @@ def test_sample_result_cannot_claim_issue_counts_absent_from_observations(sample
     record = read_record(result.path)
     claimed = SourceQualityResult(reviewed=3, issue_count=1, issues=[], repair_recommendation="Inspect issues")
     write_record(record.model_copy(update={"result": {**record.result, "result": claimed.model_dump(mode="json")}}))
-    with pytest.raises(ValueError, match="differs from its task-level observations"):
-        sample_qc_receipt(result.path)
+    for verify in (sample_qc_observations, sample_qc_receipt):
+        with pytest.raises(ValueError, match="differs from its task-level observations"):
+            verify(result.path)
 
 
 @pytest.mark.parametrize("missing_count", [5, 6])
@@ -453,6 +427,9 @@ def test_sample_missing_tolerance_preserves_frozen_panel_and_missing_evidence(sa
             output_path=result.path, result_type=result_type_name(type(result)), result=result.result_payload()
         )
     )
+    verified = sample_qc_observations(result.path)
+    assert verified.review.result.reviewed == 100 - missing_count
+    assert len(verified.missing_observations) == missing_count
     if missing_count == 6:
         with pytest.raises(ValueError, match="at most 5% missing"):
             sample_qc_receipt(result.path)
@@ -469,3 +446,72 @@ def test_sample_missing_tolerance_preserves_frozen_panel_and_missing_evidence(sa
         and row.batch_receipt.sha256 == file_sha256(StoragePath(str(batch)))
         for row in receipt.missing_observations
     )
+
+
+def test_sample_qc_rejects_a_stale_panel_before_any_serving_starts(sample_panel, tmp_path, monkeypatch):
+    """A stale frozen panel must fail before the reviewer serving starts.
+
+    The panel checks used to run only after the reviewer serving was up, so a stale or
+    re-serialized panel burned a full serving cycle per attempt before failing (the
+    rst/lego v4 queue, 2026-11-28).
+    """
+    panel_path = sample_panel.panel_path
+    rows = pq.read_table(panel_path).to_pylist()
+    rows[0]["task_spec"] = rows[0]["task_spec"] + " "
+    pq.write_table(pa.Table.from_pylist(rows, schema=PANEL_SCHEMA), panel_path)
+
+    def refuse_serving(*_args, **_kwargs):
+        raise AssertionError("serving must not start before the frozen panels validate")
+
+    monkeypatch.setattr(PinnedLocalJudgeEndpoint, "serve", refuse_serving)
+    queue_path = tmp_path / "queue.json"
+    queue_path.write_text(json.dumps([json.loads(StoragePath(sample_panel.evidence_url).read_text())]) + "\n")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sample_qc",
+            "--queue",
+            str(queue_path),
+            "--queue-sha256",
+            file_sha256(StoragePath(str(queue_path))),
+            "--output-root",
+            str(tmp_path / "reviews"),
+            "--review-cache",
+            str(tmp_path / "cache"),
+            "--run",
+        ],
+    )
+    with pytest.raises(ValueError, match="Frozen sample panel changed"):
+        sample_qc_module.main()
+
+
+def test_review_record_resolves_the_panel_root_completed_attempt(tmp_path):
+    """The ingest's panel-root reader resolves the campaign's attempts/<uuid> record layout.
+
+    The campaign seals each completed attempt's record under ``attempts/<uuid>/``, so
+    the reader holding only the panel root finds exactly that record; attempt
+    directories without a completed record are not reviews, and several completed
+    records are ambiguous for one frozen request.
+    """
+    panel_root = str(tmp_path / "review" / "panel-hash20")
+    completed = StoragePath(panel_root) / "attempts" / "completed-attempt"
+    record = ArtifactRecord(output_path=str(completed), result_type="SampleQCReview", result={"path": str(completed)})
+    write_record(record)
+    incomplete = StoragePath(panel_root) / "attempts" / "abandoned-attempt"
+    incomplete.mkdirs()
+    (incomplete / "reviews.parquet").write_bytes(b"")
+
+    resolved = review_record_path(panel_root)
+    assert resolved == str(completed)
+    assert read_record(resolved) is not None
+
+    empty_root = str(tmp_path / "review" / "unreviewed")
+    with pytest.raises(ValueError, match="no completed review record"):
+        review_record_path(empty_root)
+
+    for name in ("second-attempt", "third-attempt"):
+        other = StoragePath(panel_root) / "attempts" / name
+        write_record(ArtifactRecord(output_path=str(other), result_type="SampleQCReview", result={"path": str(other)}))
+    with pytest.raises(ValueError, match="several completed review records"):
+        review_record_path(panel_root)

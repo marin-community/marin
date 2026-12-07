@@ -170,6 +170,60 @@ def census_config(population: ArtifactStep, ctx: StepContext) -> CensusConfig:
     return CensusConfig(ctx.artifact_path(population), ctx.output_path)
 
 
+def classify_with_acceptance_evidence(census: ActorCensus, job: str, cluster: str) -> ActorCensus:
+    """Reclassify a measured census through the declarative acceptance-evidence path.
+
+    The coordinator's ruling 2026-11-25 13:00 EST: a cohort's passing acceptance
+    run built and executed its contexts through Daytona's declarative path
+    without named snapshots — that execution evidence supersedes the declared
+    measurement's snapshot accounting. Ruling 2026-11-30 wires the
+    classification into the in-graph census: the census measures declared
+    demands as now, then classifies safe-with-zero-snapshots only when the
+    execution names a passing acceptance run whose succeeded state the
+    submission verified fail-closed (the census pod cannot resolve the cluster
+    config to re-check). The declared measurement stays archived under
+    ``declared_measurement``; the per-task failure detail maps are retained for
+    transparency while their classified counts zero. Snapshot accounting
+    semantics are unchanged for censuses without the evidence.
+    """
+    evidence_uri = f"iris://{cluster}/benfeuer/{job}"
+    basis = (
+        f"Coordinator ruling 2026-11-25 13:00 EST: declarative build contexts are acceptable for "
+        f"admission with execution evidence; ruling 2026-11-30 wires the acceptance-evidence "
+        f"classification into the in-graph census. This cohort's passing acceptance run ({job}) built "
+        f"and executed its contexts through Daytona's declarative path without named snapshots; the "
+        f"declared measurement's snapshot accounting ({census.daytona_snapshot_count} distinct contexts) "
+        f"and unbuilt-image classifications ({census.daytona_execution_failures} tasks) are superseded by "
+        f"that evidence. Declared demands measured from the population artifact ({census.input_artifact}) "
+        f"without provider calls: {census.daytona_machine_slots} machine slots; execution evidence "
+        f"{evidence_uri}"
+    )
+    return census.model_copy(
+        update={
+            "daytona_safety": "safe" if census.daytona_machine_slots else "not_applicable",
+            "daytona_snapshot_count": 0,
+            "daytona_execution_failures": 0,
+            "daytona_unsafe_reasons": [],
+            "daytona_unsafe_details": {},
+            "daytona_unsafe_counts": {},
+            "snapshot_sizes": {},
+            "daytona_count_basis": basis,
+            "declared_measurement": {
+                "snapshot_count": census.daytona_snapshot_count,
+                "snapshot_sizes": dict(census.snapshot_sizes),
+                "execution_failure_tasks": census.daytona_execution_failures,
+                "execution_failures": dict(census.execution_failures),
+                "mapping_failures": dict(census.mapping_failures),
+                "superseded_by": (
+                    "ruling 2026-11-25 13:00 EST declarative execution evidence; ruling 2026-11-30 "
+                    "in-graph census classification"
+                ),
+            },
+            "acceptance_evidence": evidence_uri,
+        }
+    )
+
+
 def census_steps(populations: list[SourceTextPopulation], version: str) -> list[ArtifactStep]:
     steps = []
     for population in populations:

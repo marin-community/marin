@@ -9,6 +9,7 @@ from typing import Annotated, Protocol
 from finestore.rl.curation import (
     DAYTONA_SAFE_SNAPSHOT_LIMIT,
     ActorCensusInput,
+    CarriedAdmission,
     ConsumerDecision,
     ConsumerNeed,
     ConsumerReason,
@@ -18,6 +19,7 @@ from finestore.rl.curation import (
     ConvertedExamples,
     DatasetRelease,
     DaytonaMeasurement,
+    DaytonaSafety,
     DaytonaUnsafeReason,
     GradingEnvironmentEvidence,
     IndependentQC,
@@ -47,6 +49,9 @@ from finestore.rl.curation import (
 from finestore.rl.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
+from finestore.rl.curation import (
+    SourceDeclaration as CatalogSourceDeclaration,
+)
 from finestore.rl.licenses import LicenseReceipt, require_license
 from finestore.rl.status_taxonomy import (
     DataRestriction,
@@ -54,6 +59,7 @@ from finestore.rl.status_taxonomy import (
     ExclusionEvidence,
     ExclusionEvidenceKind,
     ExclusionReason,
+    PendingClaim,
     PendingStage,
     SourceStatus,
 )
@@ -127,6 +133,44 @@ def lexical_blocker_reason(message: str) -> ExclusionReason:
     ):
         return ExclusionReason.LEXICAL_REMEDIATION_REQUIRED
     raise ValueError(f"Unmapped lexical qualification failure: {message}")
+
+
+def population_blocker_evidence(
+    blocker: str, actor: ActorCensusInput | None, grading: GradingEnvironmentEvidence | None
+) -> ExclusionEvidence:
+    """Checkable evidence for one population admission blocker.
+
+    The check runs against the census receipts the declaration carries, so
+    the claim cites the receipt that produced it; a blocker on a census that
+    does not exist at all names the artifact the measuring stage would write.
+    """
+    if "nonempty retained population" in blocker:
+        return ExclusionEvidence(
+            kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+            message=blocker,
+            expected="within-source-dedup-receipt",
+        )
+    if actor is not None and actor.evidence_url and "actor census" in blocker:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker, uri=actor.evidence_url)
+    if grading is not None and grading.evidence_url:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker, uri=grading.evidence_url)
+    expected = "actor-census-receipt" if "actor census" in blocker else "grading-census-receipt"
+    return ExclusionEvidence(kind=ExclusionEvidenceKind.MISSING_ARTIFACT, message=blocker, expected=expected)
+
+
+def lexical_blocker_evidence(message: str, lexical: LexicalContaminationEvidence | None) -> ExclusionEvidence:
+    """Checkable evidence for one lexical qualification failure.
+
+    A measured lexical qualification cites its own receipt; a missing
+    measurement names the lexical receipt the measuring stage would write.
+    """
+    if lexical is not None and lexical.evidence_url:
+        return ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=lexical.evidence_url)
+    return ExclusionEvidence(
+        kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+        message=message,
+        expected="lexical-receipt",
+    )
 
 
 class PinnedReference(Protocol):
@@ -218,6 +262,9 @@ class SourceInfo:
     tags: tuple[str, ...] = ()
     count: int | None = None
     notes: str = ""
+    measured_exclusion_claims: tuple[ExclusionClaim, ...] = ()
+    """Automatic build drift decisions, pinned by the release's build receipt."""
+    measured_pending_claims: tuple[PendingClaim, ...] = ()
     dataset: SourceReference | None = None
     license_receipt: LicenseReceipt | None = None
     independent_qc: IndependentQC | None = None
@@ -287,6 +334,10 @@ class SourceInfo:
     consumer_receipt: ConsumerReceipt | None = None
     consumer_requirements: tuple[ConsumerNeed, ...] = ()
     consumer_decision: ConsumerDecision | None = None
+    carried_admission: Annotated[CarriedAdmission | None, Field(exclude_if=lambda value: value is None)] = None
+    """A user-ruled carry of this row's Available admission (the 2026-12-01
+    no-flip ruling); set only on the oracle-bearing tip-Available rows the
+    coordinator carry covers, bound to the row's exact current input."""
     converted_examples: ConvertedExamples | None = None
     oracle_filtration: Annotated[OracleFiltrationEvidence | None, Field(exclude_if=lambda value: value is None)] = None
     no_oracle_executability_policy: Annotated[
@@ -336,7 +387,12 @@ class RlDataSource[ConfigT: CatalogConfig]:
     pipeline: "CurationPipeline[ConfigT] | None" = None
 
     def require_license(self) -> None:
-        """Require stage-0 permission at the current pin before constructing any work."""
+        """Require the source's ingest licence record before constructing any work.
+
+        The record is looked up by source_id and governs every revision of the source
+        (ruling 2026-11-27), so this evaluates the record itself — never the declaration's
+        pin — while bans still apply at every revision.
+        """
         dataset = self.dataset
         require_unbanned(
             self.info.id,
@@ -347,8 +403,6 @@ class RlDataSource[ConfigT: CatalogConfig]:
         require_license(
             self.info.license_receipt,
             self.info.id,
-            dataset.name if dataset else None,
-            dataset.revision if dataset else None,
             self.intended_use.value,
             ban=None,
         )
@@ -400,10 +454,16 @@ class RlDataSource[ConfigT: CatalogConfig]:
         )
 
     @property
-    def catalog_declaration(self) -> SourceDeclaration | None:
-        """Hold metadata pending while QUICK produces the actor census."""
+    def catalog_declaration(self) -> CatalogSourceDeclaration | None:
+        """Hold metadata pending while QUICK produces the actor census.
+
+        A claim-carrying row (the 2026-11-30 exclusion-declaration ruling)
+        projects without an actor census: its claims-registry exclusion is the
+        status, and the served catalog shows it Excluded with its Reasons so
+        atlas-repair can start from it.
+        """
         filtered_to_zero = self.info.oracle_filtration is not None and self.info.oracle_filtration.admitted_count == 0
-        if not self.has_actor_census and not filtered_to_zero:
+        if not self.has_actor_census and not filtered_to_zero and not manual_exclusion_claims(self.info.id):
             return None
         if self.info.task_format is None:
             raise ValueError(
@@ -432,7 +492,9 @@ class RlDataSource[ConfigT: CatalogConfig]:
             assert info.consumer_decision is not None
             blockers.append(info.consumer_decision.reason.value)
         dataset = self.dataset
-        if ban := source_license_ban(info.id, dataset.name if dataset else None, info.license_receipt):
+        if ban := source_license_ban(
+            info.id, dataset.name if dataset else None, info.license_receipt, self.intended_use.value
+        ):
             blockers.append(f"license ban: {ban.reason} ({ban.issue_url})")
         if info.oracle_filtration is not None and info.oracle_filtration.admitted_count == 0:
             blockers.append(
@@ -470,7 +532,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             or not info.oversight.verification.strip()
         ):
             blockers.append("evidence-derived oversight with verification is missing")
-        if "agentic" not in info.tags:
+        if info.derived_contract is None or info.derived_contract.agentic_count == 0:
             return tuple(blockers)
         if info.task_format is None:
             blockers.append("accepted agentic task format is missing")
@@ -495,7 +557,9 @@ class RlDataSource[ConfigT: CatalogConfig]:
         info = self.info
         claims: list[ExclusionClaim] = []
         dataset = self.dataset
-        if ban := source_license_ban(info.id, dataset.name if dataset else None, info.license_receipt):
+        if ban := source_license_ban(
+            info.id, dataset.name if dataset else None, info.license_receipt, self.intended_use.value
+        ):
             claims.append(
                 ExclusionClaim(
                     reason=ExclusionReason.LICENSE_BAN,
@@ -513,6 +577,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                         message="oracle filtration retained no tasks: "
                         + ", ".join(sorted(info.oracle_filtration.exclusion_counts)),
                         uri=info.oracle_filtration.validation.uri,
+                        sha256=info.oracle_filtration.validation.sha256,
                     ),
                 )
             )
@@ -526,10 +591,12 @@ class RlDataSource[ConfigT: CatalogConfig]:
                 ExclusionClaim(
                     reason=ExclusionReason.ACTOR_CENSUS_STALE,
                     evidence=ExclusionEvidence(
-                        kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                        kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="actor census does not cover the current configured input",
-                        expected=f"census for ({dataset.name if dataset else None}, "
-                        f"{dataset.revision if dataset else None}, {self.version})",
+                        expected=(
+                            f"actor-census-receipt@{dataset.name if dataset else None}"
+                            f"@{dataset.revision if dataset else None}@{self.version}"
+                        ),
                     ),
                 )
             )
@@ -541,7 +608,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             claims.append(
                 ExclusionClaim(
                     reason=population_blocker_reason(blocker),
-                    evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=blocker),
+                    evidence=population_blocker_evidence(blocker, actor, info.grading_environment),
                 )
             )
         try:
@@ -555,7 +622,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             claims.append(
                 ExclusionClaim(
                     reason=lexical_blocker_reason(str(error)),
-                    evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=str(error)),
+                    evidence=lexical_blocker_evidence(str(error), info.lexical_contamination),
                 )
             )
         if info.task_format is not TaskFormat.TASKSPEC:
@@ -566,8 +633,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message=_TASKSPEC_CONVERSION_BLOCKER,
                         expected=(
-                            "a verified TaskSpec conversion receipt covering the admitted revision: the "
-                            "conversion census bound at the admitted pin for declared shape "
+                            "taskspec-conversion-receipt@"
                             f"{info.task_format.value if info.task_format is not None else 'unspecified'}"
                         ),
                     ),
@@ -580,7 +646,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="actor census evidence is missing",
-                        expected="actor census receipt at the current pin",
+                        expected="actor-census-receipt",
                     ),
                 )
             )
@@ -595,11 +661,11 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="evidence-derived oversight with verification is missing",
-                        expected="derived oversight with recorded verification (QUICK or stronger)",
+                        expected="oversight-review-receipt",
                     ),
                 )
             )
-        if "agentic" not in info.tags:
+        if info.derived_contract is None or info.derived_contract.agentic_count == 0:
             return tuple(claims)
         if info.task_format is None:
             claims.append(
@@ -608,7 +674,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="accepted agentic task format is missing",
-                        expected="a declared TaskFormat shape",
+                        expected="taskspec-conversion-receipt",
                     ),
                 )
             )
@@ -619,7 +685,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="production snapshot identity measurement is missing",
-                        expected="production snapshot identity measurement at the current pin",
+                        expected="snapshot-identity-measurement",
                     ),
                 )
             )
@@ -630,7 +696,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     evidence=ExclusionEvidence(
                         kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
                         message="execution requirement measurement is missing",
-                        expected="execution requirement measurement",
+                        expected="execution-requirement-measurement",
                     ),
                 )
             )
@@ -644,30 +710,17 @@ class RlDataSource[ConfigT: CatalogConfig]:
         claims: it is Deprecated, and a Deprecated row carries no exclusion
         reason (ruling 2026-11-23).
         """
-        if self.info.replacement_source_id:
+        if self.info.replacement_source_id and not self.info.measured_exclusion_claims:
             return ()
-        return self.admission_claims + manual_exclusion_claims(self.info.id)
-
-    @property
-    def snapshot_repair_queued(self) -> bool:
-        """The measured provisioning exceeds the snapshot budget.
-
-        The Daytona snapshot budget is a capacity constraint, not a property of
-        the data: while it binds, the source waits Pending for the snapshot-safe
-        rebuild instead of being Excluded (ruling 2026-11-23). Other recorded
-        claims stay visible beside the repair stage.
-        """
-        return self.info.daytona_unsafe_reasons == (DaytonaUnsafeReason.TOO_MANY_SNAPSHOTS,)
+        return self.admission_claims + self.info.measured_exclusion_claims + manual_exclusion_claims(self.info.id)
 
     @property
     def status(self) -> SourceStatus:
         """The catalog status for the Atlas taxonomy.
 
-        A superseded source is Deprecated with its typed replacement link. The
-        snapshot budget is a capacity constraint: a source whose measured
-        provisioning exceeds it waits Pending for the snapshot-safe repair,
-        whatever other claims stay visible beside the repair stage. Not
-        selectable folds into Excluded. A deprecated
+        A superseded source is Deprecated with its typed replacement link.
+        Snapshot capacity and consumer qualification are runtime concerns.
+        Not selectable folds into Excluded. A deprecated
         tag yields Deprecated only when no exclusion reason applies; a
         Deprecated source must be trainable. An ``excluded`` tag without any
         claim is a registry bug and fails loudly. A source whose only exclusion
@@ -678,6 +731,8 @@ class RlDataSource[ConfigT: CatalogConfig]:
         (user ruling 2026-11-17: lexical-remediation sources are Pending, not
         Excluded); ruled exclusions and zero-task sources stay Excluded.
         """
+        if self.info.measured_exclusion_claims:
+            return SourceStatus.EXCLUDED
         if self.info.replacement_source_id:
             return SourceStatus.DEPRECATED
         claims = self.exclusion_claims
@@ -695,10 +750,10 @@ class RlDataSource[ConfigT: CatalogConfig]:
             ):
                 return SourceStatus.PENDING
             return SourceStatus.EXCLUDED
-        if self.snapshot_repair_queued:
-            return SourceStatus.PENDING
         if "deprecated" in self.info.tags:
             return SourceStatus.DEPRECATED
+        if self.info.measured_pending_claims:
+            return SourceStatus.PENDING
         if approved := self.approved_consumer_status:
             return approved
         return SourceStatus.AVAILABLE
@@ -707,20 +762,14 @@ class RlDataSource[ConfigT: CatalogConfig]:
     def stage(self) -> PendingStage | None:
         """The evidence-computed intake stage of a Pending declaration.
 
-        A Pending source whose measured provisioning exceeds the snapshot
-        budget queues for the snapshot-safe repair; a Pending source with
-        claims queues for lexical remediation; a Pending source without claims
-        waits on its consumer admission decision. Any other status carries no
-        stage. Load-time backend downgrades assign the backend stages on top of
-        this value.
+        Lexical remediation requires preparing a cleaned training population.
+        Runtime backend qualification and capacity do not change source status.
         """
         if self.status is not SourceStatus.PENDING:
             return None
-        if self.exclusion_claims:
-            return PendingStage.LEXICAL_REMEDIATION_QUEUED
-        if self.snapshot_repair_queued:
-            return PendingStage.SNAPSHOT_REPAIR_QUEUED
-        return PendingStage.CONSUMER_CHECK_PENDING
+        if self.info.measured_pending_claims:
+            return PendingStage.MEASUREMENTS_PENDING
+        return PendingStage.LEXICAL_REMEDIATION_QUEUED
 
     @property
     def consumer_runtime_commit(self) -> str:
@@ -747,7 +796,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             self.consumer_findings,
             runtime_commit=self.consumer_runtime_commit,
         )
-        return SourceStatus(status) if status is not None else None
+        return SourceStatus.EXCLUDED if status == "Excluded" else None
 
     @property
     def derived_turns(self) -> str:
@@ -761,8 +810,73 @@ class RlDataSource[ConfigT: CatalogConfig]:
             return "multi-turn"
         return "mixed"
 
+    def _claim_only_declaration(self, claims: tuple) -> CatalogSourceDeclaration:
+        """The base declaration for a claim-carrying source with no measured population.
+
+        The claim is the status: Excluded with its typed Reasons carried on the
+        declaration itself (the status module also reads the claims registry, so
+        the Reasons stay visible on the base-model projections). The population
+        fields stay unmeasured (task_count None) — the catalog's Examples count
+        reflects the admitted population, which is zero for an unmeasured row.
+        atlas-repair re-seals the measurement chain at the declared pin and the
+        row re-qualifies through the strict projection.
+        """
+        info = self.info
+        dataset = self.dataset
+        tags = info.tags
+        return CatalogSourceDeclaration(
+            id=info.id,
+            display_name=source_display_name(info.id),
+            origin=str(info.origin.value) if hasattr(info.origin, "value") else str(info.origin),
+            build_path=info.build_path,
+            upstream_dataset=info.upstream_dataset,
+            upstream_name=info.upstream_name,
+            family=info.family,
+            subset=info.subset,
+            variant=info.variant,
+            intended_use=self.intended_use,
+            data_restriction=info.data_restriction,
+            stage=self.stage,
+            pending_claims=list(info.measured_pending_claims),
+            consumer_findings=list(self.consumer_findings),
+            tags=list(tags),
+            task_count=None,
+            notes=info.notes,
+            dataset_id=dataset.name if dataset else None,
+            dataset_revision=dataset.revision if dataset else None,
+            url=info.upstream_url or (dataset.url if dataset else None),
+            task_format=info.task_format,
+            type=next(
+                (
+                    label
+                    for tag, label in (
+                        ("eval", "eval"),
+                        ("rlvr", "RLVR"),
+                        ("agentic", "Agentic"),
+                        ("alignment", "Alignment"),
+                    )
+                    if tag in tags
+                ),
+                "",
+            ),
+            turns=next(
+                (label for tag, label in (("single-turn", "Single-turn"), ("multi-turn", "Multi-turn")) if tag in tags),
+                "",
+            ),
+            is_benchmark="benchmark" in tags,
+            kind="Generator" if "generator" in tags else "Dataset",
+            status=self.status,
+            exclusion_claims=list(claims),
+            pipeline=self.pipeline_reference,
+            license_receipt=info.license_receipt,
+            daytona_safety=DaytonaSafety.UNASSESSED,
+            oracle_validation=info.oracle_validation,
+            oversight=info.oversight.level if info.oversight else OversightLevel.NONE,
+            oversight_evidence=info.oversight,
+        )
+
     @property
-    def declaration(self) -> SourceDeclaration:
+    def declaration(self) -> CatalogSourceDeclaration:
         """Project a source declaration into catalog metadata without executing it."""
         info, pipeline = self.info, self.pipeline
         if pipeline is None or self.config is None:
@@ -771,6 +885,14 @@ class RlDataSource[ConfigT: CatalogConfig]:
         invocation = self.pipeline_reference
         dedup = info.within_source_dedup
         if dedup is None:
+            claims = manual_exclusion_claims(info.id)
+            if claims:
+                # The measurement-receipts-incomplete path (the 2026-11-30 ruling):
+                # a claim-carrying source whose measurement chain has not sealed at
+                # its declared pin projects the base declaration — the claim is the
+                # status (Excluded with its Reasons), the population fields stay
+                # unmeasured, and atlas-repair re-seals the chain at the pin.
+                return self._claim_only_declaration(claims)
             raise ValueError(f"Source {info.id} requires a complete within-source deduplication census")
         tags = info.tags
         if info.oracle_filtration is not None and info.oracle_filtration.admitted_count == 0:
@@ -844,9 +966,10 @@ class RlDataSource[ConfigT: CatalogConfig]:
             data_restriction=info.data_restriction,
             kind="Generator" if "generator" in tags else "Dataset",
             status=self.status,
-            replacement_source_id=info.replacement_source_id,
+            replacement_source_id=info.replacement_source_id if self.status is SourceStatus.DEPRECATED else None,
             stage=self.stage,
             exclusion_claims=list(self.exclusion_claims),
+            pending_claims=list(info.measured_pending_claims),
             pipeline=invocation,
             license_receipt=info.license_receipt,
             independent_qc=info.independent_qc,
@@ -883,6 +1006,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             consumer_requirements=info.consumer_requirements,
             consumer_findings=self.consumer_findings,
             consumer_decision=info.consumer_decision,
+            carried_admission=info.carried_admission,
             converted_examples=info.converted_examples,
             oracle_filtration=info.oracle_filtration,
             no_oracle_executability_policy=info.no_oracle_executability_policy,

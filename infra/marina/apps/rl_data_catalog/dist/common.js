@@ -361,8 +361,8 @@ function backendDetails(source) {
   table.append(body); wrap.append(table); return wrap;
 }
 function filtrationChip(filtration) {
-  const label = {excluded: 'EXCLUDED', pending: 'IN PROGRESS', pending_oracle: 'PENDING ORACLE', pending_static: 'PENDING STATIC', static_retained: 'NO ORACLE', static_blocked: 'STATIC BLOCKED', complete: 'COMPLETE'}[filtration.state];
-  const chip = node('span', label, `chip quality-${['complete', 'static_retained'].includes(filtration.state) ? 'good' : 'unassessed'}`);
+  const label = {unmeasured: 'UNMEASURED', excluded: 'EXCLUDED', pending: 'IN PROGRESS', pending_oracle: 'PENDING ORACLE', pending_static: 'PENDING STATIC', static_retained: 'NO ORACLE', static_blocked: 'STATIC BLOCKED', complete: 'COMPLETE', carried: 'CARRIED'}[filtration.state];
+  const chip = node('span', label, `chip quality-${['complete', 'static_retained', 'carried'].includes(filtration.state) ? 'good' : 'unassessed'}`);
   chip.title = `${filtration.reason} Current source state: ${filtration.source_status}.`;
   return chip;
 }
@@ -375,7 +375,7 @@ function filtrationRows(source) {
   const zeroDrops = (source.contamination_status === 'NO ISSUES' && lexical?.contaminated_tasks === 0) || source.contamination_status === 'MEASURED, EVAL';
   return [
     ['Filtration', admission && filtrationChip(admission)],
-    ['Current admission state', {complete: 'Admitted after full oracle filtration', excluded: 'Excluded', static_retained: 'Admitted under no-oracle policy', static_blocked: 'No tasks remain after typed static exclusions', pending_oracle: 'Pending oracle filtration'}[admission?.state] || 'Pending qualified current-pin receipt'],
+    ['Current admission state', {complete: 'Admitted after full oracle filtration', excluded: 'Excluded', static_retained: 'Admitted under no-oracle policy', static_blocked: 'No tasks remain after typed static exclusions', pending_oracle: 'Pending oracle filtration', carried: 'Carried Available under the user no-flip ruling; admission measured for v12'}[admission?.state] || 'Pending qualified current-pin receipt'],
     ['Recorded source status', source.status],
     ['Raw converted input measured for retention', measured ? lexical?.measured_tasks : dedup?.raw_count],
     ['Original population before oracle filtration', output?.original_count],

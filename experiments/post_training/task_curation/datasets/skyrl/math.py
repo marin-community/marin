@@ -400,7 +400,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.HUGGINGFACEH4,
             family="math-answer",
-            tags=("rlvr", "single-turn", "benchmark", "gym/aime"),
+            tags=("rlvr", "benchmark", "gym/aime"),
             task_format=TaskFormat.TASKSPEC,
         ),
     ),
@@ -424,7 +424,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.DI_ZHANG_FDU,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
+            tags=("rlvr", "license:mit", "gym/aime"),
             task_format=TaskFormat.TASKSPEC,
         ),
     ),
@@ -450,7 +450,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ASDIV,
             family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
+            tags=("rlvr", "gym/aime"),
         ),
     ),
     MathSource(
@@ -474,7 +474,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.BYTEDTSINGHUA_SIA,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:apache-2.0", "gym/aime"),
+            tags=("rlvr", "license:apache-2.0", "gym/aime"),
         ),
     ),
     MathSource(
@@ -498,7 +498,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.AGENTICA_ORG,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
+            tags=("rlvr", "license:mit", "gym/aime"),
         ),
     ),
     MathSource(
@@ -522,7 +522,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.OPENAI,
             family="math-answer",
-            tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/gsm8k"),
+            tags=("rlvr", "benchmark", "license:mit", "gym/gsm8k"),
         ),
     ),
     MathSource(
@@ -545,7 +545,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.PAFITIS,
             family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
+            tags=("rlvr", "gym/aime"),
             task_format=TaskFormat.TASKSPEC,
         ),
     ),
@@ -569,7 +569,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.PAFITIS,
             family="math-answer",
-            tags=("rlvr", "single-turn", "private", "remediated", "gym/aime"),
+            tags=("rlvr", "private", "remediated", "gym/aime"),
             task_format=TaskFormat.TASKSPEC,
         ),
     ),
@@ -594,7 +594,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ELEUTHERAI,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
+            tags=("rlvr", "license:mit", "gym/aime"),
         ),
     ),
     MathSource(
@@ -614,7 +614,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.HUGGINGFACEH4,
             family="math-answer",
-            tags=("rlvr", "single-turn", "benchmark", "gym/aime"),
+            tags=("rlvr", "benchmark", "gym/aime"),
             task_format=TaskFormat.TASKSPEC,
         ),
     ),
@@ -639,7 +639,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.AI_MO,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:apache-2.0", "gym/aime"),
+            tags=("rlvr", "license:apache-2.0", "gym/aime"),
         ),
     ),
     MathSource(
@@ -663,7 +663,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ALLENAI,
             family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
+            tags=("rlvr", "license:odc-by", "gym/aime"),
         ),
     ),
     MathSource(
@@ -685,7 +685,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.CHILLED,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:mit", "gym/aime"),
+            tags=("rlvr", "license:mit", "gym/aime"),
         ),
     ),
 )
@@ -699,7 +699,10 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            # Version 2: the symbolic nondimensionalization rows state the positive
+            # domain and bind the coefficients (the regrouped-answer fix, main
+            # #11930); version 1's stored rows predate it.
+            version="2" if source.name == "hardmath_rhs" else "1",
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

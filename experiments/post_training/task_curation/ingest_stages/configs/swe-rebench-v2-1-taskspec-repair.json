@@ -1,0 +1,12 @@
+{
+  "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119",
+  "upstream": {
+    "repository": "ibragim-bad/SWE-rebench-V2.1",
+    "revision": "26c0145ded93168b0d5d095420155901ad2d5a2f",
+    "path": "data"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.swe_rebench_v2.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

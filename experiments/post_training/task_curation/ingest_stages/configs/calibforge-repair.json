@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+  "upstream": {
+    "repository": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
+    "revision": "93f73c7fe618dc57a5527116044384515124fa18",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.calibforge_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

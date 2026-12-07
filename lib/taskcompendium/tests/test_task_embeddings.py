@@ -193,6 +193,81 @@ def test_embedding_retry_reuses_completed_cache_batches(tmp_path, spec):
     assert view.read_diagnostics().selected_shards == 1
 
 
+@pytest.mark.parametrize("changed", ["text", "model", "revision", "tokenizer_revision"])
+def test_release_cache_reuses_only_the_exact_model_and_text(context, tmp_path, spec, changed):
+    # This key was produced by the original cache schema before shared namespaces.
+    old_record = {
+        "embedding_key": "6248b0e052fc53e906fc4b038161ccff0b444df07f20abca7c5a8f9c2f4068bf",
+        "text": embedding.embedding_text("Count the two apples."),
+    }
+    old_provider = EmbeddingProvider(str(tmp_path / "old-calls.jsonl"))
+    old_cache = str(tmp_path / "prior-release-cache")
+    prior_paths = embed_texts(
+        context,
+        texts=Dataset.from_list([old_record]),
+        spec=spec,
+        embedder_factory=lambda: old_provider,
+        cache_root=old_cache,
+        output_root=str(tmp_path / "old-vectors"),
+    )
+    new_spec = spec.model_copy(update={changed: "different"}) if changed != "text" else spec
+    changed_record = text_record("Count three apples." if changed == "text" else "Count the two apples.", new_spec)
+    assert changed_record["embedding_key"] != old_record["embedding_key"]
+    same_provider = EmbeddingProvider(str(tmp_path / "same-calls.jsonl"))
+    shared_cache = str(tmp_path / "shared-cache")
+    reused = embed_texts(
+        context,
+        texts=Dataset.from_list([old_record]),
+        spec=spec,
+        embedder_factory=lambda: same_provider,
+        cache_root=shared_cache,
+        cache_read_roots=(old_cache,),
+        output_root=str(tmp_path / "same-vectors"),
+    )
+    assert rows(reused) == rows(prior_paths)
+    assert not Path(same_provider.calls).exists()
+    view = ReadView(embedding_cache_path(shared_cache, embedding_cache_partition(old_record["embedding_key"])))
+    original = ReadView(embedding_cache_path(old_cache, embedding_cache_partition(old_record["embedding_key"])))
+    assert view.read_blob(old_record["embedding_key"]) == original.read_blob(old_record["embedding_key"])
+    provider = EmbeddingProvider(str(tmp_path / "changed-calls.jsonl"))
+    result = embed_texts(
+        context,
+        texts=Dataset.from_list([changed_record]),
+        spec=new_spec,
+        embedder_factory=lambda: provider,
+        cache_root=shared_cache,
+        cache_read_roots=(old_cache,),
+        output_root=str(tmp_path / "changed-vectors"),
+    )
+    assert len(rows(result)) == 1
+    assert [json.loads(line) for line in Path(provider.calls).read_text().splitlines()] == [changed_record["text"]]
+
+
+def test_a_cached_key_cannot_mask_changed_input_text(context, tmp_path, spec):
+    provider = EmbeddingProvider(str(tmp_path / "calls.jsonl"))
+    record = text_record("Count two apples.", spec)
+    cache = str(tmp_path / "cache")
+    embed_texts(
+        context,
+        texts=Dataset.from_list([record]),
+        spec=spec,
+        embedder_factory=lambda: provider,
+        cache_root=cache,
+        output_root=str(tmp_path / "original"),
+    )
+    before = Path(provider.calls).read_bytes()
+    with pytest.raises(ZephyrWorkerError, match="Embedding key does not bind"):
+        embed_texts(
+            context,
+            texts=Dataset.from_list([{**record, "text": record["text"] + "changed"}]),
+            spec=spec,
+            embedder_factory=lambda: provider,
+            cache_root=cache,
+            output_root=str(tmp_path / "foreign"),
+        )
+    assert Path(provider.calls).read_bytes() == before
+
+
 def test_oversized_task_excerpts_preserve_operations_and_valid_utf8():
     text = "BEGIN_OPERATION\n" + "é" * 50000 + "\nMIDDLE_OPERATION\n" + "🙂" * 25000 + "\nEND_OPERATION"
     excerpt = bounded_task_text(text, 2048)

@@ -1,0 +1,16 @@
+{
+  "source_id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
+  "upstream": {
+    "repository": "open-athena/primeintellect-primeintellect-swe-leg-561824bd-retained-79a03757ecdc58af80965bfd2b19977663f15a22",
+    "revision": "6d560847dbd51aecc020fab064540b61987c5aba",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.swe_lego_retained_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-swe-lego-561824bd-20261201c",
+    "cluster": "cw-us-east-02a"
+  }
+}

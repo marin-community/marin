@@ -114,6 +114,63 @@ def test_failed_control_keeps_grader_exit_code_and_output_tails():
     assert "skyrl_gym" not in passed.detail
 
 
+def test_failing_control_renders_the_verifier_log_output():
+    diagnostics = {
+        "stdout": "",
+        "stderr": "",
+        "exit_code": 0,
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "verifier_output": "--- /logs/verifier\n" + "verifier line\n" * 2000 + "answer parse error: no JSON",
+    }
+    failed = GradeResult(Outcome.GRADED, 0.0, diagnostics=diagnostics)
+    check = control_result(failed, "golden", 1.0)
+    assert check.status == CheckStatus.FAIL
+    assert "verifier_output=" in check.detail
+    assert "answer parse error: no JSON" in check.detail
+    assert len(check.detail) < len(json.dumps(diagnostics))
+
+
+def test_ceiling_passes_a_negative_rewarded_mid_scale():
+    """A family whose principle legitimately rewards the negative mid-scale passes at or below the ceiling."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.25), "negative", 0.0, ceiling=0.25)
+    assert graded.status is CheckStatus.PASS
+    assert "ceiling=0.25" in graded.detail
+
+
+def test_ceiling_fails_closed_above_the_bound():
+    """A negative rewarded above the family ceiling is a defect, without re-running the grader."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.75), "negative", 0.0, ceiling=0.25)
+    assert graded.status is CheckStatus.DEFECT
+    assert "ceiling=0.25" in graded.detail
+
+
+def test_ceiling_fails_closed_without_a_reward():
+    """A ceiling cannot pass a submission the grader did not reward."""
+    rejected = control_result(GradeResult(Outcome.SUBMISSION_FAILURE, 0.0), "negative", 0.0, ceiling=0.25)
+    assert rejected.status is CheckStatus.FAIL
+
+
+def test_floor_passes_a_known_good_submission_below_the_maximum():
+    """A family whose principle scores a known-good response below the maximum passes at or above the floor."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.75), "golden", 1.0, floor=0.75)
+    assert graded.status is CheckStatus.PASS
+    assert "floor=0.75" in graded.detail
+
+
+def test_floor_fails_closed_below_the_bound():
+    """A golden scored below the family floor fails, without re-running the grader."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.5), "golden", 1.0, floor=0.75)
+    assert graded.status is CheckStatus.FAIL
+    assert "floor=0.75" in graded.detail
+
+
+def test_floor_fails_closed_without_a_reward():
+    """A floor cannot pass a submission the grader did not reward."""
+    rejected = control_result(GradeResult(Outcome.SUBMISSION_FAILURE, 0.0), "golden", 1.0, floor=0.75)
+    assert rejected.status is CheckStatus.FAIL
+
+
 @pytest.fixture
 def reusable_schema_row():
     task = schema_task("reusable-schema", OBJECT_SCHEMA)

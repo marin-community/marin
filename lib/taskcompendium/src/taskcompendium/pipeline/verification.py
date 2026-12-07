@@ -36,12 +36,22 @@ DIAGNOSTIC_TAIL_CHARS = 1500
 """Characters of grader stdout and stderr kept in a failed control's detail."""
 
 
-def control_result(grade: GradeResult, name: str, expected_reward: float) -> CheckResult:
+def control_result(
+    grade: GradeResult,
+    name: str,
+    expected_reward: float,
+    ceiling: float | None = None,
+    floor: float | None = None,
+) -> CheckResult:
     """Require the expected reward, counting a rejected submission as zero, while retaining runtime errors.
 
     A positive reward where zero is expected is a ``DEFECT``: the grader ran, and the task accepts a
     submission that should earn nothing. A result that is not a pass keeps the grader's exit code and
-    the tails of its stdout and stderr.
+    the tails of its stdout and stderr. ``ceiling`` bounds a family whose principle legitimately
+    rewards the negative mid-scale: the check passes at or below the ceiling and fails closed above
+    it, without re-running the grader. ``floor`` bounds a family whose principle legitimately scores
+    a known-good submission below the maximum: the check passes at or above the floor and fails
+    closed below it, in the same single grading pass.
     """
     if grade.status == Outcome.UNAVAILABLE:
         status = CheckStatus.UNSUPPORTED
@@ -56,6 +66,24 @@ def control_result(grade: GradeResult, name: str, expected_reward: float) -> Che
     else:
         status = CheckStatus.FAIL
     detail = f"{grade.status}: reward={grade.reward}; expected={expected_reward}"
+    if ceiling is not None:
+        detail += f"; ceiling={ceiling}"
+        if grade.status is Outcome.GRADED and grade.reward is not None:
+            # A ceiling family's principle legitimately rewards the negative mid-scale, so any reward
+            # at or below the ceiling passes and anything above it fails closed, whatever the anchor
+            # branch decided above.
+            status = CheckStatus.PASS if grade.reward <= ceiling else CheckStatus.DEFECT
+        elif status is CheckStatus.PASS:
+            status = CheckStatus.FAIL
+    if floor is not None:
+        detail += f"; floor={floor}"
+        if grade.status is Outcome.GRADED and grade.reward is not None:
+            # A floor family's principle legitimately scores a known-good submission below the
+            # maximum, so any reward at or above the floor passes and anything below it fails
+            # closed, whatever the anchor branch decided above.
+            status = CheckStatus.PASS if grade.reward >= floor else CheckStatus.FAIL
+        elif status is CheckStatus.PASS:
+            status = CheckStatus.FAIL
     if grade.error is not None:
         detail += f"; error={grade.error}"
     if grade.detail and status != CheckStatus.PASS:
@@ -67,6 +95,9 @@ def control_result(grade: GradeResult, name: str, expected_reward: float) -> Che
             f"; stdout_tail={diagnostics['stdout'][-DIAGNOSTIC_TAIL_CHARS:]}"
             f"; stderr_tail={diagnostics['stderr'][-DIAGNOSTIC_TAIL_CHARS:]}"
         )
+        verifier_output = diagnostics.get("verifier_output")
+        if verifier_output:
+            detail += f"; verifier_output={verifier_output[-DIAGNOSTIC_TAIL_CHARS:]}"
     return CheckResult(check=name, status=status, detail=detail)
 
 

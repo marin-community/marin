@@ -11,7 +11,6 @@ import logging
 import math
 import os
 import re
-import subprocess
 import tarfile
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
@@ -47,7 +46,6 @@ from pydantic import ValidationError
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
 from rigging.secrets import require_secret
-from rigging.timing import ExponentialBackoff, retry_with_backoff
 from shellbox.machine import UnsupportedMachineSpec
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.grading_result import GradingFailure
@@ -71,7 +69,7 @@ from experiments.post_training.task_curation.difficulty_prepared import (
     task_declared_judge_model,
 )
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters
-from experiments.post_training.task_curation.environment import Environment
+from experiments.post_training.task_curation.registry_images import pinned_registry_reference
 
 LOGGER = logging.getLogger(__name__)
 ATTEMPT_TIMEOUT = 259200
@@ -87,8 +85,6 @@ MISSING_PREPARED_IMAGE_REASON = difficulty_gap_reason(DifficultyGap.ENVIRONMENT_
 UNSUPPORTED_COMPOSE_DOCUMENT_REASON = difficulty_gap_reason(DifficultyGap.UNSUPPORTED_COMPOSE_DOCUMENT)
 NETWORK_POLICY_REASON = difficulty_gap_reason(DifficultyGap.NETWORK_POLICY_VIOLATION)
 MATH_DEADLINE_LIMIT = 3
-REGISTRY_LOOKUP_ATTEMPTS = 3
-REGISTRY_LOOKUP_TIMEOUT_SEC = 30
 
 
 def task_required_provider_secrets(task_dirs: Iterable[Path]) -> frozenset[str]:
@@ -193,60 +189,6 @@ def task_spec_actor_image(task: PreparedTask) -> str | None:
     return ((spec.get("environment_requirements") or {}).get("docker_image")) or None
 
 
-def _registry_lookup_retryable(error: Exception) -> bool:
-    if isinstance(error, subprocess.TimeoutExpired):
-        return True
-    return isinstance(error, subprocess.CalledProcessError) and bool(
-        re.search(r"HTTP status: (?:429|5\d\d)\b", error.stderr or error.stdout or "")
-    )
-
-
-@cache
-def pinned_registry_reference(reference: str, authfile: str | None = None) -> str:
-    """Resolve a registry tag to its immutable digest reference.
-
-    The LOCAL machine spec refuses registry images that are not pinned by
-    sha256 digest. Composed toolchain images carry content-addressed tags but
-    no digest, so the wave resolves the tag once and pins the manifest digest
-    it verified. An already-pinned reference returns unchanged.
-    """
-    if "@sha256:" in reference:
-        return reference
-    command = ["skopeo", "inspect", "--format", "{{.Digest}}"]
-    if authfile is not None:
-        command.extend(("--authfile", authfile))
-    # The wave's skopeo rejects a bare registry reference as an unknown
-    # transport; the explicit docker:// transport parses everywhere.
-    command.append(f"docker://{reference}")
-
-    def lookup() -> str:
-        completed = subprocess.run(
-            command, check=False, capture_output=True, text=True, timeout=REGISTRY_LOOKUP_TIMEOUT_SEC
-        )
-        if completed.returncode != 0:
-            raise subprocess.CalledProcessError(completed.returncode, command, completed.stdout, completed.stderr)
-        digest = completed.stdout.strip()
-        if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
-            raise ValueError(f"Registry digest lookup returned a malformed digest for {reference}: {digest[:400]}")
-        return f"{reference}@{digest}"
-
-    try:
-        return retry_with_backoff(
-            lookup,
-            retryable=_registry_lookup_retryable,
-            max_attempts=REGISTRY_LOOKUP_ATTEMPTS,
-            backoff=ExponentialBackoff(initial=1, maximum=2, factor=2, jitter=0),
-            operation=f"Registry digest lookup for {reference}",
-        )
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"Registry digest lookup timed out for {reference}") from error
-    except subprocess.CalledProcessError as error:
-        diagnostic = (error.stderr or error.stdout or "").strip()
-        raise ValueError(
-            f"Registry digest lookup failed for {reference} (rc={error.returncode}): {diagnostic[:400]}"
-        ) from error
-
-
 def actor_phase_gap_reason(task: PreparedTask, result) -> str | None:
     """The typed cause when a trial dies before its verifier started.
 
@@ -285,13 +227,6 @@ def _normalized_lock(lock: str) -> str:
     from experiments.post_training.task_curation import toolchain_binding  # noqa: PLC0415
 
     return toolchain_binding.normalized_lock(lock)
-
-
-def _declared_lock(environment: Environment) -> str | None:
-    """The declared environment's compiled lock content, or None when its lock cannot compile."""
-    from experiments.post_training.task_curation import toolchain_binding  # noqa: PLC0415
-
-    return toolchain_binding.declared_lock(environment)
 
 
 @cache

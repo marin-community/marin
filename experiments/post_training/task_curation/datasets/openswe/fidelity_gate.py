@@ -50,7 +50,13 @@ from experiments.post_training.task_curation.datasets.openswe.dockerfile_transla
     DIGEST_PIN_PATTERN,
     dockerfile_instructions,
 )
-from experiments.post_training.task_curation.datasets.openswe.sources import OpenSweRow, keep_release_rows
+from experiments.post_training.task_curation.datasets.openswe.sources import (
+    KEEP_RELEASE_REPO,
+    KEEP_RELEASE_REVISION,
+    PINNED_POPULATION,
+    OpenSweRow,
+    keep_release_rows,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -591,6 +597,14 @@ def main() -> None:
     parser.add_argument("--upstream-bindings", required=True, help="The staged upstream-fidelity base bindings URI.")
     parser.add_argument("--report-dir", type=Path, required=True, help="The local report directory.")
     parser.add_argument("--keep-release-dir", help="A local checkout of the keep-only release.")
+    parser.add_argument("--release-repo", default=KEEP_RELEASE_REPO, help="The keep-only release repo.")
+    parser.add_argument("--release-revision", default=KEEP_RELEASE_REVISION, help="The keep-only release revision.")
+    parser.add_argument(
+        "--pinned-population",
+        type=int,
+        default=PINNED_POPULATION,
+        help="The population the licence verification binds (the manifest must record it).",
+    )
     parser.add_argument("--per-base", type=int, default=SAMPLES_PER_BASE)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--bases", help="A comma-separated base filter (e.g. 3.9,3.11).")
@@ -606,7 +620,12 @@ def main() -> None:
     configure_coreweave_s3()
     condensed_bases = bases.load_condensed_bases(args.condensed_bindings)
     upstream_bases = bases.load_bindings(args.upstream_bindings, UPSTREAM_BINDINGS_FILENAME)
-    rows = keep_release_rows(args.keep_release_dir)
+    rows = keep_release_rows(
+        args.keep_release_dir,
+        repo=args.release_repo,
+        revision=args.release_revision,
+        pinned_population=args.pinned_population,
+    )
     samples, skipped = sample_by_base(rows, per_base=args.per_base, seed=args.seed)
     if args.bases:
         keep = set(args.bases.split(","))

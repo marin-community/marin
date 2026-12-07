@@ -24,6 +24,10 @@ SCIENTIFIC_STACK = (
 MATH_SCORERS = (
     # TaskTrove math uses verifyit's symbolic comparator in the grader sandbox.
     "math-verify==0.9.0",
+    # The fixed latex2sympy2_extended build the workspace pins (pyproject.toml says why and when to
+    # drop it), as a commit archive because the build compiles requirements to a hash lock.
+    "latex2sympy2-extended @ https://github.com/XiaoyuanWang111/latex2sympy2_extended/archive/"
+    "8178050ae0122dbe8ef711c8e7ee1b724b8e98c4.tar.gz",
     "sympy==1.13.3",
     "antlr4-python3-runtime==4.11.0",
 )
@@ -127,7 +131,19 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
+LEAN_V4291_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/lean_v4291.Dockerfile")
+"""The Lean kernel grader packages at the toolchain RenaissanceLabsEU/math declares: Lean and Mathlib
+v4.29.1, so the intake's tasks are graded in the toolchain they were written for instead of scoring
+version drift as task failure. Same checker, same grader script, one older toolchain."""
+
 TERMINUS_GRADER_PACKAGES = Environment(requirements=("openapi-schema-validator==0.6.3",))
+
+TERMINUS_TOOLCHAIN_GRADER_PACKAGES = replace(TERMINUS_GRADER_PACKAGES, dockerfile=HERE / "toolchain_host.Dockerfile")
+"""The TERMINUS grader packages composed as a toolchain image: the same compiled lock with the
+worker's host programs baked in, so a lock-only grader role matching the TERMINUS lock binds
+through lock_satisfied_by_image and image backends (Daytona) can host it — the composed variant
+``matched_environment`` finds for a lock whose worker-placement declaration matches only
+``TERMINUS_GRADER_PACKAGES``."""
 
 POLARIS_GRADER_PACKAGES = Environment(requirements=("sympy==1.13.3", "pylatexenc==2.10"))
 
@@ -136,13 +152,26 @@ TOOLCHAIN_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "toolchai
 with the worker's host programs baked in, so a frozen lock-only grader environment binds through
 lock_satisfied_by_image and image backends (Daytona) can host it."""
 
+LEETCODE_GRADER_PACKAGES = Environment(
+    # LeetCodeDataset's own eval environment imports sortedcontainers (the v2 chain).
+    requirements=("sortedcontainers==2.4.0",),
+)
+STRUCTEVAL_GRADER_PACKAGES = Environment(
+    # The official StructEval non-renderable evaluator parses YAML, XML and TOML.
+    requirements=("pyyaml==6.0.2", "xmltodict==0.14.2", "toml==0.10.2"),
+)
+
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
     TOOLCHAIN_GRADER_PACKAGES,
     COMPILER_GRADER_PACKAGES,
     LEAN_GRADER_PACKAGES,
     LEAN_KERNEL_GRADER_PACKAGES,
+    LEAN_V4291_GRADER_PACKAGES,
     TERMINUS_GRADER_PACKAGES,
+    TERMINUS_TOOLCHAIN_GRADER_PACKAGES,
     POLARIS_GRADER_PACKAGES,
+    LEETCODE_GRADER_PACKAGES,
+    STRUCTEVAL_GRADER_PACKAGES,
 )
 """Explicit environment registrations for the images build CLI."""

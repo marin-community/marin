@@ -26,10 +26,16 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from taskcompendium.models import (
+    AnswerType,
     CommandSemantics,
     ConversationTrace,
     EnvironmentRequirements,
+    FileReward,
     GradingAttempt,
+    PlainText,
+    RewardFile,
+    RewardFileFormat,
+    ScriptGrader,
     Source,
     TaskSpec,
     TextMessage,
@@ -246,6 +252,35 @@ def test_task_without_an_oracle_grades_an_empty_submission(executable_task):
     report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=machines)
     assert checks(report) == {"empty": CheckStatus.PASS}
     assert machines.factory.machines and all(machine.closed for machine in machines.factory.machines)
+
+
+def test_solve_script_declares_the_conversation_answer_file(executable_task):
+    """A reply-graded cohort's golden oracle submits its answer file as the final message.
+
+    The grader reads the candidate at its declared answer path with no collect contract, so
+    a golden command without ``answer_file`` submits nothing: every control scored the
+    empty-answer zero on agent-calendar-v2 (the archive-probe diagnosis).
+    """
+    grader = ScriptGrader(
+        argv=("bash", "/tests/test.sh"),
+        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+        answer_path="/app/answer.txt",
+        environment=ENVIRONMENT,
+    )
+    task = TaskSpec.model_validate_json(
+        executable_task.model_copy(
+            update={"answer_type": AnswerType.TEXT, "answer_format": PlainText(), "grader": grader}
+        ).model_dump_json()
+    )
+
+    golden = solve_script(task)
+
+    assert golden is not None and golden.answer_file == "/app/answer.txt"
+
+
+def test_solve_script_keeps_the_captured_workspace_for_file_answers(executable_task):
+    golden = solve_script(executable_task)
+    assert golden is not None and golden.answer_file is None
 
 
 @pytest.mark.parametrize(

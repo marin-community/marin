@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "9096a5da4fbeaac10a8476465e287acc51e2443f",
-  "path": "experiments/post_training/task_curation/datasets/within_source_dedup_big_math_20261127_b_v1.json",
-  "sha256": "7fa1ae882208f4088ef7051a549aa35cf984f78385db6c2efc36440f94a37af7"
+  "revision": "2d2414775ff568659be9bc1e2e88a3ef3c6138e7",
+  "path": "experiments/post_training/task_curation/registry-objects/f61dbcfbeb929c04c05757286fa5b5b1604e00d4552d80d512421402192aabde.json",
+  "sha256": "f61dbcfbeb929c04c05757286fa5b5b1604e00d4552d80d512421402192aabde"
 }

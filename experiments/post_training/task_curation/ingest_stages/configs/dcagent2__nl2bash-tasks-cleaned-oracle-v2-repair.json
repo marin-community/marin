@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2",
+  "upstream": {
+    "repository": "open-athena/nl2bash-cleaned-85b437bd-oracle-filter-20261114-v1",
+    "revision": "780889d966a2913b2e70b0a35a32b11740f31c01",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_oracle_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

@@ -16,6 +16,9 @@ DATA_ACCOUNT = "data"
 SELF_HOSTED_SOLVERS = (Solver.SMALL, Solver.LARGE, Solver.SNOWBALL)
 SOLVER_POOL_GPU_COUNT = 64
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+"""The Together serverless judge endpoint: the served substitute judge's route
+(the source-judge-substitution ruling; the difficulty runtime serves the same URL)."""
 # Provider credential env names a task bundle may resolve from its granted
 # guest environment. Each resolves from the GSM-backed secret bundle at wave
 # start; a bundle naming any other provider credential fails the wave closed
@@ -28,6 +31,23 @@ DECLARED_JUDGE_PROVIDER_PREFIX = "together_ai/"
 # LiteLLM's Together base-URL override; the declared judge's calls read it, so
 # the wave points it at Harbor's in-guest relay to keep the credential host-side.
 TOGETHER_AI_API_BASE_ENV = "TOGETHER_AI_API_BASE"
+
+TOGETHER_BASE_URL = "https://api.together.xyz/v1"
+"""The Together serverless endpoint the served substitute judge runs on; the
+difficulty lane and the ingest repair lane share this one route."""
+
+# Maintained provider-name mapping (coordinator ruling 2026-11-30): a spec's
+# pinned judge name that names a model Together serves under a different
+# provider identity translates to that identity on the shared Together route.
+# Membership is exactly the judges the route has served; an unmapped name fails
+# the served-judge resolution closed rather than reaching the provider as a 404.
+TOGETHER_MODEL_ROUTES: Mapping[str, str] = MappingProxyType({"glm-5.3": "zai-org/GLM-5.3"})
+"""Spec-pinned judge names translated to their Together-served provider identities.
+
+The substitution ruling's Flash substitute stays the default for specs that pin
+no model; this mapping serves a spec's own declared judge when the route hosts
+it under another name (the heavy-tier GLM relay name ``glm-5.3`` is Together's
+``zai-org/GLM-5.3``)."""
 
 
 @dataclass(frozen=True)

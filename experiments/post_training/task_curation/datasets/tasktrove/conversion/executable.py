@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
     AnswerType,
     CommandSemantics,
     ConversationInput,
@@ -24,6 +25,7 @@ from taskcompendium.models import (
     NoGrader,
     PlainText,
     ProviderRequirement,
+    ScriptGrader,
     TaskResource,
     TaskSpec,
     TextMessage,
@@ -198,10 +200,23 @@ def tasktrove_archive_task(
 
 
 def solve_script(task: TaskSpec) -> OracleCommand | None:
-    """Run the source's ``solution/solve.sh`` oracle, when the task has one."""
+    """Run the source's ``solution/solve.sh`` oracle, when the task has one.
+
+    A conversation-answer task submits the oracle's answer file as the final assistant
+    message (the ``OracleCommand`` contract): the grader reads it at its declared answer
+    path, so a golden attempt without it submits nothing and every control scores the
+    empty-answer zero (the agent-calendar-v2 golden refusals). File and collect-answer
+    tasks keep the captured-workspace route.
+    """
     if not any(resource.path == SOLVE_SH for resource in task.resources.oracle):
         return None
-    return OracleCommand(ORACLE_COMMAND)
+    grader = task.grader
+    answer_file = (
+        grader.answer_path
+        if task.answer_type in CONVERSATION_ANSWERS and isinstance(grader, ScriptGrader) and grader.answer_path
+        else None
+    )
+    return OracleCommand(ORACLE_COMMAND, answer_file=answer_file)
 
 
 def swe_task(row: RawRow, *, workspace: str) -> TaskSpec | ImportRejection:

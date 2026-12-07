@@ -70,6 +70,17 @@ class FormatRow:
     task: TaskSpec | None = None
 
 
+def cohort_row_task(record: dict[str, Any]) -> TaskSpec | None:
+    """Read one cohort-carrier row's TaskSpec, unwrapping the lowered envelope.
+
+    The public reader for cohort-carrier rows: a ``task_spec`` row parses
+    directly; a ``lowered_task_spec`` row carries the ``{"task": ..., "runtime":
+    ...}`` envelope and yields its inner task. None when the record parses to no
+    TaskSpec.
+    """
+    return _parsed_task(FormatRow(raw=record))
+
+
 def _parsed_task(row: FormatRow) -> TaskSpec | None:
     if row.task is not None:
         return row.task
@@ -118,7 +129,9 @@ def _is_harbor_row(row: FormatRow) -> bool:
 
 def _is_taskspec_row(row: FormatRow) -> bool:
     """A TaskSpec row that is not a Harbor package."""
-    return _parsed_task(row) is not None and not _is_harbor_row(row)
+    # Conversion supplies a parsed TaskSpec for blend inputs too. That output
+    # must not turn the original blend schema into a second format match.
+    return not _is_blend_record(row.raw) and _parsed_task(row) is not None and not _is_harbor_row(row)
 
 
 def _is_marinskyrl_row(row: FormatRow) -> bool:

@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-laion-exp-rpt-stack-junit-v6-a59c1284-retained-20261116-v1",
+      "dataset_revision": "fddae7f31145f5648eae7a2ea7db8e209413a737",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-laion-exp-rpt-stack-junit-v6-a59c1284-retained-20261116-v1",
+  "old_output_revision": "fddae7f31145f5648eae7a2ea7db8e209413a737",
+  "predecessor_repository": "open-athena/laion__exp_rpt_stack-junit-v6-a59c1284-taskspec-20261124g",
+  "predecessor_revision": "b38d3c2b2f380cc534cee172149b930aa1b6eb60",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/9977200e6bed5acb10f4e563736deff89d4add280fe1bd37697d3ef909a24c5c.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "04e7800fe6efbc66923190c3ca75c76734ee8e22",
+    "sha256": "9977200e6bed5acb10f4e563736deff89d4add280fe1bd37697d3ef909a24c5c"
+  },
+  "repair_output_repository": "open-athena/task-trove-laion-exp-rpt-stack-junit-a59c1284-retained-087d81d6710a751927622ab3cedde2e13f993517",
+  "repair_output_revision": "6e9dd9f9d1ca0e4156ff449c13aa87274fcb3f4b",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-002.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "90ff03fed74acc2bb7c936c7639ba5dacd90da17ef019e9124d0cdd78d4b6c27"
+  },
+  "ruling_message_id": "9977200e6bed5acb10f4e563736deff8",
+  "source_id": "TaskTrove:laion__exp_rpt_stack-junit-v6"
+}

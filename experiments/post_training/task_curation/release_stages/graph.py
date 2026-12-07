@@ -63,15 +63,18 @@ import re
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
 
+from finestore.rl.lifecycle import LifecycleRow
 from fray.types import GpuConfig, ResourceConfig
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_serializer
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import secret_path
 
+from experiments.post_training.task_curation.derived_contract_census import DerivedContractReceipt
 from experiments.post_training.task_curation.grader_drift import GraderDriftReference
 from experiments.post_training.task_curation.release_stages import (
     admission_check as admission_check_stage,
@@ -89,6 +92,9 @@ from experiments.post_training.task_curation.release_stages import (
     census as census_stage,
 )
 from experiments.post_training.task_curation.release_stages import (
+    contract_census as contract_census_stage,
+)
+from experiments.post_training.task_curation.release_stages import (
     corpus_assembly as corpus_assembly_stage,
 )
 from experiments.post_training.task_curation.release_stages import (
@@ -103,6 +109,7 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     embed as embed_stage,
 )
+from experiments.post_training.task_curation.release_stages import embedding_execution as embedding_execution_stage
 from experiments.post_training.task_curation.release_stages import (
     exposure_probe as exposure_probe_stage,
 )
@@ -130,6 +137,9 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
+from experiments.post_training.task_curation.release_stages import policy_recut as policy_recut_stage
+from experiments.post_training.task_curation.release_stages import publication_census as publication_census_stage
+from experiments.post_training.task_curation.release_stages import published_release as published_release_stage
 from experiments.post_training.task_curation.release_stages import (
     qc_browse as qc_browse_stage,
 )
@@ -145,22 +155,31 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     text_scans as text_scans_stage,
 )
+from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
+from experiments.post_training.task_curation.release_stages.executed_admission_routes import (
+    read_routes_manifest,
+)
 from experiments.post_training.task_curation.release_stages.manifest import (
     ArtifactRef,
     PriorPin,
     read_ref,
+    sealed_contract_rows,
 )
 from experiments.post_training.task_curation.release_stages.paced_query import (
     RetryControl,
     open_paced_query,
 )
+from experiments.post_training.task_curation.release_stages.prior_curriculum import prior_curriculum_pins
+from experiments.post_training.task_curation.release_stages.refresh_inclusions import SourceRefreshRule
 from experiments.post_training.task_curation.release_stages.sizing import (
     StageResources,
     census_sizing,
     corpus_sizing,
     embedding_sizing,
+    gpu_embedding_sizing,
     qc_browse_sizing,
 )
+from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
 
 PLAN_KIND = "atlas-release-plan"
 GRAPH_RECEIPT_KIND = "atlas-release-graph-receipt"
@@ -188,6 +207,21 @@ class ReleasePins(BaseModel):
     source_counts: ArtifactRef
     exposure_input_check: ArtifactRef | None = None
     parity_receipt: ArtifactRef | None = None
+    prior_publication: ArtifactRef | None = None
+    prior_census: ArtifactRef | None = None
+    # The sealed executed-admission routes manifest: one entry per source whose
+    # admission predates the build-route strictness, carrying the measured docker
+    # counts and the sealed route the census-inputs derivation binds. Plans cut
+    # before the routes existed carry no manifest and reseal byte-identically.
+    executed_admission_routes: ArtifactRef | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_publication_pins(self, handler):
+        document = handler(self)
+        for name in ("prior_publication", "prior_census", "executed_admission_routes"):
+            if getattr(self, name) is None:
+                document.pop(name, None)
+        return document
 
 
 class ServicePins(BaseModel):
@@ -267,6 +301,9 @@ class ReleasePlan(BaseModel):
     migrations: tuple[str, ...] = ()
     rebound_source: str = ""
     rebound_tasks: int = 0
+    recut: bool = False
+    deliberate_exclusions: tuple[str, ...] = ()
+    panel_copy_exclusions: tuple[str, ...] = ()
     removed_sources: tuple[str, ...] = ()
     main_source_sync: main_source_sync_stage.MainSourceSyncPlan | None = None
     strict_audit_local: bool = False
@@ -278,6 +315,11 @@ class ReleasePlan(BaseModel):
     validation_grading_environments: dict[str, dict]
     validation_integrity_contracts: dict[str, dict]
     validation_runtime_defaults: dict[str, dict]
+    drift_demotions: dict[str, DriftDecision] = Field(default_factory=dict)
+    drift_evidence: ArtifactRef | None = None
+    lifecycle_inventory: tuple[LifecycleRow, ...] = ()
+    refresh_rules: tuple[SourceRefreshRule, ...] = ()
+    policy_recut: ArtifactRef | None = None
 
     def validate_shape(self) -> None:
         """Refuse a plan that cannot drive the graph."""
@@ -299,16 +341,16 @@ class ReleasePlan(BaseModel):
         if not self.targets or self.expected_source_count <= 0:
             raise ValueError("targets and a positive expected_source_count are required")
         for name in (
-            "expected_browse_source_count",
             "expected_contract_count",
             "expected_contract_tasks",
-            "expected_selected_panels",
             "expected_prior_sources",
-            "expected_panels",
             "expected_population_tasks",
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        for name in ("expected_browse_source_count", "expected_selected_panels", "expected_panels"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be nonnegative")
         if not self.region_prefix.endswith("/"):
             raise ValueError("region_prefix must end with '/' so region pins are unambiguous")
         if not self.populations:
@@ -338,10 +380,26 @@ def _plan_document_data(plan: ReleasePlan) -> dict:
     the model never moves a sealed plan or any fingerprint that binds it.
     """
     data = plan.model_dump(mode="json")
+    if not plan.lifecycle_inventory:
+        data.pop("lifecycle_inventory", None)
+    if not plan.refresh_rules:
+        data.pop("refresh_rules", None)
+    if plan.policy_recut is None:
+        data.pop("policy_recut", None)
+    if not plan.drift_demotions:
+        data.pop("drift_demotions", None)
+    if plan.drift_evidence is None:
+        data.pop("drift_evidence", None)
     if plan.main_source_sync is None:
         data.pop("main_source_sync", None)
     if plan.grader_drift_reference is None:
         data.pop("grader_drift_reference", None)
+    if not plan.deliberate_exclusions:
+        data.pop("deliberate_exclusions", None)
+    if not plan.panel_copy_exclusions:
+        data.pop("panel_copy_exclusions", None)
+    if not plan.recut:
+        data.pop("recut", None)
     if plan.pins.oracle_inventory is None:
         data["pins"].pop("oracle_inventory", None)
     return data
@@ -356,6 +414,7 @@ def load_plan(path: Path | str) -> ReleasePlan:
     """
     source = str(path)
     text = StoragePath(source).read_text() if "://" in source else Path(source).read_text(encoding="utf-8")
+    policy_recut_stage.validate_document(json.loads(text))
     plan = ReleasePlan.model_validate_json(text)
     registry = json.loads(DIFFICULTY_SNAPSHOTS.read_text())
     bound = registry.get(plan.release_id)
@@ -386,6 +445,8 @@ def plan_ref(release_root: str, relative: str, sha256: str | None = None) -> dic
 
 # The derived package inputs (oracle inventory, source counts) seal under this stage dir.
 PACKAGE_INPUTS_STAGE_DIR = "package-inputs"
+COMPOSE_MANIFEST_VERSION_SUFFIX = "served-prior-v2"
+PACKAGE_SCHEMA = "aggregate-evidence-v6"
 
 
 def stage_output_root(plan: ReleasePlan, stage: str) -> str:
@@ -454,24 +515,30 @@ def _coerce_ref(value: Any, hint: Any) -> Any:
     if value is None:
         return None
     origin = get_origin(hint)
+    if origin is Literal:
+        if value not in get_args(hint):
+            raise ValueError(f"typed-input value {value!r} differs from {hint!r}")
+        return value
     if origin is dict:
         args = [arg for arg in get_args(hint) if arg is not type(None)]
         value_hint = args[1] if len(args) == 2 else None
         if value_hint is ArtifactRef:
             return {key: ArtifactRef(**item) for key, item in value.items()}
-        if value_hint is not None and value_hint is not dict and get_origin(value_hint) is None:
+        if value_hint is not None and value_hint is not dict:
             # Plain typed values stay as-is; the JSON config already carries them.
             return {key: _coerce_ref(item, value_hint) for key, item in value.items()}
         return value
     if origin is not None:
         args = [arg for arg in get_args(hint) if arg is not type(None)]
         if origin is tuple:
-            return tuple(value)
+            return tuple(_coerce_ref(item, args[0]) for item in value)
         if len(args) == 1:
             return _coerce_ref(value, args[0])
         raise ValueError(f"unsupported typed-input hint {hint!r}")
     if hint is ArtifactRef:
         return ArtifactRef(**value)
+    if isinstance(hint, type) and issubclass(hint, BaseModel):
+        return hint.model_validate(value)
     return value
 
 
@@ -482,7 +549,9 @@ def typed_inputs(inputs_type: type, config: dict) -> Any:
     hints = typing.get_type_hints(inputs_type)
     kwargs = {}
     for field in dataclasses.fields(inputs_type):
-        if field.name not in config and field.default is not dataclasses.MISSING:
+        if field.name not in config and (
+            field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+        ):
             # A phase-specific optional input the stage's config omits keeps its default.
             continue
         kwargs[field.name] = _coerce_ref(config[field.name], hints[field.name])
@@ -516,25 +585,49 @@ def _stage_receipt(stage: str, proof: dict, receipt_key: str) -> StageReceipt:
 
 
 def _execute_census_inputs(config: dict) -> dict:
+    declarations = read_ref(ArtifactRef(**config["declarations"]))
+    populations = config["populations"]
+    if config.get("recut"):
+        # A status-only re-cut's census is incremental: the new admissions' rows
+        # only. The retained population's census receipt is the prior
+        # publication's own, so the retained populations are never re-read.
+        targets = set(config["targets"])
+        declarations = {source_id: row for source_id, row in declarations.items() if source_id in targets}
+        populations = {source_id: path for source_id, path in populations.items() if source_id in targets}
+    routes = config.get("executed_admission_routes")
     return _seal_census_inputs(
-        declarations=read_ref(ArtifactRef(**config["declarations"])),
-        populations=config["populations"],
+        declarations=declarations,
+        populations=populations,
         release_root=config["release_root"],
         source_revision=config["source_revision"],
+        executed_admission_routes=ArtifactRef(**routes) if routes else None,
     )
 
 
 def _execute_compose_manifest(config: dict) -> dict:
+    contracts = sealed_contract_rows(read_ref(ArtifactRef(**config["contracts"])))
+    prior_release, prior_coverage = config["prior_release"], config["prior_coverage"]
+    if config.get("prior_curriculum"):
+        # Older sealed re-cut plans refreshed catalog metadata but kept the
+        # config's original curriculum. Recover from the load ID already frozen
+        # in that plan, never from today's selected pointer.
+        prior = config["prior_curriculum"]
+        query = open_paced_query(prior["service_url"], prior["applet_id"], RetryControl())
+        pins = prior_curriculum_pins(query, prior["load_id"])
+        prior_release = pins["composed_release"].model_dump(mode="json")
+        prior_coverage = pins["composed_coverage"].model_dump(mode="json")
     return _seal_compose_manifest(
         declarations=read_ref(ArtifactRef(**config["declarations"])),
+        contract_receipts={row["source_id"]: DerivedContractReceipt.model_validate(row) for row in contracts},
         targets=tuple(config["targets"]),
-        prior_release=config["prior_release"],
-        prior_coverage=config["prior_coverage"],
+        prior_release=prior_release,
+        prior_coverage=prior_coverage,
         fresh_release=config["fresh_release"],
         fresh_coverage=config["fresh_coverage"],
         rebound_source=config["rebound_source"],
         rebound_tasks=config["rebound_tasks"],
         release_root=config["release_root"],
+        removed_sources=tuple(config.get("removed_sources", ())),
     )
 
 
@@ -550,6 +643,11 @@ def _execute_admission_check(config: dict) -> dict:
 
 def _execute_census(config: dict) -> dict:
     return census_stage.run_census(typed_inputs(census_stage.CensusInputs, config), dry_run=False)
+
+
+def _execute_publication_census(config: dict) -> dict:
+    inputs = typed_inputs(publication_census_stage.PublicationCensusInputs, config)
+    return publication_census_stage.run_publication_census(inputs, dry_run=False)
 
 
 def _execute_corpus_assembly(config: dict) -> dict:
@@ -569,6 +667,16 @@ def _execute_curriculum_compose(config: dict) -> dict:
 def _execute_identity_backend_compose(config: dict) -> dict:
     inputs = typed_inputs(identity_backend_compose_stage.IdentityBackendComposeInputs, config)
     return identity_backend_compose_stage.run_identity_backend_compose(inputs, dry_run=False)
+
+
+def _execute_identity_review_binding(config: dict) -> dict:
+    inputs = typed_inputs(identity_backend_compose_stage.IdentityBackendComposeInputs, config)
+    return identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=False)
+
+
+def _execute_embedding_execution(config: dict) -> dict:
+    inputs = typed_inputs(embedding_execution_stage.ExecutionBindingInputs, config)
+    return embedding_execution_stage.execution_binding(inputs)
 
 
 def _execute_backend_validation(config: dict) -> dict:
@@ -624,6 +732,11 @@ def _execute_snapshot_publication(config: dict) -> dict:
     )
 
 
+def _execute_contract_census(config: dict) -> dict:
+    inputs = typed_inputs(contract_census_stage.ContractCensusInputs, config)
+    return contract_census_stage.run_contract_census(inputs, dry_run=False)
+
+
 def _execute_catalog_stage(config: dict) -> dict:
     inputs = typed_inputs(catalog_stage_stage.CatalogStageInputs, config)
     return catalog_stage_stage.run_catalog_stage(inputs, dry_run=False)
@@ -669,6 +782,12 @@ def _execute_exposure_probe(config: dict) -> dict:
     return exposure_probe_stage.run_exposure_probe(inputs, dry_run=False)
 
 
+def _execute_published_release(config: dict) -> dict:
+    inputs = typed_inputs(published_release_stage.PublishedReleaseInputs, config)
+    query = open_paced_query(inputs.service_url, inputs.public.applet_id, RetryControl())
+    return published_release_stage.run_published_release(inputs, dry_run=False, query=query)
+
+
 def _execute_main_source_sync(config: dict) -> dict:
     inputs = typed_inputs(main_source_sync_stage.MainSourceSyncInputs, config)
     return main_source_sync_stage.run_main_source_sync(inputs, dry_run=False)
@@ -685,10 +804,13 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "declarations": _execute_declarations,
     "admission_check": _execute_admission_check,
     "census": _execute_census,
+    "publication_census": _execute_publication_census,
     "corpus_assembly": _execute_corpus_assembly,
     "embed": _execute_embed,
     "curriculum_compose": _execute_curriculum_compose,
     "identity_backend_compose": _execute_identity_backend_compose,
+    "identity_review_binding": _execute_identity_review_binding,
+    "embedding_execution": _execute_embedding_execution,
     "backend_validation": _execute_backend_validation,
     "fresh_qc_index": _execute_fresh_qc_index,
     "history_staging": _execute_history_staging,
@@ -697,6 +819,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "qc_browse_plan": _execute_qc_browse_plan,
     "qc_browse": _execute_qc_browse_copy,
     "snapshot_publication": _execute_snapshot_publication,
+    "contract_census": _execute_contract_census,
     "catalog_stage": _execute_catalog_stage,
     "catalog_load": _execute_catalog_load,
     "curriculum_load": _execute_curriculum_load,
@@ -706,6 +829,7 @@ _STAGE_EXECUTORS: dict[str, Callable[[dict], dict]] = {
     "marina_release": _execute_marina_release,
     "hosted_check": _execute_hosted_check,
     "exposure_probe": _execute_exposure_probe,
+    "published_release": _execute_published_release,
     "main_source_sync": _execute_main_source_sync,
     "main_grader_drift": _execute_main_grader_drift,
 }
@@ -724,17 +848,22 @@ def _execute_stage(stage: str, config: dict) -> dict:
 # by bundle inheritance).
 # The uv extra carrying the CPU torch wheels the Harrier embedder imports.
 EMBED_CPU_DEPENDENCY_GROUP = "cpu"
+ADC_SECRET_NAME = "GOOGLE_APPLICATION_CREDENTIALS_JSON"
 
 STAGE_CHILD_ENV_KEYS = (
     "ATLAS_RELEASE_SOURCE_REVISION",
     "ATLAS_PUSH_LOG",
     "ATLAS_WATCHDOG_FEED",
+    # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+    # defers the release's un-refreshed pair scope through identity_review_binding.
+    "ATLAS_DEFER_UNMEASURED_PAIRS",
     "CW_KEY_ID",
     "CW_KEY_SECRET",
     # The pinned Atlas registry archive is a private HF dataset; a node's shared HF
     # cache hides a missing token only until a pin moves to an uncached revision.
     "HF_TOKEN",
     "MARIN_IAP_CREDENTIAL_JSON",
+    "GOOGLE_APPLICATION_CREDENTIALS",
 )
 
 
@@ -743,13 +872,16 @@ def _stage_child_env() -> dict[str, str]:
     return {key: value for key in STAGE_CHILD_ENV_KEYS if (value := os.environ.get(key))}
 
 
-def _materialize_job_credentials() -> None:
-    """Write the submitter-passed marin IAP credential record into this job's HOME.
+def materialize_job_credentials() -> None:
+    """Configure the job's mounted ADC and submitter-passed Marin IAP record.
 
     Iris children inherit the workspace bundle but neither the parent environment nor
     its filesystem; the record travels as MARIN_IAP_CREDENTIAL_JSON and the marina
     client reads it from the credentials directory.
     """
+    adc = secret_path(ADC_SECRET_NAME)
+    if adc.is_file():
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = str(adc)
     raw = os.environ.get("MARIN_IAP_CREDENTIAL_JSON")
     if not raw:
         return
@@ -762,7 +894,7 @@ def _materialize_job_credentials() -> None:
 
 def _execute_stage_node(node: str, stage: str, receipt_key: str, config: dict) -> None:
     """Worker-side dispatch for a cluster stage: run it, then seal its graph receipt."""
-    _materialize_job_credentials()
+    materialize_job_credentials()
     proof = _execute_stage(stage, config)
     document = {
         "kind": GRAPH_RECEIPT_KIND,
@@ -793,19 +925,56 @@ def _seal_document(path: str, document: dict) -> dict:
 
 
 def _seal_census_inputs(
-    declarations: dict, populations: dict[str, str], release_root: str, source_revision: str
+    declarations: dict,
+    populations: dict[str, str],
+    release_root: str,
+    source_revision: str,
+    executed_admission_routes: ArtifactRef | None = None,
 ) -> dict:
-    """Seal the census-inputs document: one row per declared source with its frozen population."""
+    """Seal the census-inputs document: one row per declared source with its frozen population.
+
+    A declaration's ``no_oracle_static_retention`` binding keeps its own route
+    summary beside its qualification filter. The plan's sealed executed-admission
+    routes manifest takes precedence for the sources it covers — it is the
+    deliberate release-scoped correction for admissions that predate the
+    build-route strictness, and a binding whose own summary predates the
+    strictness would otherwise emit no route. The manifest's measured docker
+    counts decide which sources need a route, and a docker-carrying source the
+    manifest does not cover refuses the document rather than emitting an
+    unrecorded route. Every manifest route is verified against its declaration
+    here, so a row's route always belongs to its exact source.
+    """
     missing = sorted(set(declarations) - set(populations))
     if missing:
         raise ValueError(f"the plan pins no population for declared sources: {missing[:5]}")
     extra = sorted(set(populations) - set(declarations))
     if extra:
         raise ValueError(f"the plan pins populations outside the declared sources: {extra[:5]}")
-    rows = [
-        {"source_id": source_id, "declaration": declarations[source_id], "population_path": populations[source_id]}
-        for source_id in sorted(declarations)
-    ]
+    routes = read_routes_manifest(executed_admission_routes) if executed_admission_routes is not None else {}
+    uncovered = sorted(set(routes) - set(declarations))
+    if uncovered:
+        raise ValueError(f"the routes manifest names undeclared sources: {uncovered[:5]}")
+    rows = []
+    for source_id in sorted(declarations):
+        declaration = declarations[source_id]
+        if source_id in routes:
+            # The manifest's zero-docker note records that no build execution
+            # ran; its route reference is verified against the declaration.
+            route = routes[source_id].get("route")
+            if route is not None:
+                route = ArtifactRef.model_validate(route)
+                census_stage.static_build_route(declaration, route)
+        else:
+            static = declaration.get("no_oracle_static_retention")
+            route = census_stage.recorded_static_route(declaration) if static is not None else None
+        rows.append(
+            {
+                "source_id": source_id,
+                "declaration": declaration,
+                "population_path": populations[source_id],
+                **({"build_route": route.model_dump(mode="json")} if route is not None else {}),
+            }
+        )
     document = {
         "kind": census_stage.INPUTS_KIND,
         "source_revision": source_revision,
@@ -817,6 +986,7 @@ def _seal_census_inputs(
 
 def _seal_compose_manifest(
     declarations: dict,
+    contract_receipts: dict[str, DerivedContractReceipt],
     targets: tuple[str, ...],
     prior_release: dict,
     prior_coverage: dict,
@@ -825,14 +995,36 @@ def _seal_compose_manifest(
     rebound_source: str,
     rebound_tasks: int,
     release_root: str,
+    removed_sources: tuple[str, ...] = (),
 ) -> dict:
     """Seal the composition manifest: prior + fresh alignment pins and the target declarations."""
     missing = sorted(set(targets) - set(declarations))
     if missing:
         raise ValueError(f"compose targets missing from the sealed declarations: {missing[:5]}")
+    retained = read_ref(ArtifactRef.model_validate(prior_release))
+    inventory = ({row["id"] for row in retained["inventory"]} | set(targets)) - set(removed_sources)
+    if inventory != set(declarations):
+        raise ValueError(
+            "composition prior inventory does not conserve the frozen declarations:"
+            f" missing={sorted(set(declarations) - inventory)}, extra={sorted(inventory - set(declarations))}"
+        )
+    for source_id in targets:
+        receipt = contract_receipts.get(source_id)
+        binding = declarations[source_id]["actor_census_input"]
+        if (
+            receipt is None
+            or receipt.input.model_dump(mode="json") != binding
+            or receipt.scanned_task_specs_sha256 != binding["task_specs_sha256"]
+        ):
+            raise ValueError(f"composition contract does not bind the frozen declaration: {source_id}")
+    manifest_root = f"{release_root}/compose/{COMPOSE_MANIFEST_VERSION_SUFFIX}"
     target_declarations_ref = _seal_document(
-        f"{release_root}/compose/target-declarations.json",
+        f"{manifest_root}/target-declarations.json",
         {source_id: declarations[source_id] for source_id in sorted(targets)},
+    )
+    target_contracts_ref = _seal_document(
+        f"{manifest_root}/target-contracts.json",
+        {source_id: contract_receipts[source_id].model_dump(mode="json") for source_id in sorted(targets)},
     )
     rebound = None if not rebound_source else {"source_id": rebound_source, "tasks": rebound_tasks}
     document = {
@@ -842,9 +1034,10 @@ def _seal_compose_manifest(
         "fresh_release": dict(fresh_release),
         "fresh_coverage": dict(fresh_coverage),
         "current_target_declarations": target_declarations_ref,
+        "target_contracts": target_contracts_ref,
         "rebound": rebound,
     }
-    ref = _seal_document(f"{release_root}/compose/composition-manifest.json", document)
+    ref = _seal_document(f"{manifest_root}/composition-manifest.json", document)
     return {"kind": "compose-manifest", "release_root": release_root, **ref, "targets": list(targets)}
 
 
@@ -874,6 +1067,9 @@ def _census_inputs_step(plan: ReleasePlan, declarations: ArtifactStep) -> Artifa
         "populations": plan.populations,
         "release_root": plan.release_root,
         "source_revision": plan.source_revision,
+        "recut": plan.recut,
+        "targets": list(plan.targets),
+        "executed_admission_routes": _ref_dict(plan.pins.executed_admission_routes),
     }
 
     def build_config(ctx: StepContext) -> dict:
@@ -897,12 +1093,22 @@ def _census_inputs_step(plan: ReleasePlan, declarations: ArtifactStep) -> Artifa
 
 
 def _compose_manifest_step(
-    plan: ReleasePlan, declarations: ArtifactStep, embed: ArtifactStep
+    plan: ReleasePlan, declarations: ArtifactStep, embed: ArtifactStep, contracts: ArtifactStep
 ) -> ArtifactStep[ComposeManifestDocument]:
     config_identity = {
         "targets": list(plan.targets),
         "prior_release": _ref_dict(plan.pins.prior_release),
         "prior_coverage": _ref_dict(plan.pins.prior_coverage),
+        "prior_curriculum": (
+            {
+                "load_id": plan.prior_curriculum_load_id,
+                "service_url": plan.service.service_url,
+                "applet_id": plan.service.applet_id,
+            }
+            if plan.recut
+            else None
+        ),
+        "removed_sources": list(plan.removed_sources),
         "rebound_source": plan.rebound_source,
         "rebound_tasks": plan.rebound_tasks,
         "release_root": plan.release_root,
@@ -910,11 +1116,12 @@ def _compose_manifest_step(
 
     def build_config(ctx: StepContext) -> dict:
         if ctx.is_fingerprint:
-            return {"node": "compose_manifest", **config_identity}
+            return {"node": "compose_manifest", "contracts": ctx.artifact_path(contracts), **config_identity}
         embed_proof = _resolved_proof(ctx, embed)
         return {
             **config_identity,
             "declarations": _resolved_receipt(ctx, declarations),
+            "contracts": _resolved_proof(ctx, contracts)["contracts"],
             "fresh_release": embed_proof["release_receipt"],
             "fresh_coverage": embed_proof["coverage_receipt"],
         }
@@ -924,12 +1131,12 @@ def _compose_manifest_step(
         return ComposeManifestDocument(uri=proof["uri"], sha256=proof["sha256"], targets=tuple(proof["targets"]))
 
     step = ArtifactStep(
-        name=f"atlas-release-{plan.release_id}-compose-manifest",
+        name=f"atlas-release-{plan.release_id}-compose-manifest-{COMPOSE_MANIFEST_VERSION_SUFFIX}",
         version=plan.artifact_version,
         artifact_type=ComposeManifestDocument,
         run=run,
         build_config=build_config,
-        deps=(declarations, embed),
+        deps=(declarations, embed, contracts),
     )
     return dataclasses.replace(step, expected_fingerprint=step.fingerprint())
 
@@ -958,6 +1165,26 @@ class StageSpec:
 
 
 _STAGE_SPECS: dict[str, StageSpec] = {
+    "embedding_execution": StageSpec(
+        "embedding_execution",
+        "embedding_execution",
+        embedding_execution_stage.__name__,
+        ("corpus_assembly", "census"),
+        False,
+    ),
+    "identity_review_binding": StageSpec(
+        "identity_review_binding",
+        "identity_review_binding",
+        identity_backend_compose_stage.__name__,
+        ("backend_validation",),
+        False,
+    ),
+    "publication_census": StageSpec(
+        "publication_census", "publication_census", publication_census_stage.__name__, ("declarations", "census"), False
+    ),
+    "contract_census": StageSpec(
+        "contract_census", "contract_census", contract_census_stage.__name__, ("census",), True
+    ),
     "declarations": StageSpec(
         "declarations", "declarations", declarations_stage.__name__, (), False, receipt_key="declarations"
     ),
@@ -968,7 +1195,7 @@ _STAGE_SPECS: dict[str, StageSpec] = {
     "corpus_assembly": StageSpec(
         "corpus_assembly", "corpus_assembly", corpus_assembly_stage.__name__, ("census",), True
     ),
-    "embed": StageSpec("embed", "embed", embed_stage.__name__, ("corpus_assembly",), True),
+    "embed": StageSpec("embed", "embed", embed_stage.__name__, ("corpus_assembly", "embedding_execution"), True),
     # The compose stage seals its handoff document; there is no separate receipt.
     "curriculum_compose": StageSpec(
         "curriculum_compose",
@@ -982,7 +1209,7 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         "identity_backend_compose",
         "identity_backend_compose",
         identity_backend_compose_stage.__name__,
-        ("backend_validation",),
+        ("backend_validation", "identity_review_binding"),
         True,
         receipt_key="documents.identity_receipt",
     ),
@@ -1035,7 +1262,9 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         ("declarations", "snapshot_publication", "history_staging", "qc_browse"),
         False,
     ),
-    "catalog_load": StageSpec("catalog_load", "catalog_load", catalog_load_stage.__name__, ("catalog_stage",), True),
+    "catalog_load": StageSpec(
+        "catalog_load", "catalog_load", catalog_load_stage.__name__, ("catalog_stage", "publication_census"), True
+    ),
     "curriculum_load": StageSpec(
         "curriculum_load",
         "curriculum_load",
@@ -1095,6 +1324,25 @@ _STAGE_SPECS: dict[str, StageSpec] = {
         ("declarations", "marina_release", "hosted_check", "release_check_postpublish", "strict_audit_after"),
         False,
     ),
+    "published_release": StageSpec(
+        "published_release",
+        "published_release",
+        published_release_stage.__name__,
+        (
+            "declarations",
+            "census",
+            "identity_backend_compose",
+            "curriculum_compose",
+            "catalog_load",
+            "package_preview",
+            "release_check_preflight",
+            "release_check_hosted",
+            "strict_audit_after",
+            "release_check_postpublish",
+            "exposure_probe",
+        ),
+        False,
+    ),
     # The main-source sync is a plan-gated leaf: it never joins another stage's
     # dependency edges, so plans that opt out keep every existing fingerprint. A
     # plan opts in through `main_source_sync`; without it the node refuses to run.
@@ -1136,6 +1384,12 @@ def _resources_config(resources: StageResources) -> ResourceConfig:
     return ResourceConfig(cpu=resources.cpu, ram=f"{resources.memory_gb}g", disk=f"{resources.disk_gb}g")
 
 
+@dataclasses.dataclass(frozen=True)
+class StageDispatch:
+    resources: ResourceConfig
+    dependency_groups: list[str] | None
+
+
 def _stage_step(
     plan: ReleasePlan,
     node: str,
@@ -1149,6 +1403,7 @@ def _stage_step(
     dependency_groups: list[str] | None = None,
     receipt_key: str | None = None,
     name_suffix: str = "",
+    runtime_dispatch: Callable[[dict], StageDispatch] | None = None,
 ) -> ArtifactStep[StageReceipt]:
     """One stage as a lazy step: typed inputs in, sealed :class:`StageReceipt` out.
 
@@ -1174,13 +1429,16 @@ def _stage_step(
         path = f"{graph_receipt_root}/{node}.json"
         if spec.cluster:
             if not StoragePath(path).exists():
-                if dispatch_resources is None:
+                selected = runtime_dispatch(config) if runtime_dispatch is not None else None
+                selected_resources = selected.resources if selected is not None else dispatch_resources
+                selected_groups = selected.dependency_groups if selected is not None else dependency_groups
+                if selected_resources is None:
                     raise ValueError(f"cluster stage {node!r} has no sizing-derived resources")
                 dispatch = remote(
                     partial(_execute_stage_node, node, spec.stage, receipt_key),
-                    resources=dispatch_resources,
+                    resources=selected_resources,
                     env_vars=_stage_child_env(),
-                    pip_dependency_groups=dependency_groups,
+                    pip_dependency_groups=selected_groups,
                     pip_packages=list(spec.pip_packages) or None,
                 )
                 dispatch(config)
@@ -1196,7 +1454,7 @@ def _stage_step(
         return _stage_receipt(node, _execute_stage(spec.stage, config), receipt_key)
 
     step = ArtifactStep(
-        name=f"atlas-release-{plan.release_id}-{node}",
+        name=f"atlas-release-{plan.release_id}-{node}{name_suffix}",
         version=plan.artifact_version,
         artifact_type=StageReceipt,
         run=run,
@@ -1211,6 +1469,10 @@ def _identity_fields(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
 
     def identity() -> dict:
         fields: dict[str, Any] = {"release_root": plan.release_root}
+        if plan.drift_demotions:
+            fields["drift_demotions"] = plan.model_dump(mode="json")["drift_demotions"]
+        if plan.refresh_rules:
+            fields["refresh_rules"] = plan.model_dump(mode="json")["refresh_rules"]
         for name in names:
             value = getattr(plan, name)
             if isinstance(value, ArtifactRef):
@@ -1220,6 +1482,15 @@ def _identity_fields(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
             else:
                 fields[name] = value
         return fields
+
+    return identity
+
+
+def _publication_identity(plan: ReleasePlan, *names: str) -> Callable[[], dict]:
+    base = _identity_fields(plan, *names)
+
+    def identity() -> dict:
+        return {**base(), **({"census_scope": "full-publication"} if plan.recut else {})}
 
     return identity
 
@@ -1319,7 +1590,9 @@ def _declarations_step(plan: ReleasePlan, plan_handle: ArtifactStep) -> Artifact
             "expected_source_count": plan.expected_source_count,
             "targets": plan.targets,
             "prior_declarations": _ref_dict(plan.pins.prior_declarations),
+            "drift_demotions": plan.drift_demotions,
             "removed_sources": plan.removed_sources,
+            "deliberate_exclusions": plan.deliberate_exclusions,
         }
 
     return _stage_step(
@@ -1382,10 +1655,13 @@ def _census_step(plan: ReleasePlan, census_inputs: ArtifactStep) -> ArtifactStep
             "inputs": {"uri": inputs_doc.uri, "sha256": inputs_doc.sha256},
             "output_root": stage_output_root(plan, "census"),
             "region_prefix": plan.region_prefix,
-            "expected_sources": plan.expected_source_count,
+            # A re-cut's census is incremental (the new admissions only); the
+            # census-inputs document's own row count is the expected source count.
+            "expected_sources": inputs_doc.source_count,
             # The per-source fan-out rides the job's measured core count.
             "workers": census_sizing(plan.expected_population_tasks).cpu,
             "slice_output_root": plan.slice_output_root or None,
+            "drift_demotions": plan.drift_demotions,
         }
 
     return _stage_step(
@@ -1415,7 +1691,10 @@ def _corpus_assembly_step(
             "inputs": {"uri": inputs_doc.uri, "sha256": inputs_doc.sha256},
             "census_receipt": _resolved_receipt(ctx, census),
             "output_root": stage_output_root(plan, "corpus"),
-            "expected_sources": plan.expected_source_count,
+            # A re-cut's census-inputs document is scoped to the new admissions, and
+            # the re-cut census receipt carries exactly those results — the expected
+            # count flows from the document, not the release's full source count.
+            "expected_sources": inputs_doc.source_count,
             "targets": plan.targets,
             "workers": sizing.workers,
             "slice_output_root": plan.slice_output_root or None,
@@ -1446,44 +1725,93 @@ def _fresh_corpus_expectation(plan: ReleasePlan, census_proof: dict) -> dict:
     }
 
 
-def _embed_step(plan: ReleasePlan, corpus: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
+def _embedding_execution_step(
+    plan: ReleasePlan,
+    corpus: ArtifactStep,
+    census: ArtifactStep,
+    plan_handle: ArtifactStep,
+    data_parent: ReleasePlan | None = None,
+) -> ArtifactStep:
+    def build_inputs(ctx: StepContext) -> dict:
+        document = ctx.resolved(plan_handle)
+        result = {
+            "release_id": plan.release_id,
+            "plan": {"uri": document.uri, "sha256": document.sha256},
+            "corpus": _resolved_proof(ctx, corpus)["corpus"],
+            "output_root": stage_output_root(plan, "embedding-execution"),
+            "region_prefix": plan.region_prefix,
+            **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
+        }
+        if data_parent is not None:
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
+            result.update(
+                plan=cut.parent.model_dump(mode="json"),
+                selection_root=stage_output_root(data_parent, "embedding-execution"),
+                require_cpu_completion=True,
+            )
+        return result
+
+    return _stage_step(
+        plan,
+        "embedding_execution",
+        _STAGE_SPECS["embedding_execution"],
+        (corpus, census, plan_handle),
+        build_inputs=build_inputs,
+        identity=lambda: {
+            **_identity_fields(plan, "source_revision", "pins", "embed_cache_root")(),
+            "cache_policy": "exact-key-shared-v1",
+        },
+        inputs_type=embedding_execution_stage.ExecutionBindingInputs,
+    )
+
+
+def _embed_dispatch(config: dict) -> StageDispatch:
+    inputs = typed_inputs(embed_stage.EmbedInputs, config)
+    inputs.validate()
+    if inputs.gpu_runtime is not None:
+        resources = dataclasses.replace(
+            _resources_config(gpu_embedding_sizing()), device=GpuConfig(variant=inputs.gpu_runtime)
+        )
+        return StageDispatch(resources, None)
+    return StageDispatch(_resources_config(embedding_sizing(inputs.expected_task_count)), [EMBED_CPU_DEPENDENCY_GROUP])
+
+
+def _embed_step(
+    plan: ReleasePlan,
+    corpus: ArtifactStep,
+    census: ArtifactStep,
+    execution: ArtifactStep,
+    data_parent: ReleasePlan | None = None,
+) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["embed"]
     identity = _identity_fields(
         plan, "release_id", "source_revision", "expected_source_count", "expected_population_tasks", "gpu_runtime"
     )
 
     def build_inputs(ctx: StepContext) -> dict:
+        selected = _resolved_proof(ctx, execution)
         return {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
             "corpus": _resolved_proof(ctx, corpus)["corpus"],
-            "artifact_root": stage_output_root(plan, "embed"),
-            "cache_root": plan.embed_cache_root,
+            "artifact_root": stage_output_root(data_parent or plan, "embed"),
+            "cache_root": selected["cache_root"],
+            "cache_read_roots": selected["cache_read_roots"],
+            "execution": _resolved_receipt(ctx, execution),
             **_fresh_corpus_expectation(plan, _resolved_proof(ctx, census)),
-            "parity_receipt": _ref_dict(plan.pins.parity_receipt),
-            "gpu_runtime": plan.gpu_runtime,
+            "parity_receipt": selected["parity_receipt"],
+            "gpu_runtime": selected["gpu_runtime"],
         }
-
-    cuda = plan.pins.parity_receipt is not None and bool(plan.gpu_runtime)
-
-    def resources() -> ResourceConfig:
-        config = _resources_config(embedding_sizing(plan.expected_population_tasks))
-        if cuda:
-            return dataclasses.replace(config, device=GpuConfig(variant=plan.gpu_runtime))
-        return config
 
     return _stage_step(
         plan,
         "embed",
         spec,
-        (corpus, census),
+        (corpus, census, execution),
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=embed_stage.EmbedInputs,
-        resources=resources,
-        # The Harrier embedder needs torch: the CPU wheel group on CPU, the inferred
-        # GPU group on a CUDA run.
-        dependency_groups=None if cuda else [EMBED_CPU_DEPENDENCY_GROUP],
+        runtime_dispatch=_embed_dispatch,
     )
 
 
@@ -1570,31 +1898,59 @@ def _backend_validation_step(plan: ReleasePlan, census_inputs: ArtifactStep) -> 
     )
 
 
-def _identity_backend_compose_step(plan: ReleasePlan, backend_validation: ArtifactStep) -> ArtifactStep[StageReceipt]:
-    spec = _STAGE_SPECS["identity_backend_compose"]
-    identity = _identity_fields(plan, "release_id", "source_revision", "targets", "expected_source_count")
+def _identity_compose_inputs(
+    plan: ReleasePlan, ctx: StepContext, backend: ArtifactStep, plan_handle: ArtifactStep
+) -> dict:
+    document = ctx.resolved(plan_handle)
+    result = {
+        "release_id": plan.release_id,
+        "snapshot_id": plan.snapshot_id,
+        "source_revision": plan.source_revision,
+        "output_root": stage_output_root(plan, "identity-backend"),
+        "targets": plan.targets,
+        "removed_sources": plan.removed_sources,
+        "prior_identity": _ref_dict(plan.pins.prior_identity),
+        "prior_backend": _ref_dict(plan.pins.prior_backend),
+        "fresh_backend_receipt": _resolved_receipt(ctx, backend),
+        "registry_index": _ref_dict(plan.pins.registry_index),
+        "expected_target_count": len(plan.targets),
+        "release_plan": {"uri": document.uri, "sha256": document.sha256},
+    }
+    if plan.policy_recut is not None:
+        result["policy_recut"] = plan.policy_recut.model_dump(mode="json")
+    return result
 
+
+def _identity_review_binding_step(plan: ReleasePlan, backend: ArtifactStep, plan_handle: ArtifactStep) -> ArtifactStep:
+    return _stage_step(
+        plan,
+        "identity_review_binding",
+        _STAGE_SPECS["identity_review_binding"],
+        (backend, plan_handle),
+        build_inputs=lambda ctx: _identity_compose_inputs(plan, ctx, backend, plan_handle),
+        identity=_identity_fields(plan, "snapshot_id", "source_revision", "targets", "removed_sources", "pins"),
+        inputs_type=identity_backend_compose_stage.IdentityBackendComposeInputs,
+    )
+
+
+def _identity_backend_compose_step(
+    plan: ReleasePlan, backend_validation: ArtifactStep, plan_handle: ArtifactStep, binding: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
     def build_inputs(ctx: StepContext) -> dict:
         return {
-            "release_id": plan.release_id,
-            "source_revision": plan.source_revision,
-            "output_root": stage_output_root(plan, "identity-backend"),
-            "targets": plan.targets,
-            "removed_sources": plan.removed_sources,
-            "prior_identity": _ref_dict(plan.pins.prior_identity),
-            "prior_backend": _ref_dict(plan.pins.prior_backend),
-            "fresh_backend_receipt": _resolved_receipt(ctx, backend_validation),
-            "registry_index": _ref_dict(plan.pins.registry_index),
-            "expected_target_count": len(plan.targets),
+            **_identity_compose_inputs(plan, ctx, backend_validation, plan_handle),
+            "pair_review_binding": _resolved_receipt(ctx, binding),
         }
 
     return _stage_step(
         plan,
         "identity_backend_compose",
-        spec,
-        (backend_validation,),
+        _STAGE_SPECS["identity_backend_compose"],
+        (backend_validation, plan_handle, binding),
         build_inputs=build_inputs,
-        identity=identity,
+        identity=_identity_fields(
+            plan, "release_id", "snapshot_id", "source_revision", "targets", "expected_source_count"
+        ),
         inputs_type=identity_backend_compose_stage.IdentityBackendComposeInputs,
         resources=_sql_stage_resources,
     )
@@ -1699,6 +2055,10 @@ def _text_scan_merge_step(
 
 
 def _qc_browse_inputs(plan: ReleasePlan, declarations_ref: dict) -> dict:
+    # The derivation measured the copy exclusions against the served state (the
+    # same pair the panel expectation used); recomputing them here against a
+    # different document pair would desynchronize the panel count check.
+    copy_exclusions = set(plan.panel_copy_exclusions)
     return {
         "release_id": plan.release_id,
         "prior_load_id": plan.prior.load_id,
@@ -1709,7 +2069,7 @@ def _qc_browse_inputs(plan: ReleasePlan, declarations_ref: dict) -> dict:
         "expected_panels": plan.expected_panels,
         # The copy fans panels out across paced SQL clients; the plan step stays serial.
         "workers": qc_browse_sizing(plan.expected_browse_source_count).workers,
-        "exclusions": plan.qc_exclusions,
+        "exclusions": tuple(sorted(copy_exclusions)),
         "service_url": plan.service.service_url,
         "applet_id": plan.service.applet_id,
     }
@@ -1770,6 +2130,7 @@ def _snapshot_publication_step(
     census: ArtifactStep,
     identity_backend: ArtifactStep,
     admission_check: ArtifactStep,
+    contracts: ArtifactStep,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["snapshot_publication"]
     identity = _identity_fields(
@@ -1796,21 +2157,27 @@ def _snapshot_publication_step(
             "catalog_root": plan.catalog_root,
             "release_root": plan.release_root,
             "targets": plan.targets,
+            "deliberate_exclusions": plan.deliberate_exclusions,
             "removed_sources": plan.removed_sources,
             "expected_source_count": plan.expected_source_count,
             "expected_contract_count": plan.expected_contract_count,
-            "expected_contract_tasks": plan.expected_contract_tasks,
+            "expected_contract_tasks": _resolved_proof(ctx, contracts)["contract_tasks"],
+            "contracts": _resolved_proof(ctx, contracts)["contracts"],
             "census_receipt": _resolved_receipt(ctx, census),
             "identity_receipt": documents["identity_survey"],
             "backend_receipt": documents["backend_map"],
             "prior_declarations_uri": plan.pins.prior_declarations.uri,
+            "drift_demotions": plan.drift_demotions,
+            "refresh_rules": plan.refresh_rules,
+            "catalog_source_ids": tuple(row.id for row in plan.lifecycle_inventory),
+            **({"policy_recut": plan.policy_recut.model_dump(mode="json")} if plan.policy_recut else {}),
         }
 
     return _stage_step(
         plan,
         "snapshot_publication",
         spec,
-        (census, identity_backend, admission_check),
+        (census, identity_backend, admission_check, contracts),
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=snapshot_publication_stage.SnapshotPublicationInputs,
@@ -1853,7 +2220,7 @@ def _catalog_stage_step(
             "expected_source_count": plan.expected_source_count,
             "expected_browse_source_count": plan.expected_browse_source_count,
             "expected_contract_count": plan.expected_contract_count,
-            "expected_contract_tasks": plan.expected_contract_tasks,
+            "expected_contract_tasks": _resolved_proof(ctx, snapshot)["contract_tasks"],
             "declarations": _resolved_receipt(ctx, declarations),
             "publication": _resolved_receipt(ctx, snapshot),
             "history_receipt": _resolved_receipt(ctx, history),
@@ -1887,10 +2254,39 @@ def _fresh_qc_index_step(
         "catalog_target_load_id",
         "snapshot_id",
         "source_revision",
+        "removed_sources",
     )
 
     def build_inputs(ctx: StepContext) -> dict:
+        declarations_ref = _resolved_receipt(ctx, declarations)
+        frozen = read_ref(ArtifactRef(**declarations_ref))
+        carried = {row["source_id"] for row in _resolved_proof(ctx, qc_browse)["results"]}
+        fresh_panels = {}
+        for source_id, declaration in sorted(frozen.items()):
+            if source_id in carried or source_id in plan.qc_exclusions:
+                continue
+            if not (declaration.get("independent_qc") or {}).get("evidence_url"):
+                continue
+            if content_is_withheld(declaration):
+                continue
+            uri = qc_browse_stage.selected_uri(declaration)
+            fresh_panels[source_id] = {"uri": uri, "sha256": hashlib.sha256(StoragePath(uri).read_bytes()).hexdigest()}
+        reuse = {}
+        if plan.policy_recut is not None:
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
+            if cut.continuation is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415 — avoids pipeline module cycles
+                    verified,
+                )
+
+                manifest = verified(cut.continuation).manifest
+                reuse = {
+                    "prior_index": manifest.qc_index.model_dump(mode="json"),
+                    "removed_sources": plan.removed_sources,
+                }
+                fresh_panels = {}
         return {
+            **reuse,
             "release_id": plan.release_id,
             "prior_load_id": plan.prior.load_id,
             "target_load_id": plan.catalog_target_load_id,
@@ -1899,8 +2295,10 @@ def _fresh_qc_index_step(
             "output_root": stage_output_root(plan, "qc-index"),
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
-            "declarations": _resolved_receipt(ctx, declarations),
+            "declarations": declarations_ref,
             "qc_completion": _resolved_receipt(ctx, qc_browse),
+            "fresh_panels": fresh_panels,
+            "removed_sources": plan.removed_sources,
         }
 
     return _stage_step(
@@ -1928,7 +2326,9 @@ def measured_module_path(module: str) -> str:
     return spec.origin
 
 
-def _catalog_load_step(plan: ReleasePlan, catalog_stage: ArtifactStep) -> ArtifactStep[StageReceipt]:
+def _catalog_load_step(
+    plan: ReleasePlan, catalog_stage: ArtifactStep, census: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["catalog_load"]
     identity = _identity_fields(
         plan,
@@ -1965,7 +2365,7 @@ def _catalog_load_step(plan: ReleasePlan, catalog_stage: ArtifactStep) -> Artifa
             },
             "expected_source_count": plan.expected_source_count,
             "expected_contract_count": plan.expected_contract_count,
-            "expected_contract_tasks": plan.expected_contract_tasks,
+            "expected_contract_tasks": _resolved_proof(ctx, catalog_stage)["contract_tasks"],
             "expected_selected_panels": plan.expected_selected_panels,
             "expected_browse_source_count": plan.expected_browse_source_count,
             "measured_module": measured_module_path(plan.measured.module),
@@ -1977,13 +2377,16 @@ def _catalog_load_step(plan: ReleasePlan, catalog_stage: ArtifactStep) -> Artifa
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
             "difficulty_snapshot": _ref_dict(plan.difficulty_snapshot),
+            "census": _resolved_receipt(ctx, census),
+            "prior_source_counts": _ref_dict(plan.pins.source_counts),
+            "lifecycle": plan.lifecycle_inventory,
         }
 
     return _stage_step(
         plan,
         "catalog_load",
         spec,
-        (catalog_stage,),
+        (catalog_stage, census),
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=catalog_load_stage.CatalogLoadInputs,
@@ -2011,7 +2414,21 @@ def _curriculum_load_step(
     def build_inputs(ctx: StepContext) -> dict:
         compose_proof = _resolved_proof(ctx, compose)
         scan_proof = _resolved_proof(ctx, text_scans)
+        continuation_load = {}
+        if plan.policy_recut is not None:
+            cut = policy_recut_stage.verified(plan.policy_recut).cut
+            if cut.continuation is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415 — avoids pipeline module cycles
+                    verified,
+                )
+
+                manifest = verified(cut.continuation).manifest
+                continuation_load = {
+                    "target_load_id": plan.curriculum_target_load_id,
+                    "expected_current_load_id": manifest.expected_current_curriculum_load_id,
+                }
         return {
+            **continuation_load,
             "release_id": plan.release_id,
             "prior_curriculum_load_id": plan.prior_curriculum_load_id,
             "catalog_prior_load_id": plan.prior.load_id,
@@ -2067,7 +2484,21 @@ def _strict_audit_step(
             raise ValueError("the after-phase audit needs the marina release for its published origin")
         deps = (declarations, identity_backend, census, origin_handle)
     spec = _STAGE_SPECS[f"strict_audit_{phase}"]
-    identity = _identity_fields(plan, "release_id", "source_revision", "expected_source_count")
+    base_identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count")
+
+    def identity() -> dict:
+        return {
+            **base_identity(),
+            **(
+                {
+                    "source_projection": "candidate",
+                    "candidate_service_url": plan.service.service_url,
+                    "candidate_applet_id": plan.service.applet_id,
+                }
+                if phase == "before"
+                else {}
+            ),
+        }
 
     def build_inputs(ctx: StepContext) -> dict:
         if phase == "before":
@@ -2088,6 +2519,8 @@ def _strict_audit_step(
             # The measured census total, not the plan's hand count (R40: 4,272,894 vs 4,363,214).
             "retained_tasks": _resolved_proof(ctx, census)["tasks"],
             "phase": phase,
+            "candidate_service_url": plan.service.service_url if phase == "before" else None,
+            "candidate_applet_id": plan.service.applet_id if phase == "before" else None,
         }
 
     return _stage_step(
@@ -2101,17 +2534,25 @@ def _strict_audit_step(
     )
 
 
+def package_work_root(plan: ReleasePlan) -> str:
+    """The package schema's local namespace, shared by preflight and publication."""
+    return str(Path(plan.package_output_root) / PACKAGE_SCHEMA)
+
+
 def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["package_preview"]
-    identity = _identity_fields(
+    base_identity = _publication_identity(
         plan, "release_id", "source_revision", "pins", "package_output_root", "expected_source_count"
     )
+
+    def identity() -> dict:
+        return {**base_identity(), "package_schema": PACKAGE_SCHEMA}
 
     def build_inputs(ctx: StepContext) -> dict:
         return {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
-            "output_root": plan.package_output_root,
+            "output_root": package_work_root(plan),
             "census": _resolved_receipt(ctx, census),
             # Only the ruling citations carry forward from the prior counts.
             "prior_source_counts": _ref_dict(plan.pins.source_counts),
@@ -2127,6 +2568,7 @@ def _package_preview_step(plan: ReleasePlan, audit: ArtifactStep, census: Artifa
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=package_preview_stage.PackagePreviewInputs,
+        name_suffix=f"-{PACKAGE_SCHEMA}",
     )
 
 
@@ -2140,18 +2582,21 @@ def _release_check_step(
 ) -> ArtifactStep[StageReceipt]:
     deps = tuple(handle for handle in (package, preflight, hosted, marina) if handle is not None)
     spec = _STAGE_SPECS[f"release_check_{phase}"]
-    identity = _identity_fields(
+    base_identity = _identity_fields(
         plan, "release_id", "source_revision", "expected_source_count", "service", "package_output_root"
     )
+
+    def identity() -> dict:
+        return {**base_identity(), "package_schema": PACKAGE_SCHEMA}
 
     def build_inputs(ctx: StepContext) -> dict:
         inputs: dict[str, Any] = {
             "release_id": plan.release_id,
             "source_revision": plan.source_revision,
             "phase": phase,
-            "output_root": stage_output_root(plan, f"release-check-{phase}"),
+            "output_root": stage_output_root(plan, f"release-check-{phase}/{PACKAGE_SCHEMA}"),
             # The checker runs on the workstation that holds the package.
-            "work_root": plan.package_output_root,
+            "work_root": package_work_root(plan),
             "service_url": plan.service.service_url,
             "applet_id": plan.service.applet_id,
             "expected_source_count": plan.expected_source_count,
@@ -2226,7 +2671,7 @@ def _hosted_check_step(
     marina: ArtifactStep,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["hosted_check"]
-    identity = _identity_fields(plan, "release_id", "source_revision", "expected_source_count", "service")
+    identity = _publication_identity(plan, "release_id", "source_revision", "expected_source_count", "service")
 
     def build_inputs(ctx: StepContext) -> dict:
         publish = _resolved_proof(ctx, marina)["publish"]
@@ -2265,23 +2710,33 @@ def _exposure_probe_step(
     audit_after: ArtifactStep,
 ) -> ArtifactStep[StageReceipt]:
     spec = _STAGE_SPECS["exposure_probe"]
-    identity = _identity_fields(plan, "release_id", "service", "pins")
+    base_identity = _identity_fields(plan, "release_id", "service", "pins")
+
+    def identity() -> dict:
+        return {
+            **base_identity(),
+            "lifecycle_inventory": plan.model_dump(mode="json")["lifecycle_inventory"],
+            "publication_decisions": [row.model_dump(mode="json") for row in exposure_probe_stage.PUBLICATION_DECISIONS],
+        }
 
     def build_inputs(ctx: StepContext) -> dict:
         # The withheld sources and grants come from the release's sealed declaration
         # cut; an exposure_input_check pin, when a plan carries one, is a cross-check.
         publish = _resolved_proof(ctx, marina)["publish"]
-        withheld, grants = exposure_probe_stage.exposure_lists(
-            read_ref(ArtifactRef(**_resolved_receipt(ctx, declarations)))
+        lists = exposure_probe_stage.exposure_lists(
+            read_ref(ArtifactRef(**_resolved_receipt(ctx, declarations))), lifecycle=plan.lifecycle_inventory or None
         )
         return {
             "release_id": plan.release_id,
             "revision": publish["version"],
             "root": plan.service.public_root,
-            "withheld_sources": withheld,
-            "publication_grants": grants,
+            "withheld_sources": lists.withheld_sources,
+            "publication_grants": lists.publication_grants,
+            "inapplicable_publication_grants": lists.inapplicable_publication_grants,
+            "non_payload_sources": lists.non_payload_sources,
+            "publication_decision_ids": lists.publication_decision_ids,
             "input_check_receipt": _ref_dict(plan.pins.exposure_input_check),
-            "output_root": stage_output_root(plan, "exposure-probe"),
+            "output_root": stage_output_root(plan, f"exposure-probe/{exposure_probe_stage.EXPOSURE_SCHEMA}"),
         }
 
     return _stage_step(
@@ -2292,12 +2747,94 @@ def _exposure_probe_step(
         build_inputs=build_inputs,
         identity=identity,
         inputs_type=exposure_probe_stage.ExposureProbeInputs,
+        name_suffix=f"-{exposure_probe_stage.EXPOSURE_SCHEMA}",
     )
 
 
 # ---------------------------------------------------------------------------
 # The registry and the full release graph
 # ---------------------------------------------------------------------------
+
+
+def _published_release_step(plan: ReleasePlan, stages: dict[str, ArtifactStep]) -> ArtifactStep[StageReceipt]:
+    names = _STAGE_SPECS["published_release"].depends_on
+    inputs = {name: stages["publication_census" if name == "census" and plan.recut else name] for name in names}
+
+    def build_inputs(ctx: StepContext) -> dict:
+        package = _resolved_receipt(ctx, inputs["package_preview"])
+        package_document = read_ref(ArtifactRef.model_validate(package))
+        documents = _resolved_proof(ctx, inputs["identity_backend_compose"])["documents"]
+        composed = _resolved_proof(ctx, inputs["curriculum_compose"])
+        exposure = _resolved_proof(ctx, inputs["exposure_probe"])
+        lifecycle = _resolved_proof(ctx, inputs["catalog_load"]).get("lifecycle")
+        return {
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "snapshot_id": plan.snapshot_id,
+            "catalog_root": plan.catalog_root,
+            "lifecycle_schema_version": 1 if lifecycle is not None else 0,
+            "canonical": {
+                "declarations": _resolved_receipt(ctx, inputs["declarations"]),
+                "census": _resolved_receipt(ctx, inputs["census"]),
+                "source_counts": package_document["source_counts"],
+                "identity": documents["identity_survey"],
+                "backend": documents["backend_map"],
+                "composed_release": {key: composed["release"][key] for key in ("uri", "sha256")},
+                "composed_coverage": {key: composed["coverage"][key] for key in ("uri", "sha256")},
+                "lifecycle": lifecycle,
+            },
+            "public": {"root": exposure["root"], "revision": exposure["revision"], "applet_id": plan.service.applet_id},
+            "checks": {
+                name: _resolved_receipt(ctx, inputs[node])
+                for name, node in (
+                    ("preflight", "release_check_preflight"),
+                    ("hosted", "release_check_hosted"),
+                    ("strict_after", "strict_audit_after"),
+                    ("postpublish", "release_check_postpublish"),
+                    ("exposure", "exposure_probe"),
+                )
+            },
+            "package": package,
+            "output_root": stage_output_root(plan, "published-release"),
+            "service_url": plan.service.service_url,
+            "prior_published": _ref_dict(plan.pins.prior_publication),
+            "frozen_prior": (
+                {
+                    "release_id": plan.prior.release_id,
+                    "catalog_load_id": plan.prior.load_id,
+                    "curriculum_load_id": plan.prior_curriculum_load_id,
+                    "catalog_root": plan.prior.catalog_uri,
+                    "declarations": _ref_dict(plan.pins.prior_declarations),
+                    "identity": _ref_dict(plan.pins.prior_identity),
+                    "backend": _ref_dict(plan.pins.prior_backend),
+                    "composed_release": _ref_dict(plan.pins.prior_release),
+                    "composed_coverage": _ref_dict(plan.pins.prior_coverage),
+                    "source_counts": _ref_dict(plan.pins.source_counts),
+                }
+                if plan.pins.prior_publication is None
+                else None
+            ),
+        }
+
+    return _stage_step(
+        plan,
+        "published_release",
+        _STAGE_SPECS["published_release"],
+        tuple(inputs.values()),
+        build_inputs=build_inputs,
+        identity=_identity_fields(
+            plan,
+            "release_id",
+            "source_revision",
+            "snapshot_id",
+            "catalog_root",
+            "pins",
+            "service",
+            "prior",
+            "prior_curriculum_load_id",
+        ),
+        inputs_type=published_release_stage.PublishedReleaseInputs,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2311,13 +2848,13 @@ class ReleaseGraph:
     stages: dict[str, ArtifactStep]
     """Graph-keyed stage handles (tail phases keyed with their phase suffix)."""
     terminal: ArtifactStep[StageReceipt]
-    """The exposure probe; running it transitively builds every stage."""
+    """The verified publication manifest; running it transitively builds every stage."""
 
     def handle(self, stage: str) -> ArtifactStep:
         return self.stages[stage]
 
 
-def _preflight_wrapped_run(handle: ArtifactStep, node: str, policy: PreflightPolicy) -> Callable[[Any], StageReceipt]:
+def _preflight_wrapped_run(handle: ArtifactStep, node: str, policy: PreflightPolicy) -> Callable[[Any], Artifact | None]:
     """Wrap a stage's run so its fresh preflight receipt is ensured before execution.
 
     ``run`` never enters a fingerprint, so wrapping it after construction keeps every
@@ -2327,14 +2864,187 @@ def _preflight_wrapped_run(handle: ArtifactStep, node: str, policy: PreflightPol
     """
     original = handle.run
 
-    def run(config: dict) -> StageReceipt:
+    def run(config: dict) -> Artifact | None:
         policy.ensure(node)
-        receipt = original(config)
-        if not isinstance(receipt, StageReceipt):
-            raise ValueError(f"graph node {node!r} did not produce a StageReceipt")
-        return receipt
+        return original(config)
 
     return run
+
+
+def _contract_census_step(plan: ReleasePlan, census: ArtifactStep) -> ArtifactStep[StageReceipt]:
+    def build_inputs(ctx: StepContext) -> dict:
+        return {
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "census": _resolved_receipt(ctx, census),
+            "targets": plan.targets,
+            "output_root": stage_output_root(plan, "contract-census"),
+        }
+
+    return _stage_step(
+        plan,
+        "contract_census",
+        _STAGE_SPECS["contract_census"],
+        (census,),
+        build_inputs=build_inputs,
+        identity=_identity_fields(plan, "release_id", "source_revision", "targets"),
+        inputs_type=contract_census_stage.ContractCensusInputs,
+        resources=lambda: _resources_config(census_sizing(plan.expected_contract_tasks)),
+    )
+
+
+def _publication_census_step(
+    plan: ReleasePlan, declarations: ArtifactStep, census: ArtifactStep
+) -> ArtifactStep[StageReceipt]:
+    prior = ArtifactStep.adopt(
+        f"atlas-release-{plan.release_id}-prior-census",
+        plan.artifact_version,
+        stage_output_root(plan, "prior-census"),
+        kind=publication_census_stage.PriorCensus,
+        config={"curriculum_load_id": plan.prior_curriculum_load_id},
+    )
+
+    def build_inputs(ctx: StepContext) -> dict:
+        retained = ctx.resolved(prior)
+        if retained.curriculum_load_id != plan.prior_curriculum_load_id:
+            raise ValueError("staged prior census does not bind the frozen prior curriculum load")
+        return {
+            "release_id": plan.release_id,
+            "source_revision": plan.source_revision,
+            "declarations": _resolved_receipt(ctx, declarations),
+            "fresh_census": _resolved_receipt(ctx, census),
+            "prior_census": retained.census.model_dump(mode="json"),
+            "expected_source_count": plan.expected_source_count,
+            "output_root": stage_output_root(plan, "publication-census"),
+        }
+
+    return _stage_step(
+        plan,
+        "publication_census",
+        _STAGE_SPECS["publication_census"],
+        (declarations, census, prior),
+        build_inputs=build_inputs,
+        identity=_identity_fields(
+            plan, "release_id", "source_revision", "expected_source_count", "prior_curriculum_load_id"
+        ),
+        inputs_type=publication_census_stage.PublicationCensusInputs,
+    )
+
+
+def _policy_projection_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
+    if plan.policy_recut is None:
+        raise ValueError("Policy projection requires its sealed decision")
+    reference = plan.policy_recut
+
+    def run(_config: dict) -> StageReceipt:
+        seal = {"census": policy_recut_stage.seal_census, "declarations": policy_recut_stage.seal_declarations}[node]
+        proof = seal(reference, output_root=stage_output_root(plan, node))
+        result = _stage_receipt(node, proof, {"census": "receipt", "declarations": "declarations"}[node])
+        _seal_document(
+            f"{plan.release_root}/graph/{node}.json",
+            {
+                "kind": GRAPH_RECEIPT_KIND,
+                "node": node,
+                "release_id": plan.release_id,
+                "receipt": result.receipt.model_dump(mode="json"),
+                "proof": proof,
+            },
+        )
+        return result
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {"policy": reference.model_dump(mode="json"), "node": node},
+        deps=(plan_handle,),
+    )
+
+
+def _policy_data_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
+    if plan.policy_recut is None:
+        raise ValueError("Data reuse requires its sealed decision")
+    cut = policy_recut_stage.verified(plan.policy_recut).cut
+    reference = cut.data_graph[node]
+
+    def run(_config: dict) -> StageReceipt:
+        doc = policy_recut_stage.graph_proof(reference, node, plan.release_id)
+        _seal_document(f"{plan.release_root}/graph/{node}.json", doc)
+        return StageReceipt(
+            stage=node,
+            release_id=plan.release_id,
+            receipt=ArtifactRef.model_validate(doc["receipt"]),
+            proof=doc["proof"],
+        )
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {
+            "policy": cut.model_dump(mode="json"),
+            "parent_graph": reference.model_dump(mode="json"),
+        },
+        deps=(plan_handle,),
+    )
+
+
+def _continuation_projection_step(plan: ReleasePlan, plan_handle: ArtifactStep, node: str) -> ArtifactStep:
+    """Seal metadata-only continuation evidence without replaying data or qualification."""
+    cut = policy_recut_stage.verified(plan.policy_recut).cut
+    if cut.continuation is None:
+        raise ValueError("Metadata projection requires a sealed continuation")
+
+    def run(_config: dict) -> StageReceipt:
+        from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+            project_identity,
+            verified,
+        )
+
+        base = verified(cut.continuation).base
+        if node == "identity_backend_compose":
+            proof = project_identity(
+                cut.continuation, snapshot_id=plan.snapshot_id, output_root=stage_output_root(plan, "identity-backend")
+            )
+            reference = _seal_document(f"{plan.release_root}/identity-backend/receipt.json", proof)
+            result = StageReceipt(
+                stage=node, release_id=plan.release_id, receipt=ArtifactRef.model_validate(reference), proof=proof
+            )
+        else:
+            prior = policy_recut_stage.graph_reference(base, "identity_backend_compose")
+            proof = {
+                "kind": "atlas-continuation-identity-proof-reuse",
+                "release_id": plan.release_id,
+                "source_revision": plan.source_revision,
+                "prior_graph": prior.model_dump(mode="json"),
+                "continuation": cut.continuation.model_dump(mode="json"),
+            }
+            reference = _seal_document(f"{plan.release_root}/identity-backend/review-reuse.json", proof)
+            result = StageReceipt(
+                stage=node, release_id=plan.release_id, receipt=ArtifactRef.model_validate(reference), proof=proof
+            )
+        _seal_document(
+            f"{plan.release_root}/graph/{node}.json",
+            {
+                "kind": GRAPH_RECEIPT_KIND,
+                "node": node,
+                "release_id": plan.release_id,
+                "receipt": result.receipt.model_dump(mode="json"),
+                "proof": result.proof,
+            },
+        )
+        return result
+
+    return ArtifactStep(
+        name=f"atlas-release-{plan.release_id}-{node}",
+        version=plan.artifact_version,
+        artifact_type=StageReceipt,
+        run=run,
+        build_config=lambda _ctx: {"continuation": cut.continuation.model_dump(mode="json"), "node": node},
+        deps=(plan_handle,),
+    )
 
 
 def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None) -> ReleaseGraph:
@@ -2345,88 +3055,130 @@ def release_graph(plan: ReleasePlan, *, preflight: PreflightPolicy | None = None
     """
     plan.validate_shape()
     plan_handle = _plan_document_step(plan)
+    stages: dict[str, ArtifactStep] = {}
 
-    declarations = _declarations_step(plan, plan_handle)
-    main_sync = _main_source_sync_step(plan, declarations)
-    drift = _main_grader_drift_step(plan, declarations)
-    census_inputs = _census_inputs_step(plan, declarations)
-    backend_validation = _backend_validation_step(plan, census_inputs)
-    identity_backend = _identity_backend_compose_step(plan, backend_validation)
-    admission_check = _admission_check_step(plan, declarations, identity_backend)
-    census = _census_step(plan, census_inputs)
-    corpus = _corpus_assembly_step(plan, census_inputs, census)
-    embed = _embed_step(plan, corpus, census)
-    compose_manifest = _compose_manifest_step(plan, declarations, embed)
-    compose = _curriculum_compose_step(plan, compose_manifest, census)
-    region_handles = tuple(_text_scan_region_step(plan, compose, region) for region in sorted(plan.scan_regions))
-    text_scans = _text_scan_merge_step(plan, compose, region_handles)
-    history = _history_staging_step(plan)
-    qc_plan = _qc_browse_plan_step(plan, declarations)
-    qc_browse = _qc_browse_copy_step(plan, qc_plan)
-    fresh_qc_index = _fresh_qc_index_step(plan, qc_browse, declarations)
-    snapshot = _snapshot_publication_step(plan, census, identity_backend, admission_check)
-    catalog_stage = _catalog_stage_step(plan, declarations, snapshot, history, qc_browse, fresh_qc_index)
-    catalog_load = _catalog_load_step(plan, catalog_stage)
-    curriculum_load = _curriculum_load_step(plan, compose, text_scans)
+    def stage[T: Artifact](node: str, handle: ArtifactStep[T]) -> ArtifactStep[T]:
+        if preflight is not None:
+            handle = dataclasses.replace(handle, run=_preflight_wrapped_run(handle, node, preflight))
+        stages[node] = handle
+        return handle
 
-    audit_before = _strict_audit_step(
-        plan, declarations, identity_backend, "before", census, catalog_load, curriculum_load
+    data_parent = None
+    continuation = None
+    if plan.policy_recut is not None:
+        verified_cut = policy_recut_stage.verified(plan.policy_recut)
+        continuation = verified_cut.cut.continuation
+        parent_document = verified_cut.parent
+        data_parent = ReleasePlan.model_validate(parent_document)
+
+    declarations = stage(
+        "declarations",
+        (
+            _policy_projection_step(plan, plan_handle, "declarations")
+            if data_parent
+            else _declarations_step(plan, plan_handle)
+        ),
     )
-    package = _package_preview_step(plan, audit_before, census)
-    check_preflight = _release_check_step(plan, "preflight", package, None, None, None)
-    marina = _marina_release_step(plan, package, check_preflight)
-    check_hosted = _release_check_step(plan, "hosted", None, check_preflight, None, marina)
-    audit_after = _strict_audit_step(plan, declarations, identity_backend, "after", census, origin_handle=marina)
-    hosted = _hosted_check_step(plan, declarations, identity_backend, census, marina)
-    check_postpublish = _release_check_step(plan, "postpublish", None, check_preflight, check_hosted, marina)
-    exposure = _exposure_probe_step(plan, declarations, marina, hosted, check_postpublish, audit_after)
-
-    stages: dict[str, ArtifactStep] = {
-        "declarations": declarations,
-        "main_source_sync": main_sync,
-        "main_grader_drift": drift,
-        "admission_check": admission_check,
-        "census_inputs": census_inputs,
-        "census": census,
-        "corpus_assembly": corpus,
-        "embed": embed,
-        "compose_manifest": compose_manifest,
-        "curriculum_compose": compose,
-        "backend_validation": backend_validation,
-        "fresh_qc_index": fresh_qc_index,
-        "identity_backend_compose": identity_backend,
-        "history_staging": history,
-        "text_scans": text_scans,
-        "qc_browse_plan": qc_plan,
-        "qc_browse": qc_browse,
-        "snapshot_publication": snapshot,
-        "catalog_stage": catalog_stage,
-        "catalog_load": catalog_load,
-        "curriculum_load": curriculum_load,
-        "strict_audit_before": audit_before,
-        "strict_audit_after": audit_after,
-        "package_preview": package,
-        "release_check_preflight": check_preflight,
-        "release_check_hosted": check_hosted,
-        "release_check_postpublish": check_postpublish,
-        "marina_release": marina,
-        "hosted_check": hosted,
-        "exposure_probe": exposure,
-    }
-    for region, handle in zip(sorted(plan.scan_regions), region_handles, strict=True):
-        stages[f"text_scan_region[{region}]"] = handle
-    if preflight is not None:
-        stages = {
-            key: dataclasses.replace(handle, run=_preflight_wrapped_run(handle, key, preflight))
-            for key, handle in stages.items()
-        }
+    stage("main_source_sync", _main_source_sync_step(plan, declarations))
+    stage("main_grader_drift", _main_grader_drift_step(plan, declarations))
+    census_inputs = stage("census_inputs", _census_inputs_step(plan, declarations))
+    backend_validation = stage(
+        "backend_validation",
+        (
+            _policy_data_step(plan, plan_handle, "backend_validation")
+            if data_parent
+            else _backend_validation_step(plan, census_inputs)
+        ),
+    )
+    review_binding = stage(
+        "identity_review_binding",
+        (
+            _continuation_projection_step(plan, plan_handle, "identity_review_binding")
+            if continuation
+            else _identity_review_binding_step(plan, backend_validation, plan_handle)
+        ),
+    )
+    identity_backend = stage(
+        "identity_backend_compose",
+        (
+            _continuation_projection_step(plan, plan_handle, "identity_backend_compose")
+            if continuation
+            else _identity_backend_compose_step(plan, backend_validation, plan_handle, review_binding)
+        ),
+    )
+    admission_check = stage("admission_check", _admission_check_step(plan, declarations, identity_backend))
+    census = stage(
+        "census",
+        (_policy_projection_step(plan, plan_handle, "census") if data_parent else _census_step(plan, census_inputs)),
+    )
+    publication_census = (
+        stage("publication_census", _publication_census_step(plan, declarations, census)) if plan.recut else census
+    )
+    contracts = stage(
+        "contract_census",
+        _policy_data_step(plan, plan_handle, "contract_census") if data_parent else _contract_census_step(plan, census),
+    )
+    corpus = stage(
+        "corpus_assembly",
+        (
+            _policy_data_step(plan, plan_handle, "corpus_assembly")
+            if data_parent
+            else _corpus_assembly_step(plan, census_inputs, census)
+        ),
+    )
+    embedding_execution = stage(
+        "embedding_execution", _embedding_execution_step(plan, corpus, census, plan_handle, data_parent)
+    )
+    embed = stage("embed", _embed_step(plan, corpus, census, embedding_execution, data_parent))
+    compose_manifest = stage("compose_manifest", _compose_manifest_step(plan, declarations, embed, contracts))
+    compose = stage("curriculum_compose", _curriculum_compose_step(plan, compose_manifest, census))
+    region_handles = tuple(
+        stage(f"text_scan_region[{region}]", _text_scan_region_step(plan, compose, region))
+        for region in sorted(plan.scan_regions)
+    )
+    text_scans = stage("text_scans", _text_scan_merge_step(plan, compose, region_handles))
+    history = stage("history_staging", _history_staging_step(plan))
+    qc_plan = stage("qc_browse_plan", _qc_browse_plan_step(plan, declarations))
+    qc_browse = stage("qc_browse", _qc_browse_copy_step(plan, qc_plan))
+    fresh_qc_index = stage("fresh_qc_index", _fresh_qc_index_step(plan, qc_browse, declarations))
+    snapshot = stage(
+        "snapshot_publication", _snapshot_publication_step(plan, census, identity_backend, admission_check, contracts)
+    )
+    catalog_stage = stage(
+        "catalog_stage", _catalog_stage_step(plan, declarations, snapshot, history, qc_browse, fresh_qc_index)
+    )
+    catalog_load = stage("catalog_load", _catalog_load_step(plan, catalog_stage, publication_census))
+    curriculum_load = stage("curriculum_load", _curriculum_load_step(plan, compose, text_scans))
+    audit_before = stage(
+        "strict_audit_before",
+        _strict_audit_step(
+            plan, declarations, identity_backend, "before", publication_census, catalog_load, curriculum_load
+        ),
+    )
+    package = stage("package_preview", _package_preview_step(plan, audit_before, publication_census))
+    check_preflight = stage("release_check_preflight", _release_check_step(plan, "preflight", package, None, None, None))
+    marina = stage("marina_release", _marina_release_step(plan, package, check_preflight))
+    check_hosted = stage(
+        "release_check_hosted", _release_check_step(plan, "hosted", None, check_preflight, None, marina)
+    )
+    audit_after = stage(
+        "strict_audit_after",
+        _strict_audit_step(plan, declarations, identity_backend, "after", publication_census, origin_handle=marina),
+    )
+    hosted = stage("hosted_check", _hosted_check_step(plan, declarations, identity_backend, publication_census, marina))
+    check_postpublish = stage(
+        "release_check_postpublish",
+        _release_check_step(plan, "postpublish", None, check_preflight, check_hosted, marina),
+    )
+    stage("exposure_probe", _exposure_probe_step(plan, declarations, marina, hosted, check_postpublish, audit_after))
+    published = stage("published_release", _published_release_step(plan, stages))
     return ReleaseGraph(
         plan=plan,
         plan_handle=plan_handle,
         census_inputs_handle=census_inputs,
         compose_manifest_handle=compose_manifest,
         stages=stages,
-        terminal=exposure,
+        terminal=published,
     )
 
 

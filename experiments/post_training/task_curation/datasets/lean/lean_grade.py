@@ -60,8 +60,6 @@ MODULE_FILE = "Task.lean"
 OBJECT_FILE = "Task.olean"
 PROOF_DATA = "proof.json"
 """The file ``lean-export`` writes and ``lean-verify`` reads."""
-LEAN_VERSION = "4.34.1"
-"""The Lean release ``lean.Dockerfile`` installs (``LEAN_TOOLCHAIN``); the candidate's uid must run it."""
 LEAN_THREADS = "--threads=4"
 """Bounds each compile's threads, which count against the candidate uid's process limit."""
 
@@ -149,16 +147,20 @@ class Contract:
     prefix: str
     statement: str
     target: str
+    lean_version: str
+    """The Lean release the grading image installs; the candidate's uid must run exactly it."""
 
     @classmethod
     def from_config(cls, config: object) -> "Contract":
-        if not isinstance(config, dict) or set(config) != {"prefix", "statement", "target"}:
+        if not isinstance(config, dict) or set(config) != {"prefix", "statement", "target", "lean_version"}:
             raise GraderFailure(f"malformed contract: {config!r}"[:500])
         if not all(isinstance(config[key], str) for key in config):
             raise GraderFailure("contract fields must be text")
         contract = cls(**config)
         if TARGET_NAME.fullmatch(contract.target) is None or not contract.statement.rstrip().endswith(":="):
             raise GraderFailure(f"malformed contract target or statement for {contract.target!r}")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", contract.lean_version):
+            raise GraderFailure(f"malformed contract lean_version: {contract.lean_version!r}")
         return contract
 
 
@@ -373,7 +375,7 @@ def copy_untrusted(source: Path, destination: Path, limit: int) -> bool:
     return True
 
 
-def check_candidate_uid(steps: GraderSteps) -> None:
+def check_candidate_uid(steps: GraderSteps, contract: Contract) -> None:
     """Fail as the grader, not as the proof, when the candidate's uid cannot run the toolchain."""
     result = subprocess.run(
         [*as_user(steps.uid), steps.lean, "--version"],
@@ -384,7 +386,7 @@ def check_candidate_uid(steps: GraderSteps) -> None:
         env=steps.environment,
         timeout=30,
     )
-    if result.returncode != 0 or LEAN_VERSION not in result.stdout:
+    if result.returncode != 0 or contract.lean_version not in result.stdout:
         raise GraderFailure(f"uid {steps.uid} cannot run {steps.lean}: {(result.stdout + result.stderr).strip()[:500]}")
 
 
@@ -527,7 +529,7 @@ def main() -> None:
     close_grader_files()
     close_shared_directories()
     steps = GraderSteps(start, lean, lean_path, CANDIDATE_UIDS[secrets.randbelow(len(CANDIDATE_UIDS))])
-    check_candidate_uid(steps)
+    check_candidate_uid(steps, contract)
     reward, details = grade(contract, reply, steps)
     if steps.remaining() <= 0:
         raise GraderFailure(f"the {DEADLINE_SECONDS:g} s grading deadline passed before the verdict")

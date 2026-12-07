@@ -1,0 +1,12 @@
+{
+  "source_id": "Nemotron:Nemotron-RL-instruction_following-structured_outputs",
+  "upstream": {
+    "repository": "open-athena/nemotron-nemotron-rl-instruction-following-structured-o-6abcd1f2-retained-20261124-b-final-nemo",
+    "revision": "be4cd53e7d59041e5a401b03a0fe4018ca401c29",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "continue"
+}

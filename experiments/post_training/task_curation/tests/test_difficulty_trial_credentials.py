@@ -40,6 +40,8 @@ from experiments.post_training.task_curation.images.build import (
     image_tag,
 )
 
+FIXTURE_LOCK_URL = "s3://fixture/lock"
+
 
 @pytest.fixture
 def judged_bundle(tmp_path):
@@ -444,26 +446,26 @@ def shared_toolchain_lookup(monkeypatch):
 def test_frozen_lock_resolves_to_the_declared_toolchain_image(monkeypatch, shared_toolchain_lookup):
 
     lean_lock = "# via -r /var/folders/x/tmpABC/requirements.in\npandas==2.2.2\n"
-    monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({"s3://fixture/lock": lean_lock}))
+    monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: lean_lock}))
     monkeypatch.setattr(
         shared_toolchain_lookup,
         "declared_lock",
         lambda environment: "pandas==2.2.2\n" if environment == LEAN_GRADER_PACKAGES else None,
     )
-    image = difficulty_trials.declared_grader_machine_image("s3://fixture/lock")
+    image = difficulty_trials.declared_grader_machine_image(FIXTURE_LOCK_URL)
     assert image == image_tag(DEFAULT_REPOSITORY, identity_digest(LEAN_GRADER_PACKAGES))
 
 
 def test_unmatched_lock_keeps_the_existing_lock_built_machine(monkeypatch, shared_toolchain_lookup):
     monkeypatch.setattr(
-        shared_toolchain_lookup, "StoragePath", _fake_storage_path({"s3://fixture/lock": "pandas==2.2.2\n"})
+        shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: "pandas==2.2.2\n"})
     )
     monkeypatch.setattr(shared_toolchain_lookup, "declared_lock", lambda environment: "sympy==1.13.3\n")
-    assert difficulty_trials.declared_grader_machine_image("s3://fixture/lock") is None
+    assert difficulty_trials.declared_grader_machine_image(FIXTURE_LOCK_URL) is None
 
 
 def test_task_spec_grader_image_resolution(tmp_path, monkeypatch):
-    lock_url = "s3://fixture/lock"
+    lock_url = FIXTURE_LOCK_URL
     bundle = tmp_path / "packet"
     bundle.mkdir()
     (bundle / "task-spec.json").write_text(json.dumps({"grader": {"environment": {"packages_lock": lock_url}}}))

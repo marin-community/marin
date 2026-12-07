@@ -23,7 +23,12 @@ from pathlib import Path
 from finestore.rl.licenses import LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from huggingface_hub import HfApi
 
-from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, append_license_receipt
+from experiments.post_training.task_curation.license_binding import (
+    LICENSE_RECEIPT_INDEX,
+    AppendWouldRewriteSharedShard,
+    append_license_receipt,
+    append_variant_license_receipt,
+)
 from experiments.post_training.task_curation.license_publication import (
     check_publication,
     licensed_dataset_card,
@@ -106,11 +111,20 @@ def main() -> None:
         ),
         wrapper_chain=[],
     )
-    commit = append_license_receipt(
-        args.index,
-        receipt,
-        message=f"Bind {args.source_id}'s conversion release to its original upstream license",
-    )
+    try:
+        commit = append_license_receipt(
+            args.index,
+            receipt,
+            message=f"Bind {args.source_id}'s conversion release to its original upstream license",
+        )
+    except AppendWouldRewriteSharedShard:
+        # The source's earlier receipt lives in a shared shard: re-pin it through the
+        # variant shard family (append-only; the superseded receipt stays as lineage).
+        commit = append_variant_license_receipt(
+            args.index,
+            receipt,
+            message=f"Re-pin {args.source_id}'s conversion release to its original upstream license",
+        )
     print(json.dumps({"index_commit": commit[:12], "release_pin": f"{args.release_repo}@{revision[:12]}"}, indent=1))
 
     publication = prepare_license_publication(receipt, args.output, use=args.use)

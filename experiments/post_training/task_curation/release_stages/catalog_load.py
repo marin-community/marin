@@ -25,13 +25,15 @@ import math
 import threading
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any, cast
 
 from finestore.rl.curation import CurationCatalog
+from finestore.rl.lifecycle import LifecycleInventory, LifecycleRow
 from marina.client import AppletQuery
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -45,18 +47,35 @@ from experiments.post_training.task_curation.catalog_identity import (
     canonical_backend_survey,
     canonical_identity_survey,
     canonical_snapshot_source,
+    verify_population_coverage,
 )
 from experiments.post_training.task_curation.derived_contract_census import DerivedContractReceipt
 from experiments.post_training.task_curation.difficulty.seal import verify_snapshot
 from experiments.post_training.task_curation.release_stages.admission_check import review_admissions
+from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.history_staging import (
     DEFAULT_APPLET_ID,
     DEFAULT_SERVICE_URL,
     Query,
     history_staging_sizing,
 )
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref, sealed_contract_rows
-from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
+from experiments.post_training.task_curation.release_stages.manifest import (
+    ArtifactRef,
+    read_ref,
+    sealed_contract_rows,
+)
+from experiments.post_training.task_curation.release_stages.paced_query import (
+    RetryControl,
+    open_paced_query,
+    open_read_only_paced_query,
+)
+from experiments.post_training.task_curation.release_stages.package_inputs import derive_package_inputs, ruling_citations
+from experiments.post_training.task_curation.release_stages.probe_released_factory import (
+    released_factory_probe_callback,
+    verify_hosted_catalog,
+)
+from experiments.post_training.task_curation.release_stages.published_release import read_current_publication
+from experiments.post_training.task_curation.release_stages.qc_browse import pin_currency, selected_uri
 from experiments.post_training.task_curation.release_stages.sizing import catalog_replay_sizing
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
 from infra.marina.apps.rl_data_catalog.load import CatalogDisplayPolicy
@@ -72,8 +91,11 @@ from infra.marina.apps.rl_data_catalog.load_reviews import (
     prepare_content_review,
 )
 from infra.marina.apps.rl_data_catalog.load_reviews import ensure_tables as load_review_ensure_tables
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.parallel_history import retain_prior_assessments_parallel
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
+from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 
 CATALOG_DISPLAY_POLICY = CatalogDisplayPolicy.PREVIEW
 QC_PANEL_RECORDS = 100
@@ -103,6 +125,9 @@ class CatalogLoadInputs:
     measured_revision: str
     measured_sha256: str
     measured_schema_sha256: str
+    census: ArtifactRef
+    prior_source_counts: ArtifactRef
+    lifecycle: tuple[LifecycleRow, ...] = ()
     previously_available: tuple[str, ...] = ()
     migrations: tuple[str, ...] = ()
     service_url: str = DEFAULT_SERVICE_URL
@@ -120,8 +145,8 @@ class CatalogLoadInputs:
         for required in ("prior_qc_completion", "fresh_qc_index", "contracts", "history_receipt"):
             if required not in self.staging:
                 raise ValueError(f"staging refs must include {required!r}")
-        if self.expected_source_count <= 0 or self.expected_selected_panels <= 0:
-            raise ValueError("expected counts must be positive")
+        if self.expected_source_count <= 0 or self.expected_selected_panels < 0:
+            raise ValueError("source count must be positive and selected panel count nonnegative")
 
 
 def read_catalog_state(catalog_root: str, inputs: CatalogLoadInputs, publication: dict) -> list:
@@ -133,14 +158,11 @@ def read_catalog_state(catalog_root: str, inputs: CatalogLoadInputs, publication
     backend_document = read_ref(ArtifactRef(**publication["backend"]))
     identity_document = read_ref(ArtifactRef(**publication["identity"]))
     snapshot_sources = [canonical_snapshot_source(row) for row in served_snapshot_sources(catalog, inputs.snapshot_id)]
-    source_ids = {row.id for row in snapshot_sources}
     fingerprint_ids = set(identity_document["fingerprints"])
     backend_ids = {row["source_id"] for row in backend_document["sources"]}
-    if not (source_ids == fingerprint_ids == backend_ids):
-        raise ValueError(
-            "catalog snapshot, identity fingerprints and backend sources disagree"
-            f" (snapshot {len(source_ids)}, identities {len(fingerprint_ids)}, backend {len(backend_ids)})"
-        )
+    verify_population_coverage(
+        {row.id: row.declaration.model_dump(mode="json") for row in snapshot_sources}, fingerprint_ids, backend_ids
+    )
     if len(snapshot_sources) != inputs.expected_source_count:
         raise ValueError(f"snapshot has {len(snapshot_sources)} sources, expected {inputs.expected_source_count}")
     return snapshot_sources
@@ -180,11 +202,25 @@ def run_dry_run(inputs: CatalogLoadInputs) -> dict:
         if migration + ";" not in SCHEMA_SQL:
             raise ValueError(f"migration {position} is not part of the in-repo schema: {migration!r}")
     snapshot_sources = read_catalog_state(inputs.catalog_root, inputs, publication)
+    counts = derive_package_inputs(
+        read_ref(inputs.census), inputs.expected_source_count, ruling_citations(read_ref(inputs.prior_source_counts))
+    )
+    by_id = {row.source_id: row for row in SourceCounts.model_validate_json(counts.source_counts).sources}
+    lifecycle_ids = {row.id for row in inputs.lifecycle}
+    if len(lifecycle_ids) != len(inputs.lifecycle) or {row.id for row in snapshot_sources} - lifecycle_ids:
+        raise ValueError("Catalog dry run requires a complete, distinct typed lifecycle inventory")
     backend_document = read_ref(ArtifactRef(**publication["backend"]))
     survey = canonical_backend_survey(backend_document)
     verify_backend_blocker_reasons(survey)
+    backend_rows = {row.source_id: row for row in survey.sources}
+    declarations = {}
+    for row in snapshot_sources:
+        declarations[row.id] = load_module.project_catalog_declaration(
+            row.declaration.model_dump(mode="json"), by_id.get(row.id), backend_rows[row.id], survey.deployment_classes
+        )
+    load_module.require_frozen_lifecycle(declarations, inputs.lifecycle)
     review_admissions(
-        {row.id: row.declaration.model_dump(mode="json") for row in snapshot_sources},
+        declarations,
         survey,
         set(inputs.previously_available),
     )
@@ -214,6 +250,42 @@ def verify_history_receipt(inputs: CatalogLoadInputs) -> dict:
     return history
 
 
+def verify_assessment_resume(inputs: CatalogLoadInputs, headers: int, panels: list[dict], query: Query) -> list[str]:
+    """Allow partial QC headers only when every stored field matches its sealed panel."""
+    count = query("SELECT COUNT(*) AS n FROM atlas_assessments WHERE load_id=:load", {"load": inputs.target_load_id})[
+        "rows"
+    ][0]["n"]
+    if headers <= count <= headers + 1:
+        return []
+    if not headers <= count <= headers + len(panels):
+        raise ValueError(f"target load holds {count} assessments, outside staged history and QC")
+    extra = query(
+        "SELECT current.pipeline_key,current.source_id FROM atlas_assessments current"
+        " WHERE current.load_id=:target AND NOT EXISTS (SELECT 1 FROM atlas_assessments prior"
+        " WHERE prior.load_id=:prior AND prior.pipeline_key=current.pipeline_key)"
+        " ORDER BY current.pipeline_key LIMIT :limit",
+        {"target": inputs.target_load_id, "prior": inputs.prior_load_id, "limit": len(panels) + 1},
+    )["rows"]
+    if count - len(extra) != headers:
+        raise ValueError("target assessment history differs from its staged receipt")
+    by_source = {panel["source_id"]: panel for panel in panels}
+    names = [column.strip().split()[0] for column in load_module.TABLE_COLUMNS["assessments"].split(",")]
+    for row in extra:
+        panel = by_source.get(row["source_id"])
+        if panel is None:
+            raise ValueError(f"unexpected assessment on QC resume: {row['source_id']}")
+        assessment = _validate_staged_panel(inputs, panel)["assessment"]
+        if assessment["pipeline_key"] != row["pipeline_key"]:
+            raise ValueError(f"resumed assessment selects another panel: {row['source_id']}")
+        stored = query(
+            f"SELECT {','.join(names)} FROM atlas_assessments WHERE load_id=:load AND pipeline_key=:key",
+            {"load": inputs.target_load_id, "key": row["pipeline_key"]},
+        )["rows"]
+        if stored != [{name: assessment.get(name) for name in names}]:
+            raise ValueError(f"resumed assessment differs from its sealed QC panel: {row['source_id']}")
+    return [row["pipeline_key"] for row in extra]
+
+
 def run_catalog_load(
     inputs: CatalogLoadInputs,
     *,
@@ -225,9 +297,19 @@ def run_catalog_load(
     contracts_loader: Callable[..., dict] | None = None,
     reviews_loader: Callable[..., dict] | None = None,
     coverage_publisher: Callable[..., dict] | None = None,
+    compatibility_probe_factory: Callable[..., Callable[[str, str], dict]] | None = None,
+    compatibility_probe_query_factory: Callable[[], Query] | None = None,
+    hosted_smoke: Callable[[dict[str, str]], dict] | None = None,
     feeds: tuple[Path, ...] | None = None,
 ) -> dict:
-    """Run one catalog load; ``dry_run`` validates with zero SQL (DESIGN.md §8b)."""
+    """Run one catalog load; ``dry_run`` validates with zero SQL (DESIGN.md §8b).
+
+    The maintained write path always probes the released package against the
+    staged load before selection, and always smokes the hosted release after
+    it; the injection points exist only so isolated tests against a local
+    database — with no released package or hosted applet — can substitute
+    stubs, exactly like ``retain`` and ``coverage_publisher``.
+    """
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     alerts.stage_started(inputs.release_id, "catalog_load", {"mode": "dry-run" if dry_run else "write"}, alert_feeds)
     try:
@@ -250,6 +332,9 @@ def run_catalog_load(
             contracts_loader,
             reviews_loader,
             coverage_publisher,
+            compatibility_probe_factory,
+            compatibility_probe_query_factory,
+            hosted_smoke,
             alert_feeds,
         )
     except Exception as error:
@@ -258,14 +343,31 @@ def run_catalog_load(
 
 
 def _run_write(
-    inputs, query, query_factory, retain, catalog, contracts_loader, reviews_loader, coverage_publisher, alert_feeds
+    inputs,
+    query,
+    query_factory,
+    retain,
+    catalog,
+    contracts_loader,
+    reviews_loader,
+    coverage_publisher,
+    compatibility_probe_factory,
+    compatibility_probe_query_factory,
+    hosted_smoke,
+    alert_feeds,
 ):
+    run_dry_run(inputs)
     control = RetryControl()
     query = query if query is not None else open_paced_query(inputs.service_url, inputs.applet_id, control)
     query_factory = (
         query_factory
         if query_factory is not None
         else (lambda: open_paced_query(inputs.service_url, inputs.applet_id, control))
+    )
+    probe_query_factory = (
+        compatibility_probe_query_factory
+        if compatibility_probe_query_factory is not None
+        else (lambda: open_read_only_paced_query(inputs.service_url, inputs.applet_id, control))
     )
     selection = query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
     if selection not in ([{"load_id": inputs.prior_load_id}], [{"load_id": inputs.target_load_id}]):
@@ -278,8 +380,13 @@ def _run_write(
     verify_backend_blocker_reasons(backend)
     identity = canonical_identity_survey(read_ref(ArtifactRef(**publication["identity"])))
     sources = [canonical_snapshot_source(row) for row in served_snapshot_sources(catalog, inputs.snapshot_id)]
-    if len(sources) != inputs.expected_source_count or {row.id for row in sources} != set(identity.fingerprints):
-        raise ValueError("catalog sources and identity fingerprints disagree at write time")
+    if len(sources) != inputs.expected_source_count:
+        raise ValueError(f"snapshot has {len(sources)} sources, expected {inputs.expected_source_count}")
+    verify_population_coverage(
+        {row.id: row.declaration.model_dump(mode="json") for row in sources},
+        set(identity.fingerprints),
+        {row.source_id for row in backend.sources},
+    )
     browse = read_ref(inputs.staging["prior_qc_completion"])
     if browse["status"] != "PASS" or browse["source_count"] != inputs.expected_browse_source_count:
         raise ValueError(
@@ -303,12 +410,12 @@ def _run_write(
     result_contracts = contracts_loader(contracts, query)
 
     history = verify_history_receipt(inputs)
-    counts = query("SELECT COUNT(*) AS n FROM atlas_assessments WHERE load_id=:load", {"load": inputs.target_load_id})[
-        "rows"
-    ][0]["n"]
-    headers = int(history["prior_assessment_headers"])
-    if not headers <= counts <= headers + 1:
-        raise ValueError(f"target load holds {counts} assessments, outside the staged history range")
+    fresh_qc = read_ref(inputs.staging["fresh_qc_index"])
+    if fresh_qc["load_id"] != inputs.target_load_id or fresh_qc["snapshot_id"] != inputs.snapshot_id:
+        raise ValueError("fresh QC index names different loads than this release")
+    resumed_assessments = verify_assessment_resume(
+        inputs, int(history["prior_assessment_headers"]), fresh_qc["receipts"], query
+    )
 
     # Route load_catalog's internal history copy through the paced client; an explicit
     # retain parameter on load_catalog would remove this patch (see module docstring).
@@ -323,50 +430,66 @@ def _run_write(
     original_retain = load_module.retain_prior_assessments
     load_module.retain_prior_assessments = cast(Any, paced_retain)
     try:
+        counts = derive_package_inputs(
+            read_ref(inputs.census), inputs.expected_source_count, ruling_citations(read_ref(inputs.prior_source_counts))
+        )
+        probe_factory = compatibility_probe_factory or released_factory_probe_callback
+        compatibility_probe = probe_factory(
+            probe_query_factory(), applet_id=inputs.applet_id, service_url=inputs.service_url
+        )
         result = load_module.load_catalog(
             catalog,
             query,
             backend,
             identity,
+            source_counts=SourceCounts.model_validate_json(counts.source_counts),
+            lifecycle=inputs.lifecycle,
             display_policy=CATALOG_DISPLAY_POLICY,
             resume_load_id=inputs.target_load_id,
+            compatibility_probe=compatibility_probe,
         )
     finally:
         load_module.retain_prior_assessments = original_retain
     selected = query("SELECT load_id FROM atlas_current WHERE name='latest'", {})["rows"]
     if selected != [{"load_id": inputs.target_load_id}]:
         raise ValueError(f"serving pointer is {selected!r}, expected the target load")
+    # The hosted smoke verifies the publication that is now selected: the same
+    # immutable cut the pre-seal probe served through the released factory. An
+    # injected smoke keeps its own view of the world (isolated tests run against
+    # a database that never recorded a publication); the maintained default
+    # resolves the selected publication through the applet's own tables.
+    if hosted_smoke is not None:
+        smoke_result = hosted_smoke(
+            {
+                "publication": read_ref(inputs.publication),
+                "applet_id": inputs.applet_id,
+                "service_url": inputs.service_url,
+                "snapshot_id": inputs.snapshot_id,
+            }
+        )
+    else:
+        smoke_result = verify_hosted_catalog(
+            read_current_publication(query, inputs.applet_id),
+            inputs.applet_id,
+            service_url=inputs.service_url,
+            snapshot_id=inputs.snapshot_id,
+        )
+    hosted_smoke_result = smoke_result
 
-    fresh_qc = read_ref(inputs.staging["fresh_qc_index"])
-    if fresh_qc["load_id"] != inputs.target_load_id or fresh_qc["snapshot_id"] != inputs.snapshot_id:
-        raise ValueError("fresh QC index names different loads than this release")
-    reviews_loader = reviews_loader if reviews_loader is not None else load_content_reviews
     qc_results: list[dict] = []
     if reviews_loader is not None:
         # An injected loader keeps the serial per-panel contract exactly (tests).
         qc_results = [_stage_qc_panel(inputs, panel, reviews_loader, query) for panel in fresh_qc["receipts"]]
     else:
-        staged_panels = [_validate_staged_panel(inputs, panel) for panel in fresh_qc["receipts"]]
-        total = _replay_record_total(staged_panels)
-        progress = _ReplayProgress(total)
-        if catalog_replay_sizing(total).workers == 1:
-            # One paced client: replay panel by panel, in the declared receipt order.
-            for panel, staged in zip(fresh_qc["receipts"], staged_panels, strict=True):
-                loaded = load_content_reviews(staged, inputs.target_load_id, panel["source_id"], query, progress)
-                qc_results.append(
-                    {
-                        "source_id": panel["source_id"],
-                        "reference": panel["reference"],
-                        "counts": loaded,
-                        "review": staged["receipt"],
-                        "current_pin": bool(staged["receipt"]["current_pin"]),
-                    }
-                )
-        else:
-            qc_results = _replay_qc_panels_parallel(
-                inputs, fresh_qc["receipts"], staged_panels, total, progress, query, query_factory, control
-            )
-        progress.finish()
+        qc_results = replay_catalog_reviews(
+            inputs,
+            fresh_qc["receipts"],
+            browse,
+            {row.id: row.declaration.model_dump(mode="json") for row in sources},
+            query,
+            query_factory,
+            control,
+        )
     orphaned_panels = _drop_orphaned_review_panels(query, inputs.target_load_id)
     selected = {
         row["source_id"]
@@ -388,6 +511,20 @@ def _run_write(
         else coverage_publisher(query, inputs.target_load_id)
     )
 
+    lifecycle = query(LIFECYCLE_SELECT, {"load_id": inputs.target_load_id})["rows"][0]
+    lifecycle_input = query(
+        "SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": inputs.target_load_id}
+    )["rows"]
+    if len(lifecycle_input) != 1:
+        raise ValueError("Catalog import has no sealed lifecycle provenance")
+    inventory = LifecycleInventory(
+        load_id=inputs.target_load_id,
+        input_sha256=lifecycle_input[0]["input_sha256"],
+        sources=tuple(LifecycleRow.model_validate(row) for row in lifecycle["sources"]),
+        counts=lifecycle["counts"],
+    )
+    lifecycle_ref = seal(f"{inputs.receipt_root}/catalog-load/lifecycle.json", inventory.model_dump(mode="json"))
+
     proof = {
         "kind": "catalog-load",
         "release_id": inputs.release_id,
@@ -395,9 +532,11 @@ def _run_write(
         "publication": {"uri": inputs.publication.uri, "sha256": inputs.publication.sha256},
         "prior_load_id": inputs.prior_load_id,
         "load_id": inputs.target_load_id,
+        "lifecycle": lifecycle_ref.model_dump(mode="json"),
         "snapshot_id": inputs.snapshot_id,
         "contracts": result_contracts,
         "fresh_qc_results": qc_results,
+        "resumed_qc_assessments": resumed_assessments,
         "stale_pin_panels": sorted(row["source_id"] for row in qc_results if not row["current_pin"]),
         "selected_review_panels": selected_panels,
         # The plan's hand-counted expectation is recorded, not enforced: it predates the
@@ -407,6 +546,8 @@ def _run_write(
         "orphaned_review_panels_dropped": orphaned_panels,
         "difficulty_coverage": coverage_result,
         "sealed_difficulty": sealed_difficulty,
+        "released_compatibility": result.get("compatibility_probe"),
+        "hosted_smoke": hosted_smoke_result,
         "result": result,
         "measured_dependency": {
             "module": inputs.measured_module,
@@ -446,6 +587,99 @@ def _default_retain(query_factory: Callable[[], Query], control: RetryControl, s
         )
 
     return retain
+
+
+def replay_catalog_reviews(
+    inputs: CatalogLoadInputs,
+    panels: list[dict],
+    browse: dict,
+    declarations: dict[str, dict],
+    query: Query,
+    query_factory: Callable[[], Query],
+    control: RetryControl,
+) -> list[dict]:
+    """Reuse verified SQL copies of unchanged panels and replay the remaining reviews.
+
+    The sealed QC index already verified staged payloads. A matching copy receipt
+    proves exact SQL row equality; check its live selection before reusing those
+    rows without downloading or inserting their payloads again.
+    """
+    copied = {row["source_id"]: row for row in browse["results"]}
+    reused = {}
+    for panel in panels:
+        source_id = panel["source_id"]
+        copy = copied.get(source_id)
+        if copy is None:
+            continue
+        receipt = copy["original_receipt"]
+        identity = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
+        if panel["identity"] != identity:
+            continue  # A newly selected panel replaces the prior SQL copy.
+        declaration = declarations[source_id]
+        if (
+            copy["catalog_load_id"] != inputs.target_load_id
+            or copy["selected_receipt"] != receipt
+            or copy["qa_bindings_changed"] is not False
+            or copy["task_or_reviewer_identities_changed"] is not False
+            or copy["presentation_pin_currency_preserved"] is not True
+            or any(table["mismatches"] != 0 for table in copy["tables"].values())
+            or panel["records"] != copy["tables"]["atlas_raw_reviews"]["rows"]
+            or panel["status"] != "complete"
+            or copy["pipeline_key"] != f"qc:{receipt['artifact']['sha256']}"
+            or content_is_withheld(declaration)
+            or selected_uri(declaration) != receipt["artifact"]["uri"]
+            or pin_currency(declaration, receipt) != receipt["current_pin"]
+        ):
+            raise ValueError(f"copied QC panel differs from its index or declaration: {source_id}")
+        reused[source_id] = {
+            "source_id": source_id,
+            "reference": panel["reference"],
+            "counts": {name: table["rows"] for name, table in copy["tables"].items()},
+            "review": receipt,
+            "current_pin": bool(receipt["current_pin"]),
+            "retained_sql_copy": True,
+        }
+    for group in batched(reused, 32):
+        stored = query(
+            "SELECT source_id,pipeline_key,receipt FROM atlas_review_current WHERE load_id=:load"
+            " AND source_id IN (SELECT jsonb_array_elements_text(CAST(:sources AS JSONB)))",
+            {"load": inputs.target_load_id, "sources": json.dumps(group)},
+        )["rows"]
+        expected = [
+            {
+                "source_id": source_id,
+                "pipeline_key": copied[source_id]["pipeline_key"],
+                "receipt": copied[source_id]["selected_receipt"],
+            }
+            for source_id in group
+        ]
+        if sorted(stored, key=lambda row: row["source_id"]) != sorted(expected, key=lambda row: row["source_id"]):
+            raise ValueError("copied QC panel selection changed after SQL copy")
+    pending = [panel for panel in panels if panel["source_id"] not in reused]
+    results = list(reused.values())
+    if not pending:
+        return results
+    staged_panels = [_validate_staged_panel(inputs, panel) for panel in pending]
+    total = _replay_record_total(staged_panels)
+    progress = _ReplayProgress(total)
+    if catalog_replay_sizing(total).workers == 1:
+        for panel, staged in zip(pending, staged_panels, strict=True):
+            loaded = load_content_reviews(staged, inputs.target_load_id, panel["source_id"], query, progress)
+            results.append(
+                {
+                    "source_id": panel["source_id"],
+                    "reference": panel["reference"],
+                    "counts": loaded,
+                    "review": staged["receipt"],
+                    "current_pin": bool(staged["receipt"]["current_pin"]),
+                }
+            )
+    else:
+        results.extend(
+            _replay_qc_panels_parallel(inputs, pending, staged_panels, total, progress, query, query_factory, control)
+        )
+    progress.finish()
+    return results
 
 
 def _drop_orphaned_review_panels(query: Query, load_id: str) -> list[str]:
@@ -636,11 +870,16 @@ def _replay_qc_panels_parallel(
             raise
         return index
 
+    batch_segments: list[tuple[int, str, str, list[dict]]] = []
     segments: list[tuple[int, str, str, list[dict]]] = []
     for index, staged in enumerate(staged_panels):
         for table, rows, columns in panel_row_groups(staged):
             for piece in _segment_rows(rows):
-                segments.append((index, table, columns, piece))
+                segment = (index, table, columns, piece)
+                if table == "atlas_review_batches":
+                    batch_segments.append(segment)
+                else:
+                    segments.append(segment)
 
     def run_segment(segment: tuple[int, str, str, list[dict]]) -> tuple[int, str, int]:
         panel_index, table, columns, rows = segment
@@ -661,7 +900,7 @@ def _replay_qc_panels_parallel(
         if panel is None:
             raise RuntimeError(f"panel {panels[panel_index]['source_id']} never prepared")
         try:
-            finish_content_review(client(), panel, counts[panel_index], progress)
+            finish_content_review(client(), panel, progress)
         except BaseException:
             control.stop.set()
             raise
@@ -677,8 +916,18 @@ def _replay_qc_panels_parallel(
         for _ in executor.map(prepare, range(len(panels))):
             pass
         counts = [{table: 0 for table, _rows, _columns in panel_row_groups(staged)} for staged in staged_panels]
-        for panel_index, table, count in executor.map(run_segment, segments):
-            counts[panel_index][table] += count
+        # Batch chunks and task links have foreign keys to the committed batch rows.
+        for phase in (batch_segments, segments):
+            failures = []
+            futures = [executor.submit(run_segment, segment) for segment in phase]
+            for future in as_completed(futures):
+                try:
+                    panel_index, table, count = future.result()
+                    counts[panel_index][table] += count
+                except BaseException as error:
+                    failures.append(error)
+            if failures:
+                raise BaseExceptionGroup("QC replay segments failed", failures)
         results: list[dict] = []
         for result in executor.map(finish, range(len(panels))):
             results.append(result)
@@ -704,8 +953,12 @@ def main() -> None:
     parser.add_argument("--mode", choices=("dry-run", "write"), default="dry-run")
     args = parser.parse_args()
     document = json.loads(args.inputs.read_text(encoding="utf-8"))
-    document["publication"] = ArtifactRef(**document["publication"])
+    for name in ("publication", "census", "prior_source_counts"):
+        document[name] = ArtifactRef(**document[name])
+    document["lifecycle"] = tuple(LifecycleRow.model_validate(row) for row in document.get("lifecycle", ()))
     document["staging"] = {name: ArtifactRef(**ref) for name, ref in document["staging"].items()}
+    if document.get("difficulty_snapshot") is not None:
+        document["difficulty_snapshot"] = ArtifactRef(**document["difficulty_snapshot"])
     inputs = CatalogLoadInputs(**document)
     proof = run_catalog_load(inputs, dry_run=args.mode == "dry-run")
     label = "CATALOG-LOAD-DRY-RUN" if args.mode == "dry-run" else "CATALOG-LOAD-SEALED"

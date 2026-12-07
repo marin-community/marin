@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3",
+  "upstream": {
+    "repository": "open-athena/laion__nemotron-gym-agentic-function-calling-pivot-v3-1137184a-taskspec-20261124g",
+    "revision": "e742b5b20f1c0ca5b50aa9c86cc6587f96a6032d",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

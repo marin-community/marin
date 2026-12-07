@@ -28,6 +28,7 @@ from taskcompendium.source_fingerprints import (
     MeasuredOverlap,
     PairSimilarity,
     PairVerdict,
+    SourceFingerprint,
     TaskNeighbor,
 )
 
@@ -413,6 +414,58 @@ def measurement_digest(pair: PairSimilarity, measurement: MeasuredOverlap) -> st
         },
     )
     return canonical_sha256({"left": pair.left, "right": pair.right, "measurement": evidence})
+
+
+STABLE_IDENTITY_FIELDS = (
+    "seed",
+    "task_count",
+    "within_source_duplicates",
+    "instruction_minhash",
+    "instruction_hashes",
+    "reference_hashes",
+    "test_hashes",
+    "url_hashes",
+    "lineage",
+)
+"""The fingerprint fields a real change to a source's population moves: a new upstream
+pin or a converter change flows into the population's content hashes and sketch. Task
+IDs, the review sample and the staged-input digests ride the run — the dedup shards'
+bytes differ between runs even for identical content — so none of them belong in the
+identity."""
+
+
+def population_identity(fingerprint: SourceFingerprint) -> dict:
+    """The revision-stable identity of one fingerprinted population.
+
+    The population's own content — its normalized instructions, references, tests,
+    URLs and minhash sketch — is what a real upstream-pin or converter change moves.
+    Task IDs, the review sample and the staged-input digests all ride the run
+    (the staged shards' bytes differ per run even for identical content), so none
+    of them belong in the identity.
+    """
+    return fingerprint.model_dump(mode="json", include=STABLE_IDENTITY_FIELDS)
+
+
+def acknowledgement_key(left_id: str, left: SourceFingerprint, right_id: str, right: SourceFingerprint) -> str:
+    """The revision-stable pair identity overlap acknowledgements match on.
+
+    The source pair under the overlap protocol, bound to each population's pinned
+    upstream content and population content: a real change to either source's pin or
+    converter moves the key, while a pointer landing — which re-keys run-revision task
+    IDs only — does not.
+    """
+    if left.version != right.version:
+        raise ValueError("Cannot acknowledge across fingerprint schemes")
+    return canonical_sha256(
+        {
+            "protocol": CURRENT_OVERLAP_VERSION,
+            "fingerprint_version": left.version,
+            "left": left_id,
+            "right": right_id,
+            "left_population": population_identity(left),
+            "right_population": population_identity(right),
+        }
+    )
 
 
 def compare_populations(

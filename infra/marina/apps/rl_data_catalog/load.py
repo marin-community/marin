@@ -6,7 +6,7 @@
 import json
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -26,15 +26,13 @@ from finestore.rl.curation import (
     ModelReference,
     SamplePanelCurrency,
     Verdict,
-    require_typed_status_fields,
     validate_items,
 )
+from finestore.rl.lifecycle import LifecycleRow
 from finestore.rl.status_taxonomy import PendingStage, SourceStatus
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import NetworkPolicy
-from shellbox.requirements import Requirement
 from taskcompendium.backend_requirements import BackendSourceMap, BackendSurvey, backend_schema_sha256
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
@@ -48,6 +46,7 @@ from experiments.post_training.task_curation.catalog_identity import (
     canonical_identity_survey,
     canonical_snapshot_source,
     identity_survey_payload,
+    verify_population_coverage,
 )
 from experiments.post_training.task_curation.full_content_results import FullContentResultBinding
 from experiments.post_training.task_curation.method_variants import source_variants
@@ -56,20 +55,25 @@ from experiments.post_training.task_curation.review_quality import quality_resul
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
 from infra.marina.apps.rl_data_catalog.historical_assessments import retain_prior_assessments
 from infra.marina.apps.rl_data_catalog.load_counts import staged_row_count
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import CURRICULUM_ANALYZE_SETTINGS, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID
+from infra.marina.apps.rl_data_catalog.server import consumer as consumer_policy
 from infra.marina.apps.rl_data_catalog.server.admission import (
-    backend_admission_review,
+    backend_verification_evidence,
     has_runnable_production_support,
     require_available_lexical_clearance,
     require_content_result,
     require_declaration_admission,
-    require_sample_pin_currency,
 )
+from infra.marina.apps.rl_data_catalog.server.admission_projection import guard_available
 from infra.marina.apps.rl_data_catalog.server.cohort_summaries import materialize_cohort_summaries
+from infra.marina.apps.rl_data_catalog.server.consumer import consumer_lifecycle
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.filtration import filtration
+from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle, license_registry_key
+from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
 from infra.marina.apps.rl_data_catalog.server.quality import Quality, quality_display, review_completeness
-from infra.marina.apps.rl_data_catalog.server.schema import CURRICULUM_ANALYZE_SETTINGS, SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCountEvidence, SourceCounts
 
 MAX_BATCH_BYTES = 1_000_000
 STAGING_TABLE_PREFIX = "atlas_"
@@ -182,6 +186,9 @@ def served_declaration_projection(declaration: dict[str, Any]) -> dict[str, Any]
 # Additive tables every catalog load ensures: the served app reads them for every
 # load, including the difficulty-seal tables when the load seals no difficulty.
 LOAD_ENSURED_TABLES = (
+    "atlas_source_lifecycle",
+    "atlas_lifecycle_loads",
+    "atlas_source_count_evidence",
     "atlas_cohort_summaries",
     "atlas_difficulty_seals",
     "atlas_difficulty_seal_cells",
@@ -386,19 +393,6 @@ def stage_full_review(source_id: str, binding: FullContentResultBinding) -> Stag
     )
 
 
-def _grader_network_profile_pending(backend_row: BackendSourceMap, backend_map: BackendSurvey) -> bool:
-    """Whether the source's grader needs network while the survey's grader profile denies it.
-
-    Under the deny defaults every production backend reports unsupported for
-    such a source, so the fit failure is the profile binding, not a missing
-    backend; the r22 projection ships it as typed Pending.
-    """
-    grader_demands = (backend_row.demands or {}).get("grader") or {}
-    needs_network = bool({Requirement.NETWORK, Requirement.NETWORK_ALLOW} & set(grader_demands))
-    grader_profile = backend_map.runtime_defaults.get("grader")
-    return needs_network and grader_profile is not None and grader_profile.network is NetworkPolicy.DENY
-
-
 UNRESOLVED_DOCKER_BUILD_GATE = "Unresolved Docker build context must be built and pinned before execution"
 
 
@@ -423,15 +417,79 @@ def _docker_build_preparation_pending(backend_row: BackendSourceMap) -> bool:
     return all(UNRESOLVED_DOCKER_BUILD_GATE in message for message, _ in grader_fails)
 
 
+def project_catalog_declaration(
+    declaration: dict[str, Any],
+    counts: SourceCountEvidence | None,
+    backend_row: BackendSourceMap,
+    deployment_classes: dict[str, str],
+) -> dict[str, Any]:
+    """Evaluate load-time admission and backend preparation without changing authority."""
+    declared = license_lifecycle(consumer_lifecycle(declaration))
+    guarded = guard_available(declared, filtration(declared, counts))
+    verdicts = {name: fit.support.value for name, fit in backend_row.backends.items()}
+    if (
+        guarded["status"] == "Available"
+        and not has_runnable_production_support(verdicts, deployment_classes)
+        and _docker_build_preparation_pending(backend_row)
+    ):
+        return {
+            **guarded,
+            "status": SourceStatus.PENDING.value,
+            "stage": PendingStage.BACKEND_PREPARATION_PENDING.value,
+            "notes": " ".join(
+                filter(
+                    None, (guarded.get("notes"), "Grader Docker build context is unresolved; prepare the grader image.")
+                )
+            ),
+        }
+    return guarded
+
+
+def require_frozen_lifecycle(declarations: dict[str, dict[str, Any]], lifecycle: tuple[LifecycleRow, ...]) -> None:
+    """Refuse every lifecycle delta before loading a frozen release."""
+    frozen = {row.id: row for row in lifecycle}
+    if len(frozen) != len(lifecycle):
+        raise ValueError("Complete lifecycle inventory contains duplicate source IDs")
+    available = {key for key, row in declarations.items() if row["status"] == "Available"}
+    expected = {row.id for row in lifecycle if row.status is SourceStatus.AVAILABLE}
+    differences = []
+    if available != expected:
+        differences.append(
+            f"Available payload missing={sorted(expected - available)}, extra={sorted(available - expected)}"
+        )
+    for source_id, declaration in sorted(declarations.items()):
+        previous = frozen.get(source_id)
+        if previous is None:
+            differences.append(f"{source_id}: absent from frozen lifecycle")
+            continue
+        before = (previous.status.value, previous.stage.value if previous.stage is not None else None)
+        after = (declaration["status"], declaration.get("stage"))
+        if before != after:
+            differences.append(f"{source_id}: frozen={before!r}, projected={after!r}")
+    if differences:
+        raise ValueError("Frozen payload/lifecycle mismatch: " + "; ".join(differences))
+
+
+def require_source_count_rows(stored: list[dict[str, Any]], counts: SourceCounts) -> None:
+    """Check exact source/count bindings independently of database collation."""
+    by_id = {row["id"]: row["record"] for row in stored}
+    expected = {row.source_id: row.model_dump(mode="json") for row in counts.sources}
+    if len(by_id) != len(stored) or by_id != expected:
+        raise ValueError("Stored current-pin count evidence differs from its sealed input")
+
+
 def load_catalog(
     catalog: CurationCatalog,
     query: AppletQuery,
     backend_map: BackendSurvey,
     identities: SourceIdentitySurvey,
     *,
+    source_counts: SourceCounts,
+    lifecycle: tuple[LifecycleRow, ...],
     display_policy: CatalogDisplayPolicy = CatalogDisplayPolicy.STRICT,
     full_reviews: dict[str, FullContentResultBinding] | None = None,
     resume_load_id: str | None = None,
+    compatibility_probe: Callable[[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Stage and validate a snapshot, then select it if the serving pointer is unchanged.
 
@@ -440,27 +498,57 @@ def load_catalog(
     stages the pinned per-task review rows as a browseable assessment.
     ``resume_load_id`` continues a previous attempt of the same load: the staged
     prefixes per table are skipped and the fixed load identifier is reused.
+    ``compatibility_probe`` runs after every staged row validates, but before
+    the lifecycle seal and selection: the maintained release pipeline always
+    passes one, so a staged load the currently released package cannot serve
+    fails while the candidate is still resumable and unsealed. Injection stays
+    optional only so isolated low-level tests can omit it.
     """
     started = time.monotonic()
     backend_map = canonical_backend_survey(backend_map.model_dump(mode="json"))
     identities = canonical_identity_survey(identities.model_dump(mode="json"))
     snapshot = catalog.current()
-    if (backend_map.catalog_root, backend_map.snapshot_id) != (catalog.root, snapshot.snapshot_id):
-        raise ValueError("Backend map belongs to another catalog snapshot; survey the selected catalog")
+    # Backend/profile receipts belong to source IDs and survive catalog revisions.
     if backend_map.schema_sha256 != backend_schema_sha256():
         raise ValueError("Backend map uses another requirement schema; rerun the survey")
     if (identities.catalog_root, identities.snapshot_id) != (catalog.root, snapshot.snapshot_id):
         raise ValueError("Source identity map belongs to another catalog snapshot")
     identity_id = canonical_sha256(identity_survey_payload(identities))
     survey_id = canonical_sha256(backend_survey_payload(backend_map))
+    lifecycle_ids = {row.id for row in lifecycle}
+    if len(lifecycle_ids) != len(lifecycle):
+        raise ValueError("Complete lifecycle inventory contains duplicate source IDs")
+    sources = [canonical_snapshot_source(source) for source in served_snapshot_sources(catalog, snapshot.snapshot_id)]
+    backend_rows = {row.source_id: row for row in backend_map.sources}
+    current_counts = {row.source_id: row for row in source_counts.sources}
+    declarations = {
+        source.id: project_catalog_declaration(
+            source.declaration.model_dump(mode="json"),
+            current_counts.get(source.id),
+            backend_rows[source.id],
+            backend_map.deployment_classes,
+        )
+        for source in sources
+    }
+    require_frozen_lifecycle(declarations, lifecycle)
     ensure_tables(query, LOAD_ENSURED_TABLES)
+    lifecycle_input_sha256 = canonical_sha256(
+        {
+            "schema_version": 1,
+            "license_registry": license_registry_key(),
+            "consumer_inputs": consumer_policy.packaged_consumer_inputs(),
+            "source_counts": source_counts.model_dump(mode="json"),
+            "lifecycle": [row.model_dump(mode="json") for row in sorted(lifecycle, key=lambda row: row.id)],
+        }
+    )
     current = query(
         """
         SELECT c.load_id, l.catalog_root, l.snapshot_id, l.review_completeness_version, l.display_policy,
-            b.survey_id, i.survey_id AS identity_id FROM atlas_current c
+            b.survey_id, i.survey_id AS identity_id, ll.input_sha256 AS lifecycle_input_sha256 FROM atlas_current c
         JOIN atlas_loads l USING (load_id)
         LEFT JOIN atlas_backend_surveys b USING (load_id)
-        LEFT JOIN atlas_identity_surveys i USING (load_id) WHERE c.name = 'latest'
+        LEFT JOIN atlas_identity_surveys i USING (load_id)
+        LEFT JOIN atlas_lifecycle_loads ll USING (load_id) WHERE c.name = 'latest'
     """,
         {},
     )["rows"]
@@ -471,6 +559,7 @@ def load_catalog(
         current[0]["identity_id"],
         current[0]["review_completeness_version"],
         current[0]["display_policy"],
+        current[0]["lifecycle_input_sha256"],
     ) == (
         catalog.root,
         snapshot.snapshot_id,
@@ -478,11 +567,18 @@ def load_catalog(
         identity_id,
         REVIEW_COMPLETENESS_VERSION,
         display_policy,
+        lifecycle_input_sha256,
     ):
         materialize_cohort_summaries(lambda sql, parameters: query(sql, parameters)["rows"], current[0]["load_id"])
         return {"changed": False, "snapshot_id": snapshot.snapshot_id}
     expected_load_id = current[0]["load_id"] if current else None
     load_id = resume_load_id or uuid.uuid4().hex
+    if resume_load_id is not None:
+        sealed = query("SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": load_id})[
+            "rows"
+        ]
+        if load_id == expected_load_id or sealed:
+            raise ValueError("A selected or lifecycle-sealed catalog load is immutable; use a new load ID")
     requests = 2
 
     def execute(sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -544,7 +640,16 @@ def load_catalog(
                 "display_policy": display_policy,
             },
         )
-    sources = [canonical_snapshot_source(source) for source in served_snapshot_sources(catalog, snapshot.snapshot_id)]
+    missing_lifecycle = {source.id for source in sources} - lifecycle_ids
+    if missing_lifecycle:
+        raise ValueError(f"Complete lifecycle inventory omits catalog sources: {sorted(missing_lifecycle)}")
+    if len(sources) != snapshot.source_count:
+        raise ValueError("Catalog inventory does not cover its declared source count")
+    verify_population_coverage(
+        {source.id: source.declaration.model_dump(mode="json") for source in sources},
+        set(identities.fingerprints),
+        {source.source_id for source in backend_map.sources},
+    )
     if retired := {source.id for source in sources} & retired_admission_source_ids():
         raise ValueError(f"Retired sources remain in the selected catalog: {sorted(retired)}")
     previously_available = (
@@ -561,39 +666,16 @@ def load_catalog(
     )
     verification_pending: dict[str, list[str]] = {}
     sample_pin_stale: dict[str, bool] = {}
-    downgraded: dict[str, tuple[PendingStage, str]] = {}
-    backend_rows = {row.source_id: row for row in backend_map.sources}
+    for index, source in enumerate(sources):
+        guarded = declarations[source.id]
+        if guarded["status"] == "Available":
+            require_declaration_admission(type(source.declaration).model_validate(guarded))
+        if guarded != source.declaration.model_dump(mode="json"):
+            sources[index] = source.model_copy(update={"declaration": type(source.declaration).model_validate(guarded)})
     for source in sources:
         backend_row = backend_rows[source.id]
         verdicts = {name: fit.support.value for name, fit in backend_row.backends.items()}
-        blocker, pending = backend_admission_review(verdicts, source.declaration.status, backend_map.deployment_classes)
-        if blocker:
-            if source.declaration.status is SourceStatus.AVAILABLE and _grader_network_profile_pending(
-                backend_row, backend_map
-            ):
-                # r22 ruling: the profile conflict ships as typed Pending —
-                # unadmitted, with the unsupported evidence and the conflict
-                # visible — until a maintained per-source profile binding lands.
-                downgraded[source.id] = (
-                    PendingStage.BACKEND_PROFILE_PENDING,
-                    "Backend profile pending: grader needs network allow.",
-                )
-            elif (
-                source.declaration.status is SourceStatus.AVAILABLE
-                and not has_runnable_production_support(verdicts, backend_map.deployment_classes)
-                and _docker_build_preparation_pending(backend_row)
-            ):
-                # The build-pinning gate is a source preparation requirement: the grader
-                # images are not built yet, so the survey cannot qualify any backend.
-                # Ships as typed Pending until the image-preparation lane pins them.
-                downgraded[source.id] = (
-                    PendingStage.BACKEND_PREPARATION_PENDING,
-                    "Backend preparation pending: the grader Docker build context is unresolved on every "
-                    "task (the surveyed production backends cannot run unpinned images); the image "
-                    "preparation lane re-admits the source with pinned grader images.",
-                )
-            else:
-                raise ValueError(f"Backend admission blocked: {source.id}: {blocker}")
+        pending = backend_verification_evidence(verdicts, backend_map.deployment_classes)
         # Available rows must pass full population admission; every other status
         # publishes as metadata without admission or selectability.
         if (
@@ -602,72 +684,22 @@ def load_catalog(
         ):
             require_declaration_admission(source.declaration)
             if source.id not in previously_available:
-                # ARMED (rulings-enforcement): a NEW Available admission needs
-                # lexical clearance — explicit intended_use plus the train
-                # private-release receipt or the eval benchmark-measured
-                # receipt at the pin — and its SAMPLE panel on the current
-                # final pin. Sources already Available in the previously
-                # selected catalog are grandfathered with visible markers.
-                # A source the backend review already downgrades to Pending
-                # skips the SAMPLE gate: it cannot admit either way, and the
-                # downgrade note carries its stale-panel conflict.
                 require_available_lexical_clearance(source.declaration)
-                if source.id in downgraded:
-                    sample_pin_stale[source.id] = True
-                else:
-                    require_sample_pin_currency(source.declaration)
-            elif (
+            if (
                 source.declaration.independent_qc is not None
                 and source.declaration.independent_qc.panel_currency is SamplePanelCurrency.ARCHIVED_LINEAGE
             ):
                 sample_pin_stale[source.id] = True
         if pending:
-            # An already-admitted source keeps its status with a visible marker.
-            # A new source downgrades to Pending only when NO production backend
-            # satisfies admission and VERIFY is its only positive production
-            # outcome; a runnable production backend admits it regardless of
-            # sibling VERIFY cells.
             verification_pending[source.id] = pending
-            if source.id not in previously_available and not has_runnable_production_support(
-                verdicts, backend_map.deployment_classes
-            ):
-                downgraded[source.id] = (
-                    PendingStage.BACKEND_VERIFICATION_PENDING,
-                    "Backend verification pending: "
-                    + ", ".join(pending)
-                    + " (new admission waits on the live qualification).",
-                )
-    if len(sources) != snapshot.source_count:
-        raise ValueError("Catalog inventory does not cover its declared source count")
-    if {source.id for source in sources} != {source.source_id for source in backend_map.sources}:
-        raise ValueError("Backend map does not cover the selected catalog inventory")
-    if {source.id for source in sources} != set(identities.fingerprints):
-        raise ValueError("Source identity map does not cover the selected catalog inventory")
     source_declarations = {source.id: source.declaration for source in sources}
-    for index, source in enumerate(sources):
-        if source.id not in downgraded:
-            continue
-        # A typed Pending projection: the registry declaration is untouched and
-        # the load-time copy carries the stage and note — VERIFY-pending sources
-        # wait on the live qualification, profile-conflict sources (grader
-        # needs network allow) wait on the maintained profile binding, and
-        # unresolved grader images wait on the image preparation lane.
-        stage, note = downgraded[source.id]
-        notes = (source.declaration.notes + " " if source.declaration.notes else "") + note
-        downgraded_declaration = source.declaration.model_copy(
-            update={"status": SourceStatus.PENDING, "stage": stage, "notes": notes}
-        )
-        require_typed_status_fields(downgraded_declaration)
-        sources[index] = source.model_copy(update={"declaration": downgraded_declaration})
-        source_declarations[source.id] = downgraded_declaration
     # The survey row's grading evidence is a copy of the declaration's taken at survey
     # time; it is metadata that no fit verdict reads. The catalog declaration is
     # current, so the load serves its evidence and records every row it rebound.
     grading_evidence_rebound = []
     rebound_sources = []
     for source in backend_map.sources:
-        evidence = source_declarations[source.source_id].grading_environment
-        expected = evidence.model_dump(mode="json") if evidence is not None else None
+        expected = source_declarations[source.source_id].model_dump(mode="json").get("grading_environment")
         if source.grading_environment != expected:
             grading_evidence_rebound.append(source.source_id)
         rebound_sources.append(source.model_copy(update={"grading_environment": expected}))
@@ -678,8 +710,8 @@ def load_catalog(
             {
                 **row.model_dump(mode="json", exclude={"snapshot_id"}),
                 "source_fingerprint": (
-                    identities.fingerprints[row.id].model_dump(mode="json")
-                    if identities.fingerprints[row.id] is not None
+                    fingerprint.model_dump(mode="json")
+                    if (fingerprint := identities.fingerprints.get(row.id)) is not None
                     else None
                 ),
                 "duplicate_group": groups.get(row.id),
@@ -827,6 +859,49 @@ def load_catalog(
         for table, copied in retain_prior_assessments(execute, TABLE_COLUMNS, expected_load_id, load_id).items():
             counts[table] += copied
     materialize_cohort_summaries(lambda sql, parameters: execute(sql, parameters)["rows"], load_id)
+    lifecycle_rows = {row.id: row for row in lifecycle}
+    insert_rows(
+        execute,
+        "atlas_source_lifecycle",
+        "id TEXT,status TEXT,stage TEXT,record JSONB",
+        load_id,
+        [row.storage_row() for row in lifecycle_rows.values()],
+        conflict_nothing=True,
+    )
+    insert_rows(
+        execute,
+        "atlas_source_count_evidence",
+        "id TEXT,record JSONB",
+        load_id,
+        [{"id": row.source_id, "record": row.model_dump(mode="json")} for row in source_counts.sources],
+        conflict_nothing=True,
+    )
+    stored_counts = execute(
+        "SELECT id,record FROM atlas_source_count_evidence WHERE load_id=:load_id", {"load_id": load_id}
+    )["rows"]
+    require_source_count_rows(stored_counts, source_counts)
+    lifecycle_readback = execute(LIFECYCLE_SELECT, {"load_id": load_id})["rows"][0]
+    observed = {row["id"]: LifecycleRow.model_validate(row) for row in lifecycle_readback["sources"]}
+    if observed != lifecycle_rows:
+        raise ValueError("Catalog lifecycle readback differs from the complete typed inventory")
+    if compatibility_probe is not None:
+        # Before the seal: a failed candidate stays resumable, and nothing about the
+        # load is committed as sealed until the released package can serve it.
+        probe_result = compatibility_probe(load_id, snapshot.snapshot_id)
+        if not isinstance(probe_result, dict):
+            raise ValueError("the released-factory probe must return its provenance record")
+    else:
+        probe_result = None
+    execute(
+        "INSERT INTO atlas_lifecycle_loads(load_id,input_sha256) VALUES (:load_id,:input_sha256) "
+        "ON CONFLICT (load_id) DO NOTHING",
+        {"load_id": load_id, "input_sha256": lifecycle_input_sha256},
+    )
+    sealed = execute("SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id", {"load_id": load_id})[
+        "rows"
+    ][0]
+    if sealed["input_sha256"] != lifecycle_input_sha256:
+        raise ValueError("Resumed catalog load has different lifecycle inputs")
     packet_sizes = execute(
         """
         SELECT COALESCE(SUM(octet_length(packet)), 0) AS packet_bytes,
@@ -850,8 +925,10 @@ def load_catalog(
         "load_id": load_id,
         "snapshot_id": snapshot.snapshot_id,
         "counts": counts,
+        "lifecycle_counts": lifecycle_readback["counts"],
         "full_reviews": full_counts,
         "grading_evidence_rebound": sorted(grading_evidence_rebound),
+        "compatibility_probe": probe_result,
         **packet_sizes,
         "sql_requests": requests,
         "seconds": time.monotonic() - started,
@@ -859,6 +936,8 @@ def load_catalog(
 
 
 @click.command(help=__doc__)
+@click.option("--source-counts", type=click.Path(exists=True, path_type=Path), required=True)
+@click.option("--lifecycle", type=click.Path(exists=True, path_type=Path), required=True)
 @click.option(
     "--catalog-root", default=DEFAULT_CATALOG_ROOT, show_default=True, help="Published FineStore catalog to import."
 )
@@ -887,6 +966,8 @@ def main(
     source_identities: Path,
     full_content_reviews: Path | None,
     resume_load_id: str | None,
+    source_counts: Path,
+    lifecycle: Path,
 ) -> None:
     configure_coreweave_s3()
     survey = canonical_backend_survey(json.loads(backend_map.read_text()))
@@ -906,6 +987,8 @@ def main(
                 applet_query(service_url, applet_id),
                 survey,
                 identities,
+                source_counts=SourceCounts.model_validate_json(source_counts.read_bytes()),
+                lifecycle=tuple(LifecycleRow.model_validate(row) for row in json.loads(lifecycle.read_bytes())),
                 display_policy=(
                     CatalogDisplayPolicy.PREVIEW if applet_id == PREVIEW_APP_ID else CatalogDisplayPolicy.STRICT
                 ),

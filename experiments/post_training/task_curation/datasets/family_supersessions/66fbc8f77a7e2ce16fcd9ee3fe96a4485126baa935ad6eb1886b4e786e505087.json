@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-laion-nemotron-gym-litmus-bench-v2-0a8e6bbb-retained-20261116-v1",
+      "dataset_revision": "cf726e725ef05db8ba21f7883a3a7b8ab9edbd7b",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-laion-nemotron-gym-litmus-bench-v2-0a8e6bbb-retained-20261116-v1",
+  "old_output_revision": "cf726e725ef05db8ba21f7883a3a7b8ab9edbd7b",
+  "predecessor_repository": "open-athena/laion__nemotron-gym-litmus-bench-v2-0a8e6bbb-taskspec-20261124g",
+  "predecessor_revision": "98477bc7ac680e8933eb1bcd97b49a221a523176",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/195a3d34bfc09f083f3781e1c720a27ce4e208c492f66ce152f550b8af791eee.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "e4dab792f6ec05537c44e50b7b2c99b71436b87d",
+    "sha256": "195a3d34bfc09f083f3781e1c720a27ce4e208c492f66ce152f550b8af791eee"
+  },
+  "repair_output_repository": "open-athena/task-trove-laion-nemotron-gym-litmus-0a8e6bbb-retained-8aa3676a21df09df3ecf27399609300ae74e4141",
+  "repair_output_revision": "665df2d92d62ea86c6553228d2fe49a84b5640af",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-002.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "90ff03fed74acc2bb7c936c7639ba5dacd90da17ef019e9124d0cdd78d4b6c27"
+  },
+  "ruling_message_id": "195a3d34bfc09f083f3781e1c720a27c",
+  "source_id": "TaskTrove:laion__nemotron-gym-litmus-bench-v2"
+}

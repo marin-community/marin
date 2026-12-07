@@ -33,8 +33,8 @@ from experiments.post_training.task_curation.derived_contract_census import (
     DerivedContractReceipt,
 )
 from experiments.post_training.task_curation.lexical_artifacts import population_for_census
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import PROJECTION_REFRESH_SEAL_SQL
 from infra.marina.apps.rl_data_catalog.server.contract_selection import INPUT_FIELDS, select_contract_receipts
-from infra.marina.apps.rl_data_catalog.server.schema import PROJECTION_REFRESH_SEAL_SQL
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 LOGGER = logging.getLogger(__name__)

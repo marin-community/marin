@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "010b92a14fd4607db55c4462cdcf337ee8b96517",
+        "converter_version": "harbor-cohort-taskspec-v1",
+        "dataset_id": "open-athena/laion__exp_rpt_crosscodeeval-typescript-v2-862bd8a5-taskspec-20261127a",
+        "dataset_revision": "453ca2d69dafd9fbe36010e64ed8e30a30a794f1",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/pending-burndown/staged-census-tier-repair-20261127/laion__exp_rpt_crosscodeeval-typescript-v2/laion__exp_rpt_crosscodeeval-typescript-v2/.artifact.json",
+        "measured_tasks": 3356,
+        "task_specs_sha256": "7218dfcf7e54621f223f1b6d629bd21c76280927cd5afb6e713fdbb340ad9f81"
+      },
+      "summary": {
+        "agentic_count": 3356,
+        "grader_type_counts": {
+          "script": 3356
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 0,
+        "single_turn_count": 3356,
+        "task_count": 3356,
+        "workspace_graded_count": 3356
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261127-v1/crosscode-tier-refresh-v1/contracts-v1/e26c25b71990259b247c/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-typescript-v2",
+  "source_revision": "b95d4bd7862cf7f7e7ec48d59891696ceba3b67a"
+}

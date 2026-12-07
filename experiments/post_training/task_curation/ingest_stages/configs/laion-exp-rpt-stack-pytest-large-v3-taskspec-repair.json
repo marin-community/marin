@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-pytest-large-v3",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_stack-pytest-large-v3-17c76b90-taskspec-20261124g",
+    "revision": "e25b7a9d6fe263371b38e762203a4897fd70dbfc",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

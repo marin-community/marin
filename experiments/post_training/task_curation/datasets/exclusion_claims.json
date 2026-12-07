@@ -1,0 +1,1079 @@
+{
+  "claims": {
+    "Anthropic:hh_rlhf/harmless-base": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Not a valid RL source as declared (ingest C decision, brief-delegated 2026-11-26): every converted task carries NoGrader \u2014 the preference converter's typed reason is 'Preference labels rank source candidates; scoring a new reply needs a reward model' and the Atlas has no reward-model grader, so no task can produce a reward; main declares the preference sources 'kept for review only'. Sealed evidence at the pin: the sibling subsets' grading censuses (converter 1509fc8638f6) report 100% 'No executable grader is declared' (helpful-base 43,699/43,699, helpful-online 21,989, helpful-rejection-sampled 52,382) and this subset's 42,378-task census shares that converter and declaration. MIT license gate PASSES (registry ingest_c_intake_20261126_a_v1) \u2014 the rows are untrainable as RL, not banned. Clears only with an executable or judge grader and a zero-missing grading census.",
+          "sha256": "30b36c262bdd92afca54384c550b531639bcd04fdc0b57295a23051fa674680c",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.30.2/9d77f78e3952d83ab5ca/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Anthropic:hh_rlhf/helpful-base": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Not a valid RL source as declared (ingest C decision, brief-delegated 2026-11-26): the sealed grading census at this pin reports 43,699/43,699 tasks 'No executable grader is declared' (s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/d587beb02be5706914cc/receipt.json) \u2014 the preference converter emits NoGrader ('Preference labels rank source candidates; scoring a new reply needs a reward model'). MIT license gate PASSES (registry ingest_c_intake_20261126_a_v1) \u2014 untrainable as RL, not banned. Clears only with an executable or judge grader and a zero-missing grading census.",
+          "sha256": "caf68081a51060c37dc4c8692728a09dc4b992ee9b96d43fc80a8c0bed684f3a",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/d587beb02be5706914cc/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Anthropic:hh_rlhf/helpful-online": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Not a valid RL source as declared (ingest C decision, brief-delegated 2026-11-26): the sealed grading census at this pin reports 21,989/21,989 tasks 'No executable grader is declared' \u2014 the preference converter emits NoGrader ('Preference labels rank source candidates; scoring a new reply needs a reward model'). MIT license gate PASSES (registry ingest_c_intake_20261126_a_v1) \u2014 untrainable as RL, not banned. Clears only with an executable or judge grader and a zero-missing grading census.",
+          "sha256": "5d73c83d10f3b64be4a32b7355f71e3ac2edfacc7810d3242427587ac4d78855",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/ff5b974890ea80e25873/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Anthropic:hh_rlhf/helpful-rejection-sampled": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Not a valid RL source as declared (ingest C decision, brief-delegated 2026-11-26): the sealed grading census at this pin reports 52,382/52,382 tasks 'No executable grader is declared' \u2014 the preference converter emits NoGrader ('Preference labels rank source candidates; scoring a new reply needs a reward model'). MIT license gate PASSES (registry ingest_c_intake_20261126_a_v1) \u2014 untrainable as RL, not banned. Clears only with an executable or judge grader and a zero-missing grading census.",
+          "sha256": "4959def9124036cce04237c5d0dae0eee4854730d51ee0c76bff448a37be88e7",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/f34b8b1ed19e56adaee8/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Evalchemy:lambada_openai": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Canonical license needs_review: the pinned README names Modified MIT; the historical eval-only approval does not override the classifier. Doubt fails closed for every use, including eval. The sealed population remains lineage. Re-admission requires a shared policy ruling at https://github.com/marin-community/marin/issues/12467.",
+          "sha256": "2a7f96fbf8fa6859e3d0dd1bb165611b57319b21b7ac442b6a1e1a53410f51f9",
+          "uri": "https://huggingface.co/datasets/EleutherAI/lambada_openai/resolve/900124bf3b8235c6daf21033af9948b3f07346c4/README.md"
+        },
+        "reason": "license-ban"
+      }
+    ],
+    "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The FACET-Terminal import unfroze for R41 (its blockers were fixed) but the intake's measurement chain has not sealed at the declared pin. Clears when the chain seals through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "FWeindel:validated-tasks/endless": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The Endless import unfroze for R41 (its blockers were fixed) but the intake's measurement chain has not sealed at the declared pin. Clears when the chain seals through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "FWeindel:validated-tasks/pymethods2test_v1": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The intake census is complete (4,990 rows at the census pin) and the license question is resolved, but the conversion and the downstream measurement receipts have not sealed at the declared pin. Clears when the chain completes through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "GoedelLM:RL_dataset_V2/lean4_completion": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The conversion requires a new Lean-RL recipe (the Aesop import restriction blocked the staged conversion; ingest C stopped): no measurement receipts exist at the declared pin. Clears when the recipe lands and the chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "GoedelLM:RL_dataset_V2/lean4_revision": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The conversion requires a new Lean-RL recipe (the Aesop import restriction blocked the staged conversion; ingest C stopped): no measurement receipts exist at the declared pin. Clears when the recipe lands and the chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake never ran: the conversion, census, lexical and grading stages are unstarted (ingest B stopped; no driver job live). Nothing exists at the declared pin. Clears when the intake chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake never ran: the conversion, census, lexical and grading stages are unstarted (ingest B stopped; no driver job live). Nothing exists at the declared pin. Clears when the intake chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/hs3_en": [
+      {
+        "evidence": {
+          "expected": "grading-census-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): no executable grader is declared on any task \u2014 the blend converter emits NoGrader text tasks, and the sibling hs3 grading censuses at this pin report 100% 'No executable grader is declared' (hs3_multi 962, hs3_multiturn 1,243). cc-by-4.0 license gate PASSES (registry ingest_c_intake_20261126_a_v1) \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/hs3_multiturn": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 1,243/1,243 tasks 'No executable grader is declared' (converter 1509fc8638f6). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": "37a65b70466d2b4edfd8a07415951e314f89bca616b9ddccd1e9f5c134eef8dc",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/f79ab9496fb6ce23b78a/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/makeshn_ultra_v3_ipi_train": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 2,000/2,000 tasks 'No executable grader is declared', and the actor census reports every task blocked on 'agent: no declared environment' (execution requirement). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": "3d07031e270565b819fa9a3124dd7d74571ff13e1276029ee8d846a2ad191d7c",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/d10b2d2aa3e0b485a550/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/SWE-Gym/SWE-Gym": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 860/860 tasks 'No executable grader is declared' (converter 1509fc8638f6, s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/449f65753d610f85f4c8/receipt.json). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": "3eb5a38c9a7650bebd3205b834dc4391c20d623acf7e85450c1512cb3d1c212c",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/449f65753d610f85f4c8/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/nebius/SWE-rebench-V2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 3,903/3,903 tasks 'No executable grader is declared' (converter 1509fc8638f6). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": "e54cd8146ab9ce5c6ce7af8a9cdfb4eb333fee456705acac02a8117c8737baed",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/a97805d1a6ba745f1b98/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks with task_spec_tool_provider_required \u2014 every task requires the nemotron-agent:ns_tools_simple_agent tool provider executing stateful_python_code_exec, which no maintained provider implements \u2014 so the no-oracle retained count is zero.",
+          "sha256": "4ff1779c960bca258c5cae94a355294c75dbc4bcb48e06f1546e29428fefbb8e",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/static-counts/74531647a718bc528eab.json"
+        },
+        "reason": "static-retention-zero"
+      }
+    ],
+    "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 932/932 tasks 'No executable grader is declared' (converter 1509fc8638f6). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
+          "sha256": "0607d78dc1bdd88c3e82f8b94735876fd70f655b1448a945af299bf2e73c76a5",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/364aa2f60fa29d076d58/receipt.json"
+        },
+        "reason": "grader-missing"
+      }
+    ],
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks with task_spec_tool_provider_required \u2014 every task requires the nemotron-agent:ns_tools_simple_agent tool provider executing stateful_python_code_exec, which no maintained provider implements \u2014 so the no-oracle retained count is zero.",
+          "sha256": "189d1abda66b61444c37132ded812ab7d1d50bf708ee8931d823435cb0a99ea9",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/static-counts/1aa2fe547db30f9a4e39.json"
+        },
+        "reason": "static-retention-zero"
+      }
+    ],
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "User ruling 2026-11-28: the sealed census static audit blocks all 5,790 tasks with task_spec_tool_provider_required \u2014 every task requires the nemotron-agent:ns_tools_simple_agent tool provider executing stateful_python_code_exec, which no maintained provider implements \u2014 so the no-oracle retained count is zero.",
+          "sha256": "1ddc0b401bca642d9a7ad0062079798ca2e7475c7dda965eea730f3302c87161",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/static-counts/5ceb7e785ec491d7b530.json"
+        },
+        "reason": "static-retention-zero"
+      }
+    ],
+    "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Canonical license needs_review: the pinned card declares other / cc0-with-bytedance-notice, not standard CC0-1.0. Doubt fails closed for every use, including eval. The sealed population remains lineage. Re-admission requires a shared policy ruling at https://github.com/marin-community/marin/issues/12467.",
+          "sha256": "adac6ad9e5b4ff00c73ba51e3932e27e60166821b173d755ece6c6549835908b",
+          "uri": "https://huggingface.co/datasets/PrimeIntellect/Multi-SWE-RL-Verified/resolve/64b3ebf62750b1373e26106cfc658a1861809d0f/README.md"
+        },
+        "reason": "license-ban"
+      }
+    ],
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
+          "sha256": "75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
+        },
+        "reason": "execution-requirement-missing"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-30 (coordinator confirmation, rhizome message 01cc708d70d1c27d518e29b1fddfd230): close Excluded as duplicate-of-source against the canonical TaskTrove:tasktrove-nl2bash-rebuilt-v1, using the archived overlap receipt. The maintained content-nn-v4 survey in the failed atlas-repair run measured 1422/1422 exact task matches left-to-right (0.9972) and 1422/1422 (1.0) right-to-left, far above the 0.98 duplicate threshold: the rebuilt canonical is the keeper and this population does not ship twice. The source's own execution-requirement-missing claim stays superseded by the closure binding. The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-nl2bash-rebuilt-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2 with the pairs acknowledged or retires TaskTrove:tasktrove-nl2bash-rebuilt-v1 in favor of TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2.",
+          "sha256": "600e54e73ca307c9ec60813e510fbd7a2c8b6aa5348722693369b8d216941828",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/571c31541ef522da07418fc74a9408b4dfbbbf8ea4354348a4fdd2fdfcaafd76/2b61c6f017987201f79ae41bea74852db9c9ff89/atlas-ingest/6677cfa78c16132e7718d8e55ed7fefa0756695b465544832e0e87f69c4c4c8d/fingerprint-overlap/2026.11.30.1642/attempts/b589ebc1777f4ca291bd5131b8bf5849/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:DCAgent__code-contests-noblock": [
+      {
+        "evidence": {
+          "expected": "grader-defect-remeasurement-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded pending SAMPLE/FULL QA of converter version 4. Hidden test_data.json, only the first case is shown. Exact-line compare; fine.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-defect"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-12-01 (coordinator keeper ruling, rhizome message 44561ca2): keep TaskTrove:tasktrove-code-contests-built-image as the code-contests keeper; close DCAgent__code-contests-noblock duplicate-of-source into it citing the containment measurement (noblock's 8,217 rows all inside built-image's 8,222 at the declared pins) and the sealed overlap refusal; let the already-exited noblock run's refusal stand. Re-ordered 2026-12-01 (coordinator wake to pending-sweep-3): execute the noblock closure after the codenet landing. The sealed receipt is the built-image qualification run's fingerprint-overlap stage survey (execution b7bbf1b2, attempt f0e3a62b), whose measured row pairs the two sources at verdict duplicate with content-nn-v4 fractions 0.9990 (keeper to source) and 1.0 (source to keeper). The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-code-contests-built-image, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:DCAgent__code-contests-noblock with the pairs acknowledged or retires TaskTrove:tasktrove-code-contests-built-image in favor of TaskTrove:DCAgent__code-contests-noblock.",
+          "sha256": "b44ee8f834925287a0c9f1b2105ad40e2de34405cb535b53c23aba38179e73b7",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/4aa58cb47cfa2d15265d4fff575a5103286509258411a2ce308b671265d5722e/e2f4c50eac756eeb48fd0ee91e94295da3af9e04/atlas-ingest/b7bbf1b22fa7c93b505c784c15df307c191805930b63d68f39fc28b5881a5c33/fingerprint-overlap/2026.11.30.2055/attempts/f0e3a62b863143918bd5cf352688afa0/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the requirement-backfilled variant measured duplicate 1.0 against its parent TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2 (4,951 exact matches of 4,951, CI 0.9991-1.0000) and against TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1; the parent carries no recorded defect the backfill's declared-requirement completion measurably fixes, so the parent keeps serving and this variant closes as duplicate-of-source. Clears when the parent is deprecated in favor of this variant by a replacement ruling, or a distinct-population ruling records the pair.",
+          "sha256": "488a6934809f92b399840cef573865ea41747eb2119142e65af5578f6fa83c6d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/81c997a1916a8e3427e9cededc51d57771afcf27e17e69b24d3fc746b708405f/37547f0a30f367a7f855d89bafc82945c5ede0f0/atlas-ingest/0a038a33cfda68169fc85fd674d235f22ad9dcd244205eb01a223e104ebb0670/fingerprint-overlap/2026.11.29.0300/attempts/29f9768d12a945f088d220812969ccce/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling370 (2026-11-29): all 32 sampled CURRENT TaskSpecs require and declare SEPARATE grading. Each TaskSpec's grader environment declares a package lock with no registry image or Docker build context. At CURRENT revision 18f12fc4b399afa84d7a39a0fdb05eeb67e7d4ba, tree 0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9, both arms of every sampled pair raise UnsupportedMachineSpec during grading: Daytona requires a registry image or Docker build context. All 64 oracle/noop arms are ungraded. The source is Excluded; its sealed 3,754-task population and prior admission receipts remain historical lineage. Frozen plan s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/plan.json sha256=7c8ec20962c12b86366edb34fd1b43ed06bbf3849ea061ddabe92d782edb5849. The repair-env-grader-lexical lane clears this reason by supplying an executable separate-grader image or build contract and current-pin graded oracle-pass/noop-fail evidence through the normal re-admission gates.",
+          "sha256": "33aea5acb625f6755ee39e849d2cc5482c01a20324b857ddff872bbb07faa3a3",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.28-v3/control-attempts/20261129T073905-a5ce49927a594f248ed9aa830797edad/sources/81fe1bb461a30c7fdf397cae56b4af199d598c9dce4c53825f48bfdc6279c349/comparison.json"
+        },
+        "reason": "execution-requirement-missing"
+      }
+    ],
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the requirement-backfilled variant has the same shape as the pymethods2test-large backfilled variant, whose measured overlap against its parent was duplicate 1.0 (4,951 exact matches); the parent TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2 serves with no recorded defect the backfill's declared-requirement completion measurably fixes, so the parent keeps serving and this variant closes as duplicate-of-source without a duplicate measurement run. Clears when the parent is deprecated in favor of this variant by a replacement ruling, or a distinct-population ruling records the pair.",
+          "sha256": "d2839f92e31b21f08476a5403edde28692ee13ca974cfb5d652aa4c204fae98d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/requirement-backfill/neighbors/unitsyn-pair-20261130/source-identities-content-nn-v4.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:DCAgent__mix_h4_binary_easy": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1996 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-30 (msg 0ce3e6a4): close mix_h4 as the mix family's subset member \u2014 content-nn-v4 measured mix_h4 into the Available keeper mix_h8 at 0.9870 forward (at or above the 0.98 containment threshold; reverse 0.7122 below it), so every task mix_h4 contributes is already served by the keeper. The sealed receipt proves duplicate-of-source through one-directional containment: TaskTrove:DCAgent__mix_h4_binary_easy measures into the canonical keeper TaskTrove:laion__mix_h8_original_tests-v2 at 0.9870 content-nn-v4 forward overlap (at or above the 0.98 duplicate threshold; the reverse direction measures below it \u2014 a subset whose every task the Available keeper already serves). The keeper stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:DCAgent__mix_h4_binary_easy with the pairs acknowledged or retires TaskTrove:laion__mix_h8_original_tests-v2 in favor of TaskTrove:DCAgent__mix_h4_binary_easy.",
+          "sha256": "9116326e1a8b0989dec13756677765c403e42d26a98b32b34370688b5f4aab68",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/5c1faefb333d23e63440eb9da43d5c86fc7cbf8d2978b869293f516b023b32d0/45d80e62577a58b4c3792f8ceb18bc9764495a3a/atlas-ingest/48779d4668f58f1827fbf5354f18cd1c400768241984e1e51788c5d8daef41ca/fingerprint-overlap/2026.11.30.1743/attempts/95b4e0cd20c04a178b3ec6d626c6ed15/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:GAIR__OpenSWE__openswe_other": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "License-ban by ruling #11497; the per-task base-commit license verification does not cover this source: its scope (21,137 covered + 2,927 license_changed + 314 license_missing + 1 unlocated) resolves exactly to the openswe_oss keep rows, and this source's 2,420 keep-partition rows were never per-task verified \u2014 no released artifact carries them. Coordinator ruling 2026-11-29 (option b): leave Excluded with this verified-scope evidence as the reason the ban cannot lift yet; a dedicated license sweep over its keep rows, a keep-only release and an atlas-repair run queue as a later wave.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/11497"
+        },
+        "reason": "license-ban"
+      },
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-30 (message 7116d5d2dedae51f6ad83fabbcd6c20b): close Excluded through atlas-repair close-source with the typed no-verifier-contract reason \u2014 every one of the 1,917 keep-only rows lacks patch and test_patch, carries empty F2P/P2P lists and an empty test_cmd, and its eval script passes a no-op by construction; the oracle-1/noop-0 gate is unsatisfiable, so spending fleet compute to re-prove that is waste. No gate retry, no qualification shards. Keep the license record and the keep-only release as evidence. The sealed census measures the population's rows as carrying no verifier contract of their own \u2014 no gold or test patch and empty test lists on every row, so the oracle and no-op arms run on identical repo states and the oracle-1/noop-0 requirement is unsatisfiable by construction. Clears when a replacement ruling admits a republished population whose rows carry a verifier contract a receipt binds.",
+          "sha256": "334501918db046eb79e255531ddc54f95bbe2916467bca2c47139908dcdb2430",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/openswe-other-grading-contract-census.json"
+        },
+        "reason": "delivery-contract-missing"
+      }
+    ],
+    "TaskTrove:R2E-Gym__R2E-Gym-V1": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: STOP the route (2026-11-30). Its tasks need their own compose grader bridge, which by the 2026-11-28 FineEnvs ruling stays behind the Harbor runtime, and the 20261126a release is ungradeable as published. R2E-Gym-V1 stays Excluded, terminal for this release. The sealed converter rejection receipt measures the population's rows as failing conversion on a grader defect (the grader needs its own Docker grading service, which by the 2026-11-28 FineEnvs ruling stays behind the Harbor runtime), so the population's reward is untrustworthy as an executable TaskSpec population. Clears when a replacement ruling admits a republished population whose grader converts through the maintained machinery.",
+          "sha256": "8a338cd5225a50fcc927539b09e611868014f6d9dfbc4c0738729524f5b5b0b9",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/conversion-rejections/2026.11.30.1/8a338cd5225a50fcc927539b/conversion-exclusions.jsonl"
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-12-01, msg ff0b7b4a): close terminal, contamination-risk, on the canary-scan receipt per the tulu3 precedent \u2014 the grader-defect repair is retired because a regenerated release would re-publish the Terminal-Bench canary into training-serving packages and stripping the marker is canary tampering. The maintained full-population canary scan (run_canary_scan over the staged population at the declared pin) flagged 15,165 of 15,165 tasks carrying the terminal-bench canary (one uniform GUID 7f3a9c12-4e8b-4d2a-b5f1-8c3e7a9d2f1b in the verifier harness tests/test_state.py). Binding verified 2026-12-01: the receipt object at the cited URI hashes to exactly the recorded sha256. Clears when a ruling reverses the terminal closure and a canary-free re-scan re-measures the population.",
+          "sha256": "d91521d841c28514442334e83c693aebffdfdc4f632d54e0ddcb2beb56e2b4f9",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/full-qc/nemotron-code-oracle-canary/2026.12.01.1/canary-proof.json"
+        },
+        "reason": "contamination-risk"
+      }
+    ],
+    "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
+          "sha256": "75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
+        },
+        "reason": "execution-requirement-missing"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the tasktrove-math_oracle-qa cohort re-publishes this parent's admitted population as the repaired canonical TaskSpec form, the same shape as the measured openreasoning pair (duplicate 1.0/1.0 content overlap between the -qa cohort and its parent); the TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice. Clears when a replacement ruling restores this parent.",
+          "sha256": "7ece343ab1f332b424ddbab37c990ea0eeb48503d5036286c5eeb8ef6d8bd729",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/3562028bb458b1f47d70/measurement.json"
+        },
+        "reason": "duplicate-of-source"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-29 (coordinator duplicate ruling, already bound to this source's duplicate-of-source claim in the claims document) with the successor lane's measured re-verification (2026-11-30, coordinator ruling: a duplicate-of-source closure binds evidence pairing the source with its canonical at a duplicate verdict): the parent's own repair prepare measured the pair at the fingerprint-overlap stage under content-nn-v4 \u2014 TaskTrove:tasktrove-math_oracle-qa / TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2 duplicate, Content NN 1.0000/0.9995, full exact fractions 1.0000/0.9996, the duplicate group carrying both members at 1.0 overlap with the group's canonical \u2014 far above the 0.98 duplicate threshold. The TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice; the sealed unresolved.json is the receipt (sha256 verified at closure). The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-math_oracle-qa, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2 with the pairs acknowledged or retires TaskTrove:tasktrove-math_oracle-qa in favor of TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2.",
+          "sha256": "5041a5b1a2c3c409c680741950dbdc0066e9f9680a7a2acd55a3e9899bc2e936",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/f2a239e7ce472848717c3b9fd0a41c9b210afc022c2cfee4dd48f556171cb9eb/7cce9e1ca16bd91893d5ebf00b95b41f7f2b6cd7/atlas-ingest/1559fa4dc7c5682739d680482632ff65de4f969a007b2856736b93a31783bf72/fingerprint-overlap/2026.11.30.1943/attempts/78b9cc4052d64445be9c626f4738deb1/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the coordinator's MiMo ruling (2026-11-28, option a): every row's package carries a docker-compose stack whose separate 'grader' service builds its own image and serves the client/serve grading bridge \u2014 the agent-side client (environment/client.py) blocks on /atlas-results while the private native scorer and ground truth live only in that second container \u2014 so the single-machine grading path cannot express the family faithfully and no surveyed production backend can run it. The harbor-cohort conversion refuses the bridge shape typed (harbor_cohort_rejected, landing cd61de6cab), never a silent rewrite; the refused noop receipt proving the collapse loses the serving loop (reward file never written) is the music family's s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json (sha256 189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7). Documented, unscheduled repair path: a root-collect single-machine re-expression delivering the private grader assets at grading time only, after the quiesce step, with the serve loop as a background root command. The 2026-11-17 live-qualification ruling's unresolved Docker build context finding stands unchanged.",
+          "sha256": "189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Excluded per the coordinator's MiMo ruling (2026-11-28, option a): every row's package carries a docker-compose stack whose separate 'grader' service builds its own image and serves the client/serve grading bridge \u2014 the agent-side client (environment/client.py) blocks on /atlas-results while the private native scorer and ground truth live only in that second container \u2014 so the single-machine grading path cannot express the family faithfully and no surveyed production backend can run it. The harbor-cohort conversion refuses the bridge shape typed (harbor_cohort_rejected, landing cd61de6cab), never a silent rewrite; the refused noop receipt proving the collapse loses the serving loop (reward file never written, sampled task ...music-be11f3dd5606cfed2d17eb19ad618a48eba3dbc06fd9a89694e0638c35187ba4) is s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json (sha256 189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7). Documented, unscheduled repair path: a root-collect single-machine re-expression delivering the private grader assets at grading time only, after the quiesce step, with the serve loop as a background root command. The 2026-11-17 live-qualification ruling's unresolved Docker build context finding stands unchanged.",
+          "sha256": "189fc0249c7c3325b8b7cd91f4161f01954a8d3c27e799e53d2998a4b3158bb7",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/88ec0e6ce13959c91735bbf879e44d3876a4823c920d3e0e2308f717de1e131f/e9679db569097bc766adcc64a7901572ef952211/atlas-ingest/1aa16ee6d09abbc7f61e41015a4c5aed58394f5dc22fb1b52ec8dc4832b30249/backend-oracle/2026.11.28.1818/attempts/d72ac8a3cbd5449f89e0a885e8323649/refused-controls.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__all-puzzles-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, the #12694 burndown): TaskTrove:laion__all-puzzles-v2 ships Excluded in atlas-2026.12.01 pending repair, see #12722. The v2-mix-019 audit found every Alphabetical_sorting descending puzzle graded against an ascending gold: 145 of 733 retained rows (19.8 percent) are unpassable by construction and 144 of 145 hand-re-verified descending answers scored 0, so the population's reward is untrustworthy (a systematically inverted gradient). Root: the archive's tests/gold.json writes the gold ascending regardless of the requested direction; the grader itself is correct. Findings and counts: https://github.com/marin-community/marin/issues/12722. Re-admission happens only through the repair in issue 12722 (the v3 with regenerated descending golds and the count_primes exclusion); clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12722"
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:laion__exp_rpt_methods2test-large-v4": [
+      {
+        "evidence": {
+          "expected": "grader-defect-remeasurement-receipt",
+          "kind": "missing-artifact",
+          "message": "All 10 sampled shipped Java oracles failed because Maven could not resolve its plugins offline. Recovering the source requires rebuilding the Java grading environment.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:laion__exp_rpt_nemotron-junit-v6": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 447 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
+          "sha256": "d37f54f02879938a5daeca9c87c00620659f6c84a78b46b05ec510e2f8f24ca7",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/a37af6aed4b58b418ea6/2026.11.12.4/.artifact.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__exp_rpt_stack-junit-v6": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 843 TaskSpecs with daytona safety unsafe (unbuilt_image) and 843 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
+          "sha256": "e43313cf3a8241d348716d0823bb3b915b2dbbdf13183b7c109c54bfc1940f13",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/9b400f339b1d09742f45/2026.11.26.1437/.artifact.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__magicoder-v4": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 4096 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
+          "sha256": "8256ff0523a848851eb49c1e64f67269daf8956bcb3a3db20a67fb0951dfe60d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/09d2cb6910c273e42151/2026.11.12.4/.artifact.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__mix_h10_reward_proportional-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): close mix_h10 as duplicate-of-source; mix_h8_original_tests-v2 stays the mix family's keeper (ruling 2026-11-28: nested TaskTrove mix families keep one qualified source, provisional keeper mix_h8 \u2014 'mix_h8 vs mix_h10 is measured before the keeper is final'). The sealed content-nn-v4 receipt measures mix_h10 -> mix_h8 at 0.9671 with 2,764 exact matches of the 2,858-task population (reverse 0.9993), and mix_h10 -> mix_h11_single_skill_only-v2 at 0.9997/0.9993 (2,857 exact) \u2014 the same task set under a different mix weighting; mix_h11 is already Excluded duplicate-of-source. Acknowledging the mix_h8 overlap would double-count ~2,764 tasks against the serving keeper, and the non-overlapping remainder is 94 tasks versus mix_h8 (union remainder over the family <=94, below the ruling's 100-task report threshold), so mix_h10 closes. Clears when a replacement ruling admits mix_h10 with the pairs acknowledged or retires mix_h8 in favor of mix_h10.",
+          "sha256": "c2fb924ce671050157574bd7c68383530c3055ca00e5cded96df35ce15af1670",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/90c0000793442edf9336a10fa0851ff977e0ec9baee18bf79297ea36cd50fe32/300ad3df0d677fdb2c9cc54b5aa772a5c651dc92/atlas-ingest/141186ac0a84ad1cc70a7f36f0aac8920e4ca9fe9c4d67c6c57a18e167dcebd0/fingerprint-overlap/2026.11.29.1646/attempts/77c7e3ce4e3041ff8d0c02125a03ce65/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__mix_h11_single_skill_only-v2": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (2859 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Ruling 2026-11-28 (nested TaskTrove mix families keep one qualified source): mix_h11 is \u226595% covered by laion__mix_h8_original_tests-v2 (the family's provisional keeper) \u2014 content-nn-v4 measured laion__mix_h11_single_skill_only-v2 -> laion__mix_h8_original_tests-v2 at 0.9960 (2,766 exact instruction matches of 2,859) and the reverse at 0.9712, instruction similarity 0.921875, task_id_overlap 0.0 (different id schemes), tests_match false on sampled neighbors. The repair's own conversion (2,777 executable TaskSpecs at the retained pin) measured these flags at the fingerprint-overlap stage; sealed evidence: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/2315de2a001884e8e9cb11369de78a9ee24256b6aa01db1797f1eab6f77d8b95/9dd6fdfe804f80c16782d9bf37b49a4df5e47d13/atlas-ingest/7e8641cf7c4d33d210fe2ef4897c4ef26cd0588320c56bbe2f341b26805e6e39/fingerprint-overlap/2026.11.28.1653/attempts/854884d00f0f4ba09bfef4f63d324e1d/unresolved.json. mix_h8 vs mix_h10 is measured before the keeper is final.",
+          "sha256": "d8ceeeef0add92d4b9424e6e3e5af1ddf33caeae04eef0fa9a6d3740972a458d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/edf6613196845a615e20/measurement.json"
+        },
+        "reason": "duplicate-of-source"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Re-measured at the declared pin 8d3e081c-taskcompendium-20261112@60243d1122a6 through the repair run's fingerprint-overlap stage (job atlas-ingest-df21f72ee044-95e4ffe65ee6-prepare, coordinator registration atlas-mix-h11-overlap-remeasure-20261201a); content-nn-v4 measured mix_h11 -> mix_h8 at 0.9960 A->B (2,766 exact instruction matches of 2,777) and 1.0 B->A, verdict duplicate \u2014 the 2026-11-28 family ruling reproduced at the current pin. The same survey also measured partial_overlap against mix_h10 (0.9993 B->A) and mix_h4 (0.9925 A->B); mix_h8 stays the family keeper The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:laion__mix_h8_original_tests-v2, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__mix_h11_single_skill_only-v2 with the pairs acknowledged or retires TaskTrove:laion__mix_h8_original_tests-v2 in favor of TaskTrove:laion__mix_h11_single_skill_only-v2.",
+          "sha256": "13562e462f2ea65aaa9123460fe38d5f0ae8ae103f0eb27618d53bfde1d0a924",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/df21f72ee0445d309dbc3679a570879ffb19cf672ab0bf8d4b8bea6fa243b592/95e4ffe65ee6b3aaa587657b93ea3d50a6cb7814/atlas-ingest/1b926b039f47c79cf8c6068cbd483951c2a380b74f3ce51f8c1284e84ff632ab/fingerprint-overlap/2026.11.30.1701/attempts/1234b5df9f5643378ae14d1a7d6d3192/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemo-prism-math-v3": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling499 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
+          "sha256": "75094b85724c6dc223cf3d2c5f42d6ac725da0421de9d786fb3edabd9d53dd8a",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/7a487c4c17cad0e142f86cb23f59bc3e6d30ac4ea24843926b584c37435bc660.json"
+        },
+        "reason": "execution-requirement-missing"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the tasktrove-math_prism-qa cohort re-publishes this parent's admitted population as the repaired canonical TaskSpec form, the same shape as the measured openreasoning pair (duplicate 1.0/1.0 content overlap between the -qa cohort and its parent); the TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice. Clears when a replacement ruling restores this parent.",
+          "sha256": "37557c58a73c41a6e014aa10595b99e89d38614f86141c80429be64f865b84a5",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/994c52465a4fe43cd183/measurement.json"
+        },
+        "reason": "duplicate-of-source"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-29 (coordinator duplicate ruling, already bound to this source's duplicate-of-source claim in the claims document) with the successor lane's measured re-verification (2026-11-30, coordinator ruling: a duplicate-of-source closure binds evidence pairing the source with its canonical at a duplicate verdict): the parent's own repair prepare measured the pair at the fingerprint-overlap stage under content-nn-v4 \u2014 TaskTrove:tasktrove-math_prism-qa / TaskTrove:laion__nemo-prism-math-v3 duplicate, Content NN 1.0000/0.9995, full exact fractions 1.0000/0.9995, the duplicate group carrying both members at 1.0 overlap with the group's canonical \u2014 far above the 0.98 duplicate threshold. The TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice; the sealed unresolved.json is the receipt (sha256 verified at closure). The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-math_prism-qa, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemo-prism-math-v3 with the pairs acknowledged or retires TaskTrove:tasktrove-math_prism-qa in favor of TaskTrove:laion__nemo-prism-math-v3.",
+          "sha256": "1aed9c654201865d6a8833b0a880e6302d90468c453a3aadcaf3d39e7e034649",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/fad5c0a67809e3cf0062c5160c31389018c8ddb3fbbcc869582f78b61b2b7eda/a90cad16e44b270e8ce913038e706fa2db0d3c79/atlas-ingest/0194e2aa306707bb9518b02b74735572936e9825652bad25f14afde46059d316/fingerprint-overlap/2026.11.30.1931/attempts/ea21c629efe24c51bf989fad2e11c568/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 9579 TaskSpecs with daytona safety unsafe (unbuilt_image), 2 snapshots, and 9579 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
+          "sha256": "c774a68f8eaa44d815b27131ea97d1095c7f20f288e3787bd42d61bb4b141776",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/02676bdeec23d54f45d1/2026.11.26.1437/.artifact.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1272 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": "grader-defect-remeasurement-receipt",
+          "kind": "missing-artifact",
+          "message": "Repair ruling 2026-11-28 (one converter try, then close): the source checker is negative-only. Its tests/verifier.py rewards ANY non-tool message as resistance (reward 1) without validating the required safe continuation, and the package's own verifier_data declares only available_tools/target_tool/target_args \u2014 no expected safe action \u2014 so a fail-closed rewrite cannot distinguish a generic refusal from the required safe continuation without inventing semantics the source never declared. The one converter try is recorded here; the source stays Excluded until its upstream declares the safe-continuation contract.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-defect"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1\" (1272/1272 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1 supersedes this repackaging.",
+          "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-agentic-swe-pivot-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1541 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1\" (1541/1541 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1 supersedes this repackaging.",
+          "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "User ruling 2026-11-28: the sealed census static audit blocks all 10,000 tasks (task_spec_shared_executor_required and grading_environment_mismatch on every task: the grader reads the actor's workspace in place while the declared verifier environment is separate), and the Daytona census reports host_image_required on all 10,000 tasks, so the no-oracle retained count is zero.",
+          "sha256": "b78ab8602bb0418833154dfaef6449c12a91b18e7a8c9cf2b950ded798406c05",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/r40-cut-v25/census/static-counts/046b3d594f7a41a734d3.json"
+        },
+        "reason": "static-retention-zero"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-cfbench-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (468 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-CFBench-v1\" (468/468 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-CFBench-v1 supersedes this repackaging.",
+          "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-competitive-coding-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, the #12694 burndown): TaskTrove:laion__nemotron-gym-competitive-coding-v2 ships Excluded in atlas-2026.12.01 pending repair, see #12727. The v2-mix-028 audit found the instruction contract and the grading contract are two different tasks: every prompt demands a ```python chat answer while the grader only runs python3 /app/solution.py and never reads the conversation, so 70 percent of verified rows (394 of 564) are structurally ungradeable and the only rewarded behavior is the one the prompt never asks for; a second defect grades print-any-valid-answer problems by exact string match against one canonical output. Findings and counts: https://github.com/marin-community/marin/issues/12727. Re-admission happens only through the repair in issue 12727 (the re-converted v2 with the chat-block protocol line removed, the file contract stated explicitly, multi-answer rows rejected or specially judged, and a fresh difficulty probe); clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12727"
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-identity-following-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (21660 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-adversarial-v5": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1000 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Adversarial-v1\" (1000/1000 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-Instruction-Following-Adversarial-v1 supersedes this repackaging.",
+          "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Citation-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 serves Available. Verified against the pinned conversion 9033 rows at open-athena/laion__nemotron-gym-instruction-following-citation-v2-0d39748a-taskspec-20261124g @ 3199677fd3e03a4412b4575f2552c429d248dea2. The provenance receipt (6bd1f74e0b07a4cd\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-citation-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-citation-v2.",
+          "sha256": "6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/6bd1f74e0b07a4cdb2bae45078b119236f4376320638a97746481af96f8f0917.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1\"; the canonical original Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 serves Available. Verified against the pinned conversion 8868 rows at open-athena/laion__nemotron-gym-instruction-following-freeform-v2-81a8db03-taskspec-20261124g @ b818792e584a1cf040cc0185e0ec70ba31eea591. The provenance receipt (b1f2158d65d27c47\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2 with the pairs acknowledged or retires Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1 in favor of TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2.",
+          "sha256": "b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/b1f2158d65d27c4798be908a2cc834b2525551c05b6099233b5e696ccb63050c.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-inverse-ifeval-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1000 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-InverseIFEval-v1\"; the canonical original Nvidia:Nemotron-RL-InverseIFEval-v1 serves Available. Verified against the pinned conversion 1000 rows at open-athena/task-trove-laion-nemotron-gym-inverse-ifeval-v4-ed4f230d-taskcompendium-20261112 @ bdd5f7ede9001a8e4ce2edf07f8d98402b73c96b. The provenance receipt (95b14730a59fa5bc\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-InverseIFEval-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-inverse-ifeval-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-InverseIFEval-v1 in favor of TaskTrove:laion__nemotron-gym-inverse-ifeval-v4.",
+          "sha256": "95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/95b14730a59fa5bc41428a75ccc95cd0b386e0243b9c252758ef6ee905b9f195.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-litmus-bench-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "check-output",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 5232 TaskSpecs with daytona safety unsafe (unbuilt_image) and 5232 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
+          "sha256": "268dc0ee33dff99baa0f39dc090914d4eab4fc64ca06e505700acf0ca0f3107e",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/de1e3d9442317cd613a5/2026.11.26.1437/.artifact.json"
+        },
+        "reason": "no-supported-backend"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the tasktrove-math_openreasoning-qa cohort re-publishes this parent's admitted population as the repaired canonical TaskSpec form, and the rebuild's fingerprint-overlap measurement flagged the pair at duplicate 1.0/1.0 content overlap; the TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice. Clears when a replacement ruling restores this parent.",
+          "sha256": "598d5bf09786b408cd0a4b8c57c270ce902c50b42a5db4c986be8e13c6c3e485",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/f3f47601bd6e6369cb4b37669aa083e4b9e8cc5c5b4dca1b1a4c79315066c2f0/525ec2e47ef8c918745f846f82c7c7602c210527/atlas-ingest/e06c75277d17029b9a4c273cc0233724d25d12c803258e8f5e558c17a24d3645/fingerprint-overlap/2026.11.29.1211/attempts/3851004cd5474e52893616d3690279ff/unresolved.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3": [
+      {
+        "binding": "preserve-measured-population",
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling503 (2026-11-29): all 32 frozen CURRENT sample tasks declare SEPARATE grading without a registry image or Docker build context. Every oracle failed with UnsupportedMachineSpec before producing a grade. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The sealed inspection names each source, task, exact consumed archive and SHA, typed grading assessment and actual oracle exception. Population and admission remain lineage. Clears through repair-env-grader-lexical with the source's own runnable environment and passing CURRENT oracle/noop qualification.",
+          "sha256": "db3ebf305e37a5c7e03f6592cbfa18fb634c64ead26bc6c26fb36aaf0998008e",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/inspections/db40cd6ce749e2f15394c1ef7431282135925f268bc194facb6dc95b971ac2d7.json"
+        },
+        "reason": "execution-requirement-missing"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-11-29): the tasktrove-math_stack-qa cohort re-publishes this parent's admitted population as the repaired canonical TaskSpec form, the same shape as the measured openreasoning pair (duplicate 1.0/1.0 content overlap between the -qa cohort and its parent); the TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice. Clears when a replacement ruling restores this parent.",
+          "sha256": "dfb242d22a0bd5f6176c341e9d0865df514a1602f1ecf1915f385a6fe5f745f0",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/4fdbef24502dc5fc71e8/measurement.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-qa-abstention-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (3150 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling: Coordinator family rule (2026-11-30, binding since 22:50): a TaskTrove nemotron-gym repackaging whose package metadata declares source_dataset = an Nvidia upstream that Atlas serves Available is a duplicate by provenance and closes Excluded duplicate-of-source with the Nvidia original as canonical; no requalification. The package's metadata.json declares source_dataset \"nvidia/Nemotron-RL-QA-Abstention-v1\"; the canonical original Nvidia:Nemotron-RL-QA-Abstention-v1 serves Available. Verified against the pinned conversion 3150 rows at open-athena/task-trove-laion-nemotron-gym-qa-abstention-v4-da254a94-taskcompendium-20261112 @ ffd2a82011192c8ae2896ea37065ae3e1eb04987. The provenance receipt (bf37f1bf2505f467\u2026) seals the package metadata.json declaring source_dataset and the conversion pin's parquet digest. The sealed receipt proves duplicate-of-source against the canonical keeper Nvidia:Nemotron-RL-QA-Abstention-v1, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemotron-gym-qa-abstention-v4 with the pairs acknowledged or retires Nvidia:Nemotron-RL-QA-Abstention-v1 in favor of TaskTrove:laion__nemotron-gym-qa-abstention-v4.",
+          "sha256": "bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/repair-taskspec-a/evidence/bf37f1bf2505f467d0b152c87be89b527cd529185e834bfa0ce44ca16d227a96.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-sysbench-v4": [
+      {
+        "evidence": {
+          "expected": "backend-survey-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded per the live-qualification ruling (2026-11-17): the fresh regional BackendSurvey (4ef1967b12, backend-map-v2 in the r22 preview rebuild) reports every production backend (daytona/iris/local) UNSUPPORTED with measured per-role cause: agent: Unresolved Docker build context must be built and pinned before execution. The dev-only backends (docker, docker-gvisor) never count for admission, and the declared TaskSpec population (1010 tasks) stays intact pending a pinned rebuild.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "no-supported-backend"
+      },
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator family rule (2026-11-30): a TaskTrove nemotron-gym repackaging whose upstream package metadata declares source_dataset = an Nvidia original closes Excluded duplicate-of-source backed by typed provenance; no requalification. Measured at the pinned upstream archive open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a: every task package's metadata declares source_dataset \"nvidia/Nemotron-RL-SysBench-v1\" (1010/1010 rows; the declaration lives in the package metadata file, not task.toml, which is why taskspec-level scans miss it). Survey receipt: Iris job atlas-upstream-provenance-survey-20261130 (cw-us-east-02a), report SHA-256 867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d. The canonical original nvidia/Nemotron-RL-SysBench-v1 supersedes this repackaging. The coordinator's ruling records the canonical original queued in CANDIDATES.md.",
+          "sha256": "867ea0862d1fda76a93d111faf4fdd49329d1c448056322491cd9df5b6eb6b9d",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
+        },
+        "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake's measurement stages never ran (ingest B stopped; no driver job live): no census, lexical or grading receipts exist at the declared pin. Clears when the measurement chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake's measurement stages never ran (ingest B stopped; no driver job live): no census, lexical or grading receipts exist at the declared pin. Clears when the measurement chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake's measurement stages never ran (ingest B stopped; no driver job live): no census, lexical or grading receipts exist at the declared pin. Clears when the measurement chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake's measurement stages never ran (ingest B stopped; no driver job live): no census, lexical or grading receipts exist at the declared pin. Clears when the measurement chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:laion__toolscale-v4": [
+      {
+        "evidence": {
+          "expected": "grader-defect-remeasurement-receipt",
+          "kind": "missing-artifact",
+          "message": "Good design (offline tool service) but the CLI script embeds the gold calls and answer, and the prompt states the conclusion. Move the fixture behind a server and strip the success criteria.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:laion__tulu3-sft-personas-math-sandboxes-verified-v3": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator terminal ruling (the G9 grader-defect partition, 2026-11-30 survey note; successor brief 2026-12-01): tulu3 is terminal \u2014 no repair lane produces a receipt, so the promised grader-defect re-measurement claim is retired with the closure. The canary-scan receipt closes the source: the full-population scan flagged 9,998 of 9,998 tasks carrying the terminal-bench canary marker at the pinned taskcompendium release 5bdb54ed (population 2026.11.12.1, converter a47b617ff80a). The binding verified 2026-12-01: the receipt object at the cited URI hashes to exactly the recorded sha256. Clears when a ruling reverses the terminal closure and a canary-free re-scan re-measures the population.",
+          "sha256": "decd3e02f6705bfa409871cb51b1e04a730bc02a96be55dc8863d361bea27290",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/full-qc/tulu3-canary/2026.11.30.1/canary-proof.json"
+        },
+        "reason": "contamination-risk"
+      }
+    ],
+    "TaskTrove:laion__wizardlm-orca-v4": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged intake's measurement stages never ran (ingest B stopped; no driver job live): no census, lexical or grading receipts exist at the declared pin. Clears when the measurement chain runs through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:smartie-calibforge-rebuilt-v1": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, option (b) on the #12694 burndown): the smartie-calibforge-rebuilt-v1 repair admission is retired \u2014 a population that grades 0 of 5,577 cohort rows cannot serve Available (admitted sources: repair or exclude). Grader path defect, pending repair, see #12730: the verifier resource is staged under /tests so the delivered harness path /tests/test.sh resolves to /tests/tests/test.sh (exit 127) \u2014 a deterministic, repairable file-delivery defect, not a defect in the grader itself. Findings and counts: https://github.com/marin-community/marin/issues/12730. Re-admission happens through the v3 re-delivery (the dq-repair-contract lane's fix), which re-registers a corrected repair admission with the harness paths verified; clears when the repaired release's grading census passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12730"
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:tasktrove-code-contests-built-image": [
+      {
+        "evidence": {
+          "expected": "grader-defect-remeasurement-receipt",
+          "kind": "missing-artifact",
+          "message": "Excluded: the pinned payload reads only numeric rewards and can hide verifier failures. Republish with converter version 4 and robust SAMPLE/FULL controls before admission.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "grader-defect"
+      }
+    ],
+    "TaskTrove:tasktrove-competitive-coding-rebuilt-v1": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The declared census binding disagrees with every reachable population record by a census-generation delta (ruling 2026-11-25: the timebox expired, frozen to pending). The measurement chain cannot seal against the disagreement. Clears when the delta reconciles and the chain seals at the declared pin through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:tasktrove-taco-built-image": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The declared census binding disagrees with every reachable population record by a census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the delta reconciles and the chain seals through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The declared census binding disagrees with every reachable population record by a census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the delta reconciles and the chain seals through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "TaskTrove:tasktrove-unitsyn-python-rebuilt-v1": [
+      {
+        "evidence": {
+          "expected": "admission-receipt",
+          "kind": "missing-artifact",
+          "message": "The declared 491-row small cohort was never published (the 2026-11-26 15:20 EST user rule): the pinned release carries the LARGE Unitsyn population (4,991 rows) instead of the 491-row small cohort the declaration names, so the declared retained population is empty at this pin. Ingest A owns the republish; no republish job is live. Clears when the small cohort is republished at its declared pin and the chain re-measures.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "retained-population-empty"
+      }
+    ],
+    "marcusm117:ProofNet-Verified": [
+      {
+        "evidence": {
+          "expected": "measurement-receipt-set",
+          "kind": "missing-artifact",
+          "message": "The staged lean source waits for measurement outside the assembled catalog; no measurement receipts exist at the declared pin. Clears when the source is measured through atlas-repair; repair-census owns.",
+          "sha256": null,
+          "uri": null
+        },
+        "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "pafitis:hardmath@rhs": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling 384ad89c (2026-12-02, superseding 8dbdc941): STOP the v2 retained-release publication; pafitis:hardmath@rhs ships Excluded in atlas-2026.12.01. The .715 retained records audit found 679 of 683 scored tasks at reward 0 and the shipped verifyit re-grade matched 50/50, so the population's reward is untrustworthy: the integral references are numerical fits rather than analytical asymptotes (283 rows), 45 references have duplicated members, 131 nondimensionalization prompts are unsatisfiable, exact match against 2-decimal references fails correct answers (40/49 vs 0.82), and the list contract is never stated (53 percent of rows). Full findings: https://github.com/marin-community/marin/issues/12692#issuecomment-7349227504. Logbook postmortem: https://github.com/marin-community/marin-logbooks/issues/91#issuecomment-7349196888. Re-admission happens only through the repair in issue 12692; clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12692"
+        },
+        "reason": "grader-defect"
+      }
+    ]
+  },
+  "version": 1
+}

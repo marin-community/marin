@@ -1,0 +1,62 @@
+{
+ "source_id": "Nemotron:Nemotron-Cascade-2-RL-data/MOPD",
+ "upstream": {
+  "repository": "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1",
+  "revision": "71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d",
+  "path": "tasks.parquet"
+ },
+ "intended_use": [
+  "train"
+ ],
+ "converter_module": "experiments.post_training.task_curation.datasets.cascade2_mopd_improve",
+ "cluster": "cw-us-east-02a",
+ "mode": "improve",
+ "improvement": {
+  "changes": [
+   "ruled-row-exclusion"
+  ],
+  "evidence": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1@71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d/improvement-lineage.json"
+ },
+ "carry_forward": {
+  "receipts": {
+   "stage-upstream": [
+    {
+     "uri": "hf://datasets/nvidia/Nemotron-Cascade-2-RL-data@05bbaf03bac608e804efc86c5f8bf99844f2d197/MOPD/train.jsonl",
+     "sha256": "a0a5e7619832317519ef593645a182d65a2806ef4408d7426ca18507bc0588dc"
+    }
+   ],
+   "convert": [
+    {
+     "uri": "s3://marin-us-east-02a/marin/rl-semantics/converted/nemotron-cascade-2-mopd-ec4cc0fe604747ee/2026.11.12.1/manifest.json",
+     "sha256": "03b7f751c9ea9bb736c19292e4b5236a4d0529098b4f5a37e6756c2e1069d4fa",
+     "outputs": {
+      "manifest": {
+       "uri": "s3://marin-us-east-02a/marin/rl-semantics/converted/nemotron-cascade-2-mopd-ec4cc0fe604747ee/2026.11.12.1/manifest.json",
+       "sha256": "03b7f751c9ea9bb736c19292e4b5236a4d0529098b4f5a37e6756c2e1069d4fa"
+      },
+      "improve-diff": {
+       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/improve-diff-v1/improve-diff.json",
+       "sha256": "348e2c0a58dd51d2c44b770528d0af36a2072c2beb2b9aaa53543440d06c80b4"
+      }
+     }
+    }
+   ],
+   "dedup": [
+    {
+     "uri": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-retained-20261116-b-v1@7ac886010b3706345337eed86330b484111cfbf8/manifest.json",
+     "sha256": "dec5b5426aac80527800aa9e9cf9777b769b95a08836175e891d854cadc2a770",
+     "outputs": {
+      "population": {
+       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/population-v1/population.json",
+       "sha256": "47eab298be4a44feccb39b5ab557c7acfffa1405367b04a4ed21a6f344714b2b"
+      },
+      "population-stage": {
+       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/population-v1/population-record.json",
+       "sha256": "8cc3f6cf64e27fa51c069416dedbef7d2311941bef9356e7fc4f78344776a65b"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

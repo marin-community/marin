@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +27,7 @@ from experiments.post_training.task_curation.release_stages import (
     live_applet,
     package_inputs,
     package_preview,
+    publication_census,
     release_check,
     strict_audit,
 )
@@ -170,6 +172,37 @@ def _audit_fixture(tmp_path: Path, *, local: bool = True, **overrides) -> Simple
     )
 
 
+@pytest.mark.parametrize("has_population", [False, True])
+def test_audit_identity_coverage_distinguishes_excluded_inventory_from_population(tmp_path, has_population):
+    fixture = _audit_fixture(tmp_path)
+    excluded = fixture.declarations[SOURCE_B]
+    excluded["status"] = "Excluded"
+    excluded["actor_census_input"] = actor_census_input("fixture", "1", "1", 2) if has_population else None
+    fixture.served["sources"][1].update(excluded)
+    identity = identity_survey().model_copy(update={"fingerprints": {SOURCE_A: None}, "groups": []})
+    for row in fixture.served["sources"]:
+        row["duplicate_group"] = None
+        row["backend_capabilities"] = strict_audit.served_backend_row(
+            next(
+                source.model_dump(mode="json", exclude_unset=True)
+                for source in fixture.survey.sources
+                if source.source_id == row["id"]
+            ),
+            fixture.declarations[row["id"]],
+        )
+    mismatches = strict_audit.audit_served_population(
+        fixture.served,
+        fixture.declarations,
+        fixture.survey,
+        identity,
+        expected_source_count=2,
+        retained_tasks=4,
+    )
+    assert bool(mismatches) is has_population
+    if has_population:
+        assert SOURCE_B in mismatches["population-coverage"][0]
+
+
 def test_strict_audit_pass_seals_receipt(tmp_path):
     fixture = _audit_fixture(tmp_path)
     proof = strict_audit.run_strict_audit(
@@ -242,6 +275,32 @@ def test_strict_audit_dry_run_skips_browser_and_writes_nothing(tmp_path):
     assert by_name["browser-evidence"]["browser_checks"] == strict_audit.SKIPPED_BROWSER
     assert not (tmp_path / "release" / "audit").exists()
     assert _last_alert_kind(tmp_path) == strict_audit.alerts.KIND_FINISH
+
+
+def test_before_audit_checks_candidate_while_after_checks_hosted(tmp_path, monkeypatch):
+    fixture = _audit_fixture(tmp_path, local=False)
+    hosted_documents = deepcopy(fixture.reader.documents)
+    hosted_documents["api/sources"]["sources"][0]["status"] = "Pending"
+    hosted_documents["api/sources"]["sources"][0]["stage"] = None
+    hosted = _FakeReader(hosted_documents)
+
+    def transport(origin, session, query=None):
+        selected = fixture.reader if query is not None else hosted
+        return SimpleNamespace(get=selected.get, candidate_api=SimpleNamespace(close=lambda: None), session=session)
+
+    monkeypatch.setattr(strict_audit, "CatalogReader", transport)
+    monkeypatch.setattr(strict_audit, "open_paced_query", lambda *args: (lambda sql, parameters: {"rows": []}))
+    inputs = dataclasses.replace(
+        fixture.inputs, candidate_service_url="https://service.example", candidate_applet_id="fixture-applet"
+    )
+    proof = strict_audit.run_strict_audit(inputs, dry_run=True, feeds=_feeds(tmp_path))
+    assert proof["source_projection"] == "candidate"
+    assert {check["name"]: check for check in proof["checks"]}["identity-duplicates"]["status"] == "checked"
+    after = dataclasses.replace(inputs, phase="after", candidate_service_url=None, candidate_applet_id=None)
+    with pytest.raises(ValueError, match="served status differs"):
+        strict_audit.run_strict_audit(after, dry_run=True, feeds=_feeds(tmp_path))
+    with pytest.raises(ValueError, match="before phase"):
+        strict_audit.run_strict_audit(dataclasses.replace(inputs, phase="after"), dry_run=True, feeds=_feeds(tmp_path))
 
 
 def test_strict_audit_runs_browser_evidence_when_injected(tmp_path, monkeypatch):
@@ -366,6 +425,82 @@ FIXTURE_CENSUS = [
     _census_row("Marin:second"),
     _census_row("Marin:dropped", measured=False, status="Excluded"),
 ]
+
+
+def _publication_row(source_id: str, count: int, revision: str = "prior") -> dict:
+    row = _census_row(source_id)
+    binding = actor_census_input(f"fixture/{source_id}", revision, "1", count)
+    row["declaration"].update(
+        id=source_id,
+        dataset_id=binding.dataset_id,
+        dataset_revision=revision,
+        pipeline=None,
+        task_count=count,
+        actor_census_input=binding.model_dump(mode="json"),
+    )
+    row["inventory"].update(
+        dataset_id=binding.dataset_id,
+        dataset_revision=revision,
+        converter_version=binding.converter_version,
+        task_specs_sha256=binding.task_specs_sha256,
+        # Historical inventories distinguish the raw scan digest from the declared fingerprint.
+        scanned_task_specs_sha256="e" * 64,
+        retained_tasks=count,
+    )
+    return row
+
+
+def test_publication_census_replaces_targets_and_packages_the_full_inventory(tmp_path):
+    retained = _publication_row("Marin:retained", 3)
+    old_target = _publication_row("Marin:target", 3)
+    target = _publication_row("Marin:target", 5, "new")
+    added = _publication_row("Marin:added", 3)
+    declarations = {row["source_id"]: row["declaration"] for row in (retained, target, added)}
+    prior = _census_proof([retained, old_target])
+    fresh = _census_proof([target, added])
+    source = tmp_path / "prior.json"
+    source.write_text(json.dumps(prior))
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    staged = publication_census.stage_prior_census(source, digest, str(tmp_path / "staged"), "prior-load")
+    assert publication_census.stage_prior_census(source, digest, staged.path, "prior-load") == staged
+    inputs = publication_census.PublicationCensusInputs(
+        release_id=RELEASE_ID,
+        source_revision=REVISION,
+        declarations=_seal_json(tmp_path, "declarations.json", declarations),
+        fresh_census=_seal_json(tmp_path, "fresh.json", fresh),
+        prior_census=staged.census,
+        expected_source_count=3,
+        output_root=str(tmp_path / "full"),
+    )
+    proof = publication_census.run_publication_census(inputs, dry_run=False, feeds=_feeds(tmp_path))
+    assert proof["tasks"] == 11 and proof["sources"] == 3
+    assert proof["retained_sources"] == ["Marin:retained"]
+    derived = package_inputs.derive_package_inputs(proof, 3, CITATIONS)
+    counts = SourceCounts.model_validate_json(derived.source_counts)
+    assert {row.source_id: row.input.measured_tasks for row in counts.sources} == {
+        "Marin:retained": 3,
+        "Marin:target": 5,
+        "Marin:added": 3,
+    }
+    # The input artifact is write-once even when a different file has a valid digest.
+    source.write_text(json.dumps(fresh))
+    with pytest.raises(ValueError, match="already binds different"):
+        publication_census.stage_prior_census(
+            source, hashlib.sha256(source.read_bytes()).hexdigest(), staged.path, "prior-load"
+        )
+
+
+@pytest.mark.parametrize("damage", ["stale", "missing"])
+def test_publication_census_refuses_unproven_retained_population(damage):
+    retained = _publication_row("Marin:retained", 3)
+    target = _publication_row("Marin:target", 5)
+    declaration = dict(retained["declaration"])
+    if damage == "stale":
+        declaration["actor_census_input"] = actor_census_input("changed", "new", "1", 3).model_dump(mode="json")
+    declarations = {"Marin:retained": declaration, "Marin:target": target["declaration"]}
+    prior = _census_proof([retained] if damage == "stale" else [])
+    with pytest.raises(ValueError, match=r"stale population|lacks retained evidence"):
+        publication_census.compose_census(declarations, _census_proof([target]), prior, 2)
 
 
 def _package_inputs(tmp_path: Path, revision: str, **overrides) -> package_preview.PackagePreviewInputs:
@@ -503,7 +638,11 @@ def _preflight_receipt_document(revision: str, production_version: int = 41) -> 
         "production_version": production_version,
         "preview_base_version": 7,
         "package": {},
-        "evidence_before": {},
+        "evidence_before": {
+            "selected": {"load_id": "example", "snapshot_id": "example"},
+            "curriculum": [],
+            "identity_selection": [],
+        },
         "expected_sources": {},
         "browser": {},
         "api_invariants": {},
@@ -610,7 +749,7 @@ def test_release_check_preflight_dry_run_plans_without_execution(tmp_path):
     assert planned["module"] == release_check.CHECKER_MODULE
     argv = planned["arguments"]
     assert argv[argv.index("--dist") + 1] == str(package_dir)
-    staged = tmp_path / "work" / "release-check" / "release-check-preflight" / "inputs"
+    staged = Path(planned["receipt"]).parent.parent / "inputs"
     assert argv[argv.index("--source-counts") + 1] == str(staged / "source-counts.json")
     assert argv[argv.index("--oracle-inventory") + 1] == str(staged / "oracle-inventory.json")
     assert argv[argv.index("--production-version") + 1] == "41"
@@ -650,7 +789,7 @@ def test_release_check_preflight_write_delegates_and_seals(tmp_path):
     assert repo_arg == repo
     # The checker reads and writes local files: digest-verified inputs staged beside its receipt.
     work = tmp_path / "work" / "release-check" / "release-check-preflight"
-    assert receipt_path == str(work / "checker" / "preflight.json")
+    assert Path(receipt_path).is_relative_to(work / "attempts")
     for flag, ref in (("--source-counts", counts_ref), ("--oracle-inventory", oracle_ref)):
         assert Path(argv[argv.index(flag) + 1]).read_bytes() == Path(ref.uri).read_bytes()
     stage_receipt = json.loads((tmp_path / "release" / "release-check" / "release-check-preflight.json").read_text())
@@ -739,9 +878,7 @@ def test_release_check_hosted_delegates_with_baseline_and_seals(tmp_path):
     assert argv[argv.index("--revision") + 1] == str(PUBLISHED_VERSION)
     assert argv[argv.index("--expected-mode") + 1] == "public"
     baseline = Path(argv[argv.index("--baseline") + 1])
-    assert (
-        baseline == tmp_path / "work" / "release-check" / "release-check-hosted" / "inputs" / "preflight-baseline.json"
-    )
+    assert baseline == Path(receipt_path).parent.parent / "inputs" / "preflight-baseline.json"
     assert json.loads(baseline.read_text()) == _preflight_receipt_document(REVISION)
     assert "--dist" not in argv
     assert receipt_path.endswith("checker/hosted.json")
@@ -904,7 +1041,7 @@ def test_strict_audit_reads_the_serving_projection_of_sealed_rows():
         "status": "Available",
         "grading_environment": {"evidence_url": "s3://fixture/current.json"},
     }
-    pending = {"status": "Pending", "stage": strict_audit.PendingStage.BACKEND_PROFILE_PENDING.value}
+    pending = {"status": "Pending", "stage": strict_audit.PendingStage.BACKEND_PREPARATION_PENDING.value}
     assert strict_audit.served_status_matches(pending, available)
     assert not strict_audit.served_status_matches({"status": "Pending", "stage": "Snapshot repair queued"}, available)
     assert not strict_audit.served_status_matches({"status": "Excluded"}, available)
@@ -936,3 +1073,24 @@ def test_package_preview_records_the_fix_forward_checkout_beside_the_cut(tmp_pat
         _package_inputs(tmp_path, cut), dry_run=False, repo_root=repo, feeds=_feeds(tmp_path)
     )
     assert (proof["source_revision"], proof["code_revision"]) == (cut, head)
+
+
+def test_failed_hosted_check_retries_without_overwriting_failed_artifacts(tmp_path):
+    inputs = _release_check_inputs(
+        tmp_path, "hosted", preflight_receipt=_preflight_stage_receipt(tmp_path), published_revision=PUBLISHED_VERSION
+    )
+    failed = _FakeChecker("hosted", REVISION, passed=False)
+    with pytest.raises(ValueError, match="maintained hosted check failed"):
+        release_check.run_release_check(
+            inputs, dry_run=False, repo_root=tmp_path, feeds=_feeds(tmp_path), checker=failed
+        )
+    failed_path = Path(failed.calls[0][2])
+    failed_bytes = failed_path.read_bytes()
+    passed = _FakeChecker("hosted", REVISION)
+    proof = release_check.run_release_check(
+        inputs, dry_run=False, repo_root=tmp_path, feeds=_feeds(tmp_path), checker=passed
+    )
+    assert proof["passed"] is True
+    assert Path(passed.calls[0][2]) != failed_path
+    assert failed_path.read_bytes() == failed_bytes
+    assert json.loads(Path(proof["checker_receipt"]["uri"]).read_text())["passed"] is True

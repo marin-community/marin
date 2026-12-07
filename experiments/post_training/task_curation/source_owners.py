@@ -31,7 +31,42 @@ class SourceOwner:
     active: bool = True
 
 
+PENDING_ADMISSION_OWNER = SourceOwner(owner="pending-sweep", note="Typed build admission preparation")
+
+
 SOURCE_OWNERS: dict[str, SourceOwner] = {
+    "TaskTrove:laion__nemo-prism-math-v3": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
+    ),
+    "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator338: CURRENT execution contract lacks a Daytona image/build context; controls-v4 ungraded.",
+    ),
     "ASDiv:asdiv": SourceOwner(
         owner="no lane — license-ban by ruling #11497; lifts only by user ruling",
         note="excluded",
@@ -41,8 +76,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="admitted R41 intake; surfaces at the load",
     ),
     "AllenAI:rlvr_math": SourceOwner(
-        owner="no lane — license-ban by ruling #11497; lifts only by user ruling",
-        note="excluded",
+        owner="no lane — license-ban lifted by user ruling 2026-12-02 (#11497); admitted through the R40 measurements",
+        note="available",
     ),
     "Anthropic:hh_rlhf/harmless-base": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -185,8 +220,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="metadata exclusion",
     ),
     "Marin:forge-main-20261117": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
     ),
     "Marin:thoughtcrime": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
@@ -251,8 +286,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_rdkit": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -273,8 +309,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_lean": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -282,8 +319,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         " acknowledged; surfaces at the load",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: every task requires the"
+        " nemotron-agent stateful_python_code_exec provider; the lane owns the qualification path",
     ),
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_rdkit": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
@@ -308,7 +346,19 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "SynthLabs:Big-Math-RL-Verified": SourceOwner(
         owner="ingest B · OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
+        note="admitted atlas-2026.11.27 intake; surfaces at the load",
+    ),
+    "Tiger-lab:AceCode-89K": SourceOwner(
+        owner="ingest B · OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
         note="admitted R41 intake; surfaces at the load",
+    ),
+    "Newfacade:LeetCodeDataset": SourceOwner(
+        owner="ingest B · OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
+        note="admitted R41 intake; surfaces at the load",
+    ),
+    "Tiger-lab:StructEval": SourceOwner(
+        owner="ingest B · OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
+        note="admitted R41 eval-use intake; surfaces at the load",
     ),
     "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1": SourceOwner(
         owner="ingest B · OpenCode ses_de6edbb82ffeg8kF9ytv2hToj2",
@@ -356,15 +406,11 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119": SourceOwner(
         owner="swe-repair · ses_e15d1c017ffe",
-        note="excluded",
+        note="deprecated — superseded by the @sealed-20261124 cohort",
     ),
     "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": SourceOwner(
         owner="swe-repair · opencode ses_de7955b8",
-        note=(
-            "the oracle-admitted release chain in flight: the v3 cut (7,207/7,484) published, "
-            "the census/lexical/sample complete, the receipt+binding pending"
-        ),
-        active=True,
+        note="admitted Available via the receipt-binding admission; the six sealed receipts bind",
     ),
     "TRL:kto_mix/argilla/distilabel-capybara-dpo-7k-binarized": SourceOwner(
         owner="by design — ban registry / rulings; nothing to burn down",
@@ -379,36 +425,38 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="metadata exclusion",
     ),
     "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator363: SEPARATE lock-only grader lacks a Daytona image/build context; 32 CURRENT pairs ungraded.",
     ),
     "TaskTrove:DCAgent__code-contests-noblock": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
         note="converter-v4 republish + SAMPLE/FULL QA (coordinator-assigned)",
     ),
     "TaskTrove:DCAgent__exp_rle_adversarial-v6": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:DCAgent__exp_rpt_nemotron-cpp": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="routes manifest v3 · sealed DECLARATIVE executed-admission route",
+        note="Available — the 2026-12-03 structured-outputs-v3 routes manifest carries its "
+        "qualification chain (grading receipt, MATCHED comparison, 32/32 probe)",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": SourceOwner(
-        owner="requirement-backfill · awaits the next preview publication",
-        note="excluded",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — duplicate-of-source by the backfilled-variant ruling (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator370: SEPARATE lock-only grader lacks an image/build context; 32 CURRENT pairs ungraded.",
     ),
     "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2@backfilled-20261122": SourceOwner(
-        owner="requirement-backfill · awaits the next preview publication",
-        note="excluded",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — duplicate-of-source by the backfilled-variant ruling (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="repair-census · ses_ddc38f71fffe",
+        note="excluded — measured environment defect: the apt snapshot fails deterministically (ruling 2026-11-29)",
     ),
     "TaskTrove:DCAgent__mix_h4_binary_easy": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -475,8 +523,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="zero-task converting (basepin wave 3)",
     ),
     "TaskTrove:laion__exp_rpt_ghactions-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_methods2test-large-v4": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
@@ -487,24 +536,29 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__exp_rpt_scaffold-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-cpp-v4": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-dockerfile-gpt5mini-v7": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-go-v5": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-jest-v5": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-junit-v6": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -515,8 +569,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__exp_rpt_stack-pytest-large-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-rspec-v4": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -543,8 +598,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-agent-calendar-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -559,8 +614,10 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Excluded by user ruling 2026-11-28 — static-retention-zero: shared-executor grading"
+        " environment mismatch plus Daytona host_image_required on all 10,000 tasks; the lane"
+        " owns the qualification path",
     ),
     "TaskTrove:laion__nemotron-gym-arc-agi-transductive-v3": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
@@ -583,8 +640,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -619,12 +676,12 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3": SourceOwner(
-        owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        owner="repair-env-grader-lexical",
+        note="Coordinator ruling503: repair the measured CURRENT separate-grader environment, then re-qualify.",
     ),
     "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
@@ -652,7 +709,12 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "TaskTrove:laion__nemotron-gym-structured-outputs-v4": SourceOwner(
         owner="ingest B · Codex 01a1e039",
-        note="admitted R41 intake; surfaces at the load",
+        note=(
+            "admitted R41 intake; surfaces at the load. Evidence recorded per the "
+            "2026-12-02 burndown ruling (marin#12718): 880 of 880 sampled rollouts score "
+            "zero reward with zero tool calls against shell-required prompts — the audit "
+            "findings and lane guidance live at https://github.com/marin-community/marin/issues/12718"
+        ),
     ),
     "TaskTrove:laion__nemotron-gym-sysbench-v4": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -704,11 +766,22 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "TaskTrove:smartie-calibforge-rebuilt-v1": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        note=(
+            "Repair admission retired per the 2026-12-02 coordinator ruling (option (b), "
+            "marin#12730): serves Excluded pending the v3 re-delivery. The verifier resource "
+            "is staged under /tests so the delivered harness path /tests/test.sh resolves to "
+            "/tests/tests/test.sh (exit 127, 0 of 5,577 cohort rows graded) — a deterministic, "
+            "repairable staging bug; findings at "
+            "https://github.com/marin-community/marin/issues/12730"
+        ),
     ),
     "TaskTrove:swesmith-verifier-repaired-v5": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        note=(
+            "re-admitted Available under the 2026-12-02 user ruling (marin#11497): MIT inherited "
+            "from SWE-bench/SWE-smith @ ea6d7173, reversing the 2026-11-30 closure that let the "
+            "aggregate card's mixed license table override the user's clearance"
+        ),
     ),
     "TaskTrove:tasktrove-code-contests-built-image": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
@@ -778,17 +851,41 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         owner="atlas-source-coverage · RLVR declarations registry",
         note="admitted at the R41 cut; surfaces at the load",
     ),
+    "GoedelLM:RL_dataset_V2/lean4_revision": SourceOwner(
+        owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
+        note="intake; P1 request-sweep row — Lean RL revision/completion, license PASS",
+    ),
+    "GoedelLM:RL_dataset_V2/lean4_completion": SourceOwner(
+        owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
+        note="intake; P1 request-sweep row — Lean RL revision/completion, license PASS",
+    ),
     "pafitis:hardmath": SourceOwner(
         owner="no lane — license-ban by ruling #11497; lifts only by user ruling",
         note="excluded",
     ),
     "pafitis:hardmath@rhs": SourceOwner(
-        owner="ingest A · ses_de826fccdffe (+ atlas-grader-reseal for the grader)",
-        note="P0 republish of the repaired variant; grader reseal in flight",
+        owner="ingest A · OpenCode ses_de6edbb89ffeqVOdgWg76ZcV3f (+ atlas-grader-reseal for the grader)",
+        note="admitted at recipe version 2; surfaces at the load",
     ),
     "project-numina:NuminaMath-LEAN": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",
         note="intake; wave 1 — license gate then conversion chain",
+    ),
+    "TaskTrove:tasktrove-math_openreasoning-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_oracle-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_prism-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
+    ),
+    "TaskTrove:tasktrove-math_stack-qa": SourceOwner(
+        owner="repair-env-grader-lexical",
+        note="Coordinator319: missing campaign oracle delivery contract; sealed sample blocked",
     ),
 }
 

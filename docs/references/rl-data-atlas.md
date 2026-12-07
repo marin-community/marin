@@ -256,6 +256,65 @@ with reasons. The QC defect types page defines the six typed defect categories
 and links each to its reviews.
 
 The default view hides QUICK, BAD, Excluded and Pending entries and folds measured duplicate/subset groups. Source cells contain only the source name and optional fold toggle. Origin/build information, dataset links and qualified overlap notes belong in Evidence/detail views.
+A release continuation validates the frozen data execution's declarations, recipe
+inputs and admitted scope. Its separately attested metadata producer runs the
+maintained proof readers against that cut. The receipt pins both revisions, the
+data tree, the complete declaration digest and the unchanged plan. A post-cut
+admission waits for the next build; it cannot expand this cut's gate scope.
+Regional workers require the exact scoped receipt. Unavailable evidence blocks
+the build.
+
+Pair reviews apply to the exact two input populations they measured. Identity
+composition selects records for the selected release before checking for conflicts. A current
+review can supersede an archived review of older inputs; the composition receipt
+retains the archived review's original document reference and review digest, plus
+a typed archival reason.
+Contradictory reviews of the same current inputs still fail publication.
+Missing current pair measurements remain blocked until a regional CPU refresh
+completes. Use `atlas-release ... identity-overlap-refresh --action prepare` with
+`--cluster`, the registered `--pair-count`, and `--output-ref` to seal the exact
+frozen scope. After reviewing that manifest and registering the job, use
+`--action submit --inputs <reference-file> --cluster <cluster> --job-name <registered-name>`.
+The worker measures only the named pairs, verifies both complete populations,
+and records its actual producer revision separately from the release's data
+revision. Identity composition consumes the complete digest-bound receipt;
+partial or foreign evidence cannot satisfy it. This refresh does not republish
+data, run QC or oracle controls, or re-embed the corpus.
+
+Embedding vectors use a shared regional cache namespace for the complete embedding
+specification. Each key binds that specification and the exact instruction-prefixed
+text. Changed model, tokenizer revision or text produces another key. Explicit
+legacy cache locations come from the frozen current and prior plans and the
+published vector producer's pinned configuration; matching
+vectors retain their original bytes when promoted into the shared cache.
+
+Use `atlas-release ... embedding-execution --action prepare --prior-plan <prior-plan>
+--cluster <cluster> --output-ref <reference-file>` to bind a cache inventory to the
+frozen corpus. Submit its registered CPU job with `--action submit-inventory
+--inputs <reference-file> --cluster <cluster> --job-name <registered-name>`.
+The receipt reports unique text keys, cache hits by location and the uncached
+remainder; it changes no vector cache. It also exports a deterministic panel of
+2,048 exact cached CPU vectors for the existing accelerator acceptance check.
+If exact caches cannot supply the complete panel, the inventory fails and
+accelerator acceptance remains blocked.
+
+When accelerator execution is authorized, use `--action submit-parity` with that
+input reference and the registered GPU job name. Acceptance still requires minimum
+vector cosine 0.999 and curriculum-area agreement 0.995. A failed check selects no
+accelerator. The CUDA numerical policy is math-SDPA with reduced-precision BF16
+matmul reductions disabled. The receipt records that policy and embedding requires
+an exact policy match. A numerical-driver continuation reuses the same sealed
+inventory panel, independently attests its producer, and verifies unchanged
+cache-key, text-rendering and routing code; it does not resample.
+After acceptance, submit the normal release graph with `--stage embed`
+and its registered job name. The graph consumes the sealed runtime selection as a
+dependency, checks the actual GPU/Torch/CUDA runtime against the receipt, and keeps
+the original data plan unchanged. The isolated embed root has a six-hour deadline,
+which also bounds its child; the H100 child uses one local worker and at most
+16 CPU cores and 128 GiB RAM. A CPU selection can instead be sealed with
+`--action select-cpu` after inspecting the inventory.
+
+
 Expand a group to inspect matching members, or enable **Show QUICK-quality,
 BAD-result, Pending and Excluded sources**. Search and filters apply before grouping; a hidden canonical
 member cannot reappear through a group. Search names, datasets or tags, select a
@@ -368,11 +427,15 @@ duplicates dropped, and the exclusion manifest.
 Every entry has a registered conversion pipeline; there is no inventory-only
 path that substitutes a declared count for conversion.
 
-Catalog publication requires a current-pin license receipt for every non-banned
-source. `Available` sources must also pass population admission checks. Licensed
-`Excluded` entries (including the folded former `Not selectable` state) can retain
-incomplete population evidence as unavailable metadata; publishing that metadata
-confers no admission. Every Excluded entry carries at least one typed exclusion
+The lifecycle inventory retains Pending, Excluded and Deprecated metadata when
+license or population evidence is incomplete. These entries contribute no payload.
+`Available` sources require a canonically passing source license receipt and
+population admission evidence for their declared use, TRAIN or EVAL. Without
+license permission, task text and samples are withheld while lifecycle metadata
+remains visible. Generic catalog snapshots still enforce their license gate.
+Lifecycle metadata grants no permission to ingest, train on, evaluate or publish
+the source's data.
+Every Excluded entry carries at least one typed exclusion
 reason with evidence; see
 [source status and exclusion taxonomy](task-curation.md#source-status-and-exclusion-taxonomy).
 
@@ -857,6 +920,10 @@ That Git path holds a registry reference. Use the
 [registry update command](task-curation.md#updating-pinned-registry-receipts)
 to archive the complete updated index, verify readback and replace its reference;
 do not insert fingerprint entries into the reference object.
+Release derivation, declaration audits and identity composition use this same
+committed reference. The release pins its bytes and verifies the archived index
+before reading each target's identity survey. Previously sealed releases retain
+their digest-pinned legacy export for reproducible resumes.
 The task-input digest binds the consumed dataset revision, pipeline, converter
 revision and the actor census's `task_specs_sha256` for that population.
 Catalog titles, counts and assessment
@@ -926,6 +993,20 @@ uv run --all-packages python -m experiments.post_training.task_curation.source_d
   --acknowledgements experiments/post_training/task_curation/source_duplicate_acknowledgements.json \
   --require-acknowledged --output source-identities-reviewed.json
 ```
+
+The maintained `atlas-release identity-exact` command measures complete MCQA
+populations with `prepare`, `submit`, and `run` actions. Repeat `--source <id>`
+twice. Preparation records the release plan and that cut's fingerprint file
+locations, SHA-256 digests and expected task counts. The registered regional CPU
+worker verifies those digests and counts before comparing the complete question,
+all options and the answer letter. It supports converted Verifyit MCQ tasks and
+native MCQA `contract.json` resources. Their declared delivery wrappers are
+removed; Unicode NFKC normalization and whitespace collapse preserve case.
+The receipt reports distinct question-and-answer matches and matching row counts,
+including repeated rows. Extraction failures are recorded per task after the
+complete population scan. The failed census then reports known-match lower
+bounds and typed unavailable residuals; it leaves exact totals unavailable.
+This measurement changes neither source status nor published populations.
 
 Omit `--manifest` when fingerprints pin complete durable S3 TaskSpec inputs.
 The pinned `source_population_locators.json` registry resolves historical opaque
@@ -1022,6 +1103,22 @@ QUICK, then source ID. Every folded member has a direct qualifying measurement
 against its canonical source. Partial overlaps remain visible as directional
 notes with evidence links, and never chain into a folded group. These display
 groups do not authorize cross-source task deletion.
+
+Exact CPU cache continuations use `atlas-release embedding-cpu`. Its `prepare`
+action records the original embedding inventory and unchanged cache-key code.
+`submit-prepare` verifies all text coverage and writes a deterministic map of the
+1,024 existing cache partitions. `submit-shards --job-prefix <registered-prefix>`
+launches 16 registered CPU jobs; partition `p` belongs only to shard `p % 16`.
+The CPU model, revision, BF16 computation, tokenizer and text keys are unchanged.
+Each job reuses existing cache batches and verifies a completed partition before
+checkpointing it. A preempted worker skips verified checkpoints and resumes its
+unfinished partitions. `submit-complete` requires all 16 shard receipts, complete coverage of the
+expected model-and-text keys, and finite nonzero vectors of the declared dimension.
+It writes the embedding execution `selection.ref.json` pointer that the release
+graph consumes to select the shared CPU cache. This creates no GPU job and
+changes neither the frozen plan nor source status. All submission modes require
+clean landed code and names registered by the release coordinator in the job
+watchdog. Obtain the approved root names and common shard prefix before submitting.
 
 ## Curriculum coverage
 
@@ -1169,8 +1266,11 @@ It requires the live source set to equal the archived set minus retired sources.
 Registered converter Use is authoritative; a benchmark marker does not override
 an explicit TRAIN Use. QC metadata updates are recorded separately from
 task-producing inputs. Changed pins require a complete public-input comparison.
-Stable task IDs must match exactly. Changed IDs require a unique bijection of
-the full public inputs, with matching content hashes, source, population and Use.
+Stable task IDs must match exactly. Changed IDs require a unique injective match
+of every current public input, with matching content hashes, source, population
+and Use. A reduced population records the omitted archived task IDs explicitly;
+its entire archived source must have uniform readiness, otherwise fresh alignment is
+required. Equal-size populations still require a complete bijection.
 Repeated public inputs also require unique pinned upstream dataset/revision/row
 identities, verified against both complete frozen TaskSpec streams. Remaining
 ambiguity or changed public inputs cannot reuse scores. The projection records
@@ -1179,7 +1279,8 @@ QA receipts keep their own input bindings.
 
 The CPU pass filters full assignment files, verifies every retained value after
 readback, and rebuilds statistics and deterministic review samples for the selected
-population. Selected-source statistics must equal the archived statistics. This
+population. Statistics for unchanged populations must equal the archived statistics.
+Reduced populations must have their current denominator and componentwise subset bounds. This
 replenishes area samples whose old candidates came from retired sources. It does
 not compute vectors or matching scores and never overwrites archived artifacts.
 Run it in the data's region with a new artifact prefix:

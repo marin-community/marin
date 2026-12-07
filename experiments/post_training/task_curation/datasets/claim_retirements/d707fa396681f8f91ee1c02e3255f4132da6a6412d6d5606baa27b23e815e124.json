@@ -1,0 +1,10 @@
+{
+  "closure_reason": "duplicate-of-source",
+  "kind": "atlas-closure-claim-retirement-v1",
+  "receipt_anchor": "598d5bf09786b408cd0a4b8c57c270ce",
+  "retired": {
+    "evidence_sha256": "db3ebf305e37a5c7e03f6592cbfa18fb634c64ead26bc6c26fb36aaf0998008e",
+    "reason": "execution-requirement-missing"
+  },
+  "source_id": "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2"
+}

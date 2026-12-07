@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "77e9bef65290f60243801f09c6260fc493f177c8",
+        "converter_version": "2026.11.13.1",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-lean-f29c3f39-retained-20261123-v1",
+        "dataset_revision": "ce90a08b301c234282338b405e87e4b2fe65e358",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/pending-burndown/20261123-lexical-v1/retained-census-b/f29c3f397e027e14617a/actor/.artifact.json",
+        "measured_tasks": 902,
+        "task_specs_sha256": "e28d1df7d35c578f95366298feef469a5fa9884664a2c8773bfd311e7eb71302"
+      },
+      "summary": {
+        "agentic_count": 0,
+        "grader_type_counts": {
+          "script": 902
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 902,
+        "single_turn_count": 902,
+        "task_count": 902,
+        "workspace_graded_count": 902
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/pending-burndown/20261123-lexical-v1/derived-contract-census/02ed292b515a46eed27c/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_lean",
+  "source_revision": "ce90a08b301c234282338b405e87e4b2fe65e358"
+}

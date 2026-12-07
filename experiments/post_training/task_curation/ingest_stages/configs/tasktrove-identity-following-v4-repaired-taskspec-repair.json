@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123",
+  "upstream": {
+    "repository": "open-athena/tasktrove-identity-following-repaired-20261123",
+    "revision": "94967dd29123f9d1274a660491b6612fbd6ebd40",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.identity_following_repair_binding",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

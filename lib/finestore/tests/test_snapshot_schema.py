@@ -19,7 +19,7 @@ from finestore.rl.curation import (
     snapshot_declaration_generation,
     source_display_name,
 )
-from finestore.rl.status_taxonomy import ExclusionReason, PendingStage
+from finestore.rl.status_taxonomy import ExclusionEvidenceKind, ExclusionReason, PendingStage, SourceStatus
 
 
 def _qualified_document(source_id: str, *, status: str = "Available") -> dict:
@@ -122,6 +122,29 @@ def test_current_form_passes_through_without_a_callback():
     assert normalized == thin
 
 
+def test_removed_stage_value_recomputes_from_evidence():
+    """The stage-cleanup era: a served Pending row whose stage the current taxonomy
+    removed recomputes its stage from receipt evidence — the stage is computed,
+    never entered — instead of refusing the whole snapshot read."""
+    document = {**_qualified_document("Marin:fixture", status="Pending"), "stage": "Snapshot repair queued"}
+    assert snapshot_declaration_generation(document) == "qualified-v1"
+    with pytest.raises(ValueError, match="supply pending_stage_of"):
+        normalize_snapshot_declaration(document)
+    normalized = normalize_snapshot_declaration(document, pending_stage_of=_stage_of)
+    assert normalized["stage"] == PendingStage.MEASUREMENTS_PENDING.value
+    assert QualifiedSourceDeclaration.model_validate(normalized).stage is PendingStage.MEASUREMENTS_PENDING
+
+
+def test_removed_stage_value_with_no_evidence_promotes_to_available():
+    """A removed-stage row whose receipt evidence no longer holds any pending work
+    is Available — the same promotion the pre-stage form applies."""
+    document = {**_qualified_document("Marin:fixture", status="Pending"), "stage": "Snapshot repair queued"}
+    normalized = normalize_snapshot_declaration(document, pending_stage_of=lambda source_id: None)
+    assert normalized["stage"] is None
+    assert normalized["status"] == "Available"
+    assert QualifiedSourceDeclaration.model_validate(normalized).status is SourceStatus.AVAILABLE
+
+
 def test_pre_stage_form_converts_only_the_named_fields():
     document = {**_qualified_document("Marin:fixture", status="Pending"), "name": "fixture-free-text"}
     with pytest.raises(ValueError, match="supply pending_stage_of"):
@@ -145,6 +168,9 @@ def test_pre_ruling_exclusion_reason_becomes_unspecified_legacy_verbatim():
     assert claim["reason"] == ExclusionReason.UNSPECIFIED_LEGACY.value
     assert claim["evidence"]["message"].startswith("[legacy reason: superseded-by-replacement] ")
     assert "replaced by the hardened variant" in claim["evidence"]["message"]
+    # The pre-invariant note evidence converts to checkable missing-artifact evidence.
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.MISSING_ARTIFACT.value
+    assert claim["evidence"]["expected"]
     assert QualifiedSourceDeclaration.model_validate(normalized).exclusion_claims[0].reason is (
         ExclusionReason.UNSPECIFIED_LEGACY
     )
@@ -210,3 +236,63 @@ def test_invalid_current_generation_refuses_without_guessing():
     document.pop("exclusion_claims", None)
     with pytest.raises(ValueError, match="refusing to guess a conversion"):
         normalize_snapshot_declaration(document)
+
+
+def test_pre_evidence_check_output_backs_from_the_rows_own_census():
+    """The evidence-invariant era: releases sealed hours before the invariant
+    still serve structurally current rows whose check-output evidence names no
+    receipt. The conversion backs each claim from the census the row itself
+    pins — the same backing the current writer emits — never a guessed receipt."""
+    document = _qualified_document("Marin:fixture", status="Excluded")
+    census_receipt = "s3://fixture/grading-census/receipt.json"
+    document["grading_environment"] = {
+        "assessed_tasks": 2,
+        "required_counts": {},
+        "declared_counts": {},
+        "status_counts": {},
+        "reason_counts": {},
+        "evidence_url": census_receipt,
+    }
+    document["exclusion_claims"] = [
+        {
+            "reason": "environment-artifact-missing",
+            "evidence": {
+                "kind": "check-output",
+                "message": "declared environment artifacts exist in no storage region: s3://fixture/requirements.lock",
+                "uri": None,
+            },
+        }
+    ]
+    assert snapshot_declaration_generation(document) == "qualified-v1-evidence"
+    normalized = normalize_snapshot_declaration(document)
+    claim = normalized["exclusion_claims"][0]
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.CHECK_OUTPUT.value
+    assert claim["evidence"]["uri"] == census_receipt
+    assert claim["evidence"]["message"].startswith("[pre-invariant evidence] ")
+    validated = QualifiedSourceDeclaration.model_validate(normalized)
+    assert validated.exclusion_claims[0].evidence.is_backed
+
+
+def test_pre_evidence_claim_without_a_census_names_the_measurement_artifact():
+    """A row with no grading census could not have run the check: the claim
+    converts to missing-artifact evidence naming the census artifact the
+    re-measurement lane writes, matching the current writer's fallback."""
+    document = _qualified_document("Marin:fixture", status="Excluded")
+    document["exclusion_claims"] = [
+        {
+            "reason": "grading-census-incomplete",
+            "evidence": {
+                "kind": "check-output",
+                "message": "grading census does not cover the complete retained population",
+                "uri": None,
+            },
+        }
+    ]
+    assert snapshot_declaration_generation(document) == "qualified-v1-evidence"
+    normalized = normalize_snapshot_declaration(document)
+    claim = normalized["exclusion_claims"][0]
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.MISSING_ARTIFACT.value
+    assert claim["evidence"]["expected"] == "grading-census-receipt"
+    assert claim["evidence"]["uri"] is None
+    validated = QualifiedSourceDeclaration.model_validate(normalized)
+    assert validated.exclusion_claims[0].evidence.is_backed

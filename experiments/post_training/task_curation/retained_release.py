@@ -17,7 +17,6 @@ from huggingface_hub import hf_hub_download
 from marin.execution.lazy import ArtifactStep
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
-from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
 from taskcompendium.pipeline.models import IntendedUse, SourceStatus
@@ -26,7 +25,7 @@ from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.license_binding import licensed_source
-from experiments.post_training.task_curation.prebuilt import require_runnable_grader
+from experiments.post_training.task_curation.prebuilt import read_stored_task, require_runnable_grader
 from experiments.post_training.task_curation.source import RlDataSource, SourceReference
 from infra.marina.apps.rl_data_catalog.server.admission import require_lexical_qualification
 
@@ -98,7 +97,7 @@ def run_retained_import(invocation: RetainedImport, *, taskspec_rows: bool = Fal
             records = []
             for row in batch.to_pylist():
                 encoded = row["task_spec"]
-                task = TaskSpec.model_validate_json(encoded)
+                task = read_stored_task(encoded)
                 if admitted:
                     require_runnable_grader(task)
                 if task.id in seen or hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:

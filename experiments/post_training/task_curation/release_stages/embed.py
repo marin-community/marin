@@ -25,10 +25,14 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
-from experiments.post_training.task_curation.curriculum_backfill import run_stage
+from experiments.post_training.task_curation.curriculum_backfill import harrier_embedding_spec, run_stage
 from experiments.post_training.task_curation.embedding import COVERAGE_VERSION
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
-from experiments.post_training.task_curation.release_stages.sizing import StageResources, embedding_sizing
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.sizing import (
+    StageResources,
+    embedding_sizing,
+    gpu_embedding_sizing,
+)
 
 EMBED_RECEIPT_SUFFIX = "curriculum-embed"
 COVERAGE_STAGE = "coverage"
@@ -47,6 +51,10 @@ class EmbedInputs:
     expected_task_count: int
     parity_receipt: ArtifactRef | None = None
     gpu_runtime: str | None = None
+    only: str | None = None
+    cache_read_roots: tuple[str, ...] = ()
+    execution: ArtifactRef | None = None
+    """The bounded slice source a preflight dry-run builds the plan for; None in write mode."""
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -124,6 +132,57 @@ def _resources(total_tasks: int) -> StageResources:
     return embedding_sizing(total_tasks)
 
 
+def cached_embed(inputs: EmbedInputs, expected: dict, execution: dict | None) -> dict | None:
+    """Adopt completed exact-input outputs without rewriting their original receipt."""
+    path = StoragePath(inputs.artifact_root) / "embed-receipt.json"
+    if not path.exists():
+        return None
+    raw = path.read_bytes()
+    reference = ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
+    cached = read_ref(reference)
+    fields = (
+        "kind",
+        "source_revision",
+        "corpus",
+        "device",
+        "gpu_runtime",
+        "coverage_version",
+        "tasks",
+        "sources",
+        "cache_root",
+        "cache_read_roots",
+        "sql_writes",
+    )
+    if cached.get("dry_run") is not False or any(cached.get(key) != expected[key] for key in fields):
+        raise ValueError("Cached embedding receipt differs from the exact corpus, runtime or counts")
+    if inputs.execution is None or execution is None or cached.get("execution") is None:
+        raise ValueError("Cached embedding reuse requires a sealed execution specification")
+    if cached.get("parity_receipt") != (
+        inputs.parity_receipt.model_dump(mode="json") if inputs.parity_receipt else None
+    ):
+        raise ValueError("Cached embedding parity differs from its exact runtime")
+    if read_ref(ArtifactRef.model_validate(cached["execution"])) != execution:
+        raise ValueError("Cached embedding execution differs from the exact model, selection or vector completion")
+    release = read_ref(ArtifactRef.model_validate(cached["release_receipt"]))
+    coverage = read_ref(ArtifactRef.model_validate(cached["coverage_receipt"]))
+    if (
+        release["release_id"] != cached["release_id"]
+        or coverage["coverage_id"] != cached["coverage_id"]
+        or coverage["alignment_release_id"] != release["release_id"]
+        or coverage["curriculum_key"] != release["curriculum_key"]
+        or release["task_count"] != inputs.expected_task_count
+        or coverage["task_count"] != inputs.expected_task_count
+        or len(release["inventory"]) != inputs.expected_source_count
+        or release["embedding_spec"] != execution["spec"]
+    ):
+        raise ValueError("Cached curriculum outputs differ from their sealed embedding execution")
+    return {
+        **cached,
+        "receipt": reference.model_dump(mode="json"),
+        "reuse_execution": inputs.execution.model_dump(mode="json"),
+    }
+
+
 def run_embed(
     inputs: EmbedInputs,
     *,
@@ -133,13 +192,31 @@ def run_embed(
     """Run one embedding pass; ``dry_run`` builds the stage plan without executing."""
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     mode = "dry-run" if dry_run else "write"
-    alerts.stage_started(inputs.release_id, "embed", {"mode": mode, "device": inputs.device}, alert_feeds)
+    alerts.stage_started(
+        inputs.release_id,
+        "embed",
+        {"mode": mode, "device": inputs.device, **({"only": inputs.only} if inputs.only else {})},
+        alert_feeds,
+    )
     try:
         inputs.validate()
+        execution = None
+        if inputs.execution is not None:
+            execution = read_ref(inputs.execution)
+            if (
+                execution["corpus"] != inputs.corpus.model_dump(mode="json")
+                or execution["spec"] != harrier_embedding_spec().model_dump(mode="json")
+                or execution["cache_root"] != inputs.cache_root
+                or tuple(execution["cache_read_roots"]) != inputs.cache_read_roots
+                or execution["gpu_runtime"] != inputs.gpu_runtime
+                or execution["parity_receipt"]
+                != (inputs.parity_receipt.model_dump(mode="json") if inputs.parity_receipt else None)
+            ):
+                raise ValueError("Embedding execution differs from its sealed model/cache/runtime binding")
         configure_coreweave_s3()
         corpus_document = read_corpus(inputs.corpus)
         total_tasks = verify_corpus(corpus_document, inputs)
-        sizing = _resources(total_tasks)
+        sizing = gpu_embedding_sizing() if inputs.device == "cuda" else _resources(total_tasks)
         proof: dict = {
             "kind": f"atlas-{inputs.release_id}-{EMBED_RECEIPT_SUFFIX}",
             "release_id": inputs.release_id,
@@ -154,10 +231,25 @@ def run_embed(
             "workers": sizing.workers,
             "worker_memory_gb": sizing.worker_memory_gb,
             "dry_run": dry_run,
+            "cache_root": inputs.cache_root,
+            "cache_read_roots": list(inputs.cache_read_roots),
+            "execution": inputs.execution.model_dump(mode="json") if inputs.execution else None,
             "sql_writes": 0,
         }
+        cached = cached_embed(inputs, proof, execution)
+        if cached is not None:
+            result = {**cached, "dry_run": dry_run}
+            alerts.stage_finished(
+                inputs.release_id, "embed", {"mode": mode, "reused": True, **cached["receipt"]}, alert_feeds
+            )
+            return result
         if dry_run:
-            alerts.stage_finished(inputs.release_id, "embed", {"mode": mode, "tasks": total_tasks}, alert_feeds)
+            alerts.stage_finished(
+                inputs.release_id,
+                "embed",
+                {"mode": mode, "tasks": total_tasks, **({"only": inputs.only} if inputs.only else {})},
+                alert_feeds,
+            )
             return proof
         run_stage(
             inputs.corpus.uri,
@@ -169,6 +261,7 @@ def run_embed(
             f"{sizing.worker_memory_gb}g",
             True,
             parity_receipt_uri=inputs.parity_receipt.uri if inputs.parity_receipt is not None else None,
+            cache_read_roots=inputs.cache_read_roots,
         )
         coverage_receipt = find_retained_coverage_receipt(inputs.artifact_root, inputs.corpus.uri)
         proof["coverage_receipt"] = {

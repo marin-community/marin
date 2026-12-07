@@ -1,0 +1,11 @@
+{
+  "source_id": "TaskTrove:GAIR__OpenSWE__openswe_other",
+  "reason": "delivery-contract-missing",
+  "ruling": "2026-11-30 (message 7116d5d2dedae51f6ad83fabbcd6c20b): close Excluded through atlas-repair close-source with the typed no-verifier-contract reason — every one of the 1,917 keep-only rows lacks patch and test_patch, carries empty F2P/P2P lists and an empty test_cmd, and its eval script passes a no-op by construction; the oracle-1/noop-0 gate is unsatisfiable, so spending fleet compute to re-prove that is waste. No gate retry, no qualification shards. Keep the license record and the keep-only release as evidence.",
+  "delivery_contract_missing": {
+    "census": {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.30.1/openswe-other-grading-contract-census.json",
+      "sha256": "334501918db046eb79e255531ddc54f95bbe2916467bca2c47139908dcdb2430"
+    }
+  }
+}

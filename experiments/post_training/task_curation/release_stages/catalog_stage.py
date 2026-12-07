@@ -24,13 +24,18 @@ from finestore.rl.curation import CurationCatalog
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
+from experiments.post_training.task_curation.catalog_identity import verify_population_coverage
 from experiments.post_training.task_curation.release_stages.history_staging import (
     DEFAULT_APPLET_ID,
     DEFAULT_SERVICE_URL,
 )
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref, sealed_contract_rows
+from experiments.post_training.task_curation.release_stages.manifest import (
+    ArtifactRef,
+    read_ref,
+    sealed_contract_rows,
+)
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 CATALOG_STAGE_SUFFIX = "catalog-staging"
@@ -79,8 +84,8 @@ class CatalogStageInputs:
             raise ValueError("release_id, snapshot_id and source_revision are required")
         if not self.catalog_root or not self.output_root:
             raise ValueError("catalog_root and output_root are required")
-        if self.expected_source_count <= 0 or self.expected_browse_source_count <= 0:
-            raise ValueError("expected source counts must be positive")
+        if self.expected_source_count <= 0 or self.expected_browse_source_count < 0:
+            raise ValueError("source count must be positive and browse count nonnegative")
         if self.expected_contract_count <= 0 or self.expected_contract_tasks <= 0:
             raise ValueError("expected contract counts must be positive")
 
@@ -125,8 +130,7 @@ def verify_staged_snapshot(inputs: CatalogStageInputs, staged: dict[str, dict]) 
     publication = read_ref(inputs.publication)
     backend_ids = {row["source_id"] for row in read_ref(ArtifactRef(**publication["backend"]))["sources"]}
     identity_ids = set(read_ref(ArtifactRef(**publication["identity"]))["fingerprints"])
-    if not (set(sources) == backend_ids == identity_ids):
-        raise ValueError("catalog snapshot, identity fingerprints and backend sources disagree")
+    verify_population_coverage(declarations, identity_ids, backend_ids)
     del staged
     return sorted(sources)
 

@@ -30,6 +30,9 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from marin.execution.artifact import RECORD_FILENAME, read_record
+from marin.execution.lazy import StepContext
+from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.release_stages import (
@@ -50,13 +53,14 @@ from experiments.post_training.task_curation.release_stages import (
 from experiments.post_training.task_curation.release_stages import (
     embed as embed_stage,
 )
+from experiments.post_training.task_curation.release_stages import embedding_execution as embedding_execution_stage
 from experiments.post_training.task_curation.release_stages import (
     history_staging as history_staging_stage,
 )
 from experiments.post_training.task_curation.release_stages import (
     identity_backend_compose as identity_backend_compose_stage,
 )
-from experiments.post_training.task_curation.release_stages import paced_query
+from experiments.post_training.task_curation.release_stages import metadata_continuation, paced_query, policy_recut
 from experiments.post_training.task_curation.release_stages import (
     package_preview as package_preview_stage,
 )
@@ -74,9 +78,12 @@ from experiments.post_training.task_curation.release_stages.graph import (
     PACKAGE_INPUTS_STAGE_DIR,
     REPO_ROOT,
     ReleasePlan,
+    StageReceipt,
     _seal_census_inputs,
+    package_work_root,
     release_graph,
     stage_output_root,
+    typed_inputs,
 )
 from experiments.post_training.task_curation.release_stages.guard import repo_head
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
@@ -90,16 +97,20 @@ RUNNABLE_NODES = frozenset(
         "census",
         "corpus_assembly",
         "embed",
+        "embedding_execution",
         "admission_check",
         "backend_validation",
         "history_staging",
         "identity_backend_compose",
+        "identity_review_binding",
         "qc_browse_plan",
         "package_preview",
     }
 )
 
 BLOCK_REASONS: dict[str, str] = {
+    "publication_census": "needs the fresh census, frozen declarations and staged prior census metadata",
+    "contract_census": "needs the frozen population census receipt",
     "main_source_sync": "needs the build's sealed declarations document",
     "compose_manifest": "needs the real embed release/coverage receipts",
     "curriculum_compose": "needs the sealed composition manifest and the real census receipt",
@@ -197,12 +208,20 @@ def _seal_slice_document(path: str, document) -> ArtifactRef:
 
 
 def _slice_declarations_ref(plan: ReleasePlan) -> ArtifactRef:
-    """The slice's declarations document: the plan's re-bound served export.
+    """The slice's declarations document: the release's own sealed export.
 
-    The plan's prior_declarations pin IS the current served state (the
-    coordinator's re-bindings land there); the slices review that document, not
-    a separate ungated read that would carry stale bindings.
+    The plan's prior_declarations pin is the prior release's served state (the
+    coordinator's re-bindings land there); it is the fallback the pre-submit sweep
+    reads before the release's own document exists. Once the declarations step
+    has run, the slice reviews exactly the document the run-mode stage receives:
+    its graph record's receipt — the release's own sealed declarations.
     """
+    if plan.policy_recut is not None:
+        return ArtifactRef(**_graph_receipt_receipt(plan, "declarations"))
+    handle = release_graph(plan).stages["declarations"]
+    record = read_record(handle.path(marin_prefix()))
+    if record is not None and record.result is not None:
+        return StageReceipt.model_validate(record.result).receipt
     return ArtifactRef(**plan.pins.prior_declarations.model_dump(mode="json"))
 
 
@@ -220,12 +239,23 @@ def _graph_receipt_document(plan: ReleasePlan, node: str, dotted_key: str) -> di
 
 def _graph_receipt_receipt(plan: ReleasePlan, node: str) -> dict:
     """The sealed receipt reference from an upstream stage's graph receipt."""
+    if node == "publication_census":
+        handle = release_graph(plan).stages[node]
+        record = read_record(handle.path(marin_prefix()))
+        if record is None or record.result is None:
+            raise ValueError("blocked: publication_census has not run")
+        return StageReceipt.model_validate(record.result).receipt.model_dump(mode="json")
     return _graph_receipt_document(plan, node, "receipt")
 
 
 def _census_inputs_document(plan: ReleasePlan, source: str) -> tuple[str, str]:
     """Seal the one-source census-inputs document into the source's slice root."""
-    document = _declarations_document()
+    if plan.policy_recut is not None:
+        from experiments.post_training.task_curation.release_stages.policy_recut import payload  # noqa: PLC0415
+
+        document = payload(plan.policy_recut)
+    else:
+        document = _declarations_document()
     if source not in document:
         raise ValueError(f"declared source {source!r} is missing from the current declaration set")
     proof = _seal_census_inputs(
@@ -251,10 +281,18 @@ def _census_measure_receipt(plan: ReleasePlan, source: str) -> ArtifactRef:
     return _seal_slice_document(f"{source_slice_root(plan, source)}/census-receipt.json", document)
 
 
+def graph_stage_config(plan: ReleasePlan, node: str) -> dict:
+    """Read the real immutable dependency configuration for identity metadata preflight."""
+    handle = release_graph(plan).stages[node]
+    prefix = marin_prefix()
+    context = StepContext.for_run(output_path=handle.path(prefix), prefix=prefix, deps=handle.deps)
+    return handle.build_config(context)
+
+
 def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dict:
     """The plan-derived configuration a node's slice runs against (digest-stable)."""
     root = slice_root(plan)
-    sliced = node in ("census_inputs", "census", "corpus_assembly", "embed")
+    sliced = node in ("census_inputs", "census", "corpus_assembly")
     source = selection.resolved_source(plan) if sliced else None
     inputs: dict = {
         "release_id": plan.release_id,
@@ -267,13 +305,13 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         "applet_id": plan.service.applet_id,
         "applet_origin": plan.service.applet_origin,
     }
+    if plan.policy_recut is not None:
+        inputs["policy_recut"] = plan.policy_recut.model_dump(mode="json")
     if source is not None:
         inputs["only"] = source
         inputs["population"] = plan.populations[source]
-    if node == "embed":
-        inputs["cache_root"] = plan.embed_cache_root
-        inputs["parity_receipt"] = _ref_dict(plan.pins.parity_receipt) if plan.pins.parity_receipt else None
-        inputs["gpu_runtime"] = plan.gpu_runtime
+    if node in ("embed", "embedding_execution"):
+        inputs["embedding_inputs"] = graph_stage_config(plan, node)
     if node in ("admission_check", "qc_browse_plan", "history_staging", "identity_backend_compose"):
         inputs["snapshot_id"] = plan.snapshot_id
         inputs["catalog_root"] = plan.catalog_root
@@ -282,21 +320,32 @@ def slice_inputs(node: str, plan: ReleasePlan, selection: SliceSelection) -> dic
         inputs["grading_environments"] = plan.validation_grading_environments
         inputs["integrity_contracts"] = plan.validation_integrity_contracts
         inputs["runtime_defaults"] = plan.validation_runtime_defaults
-    if node == "identity_backend_compose":
-        inputs["pins"] = {
-            name: _ref_dict(getattr(plan.pins, name)) for name in ("prior_identity", "prior_backend", "registry_index")
-        }
-        inputs["targets"] = list(plan.targets)
-        inputs["fresh_backend_receipt"] = _graph_receipt_receipt(plan, "backend_validation")
+    if node in ("identity_backend_compose", "identity_review_binding"):
+        inputs["identity_inputs"] = graph_stage_config(plan, node)
+        continuation = policy_recut.verified(plan.policy_recut).cut.continuation if plan.policy_recut else None
+        if continuation is not None:
+            projection = metadata_continuation.MetadataProjectionInputs.model_validate(inputs["identity_inputs"])
+            if projection.node != node or projection.continuation != continuation:
+                raise ValueError("Identity preflight configuration differs from the frozen continuation")
+            inputs["identity_inputs"] = projection.model_dump(mode="json")
+        else:
+            inputs["pins"] = {
+                name: _ref_dict(getattr(plan.pins, name))
+                for name in ("prior_identity", "prior_backend", "registry_index")
+            }
+            inputs["targets"] = list(plan.targets)
+            inputs["fresh_backend_receipt"] = _graph_receipt_receipt(plan, "backend_validation")
     if node == "admission_check":
-        inputs["backend"] = _graph_receipt_document(plan, "identity_backend_compose", "documents.backend_map")
+        inputs["backend"] = _graph_receipt_document(plan, "identity_backend_compose", "proof.documents.backend_map")
     if node == "qc_browse_plan":
         inputs["expected_panels"] = plan.expected_panels
-        inputs["exclusions"] = list(plan.qc_exclusions)
+        # the plan's measured copy exclusions: the same set the run-mode graph
+        # passes, so the slice's panel count check matches the real run's
+        inputs["exclusions"] = list(plan.panel_copy_exclusions)
         inputs["catalog_target_load_id"] = plan.catalog_target_load_id
     if node == "package_preview":
-        inputs["package_output_root"] = plan.package_output_root
-        inputs["census"] = _graph_receipt_receipt(plan, "census")
+        inputs["package_output_root"] = package_work_root(plan)
+        inputs["census"] = _graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")
         inputs["prior_source_counts"] = _ref_dict(plan.pins.source_counts)
         inputs["expected_source_count"] = plan.expected_source_count
     return inputs
@@ -307,6 +356,37 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
     root = slice_root(plan)
     source = selection.resolved_source(plan)
     source_root = source_slice_root(plan, source)
+
+    if plan.policy_recut is not None and node in {"declarations", "census", "backend_validation", "corpus_assembly"}:
+        from experiments.post_training.task_curation.release_stages.policy_recut import (  # noqa: PLC0415
+            graph_proof,
+            payload,
+            project_census,
+            verified,
+        )
+
+        def verify_policy() -> dict:
+            cut = verified(plan.policy_recut).cut
+            if node in {"declarations", "census"}:
+                count = (
+                    project_census(plan.policy_recut)["sources"] if node == "census" else len(payload(plan.policy_recut))
+                )
+                return {
+                    "mode": "verified-policy-projection",
+                    "source_count": count,
+                    "sql_writes": 0,
+                    "source_commands": 0,
+                }
+            document = graph_proof(cut.data_graph[node], node, plan.release_id)
+            return {
+                "mode": "verified-exact-input-reuse",
+                "parent_graph": cut.data_graph[node].model_dump(mode="json"),
+                "receipt": document["receipt"],
+                "sql_writes": 0,
+                "source_commands": 0,
+            }
+
+        return verify_policy
 
     if node == "declarations":
 
@@ -320,6 +400,8 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     targets=plan.targets,
                     prior_declarations=plan.pins.prior_declarations,
                     removed_sources=plan.removed_sources,
+                    deliberate_exclusions=plan.deliberate_exclusions,
+                    drift_demotions=plan.drift_demotions,
                 ),
                 dry_run=True,
                 repo_root=REPO_ROOT,
@@ -350,6 +432,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     expected_sources=1,
                     workers=1,
                     slice_output_root=f"{source_root}/census",
+                    drift_demotions=plan.drift_demotions,
                 ),
                 dry_run=True,
                 only=source,
@@ -387,29 +470,17 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
 
         return run
 
-    if node == "embed":
+    if node in ("embed", "embedding_execution"):
 
         def run() -> dict:
-            corpus_path = StoragePath(f"{source_root}/corpus/corpus.json")
-            if not corpus_path.exists():
-                raise ValueError(
-                    "the embed slice needs the corpus-assembly slice output; run the corpus_assembly preflight first"
+            config = graph_stage_config(plan, node)
+            if node == "embedding_execution":
+                proof = embedding_execution_stage.execution_binding(
+                    typed_inputs(embedding_execution_stage.ExecutionBindingInputs, config), dry_run=True
                 )
-            payload = corpus_path.read_bytes()
-            corpus = ArtifactRef(uri=str(corpus_path), sha256=hashlib.sha256(payload).hexdigest())
-            tasks = sum(row["task_count"] for row in json.loads(payload)["inventory"])
+                return {"device": "cuda" if proof["gpu_runtime"] else "cpu", "mode": "dry-run-metadata"}
             proof = embed_stage.run_embed(
-                embed_stage.EmbedInputs(
-                    release_id=plan.release_id,
-                    source_revision=plan.source_revision,
-                    corpus=corpus,
-                    artifact_root=f"{source_root}/embed",
-                    cache_root=plan.embed_cache_root,
-                    expected_source_count=1,
-                    expected_task_count=tasks,
-                    parity_receipt=plan.pins.parity_receipt,
-                    gpu_runtime=plan.gpu_runtime,
-                ),
+                typed_inputs(embed_stage.EmbedInputs, config),
                 dry_run=True,
             )
             return {"device": proof["device"], "tasks": proof["tasks"], "mode": "dry-run"}
@@ -425,7 +496,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     source_revision=plan.source_revision,
                     declarations=_slice_declarations_ref(plan),
                     backend=ArtifactRef(
-                        **_graph_receipt_document(plan, "identity_backend_compose", "documents.backend_map")
+                        **_graph_receipt_document(plan, "identity_backend_compose", "proof.documents.backend_map")
                     ),
                     snapshot_id=plan.snapshot_id,
                     catalog_root=plan.catalog_root,
@@ -515,23 +586,26 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
 
         return run
 
-    if node == "identity_backend_compose":
+    if node in ("identity_backend_compose", "identity_review_binding"):
 
         def run() -> dict:
-            proof = identity_backend_compose_stage.run_identity_backend_compose(
-                identity_backend_compose_stage.IdentityBackendComposeInputs(
-                    release_id=plan.release_id,
-                    source_revision=plan.source_revision,
-                    output_root=f"{root}/identity-backend",
-                    targets=plan.targets,
-                    prior_identity=plan.pins.prior_identity,
-                    prior_backend=plan.pins.prior_backend,
-                    fresh_backend_receipt=ArtifactRef(**_graph_receipt_receipt(plan, "backend_validation")),
-                    registry_index=plan.pins.registry_index,
-                    expected_target_count=len(plan.targets),
-                ),
-                dry_run=True,
+            if plan.policy_recut is not None:
+                from experiments.post_training.task_curation.release_stages.metadata_continuation import (  # noqa: PLC0415
+                    project_identity,
+                )
+                from experiments.post_training.task_curation.release_stages.policy_recut import verified  # noqa: PLC0415
+
+                continuation = verified(plan.policy_recut).cut.continuation
+                if continuation is not None:
+                    proof = project_identity(continuation, snapshot_id=plan.snapshot_id, output_root=root, write=False)
+                    return {**proof, "mode": "verified-metadata-continuation"}
+            inputs = typed_inputs(
+                identity_backend_compose_stage.IdentityBackendComposeInputs, graph_stage_config(plan, node)
             )
+            if node == "identity_review_binding":
+                proof = identity_backend_compose_stage.run_pair_review_binding(inputs, dry_run=True)
+                return {"pairs": len(proof["scope"]["pairs"]), "mode": "dry-run"}
+            proof = identity_backend_compose_stage.run_identity_backend_compose(inputs, dry_run=True)
             return {
                 "fingerprint_count": proof["identity"]["fingerprint_count"],
                 "backend_source_count": proof["backend"]["source_count"],
@@ -555,7 +629,7 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                     output_root=f"{root}/qc-browse",
                     expected_panels=plan.expected_panels,
                     workers=1,
-                    exclusions=plan.qc_exclusions,
+                    exclusions=plan.panel_copy_exclusions,
                     service_url=plan.service.service_url,
                     applet_id=plan.service.applet_id,
                 ),
@@ -573,8 +647,8 @@ def slice_runner(node: str, plan: ReleasePlan, selection: SliceSelection) -> Cal
                 package_preview_stage.PackagePreviewInputs(
                     release_id=plan.release_id,
                     source_revision=plan.source_revision,
-                    output_root=plan.package_output_root,
-                    census=ArtifactRef(**_graph_receipt_receipt(plan, "census")),
+                    output_root=package_work_root(plan),
+                    census=ArtifactRef(**_graph_receipt_receipt(plan, "publication_census" if plan.recut else "census")),
                     prior_source_counts=plan.pins.source_counts,
                     expected_source_count=plan.expected_source_count,
                     derived_root=stage_output_root(plan, PACKAGE_INPUTS_STAGE_DIR),
@@ -602,9 +676,6 @@ def _upstream_witness(node: str, plan: ReleasePlan) -> tuple[dict[str, str], dic
     write-once seals. The witness receipt binds those upstream records so a changed
     upstream stales the gate exactly like a changed slice input.
     """
-    from marin.execution.artifact import read_record  # noqa: PLC0415 — beside its only use
-    from rigging.filesystem.cluster_config import marin_prefix  # noqa: PLC0415 — beside its only use
-
     handle = release_graph(plan).stages[node]
     digests: dict[str, str] = {}
     evidence: dict[str, str] = {}
@@ -613,7 +684,7 @@ def _upstream_witness(node: str, plan: ReleasePlan) -> tuple[dict[str, str], dic
         record = read_record(path)
         if record is None or record.result is None:
             return None
-        raw = StoragePath(path).read_bytes()
+        raw = (StoragePath(path) / RECORD_FILENAME).read_bytes()
         digests[dep.name] = hashlib.sha256(raw).hexdigest()
         evidence[dep.name] = record.result_type or ""
     return digests, evidence
@@ -651,15 +722,25 @@ def _snapshot_publication_witness(plan: ReleasePlan, selection: SliceSelection) 
         release_root=plan.release_root,
         targets=plan.targets,
         removed_sources=plan.removed_sources,
+        deliberate_exclusions=plan.deliberate_exclusions,
+        drift_demotions=plan.drift_demotions,
+        refresh_rules=plan.refresh_rules,
+        catalog_source_ids=tuple(row.id for row in plan.lifecycle_inventory),
+        policy_recut=plan.policy_recut,
         expected_source_count=plan.expected_source_count,
         expected_contract_count=plan.expected_contract_count,
         expected_contract_tasks=plan.expected_contract_tasks,
         census_receipt=_witness_placeholder_ref(plan, "census-receipt"),
         identity_receipt=plan.pins.prior_identity,
         backend_receipt=plan.pins.prior_backend,
+        contracts=_witness_placeholder_ref(plan, "fresh-contracts"),
     )
     revision = snapshot_publication_stage.verify_repo_state(REPO_ROOT, inputs)
-    current = snapshot_publication_stage.verify_current_declarations(inputs)
+    current = snapshot_publication_stage.carry_deliberate_exclusions(
+        inputs,
+        snapshot_publication_stage.verify_current_declarations(inputs),
+        plan.pins.prior_declarations.uri,
+    )
     snapshot_publication_stage.verify_no_prior_drift(inputs, current, plan.pins.prior_declarations.uri)
     return {
         "witness": WITNESS_NODES["snapshot_publication"],
@@ -709,12 +790,10 @@ def run_prior_witness(
     root = output_root or plan.release_root
     inputs = witness_inputs(node, plan)
     digests = preflight_module.input_digests(inputs)
-    stored = preflight_module.receipt_path(root, node, WITNESS_RECEIPT_NAME)
-    if stored.exists():
-        existing = preflight_module.PreflightReceipt.model_validate_json(stored.read_text())
-        if existing.mode == "prior-witness" and existing.input_digests == digests and existing.ok:
-            return existing
     repo_sha = repo_head(repo_root)
+    existing = preflight_module.read_receipt(root, node, repo_sha, digests, WITNESS_RECEIPT_NAME)
+    if existing is not None and existing.mode == "prior-witness" and existing.ok:
+        return existing
     now = datetime.now(tz=UTC).isoformat(timespec="seconds")
     try:
         preflight_module.type_check_module(module_path(node), repo_root)
@@ -763,17 +842,16 @@ def ensure_preflight(
     selection = selection or SliceSelection()
     root = output_root or plan.release_root
     landed = repo_head(repo_root)
-    existing = preflight_module.read_receipt(root, node)
     if node not in RUNNABLE_NODES:
         witness = _upstream_witness(node, plan)
         if witness is None:
             reason = BLOCK_REASONS.get(node, "no slice runner")
-            state = "missing" if existing is None else ("failed" if not existing.ok else "stale")
             raise ValueError(
-                f"stage {node} has no fresh preflight receipt ({state}) and its slice is blocked: {reason};"
+                f"stage {node} has no fresh preflight receipt and its slice is blocked: {reason};"
                 " run its upstream stages first, then preflight it"
             )
         digests, evidence = witness
+        existing = preflight_module.read_receipt(root, node, landed, digests)
         if preflight_module.receipt_is_fresh(existing, landed, digests):
             return existing
         receipt = preflight_module.PreflightReceipt(
@@ -789,11 +867,12 @@ def ensure_preflight(
         return receipt
     inputs = slice_inputs(node, plan, selection)
     digests = preflight_module.input_digests(inputs)
+    existing = preflight_module.read_receipt(root, node, landed, digests)
     if preflight_module.receipt_is_fresh(existing, landed, digests):
         return existing
     return preflight_module.run_preflight(
         node,
-        module_path(node),
+        module_path(node, inputs=inputs),
         inputs,
         output_root=root,
         repo_root=repo_root,
@@ -801,8 +880,13 @@ def ensure_preflight(
     )
 
 
-def module_path(node: str) -> str:
+def module_path(node: str, *, inputs: dict | None = None) -> str:
     """The module file path the preflight type-checks for one node."""
+    if node in ("identity_backend_compose", "identity_review_binding") and inputs is not None:
+        identity_inputs = inputs.get("identity_inputs", {})
+        if "continuation" in identity_inputs:
+            metadata_continuation.MetadataProjectionInputs.model_validate(identity_inputs)
+            return "experiments/post_training/task_curation/release_stages/metadata_continuation.py"
     if node in ("census_inputs", "compose_manifest"):
         # The configuration-document nodes seal through the graph's helpers.
         return "experiments/post_training/task_curation/release_stages/graph.py"

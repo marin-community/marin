@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 from finestore.rl.curation import (
+    RULED_EXCLUSION,
     ContentEvidenceReference,
     DatasetRelease,
     LexicalContaminationEvidence,
@@ -24,6 +25,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.execution_applicability import is_nonagentic_task
 from taskcompendium.grading_environment import shared_integrity_issue
@@ -51,13 +53,21 @@ from experiments.post_training.task_curation.prebuilt import (
 )
 from experiments.post_training.task_curation.publication_gate import require_no_restriction_downgrade
 from experiments.post_training.task_curation.receipt_shards import write_receipt_shards
+from experiments.post_training.task_curation.registry import read_registry_document
 from experiments.post_training.task_curation.remediation_binding import (
     ArchivedRetainedBinding,
     StaticRetentionBinding,
     bind_archived_retained_release,
+    stripped_shape_tags,
 )
 from experiments.post_training.task_curation.retained_grading import RetainedGrading
+from experiments.post_training.task_curation.ruled_subset_evidence import (
+    RuledSubsetBinding,
+    evidence_document,
+    verified_subset,
+)
 from experiments.post_training.task_curation.sample_qc_binding import (
+    RetainedPlanIdentity,
     SampleQCReceipt,
     bind_sample_result,
     panel_matches_current_census,
@@ -87,6 +97,7 @@ class OracleAdmittedReleaseReceipt(BaseModel):
     full_content: FullContentResultBinding | None = None
     archived_original: ArchivedRetainedBinding | None = Field(default=None, exclude_if=lambda value: value is None)
     static_retention: StaticRetentionBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    ruled_subset: RuledSubsetBinding | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _qualified_population(self) -> "OracleAdmittedReleaseReceipt":
@@ -95,7 +106,7 @@ class OracleAdmittedReleaseReceipt(BaseModel):
             if (
                 archived.info.id != self.source_id
                 or archived.pipeline_reference != self.original_pipeline
-                or archived.info != self.original_info
+                or stripped_shape_tags(archived.info) != stripped_shape_tags(self.original_info)
                 or self.archived_original.authority not in self.repair_evidence
             ):
                 raise ValueError("Archived oracle admission differs from its authorized retained baseline")
@@ -205,7 +216,81 @@ class OracleAdmittedReleaseReceipt(BaseModel):
         if review.attempted_count != sample_size or panel.sample_seed != 0 or panel.sample_size != sample_size:
             raise ValueError("Filtered SAMPLE observations are incomplete")
         require_sample_qualification(self.sample)
+        if self.ruled_subset is not None:
+            counts = self.ruled_subset.count_evidence
+            if (
+                counts.source_id != self.source_id
+                or counts.input != self.actor.input
+                or counts.intended_use != self.intended_use
+                or counts.static_audit != self.ruled_subset.counts
+            ):
+                raise ValueError("Ruled subset typed counts belong to another source, population or audit")
         return self
+
+    def verify_ruled_subset(self) -> None:
+        """Verify external proof and parent bytes at publication and admission, outside catalog loading."""
+        binding = self.ruled_subset
+        assert binding is not None
+        parent = OracleAdmittedReleaseReceipt.model_validate(
+            read_registry_document(binding.parent_receipt)[self.source_id]
+        )
+        proof = verified_subset(
+            binding,
+            source_id=self.source_id,
+            current_input=self.actor.input,
+            current_tasks=self.filtration.tasks_parquet,
+        )
+        if (
+            parent.actor.input != proof.original_input
+            or parent.consumer != binding.parent_qualification
+            or parent.filtration.tasks_parquet != proof.original_tasks
+        ):
+            raise ValueError("Ruled subset does not descend from its exact qualified parent")
+        if self.sample.review.model_dump(exclude={"panel", "path"}) != parent.sample.review.model_dump(
+            exclude={"panel", "path"}
+        ):
+            raise ValueError("Ruled subset changed its original physical SAMPLE observations")
+        lexical_updates = {
+            "input_dataset_id",
+            "input_dataset_revision",
+            "converter_revision",
+            "measured_tasks",
+            "task_flags_uri",
+            "evidence_url",
+            "receipt",
+        }
+        if self.lexical.model_dump(exclude=lexical_updates) != parent.lexical.model_dump(exclude=lexical_updates):
+            raise ValueError("Ruled subset changed its frozen lexical corpus or measurement policy")
+        for field in ("intended_use", "task_format", "original_pipeline", "original_info", "execution_release"):
+            if getattr(self, field) != getattr(parent, field):
+                raise ValueError(f"Ruled subset changed its archived original qualification: {field}")
+        exclusions = dict(parent.filtration.exclusion_counts)
+        exclusions[RULED_EXCLUSION] = exclusions.get(RULED_EXCLUSION, 0) + len(proof.exclusions)
+        expected = parent.filtration.model_copy(
+            update={
+                "filtered_release": self.filtration.filtered_release,
+                "tasks_parquet": proof.current_tasks,
+                "admitted_count": proof.current_input.measured_tasks,
+                "exclusion_counts": exclusions,
+                "ruled_exclusions": [*parent.filtration.ruled_exclusions, *proof.exclusions],
+                "validation": self.consumer,
+            }
+        )
+        if self.filtration != expected:
+            raise ValueError("Ruled subset changed or discarded its full original oracle ledger")
+        counts = evidence_document(binding.counts)
+        if counts["source_id"] != self.source_id or counts["input"] != self.actor.input.model_dump(mode="json"):
+            raise ValueError("Ruled subset counts belong to another population")
+        if counts["tasks"] != self.actor.input.measured_tasks:
+            raise ValueError("Ruled subset count evidence does not cover every retained task")
+        current_counts = binding.count_evidence
+        if (
+            current_counts.source_id != self.source_id
+            or current_counts.input != self.actor.input
+            or current_counts.static_audit != binding.counts
+            or current_counts.oracle_tasks != counts["oracle_tasks"]
+        ):
+            raise ValueError("Ruled subset typed counts differ from its complete current scan")
 
 
 def bind_oracle_admitted_release(
@@ -262,7 +347,7 @@ def bind_oracle_admitted_release(
         independent_qc=None,
         converted_examples=None,
         daytona_run_evidence=evidence.validation.uri,
-        tags=tuple(tag for tag in source.info.tags if tag not in {"excluded", "deprecated"}),
+        tags=tuple(tag for tag in source.info.tags if tag not in SHAPE_TAGS | {"excluded", "deprecated"}),
         notes=(
             f"Qualification retained {evidence.admitted_count}/{evidence.original_count}. "
             f"Typed exclusions: {dict(evidence.exclusion_counts)}. "
@@ -285,6 +370,7 @@ def bind_selected_source_content(
     full_content: FullContentResultBinding | None,
     retained_lineage: RetainedLineageProof | None = None,
     content_identity: ContentIdentityReceipt | None = None,
+    retention_plan: RetainedPlanIdentity | None = None,
 ) -> RlDataSource:
     """Attach current content after pin selection and validate archived original evidence.
 
@@ -292,8 +378,10 @@ def bind_selected_source_content(
     receipt pinned to the original population validates against it instead of
     failing the post-retention pin, and its proof is recorded on the retained
     declaration. A ``content_identity`` receipt extends that proof to a panel
-    recorded against a byte-identical re-serialization of the same pin. Anything
-    else still raises.
+    recorded against a byte-identical re-serialization of the same pin. A
+    ``retention_plan`` covers typed-drop retentions: the panel reviewed the plan's
+    frozen pre-retention population and the plan ties it to the served census.
+    Anything else still raises.
     """
     dataset = selected.dataset
     if sample is not None and (
@@ -303,16 +391,24 @@ def bind_selected_source_content(
     ):
         if retained_lineage is not None:
             selected = bind_sample_result(
-                selected, sample, retained_lineage=retained_lineage, content_identity=content_identity
+                selected,
+                sample,
+                retained_lineage=retained_lineage,
+                content_identity=content_identity,
+                retention_plan=retention_plan,
             )
+        elif retention_plan is not None:
+            # A typed-drop retention: bind the plan's pre-retention panel onto the
+            # selected source, recording the delta instead of failing the pin.
+            selected = bind_sample_result(selected, sample, retention_plan=retention_plan)
         elif selected.dataset is not None and panel_matches_current_census(sample, selected.info.actor_census_input):
             # A byte-identical re-pin without a zero-drop lineage: the panel reviewed exactly
             # the served population's bytes, so it binds the selected source at the current pin.
             selected = bind_sample_result(selected, sample, content_identity=content_identity)
         else:
-            bind_sample_result(original, sample, content_identity=content_identity)
+            bind_sample_result(original, sample, content_identity=content_identity, retention_plan=retention_plan)
     else:
-        selected = bind_sample_result(selected, sample, content_identity=content_identity)
+        selected = bind_sample_result(selected, sample, content_identity=content_identity, retention_plan=retention_plan)
     if full_content is not None and not matches_full_content_input(selected, full_content):
         if retained_lineage is not None:
             selected = bind_full_content_result(selected, full_content, retained_lineage=retained_lineage)
@@ -384,7 +480,7 @@ def main() -> None:
         intended_use=source.intended_use,
         task_format=item.task_format,
         original_pipeline=source.pipeline_reference,
-        original_info=source.info,
+        original_info=stripped_shape_tags(source.info),
         filtration=item.filtration,
         execution_release=item.execution_release,
         output_dedup=WithinSourceDedupEvidence.model_validate(metadata["dedup"]),

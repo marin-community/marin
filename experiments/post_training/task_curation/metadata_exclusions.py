@@ -27,13 +27,15 @@ class MetadataExclusion:
     claims: tuple[ExclusionClaim, ...]
 
 
-def _claim(reason: ExclusionReason, message: str, uri: str | None = None) -> ExclusionClaim:
+def _claim(reason: ExclusionReason, message: str, uri: str, sha256: str) -> ExclusionClaim:
+    """One receipt-backed policy claim: the pinned upstream artifact and its digest."""
     return ExclusionClaim(
         reason=reason,
         evidence=ExclusionEvidence(
-            kind=ExclusionEvidenceKind.RECEIPT if uri is not None else ExclusionEvidenceKind.NOTE,
+            kind=ExclusionEvidenceKind.RECEIPT,
             message=message,
             uri=uri,
+            sha256=sha256,
         ),
     )
 
@@ -99,7 +101,8 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Ban registry 2026.11.16.1 at pin " + KERNELBOT_PIN + ": user rejected the required "
                 "model-license reciprocity condition for plain OpenMDW-1.1 releases; checker rule E1 "
                 'ESCALATE, LICENSE quote "June 9 Researcher Reciprocity License"; issue 11497.',
-                uri="https://huggingface.co/datasets/GPUMODE/kernelbot-data/blob/" + KERNELBOT_PIN + "/LICENSE",
+                uri="https://huggingface.co/datasets/GPUMODE/kernelbot-data/resolve/" + KERNELBOT_PIN + "/LICENSE",
+                sha256="e9c7d8cf283139aca41c6b9594009e6aede6eba7f99b89058e7455afac79366c",
             ),
         ),
     ),
@@ -120,9 +123,10 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Checker receipt F1 FAIL at pin " + CYBENCH_PIN + ": the harness is Apache-2.0 but the "
                 "benchmark/project-sekai-ctf/sekaictf-2022 task content is CC BY-NC-SA 4.0 (quoted from "
                 "its LICENSE.content.md); issue 11497.",
-                uri="https://github.com/andyzorigin/cybench/blob/"
+                uri="https://raw.githubusercontent.com/andyzorigin/cybench/"
                 + CYBENCH_PIN
                 + "/benchmark/project-sekai-ctf/sekaictf-2022/LICENSE.content.md",
+                sha256="14d2138e3a8bd9448254f171b8e17130bf7104d2fd843ab0b924bd105fd00d5a",
             ),
         ),
     ),
@@ -145,6 +149,7 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 uri="https://api.github.com/repos/princeton-pli/hal-harness/git/trees/"
                 + HAL_HARNESS_PIN
                 + "?recursive=1",
+                sha256="c5e0ee6b24480c4eb6c70382caa04d31e1c8d0d69ca5c3e5d81e9f156058f868",
             ),
         ),
     ),
@@ -165,6 +170,7 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Checker receipt F1 FAIL at pin " + MIROVERSE_PIN + ": dataset card declares "
                 "license cc-by-nc-4.0; issue 11497.",
                 uri="https://huggingface.co/datasets/miromind-ai/MiroVerse-v0.1/resolve/" + MIROVERSE_PIN + "/README.md",
+                sha256="42c6fb04b2e6ecf438d6b337b3c01434492cd89a446b887fbf8516f3f99b2486",
             ),
         ),
     ),
@@ -185,7 +191,8 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Ban registry 2026.11.16.1 at pin " + MAI_GYM_PIN + " (classification missing): no "
                 "license grant for the apps or task data at the pinned repository; issue 11497 and "
                 "issue 10231 discussion.",
-                uri="https://github.com/Tongyi-MAI/MAI-Gym/tree/" + MAI_GYM_PIN,
+                uri="https://api.github.com/repos/Tongyi-MAI/MAI-Gym/git/trees/" + MAI_GYM_PIN,
+                sha256="e5a1406d44e1cde453f8a0a5701559062cc5dc14f1157ad102fcd78de066fc71",
             ),
         ),
     ),
@@ -208,13 +215,15 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "agent harness, not a task set. Its trajectories are unlicensed (ROADMAP: "
                 "licensing 'will be documented') and are mostly closed-model outputs, so they "
                 "carry provider output terms. Don't train on them.",
-                uri="https://github.com/Tongyi-MAI/OpenGCUA",
+                uri="https://api.github.com/repos/Tongyi-MAI/OpenGCUA/git/trees/55c33aea792b48b9c1330a514bfcc8f6d3ecc704",
+                sha256="92b9320efe32a2ad619225968d66668628411e418a03e15e5642c43c9b3ccfb7",
             ),
             _claim(
                 ExclusionReason.LICENSE_BAN,
                 "Ban registry 2026.11.16.1: no trajectory-data license; Apache-2.0 applies to the "
                 "harness code; issue 11497.",
-                uri="https://github.com/Tongyi-MAI/OpenGCUA/tree/55c33aea792b48b9c1330a514bfcc8f6d3ecc704",
+                uri="https://api.github.com/repos/Tongyi-MAI/OpenGCUA/git/trees/55c33aea792b48b9c1330a514bfcc8f6d3ecc704",
+                sha256="92b9320efe32a2ad619225968d66668628411e418a03e15e5642c43c9b3ccfb7",
             ),
         ),
     ),
@@ -239,6 +248,7 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Ban registry 2026.11.25.a-main-sync.1: no license declaration in the pinned "
                 "upstream primary evidence; the standing doubt rule bans TRAIN/EVAL; issue 11497.",
                 uri="https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md",
+                sha256="592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
             ),
         ),
     ),
@@ -263,6 +273,7 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Ban registry 2026.11.25.a-main-sync.1: no license declaration in the pinned "
                 "upstream primary evidence; the standing doubt rule bans TRAIN/EVAL; issue 11497.",
                 uri="https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md",
+                sha256="592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
             ),
         ),
     ),
@@ -287,6 +298,7 @@ METADATA_EXCLUSIONS: tuple[MetadataExclusion, ...] = (
                 "Ban registry 2026.11.25.a-main-sync.1: no license declaration in the pinned "
                 "upstream primary evidence; the standing doubt rule bans TRAIN/EVAL; issue 11497.",
                 uri="https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md",
+                sha256="592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
             ),
         ),
     ),

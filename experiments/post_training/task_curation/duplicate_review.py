@@ -3,7 +3,7 @@
 
 """Measured advisory source-pair reviews; task identifiers never select partners."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.source_fingerprints import DuplicateReview, PairSimilarity
@@ -17,11 +17,20 @@ def review_pairs(
     acknowledgements: dict[str, str],
     response_receipts: StoragePath,
     sample_size: int = SAMPLE_SIZE,
+    acknowledgement_keys: Mapping[tuple[str, str], str] | None = None,
 ) -> Iterator[DuplicateReview]:
-    """Match against both complete populations and checkpoint the measured evidence."""
+    """Match against both complete populations and checkpoint the measured evidence.
+
+    An acknowledgement matches the pair's revision-stable identity first; the legacy
+    measurement-digest keys keep the registry's earlier generations alive.
+    """
     for pair in pairs:
         result = compare_populations(pair, populations[pair.left], populations[pair.right], sample_size)
         assert result.measurement is not None
+        stable_key = (acknowledgement_keys or {}).get((pair.left, pair.right))
+        acknowledgement = (acknowledgements.get(stable_key) if stable_key is not None else None) or acknowledgements.get(
+            result.prompt_sha256
+        )
         receipt = response_receipts / f"{result.prompt_sha256}.json"
         documents = [(receipt, result.model_dump_json())]
         directions = {}
@@ -44,7 +53,7 @@ def review_pairs(
                     stream.write(payload)
         yield result.model_copy(
             update={
-                "acknowledgement": acknowledgements.get(result.prompt_sha256),
+                "acknowledgement": acknowledgement,
                 "measurement": result.measurement.model_copy(update=directions),
             }
         )

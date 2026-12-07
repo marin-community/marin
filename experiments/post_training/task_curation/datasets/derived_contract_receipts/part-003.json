@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "9096a5da4fbeaac10a8476465e287acc51e2443f",
-  "path": "experiments/post_training/task_curation/datasets/derived_contract_receipts_big_math_20261127_b_v1/part-003.json",
-  "sha256": "955d49c2f480a8357f6e91edff5d995ec8e565bdd915c5f1dc3056da3e96da6f"
+  "revision": "b9bd48152697506a1aa6a8a77aa1f794d5bf8d71",
+  "path": "experiments/post_training/task_curation/datasets/derived_contract_receipts/part-003.json",
+  "sha256": "4a9554a549f4f58192dd6826cde6bb81a7a294d023d946625eb4bb108704bd8a"
 }

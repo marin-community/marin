@@ -87,6 +87,10 @@ class ReleaseConfig(BaseModel):
     cluster: str
     freeze_source_revision: str
     prior_release: PriorRelease
+    prior_snapshot_id: str
+    """The snapshot id the prior release served. When the catalog's current snapshot
+    differs, the derivation re-cuts this release: the retained prior state pins come
+    from what is SERVED, not from the config's prior-release documents."""
     removed_sources: tuple[RemovedSource, ...] = ()
     qc_exclusions: tuple[ExcludedSource, ...] = ()
     production_version: int | None = None
@@ -96,12 +100,15 @@ class ReleaseConfig(BaseModel):
     gpu_runtime: str | None = None
     parity_receipt: ArtifactRef | None = None
     exposure_input_check: ArtifactRef | None = None
+    executed_admission_routes: ArtifactRef | None = None
+    """The sealed executed-admission routes manifest binding pre-strictness admissions' build routes."""
     main_source_sync: MainSourceSyncPlan | None = None
     migrations: tuple[str, ...] = ()
     rebound_source: str = ""
     rebound_tasks: int = 0
     strict_audit_local: bool = False
     package_output_root: str = ""
+    drift_evidence: ArtifactRef | None = None
 
     def validate_shape(self) -> None:
         """Refuse a config that cannot drive the derivation."""
@@ -128,7 +135,7 @@ class ReleaseConfig(BaseModel):
             raise ValueError("rebound pins must be empty (no rebound) or a source with a positive task count")
         if self.main_source_sync is not None and self.main_source_sync.queue_path == "":
             raise ValueError("main_source_sync.queue_path must be a path or unset, not an empty string")
-        for name in ("parity_receipt", "exposure_input_check"):
+        for name in ("parity_receipt", "exposure_input_check", "executed_admission_routes"):
             ref = getattr(self, name)
             if ref is not None and (not ref.uri or not ref.sha256):
                 raise ValueError(f"{name} must carry a uri and a sha256 when set")
@@ -146,7 +153,7 @@ def config_document(config: ReleaseConfig) -> dict:
     data = config.model_dump(mode="json")
     if config.main_source_sync is None:
         data.pop("main_source_sync", None)
-    for name in ("parity_receipt", "exposure_input_check"):
+    for name in ("parity_receipt", "exposure_input_check", "executed_admission_routes"):
         if getattr(config, name) is None:
             data.pop(name, None)
     if config.gpu_runtime is None:

@@ -8,6 +8,7 @@ from the projection fixtures' shapes; the write path (Zephyr execution) is exerc
 by the M3 preflight on real inputs, not by these tests.
 """
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -15,16 +16,22 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from finestore.rl.curation import QualifiedSourceDeclaration, SourceOrigin, source_identifier
+from finestore.rl.curation import ActorCensusInput, QualifiedSourceDeclaration, SourceOrigin, source_identifier
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.curriculum.coverage import CONFIDENCE_LEVELS
 from taskcompendium.pipeline.curriculum.models import AlignmentRelease, AlignmentSource, CurriculumCoverage
 
+from experiments.post_training.task_curation.derived_contract_census import DerivedContractReceipt
 from experiments.post_training.task_curation.embedding import COVERAGE_VERSION
+from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.release_stages import curriculum_compose as compose
 from experiments.post_training.task_curation.release_stages import embed as embed_stage
-from experiments.post_training.task_curation.release_stages.graph import _fresh_corpus_expectation
+from experiments.post_training.task_curation.release_stages.graph import (
+    _fresh_corpus_expectation,
+    _seal_compose_manifest,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from lib.taskcompendium.tests.deduplication_fixtures import deduplication_evidence
 
@@ -191,7 +198,7 @@ def _seal_json(tmp_path: Path, name: str, document) -> ArtifactRef:
 
 
 def _composition(
-    tmp_path: Path, *, drift=None, overlap=False, param_change=None, expected_tasks=2, removed=False
+    tmp_path: Path, *, drift=None, overlap=False, param_change=None, expected_tasks=2, removed=False, replacement=False
 ) -> tuple[dict, int]:
     """A sealed composition manifest over a one-source retained release plus one fresh.
 
@@ -202,6 +209,10 @@ def _composition(
     """
     old_decl = _declaration("retained")
     fresh_decl = _declaration("admitted")
+    if replacement:
+        fresh_decl = _declaration("retained", "2").model_copy(
+            update={"task_count": 2, "within_source_dedup": deduplication_evidence("fixture", "2", "1", count=2)}
+        )
     removed_decl = _declaration("removed")
     current_decl = fresh_decl
     if drift == "task_count":
@@ -291,6 +302,36 @@ def test_compose_plan_accepts_an_additions_manifest(tmp_path):
     assert len(plan.sources) == 2 and len(plan.inventory) == 2
 
 
+def test_compose_replaces_a_changed_population_without_carrying_its_old_count(tmp_path):
+    document, expected = _composition(tmp_path, replacement=True, removed=True)
+    plan = compose.compose_plan(document, expected, ())
+    release = compose.compose_release(plan, document, {"uri": "/inputs.json", "sha256": "a" * 64})
+    assert {row.source_id: row.task_count for row in release.sources} == {"Marin:retained": 2, "Marin:removed": 1}
+    assert release.task_count == 3
+    inventory = {row.id: row for row in release.inventory}
+    assert inventory["Marin:retained"].dataset_revision == "2"
+    assert plan.retained_task_count == 1
+    assert plan.replaced_sources == {"Marin:retained"}
+
+
+def test_compose_replaces_an_unaligned_inventory_declaration(tmp_path):
+    document, expected = _composition(tmp_path)
+    old = compose.read_reference(document["old_release"])
+    prior_declaration = _declaration("admitted", "0").model_copy(
+        update={"task_count": 0, "within_source_dedup": deduplication_evidence("fixture", "0", "1", count=0)}
+    )
+    old["inventory"].append(prior_declaration.model_dump(mode="json"))
+    document["old_release"] = _seal_json(tmp_path, "old-release.json", old).model_dump(mode="json")
+
+    plan = compose.compose_plan(document, expected, ())
+    release = compose.compose_release(plan, document, {"uri": "/inputs.json", "sha256": "a" * 64})
+
+    assert len(release.inventory) == 2
+    assert {row.id: row.dataset_revision for row in release.inventory} == {"Marin:retained": "1", "Marin:admitted": "1"}
+    assert {row.source_id: row.task_count for row in release.sources} == {"Marin:retained": 3, "Marin:admitted": 2}
+    assert release.task_count == 5
+
+
 def test_compose_plan_drops_planned_removals_from_the_retained_curriculum(tmp_path):
     """A planned removal never survives into the composed release."""
     document, expected = _composition(tmp_path)
@@ -304,6 +345,19 @@ def test_compose_plan_drops_planned_removals_from_the_retained_curriculum(tmp_pa
     assert release.task_count == 2 and retained_id not in {source.source_id for source in release.sources}
     with pytest.raises(ValueError, match="absent from the retained curriculum"):
         compose.compose_plan(document, expected, ("Marin:never-retained",))
+
+
+def test_compose_withdraws_an_unaligned_catalog_row_without_creating_payload(tmp_path):
+    document, expected = _composition(tmp_path)
+    old = compose.read_reference(document["old_release"])
+    metadata = _declaration("metadata-only").model_dump(mode="json")
+    old["inventory"].append(metadata)
+    document["old_release"] = _seal_json(tmp_path, "old-with-metadata.json", old).model_dump(mode="json")
+    plan = compose.compose_plan(document, expected, (metadata["id"],))
+    release = compose.compose_release(plan, document, {"uri": "/sealed/inputs.json", "sha256": "a" * 64})
+    assert release.task_count == 5
+    assert metadata["id"] not in {row.id for row in release.inventory}
+    assert {row.source_id for row in release.sources} == {"Marin:retained", "Marin:admitted"}
 
 
 def test_compose_plan_reads_an_earlier_generation_retained_inventory(tmp_path):
@@ -330,12 +384,167 @@ def test_compose_release_carries_lineage_and_totals(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ("review", None),
+        ("ingest_pin", None),
+        ("foreign_source", "belongs to another source"),
+        ("missing", "License evidence is missing"),
+        ("restricted", "blocks ingest and admission"),
+        ("task_count", "changed its census binding or task count"),
+        ("actor_binding", "drifted from"),
+    ],
+)
+def test_compose_license_refresh_preserves_alignment_and_permission_checks(tmp_path, change, refusal):
+    document, expected = _composition(tmp_path)
+    fresh = compose.read_reference(document["fresh_release"])
+    declaration = fresh["inventory"][0]
+    receipt = fixture_license(declaration["id"], declaration["dataset_id"], declaration["dataset_revision"])
+    declaration["license_receipt"] = receipt.model_dump(mode="json")
+    document["fresh_release"] = _seal_json(tmp_path, "fresh-release.json", fresh).model_dump(mode="json")
+    current = compose.read_reference(document["current_target_declarations"])
+    target = current[declaration["id"]]
+    reviewed = receipt.model_copy(update={"resolved_at": "2026-11-26T00:00:00Z"})
+    if change == "ingest_pin":
+        reviewed = reviewed.model_copy(update={"dataset_id": "fixture/upstream", "revision": "2"})
+    if change == "foreign_source":
+        reviewed = reviewed.model_copy(update={"source_id": "Marin:foreign"})
+    if change == "restricted":
+        reviewed = reviewed.model_copy(
+            update={
+                "evidence": [
+                    license_evidence(
+                        "https://example.test/LICENSE", b"SPDX-License-Identifier: CC-BY-NC-4.0\n", "license_file"
+                    )
+                ]
+            }
+        )
+    target["license_receipt"] = None if change == "missing" else reviewed.model_dump(mode="json")
+    if change == "task_count":
+        target.update(
+            task_count=4,
+            within_source_dedup=deduplication_evidence("fixture", "1", "1", count=4).model_dump(mode="json"),
+        )
+    if change == "actor_binding":
+        target["actor_census_input"] = ActorCensusInput(
+            dataset_id="fixture",
+            dataset_revision="1",
+            converter_version="1",
+            converter_revision="1",
+            measured_tasks=3,
+            task_specs_sha256="a" * 64,
+            evidence_url="https://example.test/census",
+        ).model_dump(mode="json")
+    document["current_target_declarations"] = _seal_json(tmp_path, "targets.json", current).model_dump(mode="json")
+    if refusal is not None:
+        with pytest.raises(ValueError, match=refusal):
+            compose.compose_plan(document, expected, ())
+        return
+    plan = compose.compose_plan(document, expected, ())
+    release = compose.compose_release(plan, document, {"uri": "/inputs.json", "sha256": "a" * 64})
+    adopted = next(row for row in release.inventory if row.id == declaration["id"])
+    assert adopted.license_receipt == reviewed
+    assert release.task_count == 5
+    assert release.paths == [*compose.read_reference(document["old_release"])["paths"], *fresh["paths"]]
+
+
+@pytest.mark.parametrize("evidence", ["current", "missing", "stale", "foreign", "wrong_digest", "contradictory"])
+def test_compose_adopts_only_receipt_verified_contract_fields(tmp_path, evidence):
+    document, expected = _composition(tmp_path)
+    fresh = compose.read_reference(document["fresh_release"])
+    measured = fresh["inventory"][0]
+    binding = ActorCensusInput(
+        dataset_id="fixture",
+        dataset_revision="1",
+        converter_version="1",
+        converter_revision="1",
+        measured_tasks=2,
+        task_specs_sha256="a" * 64,
+        evidence_url="https://example.test/actor-census",
+    )
+    measured.update(
+        task_count=2,
+        actor_census_input=binding.model_dump(mode="json"),
+        within_source_dedup=deduplication_evidence("fixture", "1", "1", count=2).model_dump(mode="json"),
+    )
+    document["fresh_release"] = _seal_json(tmp_path, "fresh-release.json", fresh).model_dump(mode="json")
+    target = {
+        **measured,
+        "grader_type": "script",
+        "grader_type_counts": {"script": 2},
+        "derived_agentic": False,
+        "derived_turns": "single-turn",
+        "derived_reply_only": True,
+        "derived_workspace_graded": True,
+    }
+    receipt = DerivedContractReceipt(
+        source_id=measured["id"],
+        input=binding,
+        population_path="s3://fixture/tasks",
+        scanned_task_specs_sha256="a" * 64,
+        summary={
+            "task_count": 2,
+            "grader_type_counts": {"script": 2},
+            "agentic_count": 0,
+            "single_turn_count": 2,
+            "reply_only_count": 2,
+            "workspace_graded_count": 2,
+            "judge_rubric_counts": {},
+            "judge_reference_count": 0,
+            "judge_no_reference_count": 0,
+        },
+        evidence_url="s3://fixture/contract.json",
+    ).model_dump(mode="json")
+    if evidence == "stale":
+        receipt["input"]["dataset_revision"] = "old"
+    if evidence == "foreign":
+        receipt["source_id"] = "Marin:another-source"
+    if evidence == "wrong_digest":
+        receipt["scanned_task_specs_sha256"] = "b" * 64
+    if evidence == "contradictory":
+        target["derived_workspace_graded"] = False
+    document["current_target_declarations"] = _seal_json(tmp_path, "targets.json", {target["id"]: target}).model_dump(
+        mode="json"
+    )
+    if evidence != "missing":
+        document["target_contracts"] = _seal_json(tmp_path, "contracts.json", {target["id"]: receipt}).model_dump(
+            mode="json"
+        )
+    if evidence != "current":
+        with pytest.raises(ValueError, match="contract"):
+            compose.compose_plan(document, expected, ())
+        return
+    sealed = _seal_compose_manifest(
+        declarations={
+            **{row["id"]: row for row in compose.read_reference(document["old_release"])["inventory"]},
+            target["id"]: target,
+        },
+        contract_receipts={target["id"]: DerivedContractReceipt.model_validate(receipt)},
+        targets=(target["id"],),
+        prior_release=document["old_release"],
+        prior_coverage=document["old_coverage"],
+        fresh_release=document["fresh_release"],
+        fresh_coverage=document["fresh_coverage"],
+        rebound_source="",
+        rebound_tasks=0,
+        release_root=str(tmp_path / "graph"),
+    )
+    document = compose.read_reference(sealed)
+    plan = compose.compose_plan(document, expected, ())
+    release = compose.compose_release(plan, document, {"uri": "/inputs.json", "sha256": "a" * 64})
+    assert release.inventory[-1].model_dump(mode="json") == target
+    assert release.inventory[0] == plan.old_release.inventory[0]
+    assert release.sources[-1] == plan.fresh_release.sources[0]
+    assert release.paths == [*plan.old_release.paths, *plan.fresh_release.paths]
+
+
+@pytest.mark.parametrize(
     ("drift", "overlap", "param_change", "expected_tasks", "message"),
     [
         ("task_count", False, None, 2, "changed its census binding or task count"),
         ("display_name", False, None, 2, "changed non-consumer fields"),
         ("insufficient", False, None, 2, "insufficient-context"),
-        (None, True, None, 2, "overlap the retained curriculum"),
+        (None, True, None, 2, "current target declarations do not cover exactly the fresh and rebound inventory"),
         (None, False, "subject_distance", 2, "disagree on subject_distance"),
         (None, False, None, 3, "expected 3"),
     ],
@@ -534,12 +743,15 @@ def test_archived_assignment_counts_cover_planned_removals(tmp_path):
     archived = compose.read_retained_release(document["old_release"]).sources
     retained_id, removed_id = _declaration("retained").id, _declaration("removed").id
     files = [
-        {"counts": [{"source_id": retained_id, "status": "described", "count": 3}]},
-        {"counts": [{"source_id": removed_id, "status": "described", "count": 1}]},
+        {"counts": [{"source_id": retained_id, "status": "ready", "count": 3}]},
+        {"counts": [{"source_id": removed_id, "status": "ready", "count": 1}]},
     ]
     compose.check_archived_assignment_counts(files, archived)
     with pytest.raises(ValueError, match="retained assignment counts disagree"):
         compose.check_archived_assignment_counts(files[:1], archived)
+    files[0]["counts"][0]["status"] = "insufficient_context"
+    with pytest.raises(ValueError, match="readiness differs"):
+        compose.check_archived_assignment_counts(files, archived)
 
 
 def test_confidence_export_binds_the_release_and_coverage_ids(tmp_path):
@@ -571,3 +783,106 @@ def test_confidence_export_binds_the_release_and_coverage_ids(tmp_path):
     exported = json.loads(Path(ref.uri).read_text())
     assert (exported["release"], exported["coverage"]) == (release_reference, coverage_reference)
     assert validated > 0
+
+
+def test_embed_slice_alerts_carry_the_slice_source(monkeypatch, tmp_path):
+    """The embed stage's dry-run alerts label the bounded slice source the same way
+    the census and corpus stages do."""
+    captured: list[dict] = []
+
+    def capture(release_id, stage, evidence, feeds=None):
+        captured.append(evidence)
+
+    monkeypatch.setattr(embed_stage.alerts, "stage_started", capture)
+    monkeypatch.setattr(embed_stage.alerts, "stage_finished", capture)
+    monkeypatch.setattr(embed_stage.alerts, "stage_failed", capture)
+    inputs = embed_stage.EmbedInputs(
+        release_id="testrelease",
+        source_revision="a" * 40,
+        corpus=ArtifactRef(uri=str(tmp_path / "missing-corpus.json"), sha256="b" * 64),
+        artifact_root=str(tmp_path / "embed"),
+        cache_root=str(tmp_path / "cache"),
+        expected_source_count=1,
+        expected_task_count=1,
+        only="AI-MO:numina_math",
+    )
+    with pytest.raises(FileNotFoundError):
+        embed_stage.run_embed(inputs, dry_run=True)
+    assert captured and captured[0]["only"] == "AI-MO:numina_math"
+
+
+def _completed_embedding(tmp_path):
+    inputs = _embed_inputs(tmp_path, _corpus_document())
+    proof = embed_stage.run_embed(inputs, dry_run=True, feeds=())
+    spec = embed_stage.harrier_embedding_spec().model_dump(mode="json")
+    execution = {
+        "corpus": inputs.corpus.model_dump(mode="json"),
+        "spec": spec,
+        "cache_root": inputs.cache_root,
+        "cache_read_roots": [],
+        "gpu_runtime": None,
+        "parity_receipt": None,
+        "selection": {"uri": "exact-vectors", "sha256": "a" * 64},
+        "cpu_completion": {"uri": "completed", "sha256": "b" * 64},
+    }
+    old_execution = _seal_json(tmp_path, "old-execution.json", execution)
+    new_execution = _seal_json(tmp_path, "continued-execution.json", execution)
+    release = _seal_json(
+        tmp_path,
+        "completed-release.json",
+        {
+            "release_id": "alignment",
+            "curriculum_key": "curriculum",
+            "task_count": 2,
+            "inventory": [{"id": "Marin:retained"}],
+            "embedding_spec": spec,
+        },
+    )
+    coverage = _seal_json(
+        tmp_path,
+        "completed-coverage.json",
+        {
+            "coverage_id": "coverage",
+            "alignment_release_id": "alignment",
+            "curriculum_key": "curriculum",
+            "task_count": 2,
+        },
+    )
+    receipt = embed_stage.seal(
+        str(Path(inputs.artifact_root) / "embed-receipt.json"),
+        {
+            **proof,
+            "dry_run": False,
+            "execution": old_execution.model_dump(mode="json"),
+            "release_receipt": release.model_dump(mode="json"),
+            "coverage_receipt": coverage.model_dump(mode="json"),
+            "release_id": "alignment",
+            "coverage_id": "coverage",
+            "parity_receipt": None,
+        },
+    )
+    return dataclasses.replace(inputs, execution=new_execution), receipt
+
+
+def test_continuation_adopts_completed_embedding_without_execution_or_receipt_rewrite(monkeypatch, tmp_path):
+    inputs, receipt = _completed_embedding(tmp_path)
+    before = Path(receipt.uri).read_bytes()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Completed exact-input embedding must not execute again")
+
+    monkeypatch.setattr(embed_stage, "run_stage", forbidden)
+    proof = embed_stage.run_embed(inputs, dry_run=False, feeds=())
+    assert proof["receipt"] == receipt.model_dump(mode="json")
+    assert proof["reuse_execution"] == inputs.execution.model_dump(mode="json")
+    assert Path(receipt.uri).read_bytes() == before
+    assert proof["release_id"] == "alignment" and proof["coverage_id"] == "coverage"
+
+
+def test_embedding_reuse_refuses_different_completed_vector_selection(tmp_path):
+    inputs, _ = _completed_embedding(tmp_path)
+    execution = embed_stage.read_ref(inputs.execution)
+    execution["selection"]["sha256"] = "c" * 64
+    changed = _seal_json(tmp_path, "foreign-selection.json", execution)
+    with pytest.raises(ValueError, match="exact model, selection"):
+        embed_stage.run_embed(dataclasses.replace(inputs, execution=changed), dry_run=False, feeds=())

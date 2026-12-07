@@ -149,7 +149,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_url="https://huggingface.co/datasets/open-athena/pdbthink-coordinate-tasks",
                 build_path="Original tool-free coordinate tasks",
                 family="protein-coordinate",
-                tags=("single-turn", "tool-free", "license:apache-2.0"),
+                tags=("tool-free", "license:apache-2.0"),
                 notes=(
                     "Original train split only; exact native budgets and provider status required; "
                     "original verifiers and oracles preserved."

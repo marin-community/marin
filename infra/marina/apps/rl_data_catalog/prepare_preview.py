@@ -7,7 +7,6 @@ import argparse
 import hashlib
 import json
 import shutil
-import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from finestore.rl.curation import ActorCensusInput
 from rigging.provenance import git_output
 
 from experiments.post_training.task_curation.sample_qc_artifacts import SampleInventory
+from infra.marina.apps.rl_data_catalog.build_assets import build_assets
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
@@ -26,6 +26,7 @@ MODEL_SOURCES = {
     "sft.py": "lib/finestore/src/finestore/sft.py",
     "licenses.py": "lib/finestore/src/finestore/rl/licenses.py",
     "curation.py": "lib/finestore/src/finestore/rl/curation.py",
+    "lifecycle.py": "lib/finestore/src/finestore/rl/lifecycle.py",
     "status_taxonomy.py": "lib/finestore/src/finestore/rl/status_taxonomy.py",
     "difficulty.py": "lib/finestore/src/finestore/rl/difficulty.py",
     "source_fingerprints.py": "lib/taskcompendium/src/taskcompendium/source_fingerprints.py",
@@ -37,6 +38,7 @@ IMPORT_RELOCATIONS = {
     "from finestore.sft import ": "from .bundled.sft import ",
     "from finestore.rl.licenses import ": "from .bundled.licenses import ",
     "from finestore.rl.curation import ": "from .bundled.curation import ",
+    "from finestore.rl.lifecycle import ": "from .bundled.lifecycle import ",
     "from finestore.rl.status_taxonomy import ": "from .bundled.status_taxonomy import ",
     "from finestore.rl.difficulty import ": "from .bundled.difficulty import ",
     "from taskcompendium.source_fingerprints import ": "from .bundled.source_fingerprints import ",
@@ -50,6 +52,8 @@ RELOCATED_SERVER_FILES = (
     "server/licensing.py",
     "server/content_access.py",
     "server/admission.py",
+    "server/admission_projection.py",
+    "server/lifecycle.py",
     "server/consumer.py",
     "server/duplicate_folding.py",
     "server/curriculum.py",
@@ -130,21 +134,8 @@ def prepare_preview(
     if manifest["applet_id"] != PRODUCTION_APP_ID:
         raise ValueError("The source manifest does not identify the maintained Atlas")
     original_build_command = manifest.get("build_command")
-    # Run the source build (static assets + generated extras) from the frozen
-    # checkout: the release renames the whole dist away when a build_command is
-    # present, so the staged package must ship prebuilt assets and omit the
-    # command instead of regenerating only fragments.
-    frozen_checkout = checkout.resolve()
-    app_dir = frozen_checkout / APP_SOURCE
-    # marina runs build commands from the app directory, so the command's own
-    # `cd` to the repo root resolves the same way in the frozen checkout
-    prebuild = subprocess.run(original_build_command, shell=True, cwd=app_dir, capture_output=True, check=False)
-    if prebuild.returncode != 0:
-        raise RuntimeError(
-            "The source build command failed while staging the preview: "
-            + prebuild.stderr.decode(errors="replace")[-2000:]
-        )
     shutil.copytree(source, output, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    build_assets(checkout, output)
     # Omit build_command on the sealed preview: the dist ships prebuilt from the
     # frozen checkout (the release's clean_frontend_build would otherwise rename
     # it away and regenerate only fragments). Record the transformation.
@@ -186,7 +177,7 @@ def prepare_preview(
             "original": original_build_command,
             "prebuilt": True,
             "transformation": (
-                "The source build ran from the frozen checkout before staging; the sealed"
+                "The source build read the frozen checkout and wrote into the staged package; the sealed"
                 " preview omits build_command so the release ships the prebuilt dist"
                 " instead of regenerating fragments over it."
             ),

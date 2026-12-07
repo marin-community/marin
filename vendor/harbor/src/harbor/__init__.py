@@ -82,7 +82,13 @@ if TYPE_CHECKING:
     from harbor.verifier.base import BaseVerifier
     from harbor.verifier.verifier import Verifier
 
-__version__ = importlib.metadata.version("harbor")
+try:
+    __version__ = importlib.metadata.version("harbor")
+except importlib.metadata.PackageNotFoundError:
+    # Vendored-source patch: the tree rides the iris bundle without an installed
+    # distribution, so the version lookup fails. The pin records the upstream
+    # version (vendor/harbor/UPSTREAM.toml).
+    __version__ = "0.8.1"
 
 
 def _pin_s3_addressing_style() -> None:

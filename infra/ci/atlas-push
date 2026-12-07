@@ -15,14 +15,20 @@
 # pushes the branch unchanged. If the target moved, it aborts: re-merge the new tip first.
 #
 # ATLAS_PUSH_TARGET / ATLAS_PUSH_LOG / ATLAS_PUSH_LOCK override the target branch, the
-# landing log and the lock file (tests set them to temporary paths).
+# landing log and the lock file (tests set them to temporary paths). ATLAS_PUSH_FREEZE
+# overrides the freeze sentinel's path; a coordinator-owned landing freeze is a sentinel
+# file whose one line names the reason: when it exists, the push refuses BEFORE taking
+# the lock, prints the reason and exits 75 (EX_TEMPFAIL) so an unattended driver records
+# a typed HOLD and resumes after the freeze lifts — the sentinel is never a lock held
+# by a lane.
 set -euo pipefail
 TARGET="${ATLAS_PUSH_TARGET:-atlas-env-audit}"
 LOCK="${ATLAS_PUSH_LOCK:-$HOME/.local/share/atlas-push/lock}"
 LOG="${ATLAS_PUSH_LOG:-$HOME/.local/share/atlas-push/landings.jsonl}"
+FREEZE="${ATLAS_PUSH_FREEZE:-$HOME/.local/share/atlas-push/FREEZE}"
 mkdir -p "$(dirname "$LOCK")"
 
-test_cmd=""; who=""; what=""; waiver_file=""; wait_s=7200
+test_cmd=""; who=""; what=""; waiver_file=""; registry_update=""; wait_s=7200
 while [[ $# -gt 0 ]]; do
   case $1 in
     --test) test_cmd=$2; shift 2 ;;
@@ -30,15 +36,23 @@ while [[ $# -gt 0 ]]; do
     --what) what=$2; shift 2 ;;
     --wait) wait_s=$2; shift 2 ;;
     --waivers) waiver_file=$2; shift 2 ;;
+    --registry-update) registry_update=$2; shift 2 ;;
     --locked) shift; break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [[ -n $test_cmd && -n $who && -n $what ]] || { echo "usage: atlas-push --test CMD --who SESSION --what SUMMARY" >&2; exit 2; }
 
+if [[ -f $FREEZE ]]; then
+  echo "HELD: the landing freeze sentinel exists at $FREEZE" >&2
+  echo "reason: $(head -n1 "$FREEZE" 2>/dev/null || true)" >&2
+  echo "retry after the coordinator removes the sentinel" >&2
+  exit 75
+fi
+
 if [[ -z ${ATLAS_PUSH_LOCKED:-} ]]; then
   echo "waiting for the atlas-push lock (up to ${wait_s}s)..." >&2
-  exec env ATLAS_PUSH_LOCKED=1 /usr/bin/lockf -k -t "$wait_s" "$LOCK" "$0" --test "$test_cmd" --who "$who" --what "$what" --waivers "$waiver_file"
+  exec env ATLAS_PUSH_LOCKED=1 /usr/bin/lockf -k -t "$wait_s" "$LOCK" "$0" --test "$test_cmd" --who "$who" --what "$what" --waivers "$waiver_file" --registry-update "$registry_update"
 fi
 
 top=$(git rev-parse --show-toplevel)
@@ -67,6 +81,35 @@ else
 fi
 [[ -n $(git rev-list "origin/$TARGET..HEAD") ]] || { echo "nothing to land: HEAD is already on origin/$TARGET" >&2; exit 0; }
 
+shared_registry_changes=$(git diff --name-only "$tip..HEAD" -- \
+  experiments/post_training/task_curation/source_fingerprint_index.json \
+  experiments/post_training/task_curation/source_population_locators.json)
+if [[ -n $shared_registry_changes && -z $registry_update ]]; then
+  echo "ABORTED: shared index and locator changes require --registry-update with a committed proposal" >&2
+  exit 10
+fi
+if [[ -n $registry_update ]]; then
+  echo "== registry pointer compare-and-swap" >&2
+  uv run --no-sync python -m experiments.post_training.task_curation.ingest_stages.registry_update \
+    --base-ref "$tip" --proposal "$registry_update" \
+    || { echo "ABORTED: registry selection changed or would lose entries; rebase and rebuild the update" >&2; exit 10; }
+fi
+
+echo "== registry pointer deletion gate (ruling 2026-11-29: a rebase take must not silently drop admission pointers)" >&2
+# A landing whose net diff DELETES an admission pointer must declare it explicitly in the
+# commit message (RegistryPointer-Removal: <filename>); five qualification pointers were
+# silently lost this way before the gate existed.
+deleted_pointers=$(git diff --diff-filter=D --name-only "$tip..HEAD" -- \
+  experiments/post_training/task_curation/datasets/ingest_admissions/ || true)
+if [[ -n $deleted_pointers ]]; then
+  while IFS= read -r pointer; do
+    pointer_name=$(basename "$pointer")
+    grep -q "RegistryPointer-Removal: $pointer_name" <(git log --format=%B "$tip..HEAD") \
+      || { echo "ABORTED: landing deletes admission pointer $pointer_name without a 'RegistryPointer-Removal: $pointer_name' declaration in its commit message" >&2; exit 11; }
+  done <<< "$deleted_pointers"
+  echo "   declared pointer removal(s) accepted" >&2
+fi
+
 echo "== lint (branch changes)" >&2
 ./infra/pre-commit.py --changed-files || { echo "ABORTED: lint failed on the landing head" >&2; exit 4; }
 echo "== author tests: $test_cmd" >&2
@@ -91,6 +134,12 @@ if grep -qE '^(experiments/post_training/task_curation/|lib/taskcompendium/src/t
       --index experiments/post_training/task_curation/source_fingerprint_index.json \
       --output "$fp_tmp/fingerprints.json" --changed-output "$fp_tmp/changed.json" ) \
     || { echo "ABORTED: missing or stale source fingerprints (CI 'Atlas source overlap'); add or refresh them in this landing" >&2; exit 8; }
+  echo "== registry pointer gate (ruling 2026-11-28: a pointer's pinned bytes must match its revision)" >&2
+  # Re-hash every registry pointer's referenced documents; a mismatch (a rebase-conflict
+  # resolution or a concurrent publish that left the pin stale) cannot land.
+  uv run --no-sync python -m experiments.post_training.task_curation.pointer_gate \
+    experiments/post_training/task_curation/source_duplicate_acknowledgements.json \
+    || { echo "ABORTED: a registry pointer's pinned bytes do not match its revision; refresh the pointer against the dataset head" >&2; exit 10; }
   echo "== declaration audit (ruling 2026-11-18: the canonical RlDataSource layer stays current)" >&2
   # Runs only once the audit module is on the branch being landed; before that it would block every lane.
   if [[ -f experiments/post_training/task_curation/declaration_audit.py ]]; then
@@ -98,7 +147,15 @@ if grep -qE '^(experiments/post_training/task_curation/|lib/taskcompendium/src/t
     if [[ -n $waiver_file ]]; then
       audit_cmd+=(--waivers "$waiver_file")
     fi
-    "${audit_cmd[@]}" \
+    # The landing's staged registry proposal carries the fresh dedup receipt rows:
+    # the audit binds the proposal's source to its own run's output (the two-gate
+    # ruling 2026-11-30). The proposal exists only in qualification landings.
+    proposal_glob=(experiments/post_training/task_curation/ingest_stages/landing_proposals/*-registry.json)
+    for proposal_file in "${proposal_glob[@]}"; do
+      [[ -f $proposal_file ]] && audit_cmd+=(--registry-proposal "$proposal_file")
+    done
+    ( set -a; source "$HOME/Documents/secrets.env"; set +a
+      "${audit_cmd[@]}" ) \
       || { echo "ABORTED: an Atlas receipt family names a source or pin the declarations do not carry (ruling row 51); update the RlDataSource layer in this landing" >&2; exit 9; }
   else
     echo "   (declaration_audit not on this branch yet; skipped)" >&2

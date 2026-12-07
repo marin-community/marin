@@ -1,0 +1,16 @@
+{
+  "source_id": "RST:laion/rts-1k-rootless-apptainer",
+  "upstream": {
+    "repository": "open-athena/rst-laion-rts-1k-rootless-apptainer-1e0af0eb-retained-63af5aa5ea66f72622595b198173ce20ef9e167e",
+    "revision": "f644f115ceee65b34711025f32110d11cd2010fe",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.rst_v5_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-rst-rts-1k-v5-20261130a",
+    "cluster": "cw-us-east-02a"
+  }
+}

@@ -1,6 +1,6 @@
 {
- "repo": "open-athena/marin-rl-data-atlas-registry",
- "revision": "c2254b189b7900f2e9d9674040399726447946e1",
- "path": "experiments/post_training/task_curation/datasets/oracle_admitted_release_receipts_facet_hold_20261125_v1/part-000.json",
- "sha256": "e3e1714e9423e930dc045d1f10ce6508377ae626d8d3cdbe79c38507339f442d"
+  "repo": "open-athena/marin-rl-data-atlas-registry",
+  "revision": "fb9024709a16750fa83a6b437a276dd43bd259b2",
+  "path": "experiments/post_training/task_curation/datasets/oracle_admitted_release_receipts/part-000.json",
+  "sha256": "e02376e19cf0ac5070686e25d751d4c52530d60637985081e8641b9978af6830"
 }

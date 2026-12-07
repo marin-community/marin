@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_stack-junit-v6",
+  "upstream": {
+    "repository": "open-athena/laion__exp_rpt_stack-junit-v6-a59c1284-taskspec-20261124g",
+    "revision": "b38d3c2b2f380cc534cee172149b930aa1b6eb60",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

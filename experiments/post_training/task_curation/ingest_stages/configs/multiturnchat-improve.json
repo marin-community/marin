@@ -1,0 +1,16 @@
+{
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-nemotron-gym-instruc-bc32107b-improved-20261201-v1",
+    "revision": "a6e3c0a0f330839cba722a441a02a6acb3eb6529",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.multiturn_improve",
+  "cluster": "cw-us-east-02a",
+  "mode": "improve",
+  "improvement": {
+    "changes": ["grader-repair", "ruled-row-exclusion"],
+    "evidence": "hf://datasets/open-athena/task-trove-laion-nemotron-gym-instruc-bc32107b-improved-20261201-v1@a6e3c0a0f330839cba722a441a02a6acb3eb6529/improvement-lineage.json"
+  }
+}

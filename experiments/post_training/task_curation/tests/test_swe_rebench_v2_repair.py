@@ -11,6 +11,7 @@ from dataclasses import replace
 import pytest
 import tomlkit
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import SHAPE_TAGS
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import groups
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.convert import (
@@ -567,10 +568,11 @@ def test_the_condensed_solve_script_moves_to_the_uniform_workspace():
     assert "WORKDIR=/spectree" in solve_sh(row)
 
 
-def test_declared_shape_tag_matches_the_measured_derived_contract():
-    """The source shape must accept the measured contract; the old tag must fail."""
+def test_declared_shape_tags_follow_the_measured_derived_contract():
+    """The measured contract assigns the shape tags; declarations carry none."""
     source = next(s for s in _declare() if s.info.id == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119")
-    assert "single-turn" in source.info.tags and "multi-turn" not in source.info.tags
+    # the declaration carries no shape tags: only the measured contract assigns them
+    assert not (set(source.info.tags) & SHAPE_TAGS)
     receipt = DerivedContractReceipt.model_validate(
         {
             "source_id": source.info.id,
@@ -601,17 +603,14 @@ def test_declared_shape_tag_matches_the_measured_derived_contract():
     )
     bound = bind_derived_contract_tags(source, receipt)
     assert bound.info.derived_contract is not None
+    assert {"agentic", "single-turn"} <= set(bound.info.tags)
+    # the stale multi-turn declaration is replaced by the measured single-turn shape
     stale = replace(
         source,
-        info=replace(
-            source.info,
-            tags=frozenset(
-                {"agentic", "multi-turn", *(t for t in source.info.tags if t not in {"agentic", "single-turn"})}
-            ),
-        ),
+        info=replace(source.info, tags=("multi-turn", *(t for t in source.info.tags if t not in SHAPE_TAGS))),
     )
-    with pytest.raises(ValueError, match="multi-turn"):
-        bind_derived_contract_tags(stale, receipt)
+    rebound = bind_derived_contract_tags(stale, receipt)
+    assert "multi-turn" not in rebound.info.tags and "single-turn" in rebound.info.tags
 
 
 def test_outcome_ledger_checkpoint_preserves_cross_pod_history(tmp_path):

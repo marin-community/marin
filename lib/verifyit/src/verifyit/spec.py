@@ -89,6 +89,17 @@ class EmptyOutputPolicy(StrEnum):
     GRADE = "grade"
 
 
+class McqExtraction(StrEnum):
+    """How an MCQ grader finds the chosen option in the output.
+
+    ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
+    reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
+    """
+
+    ANSWER_LINE = "answer_line"
+    SUPERGPQA_REFERENCE = "supergpqa_reference"
+
+
 @dataclass(frozen=True)
 class FunctionCall:
     """A function name and decoded JSON argument object, without a harness call ID."""
@@ -135,6 +146,9 @@ class McqSpec:
     options: int = 4
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
+    # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
+    option_texts: tuple[str, ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -254,6 +268,11 @@ class PytestSpec:
     args: tuple[str, ...] = ()
     candidate_modules: tuple[str, ...] = ()
     """Python modules the task explicitly asks the candidate to implement."""
+    deliverable_roots: tuple[str, ...] = ()
+    """Workspace-relative roots the task declares as the agent's deliverable (its
+    output paths). A pytest import failure whose missing module resolves under a
+    declared root is a failed submission scored 0 - the agent did not deliver
+    what the task declares - never an InvalidTask environment complaint."""
     must_pass: tuple[str, ...] = ()
     must_not_break: tuple[str, ...] = ()
     setup: str = ""

@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "69e1c2a52e043a5fd1cb98081ac51061",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/69e1c2a52e043a5fd1cb98081ac51061506c01d9ccbbea88a83fd0e6cfb379d9.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "026d0dc6141502e3747904d4a848307863d93e37",
+    "sha256": "69e1c2a52e043a5fd1cb98081ac51061506c01d9ccbbea88a83fd0e6cfb379d9"
+  },
+  "retired": [
+    {
+      "evidence_sha256": "db3ebf305e37a5c7e03f6592cbfa18fb634c64ead26bc6c26fb36aaf0998008e",
+      "reason": "execution-requirement-missing"
+    }
+  ],
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3"
+}

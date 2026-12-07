@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "0c3c830d635fb83d61bdd8afa1c2969f2e548bfa",
+        "converter_version": "harbor-cohort-taskspec-v1",
+        "dataset_id": "open-athena/laion__swegym-tasks-patched-validated-v5-82c022d4-taskspec-20261126a",
+        "dataset_revision": "e6d7df04fa930942e302ec78968334bfcdbf6d76",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/lexical/text/fbab7945a8925cce024b/2026.11.26.3/.artifact.json",
+        "measured_tasks": 2428,
+        "task_specs_sha256": "442d0ee80898128fb9faf3374c08697e11023c5a4e751bc8860533f3158f795d"
+      },
+      "summary": {
+        "agentic_count": 2428,
+        "grader_type_counts": {
+          "script": 2428
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 0,
+        "single_turn_count": 2428,
+        "task_count": 2428,
+        "workspace_graded_count": 2428
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v2/native-swe/derived-contracts/55779001297f226e2c08/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "TaskTrove:laion__swegym-tasks-patched-validated-v5",
+  "source_revision": "e6d7df04fa930942e302ec78968334bfcdbf6d76"
+}

@@ -17,6 +17,7 @@ from fray.local_backend import LocalClient
 from marin.execution.lazy import ArtifactStep, StepContext, run
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
+from taskcompendium.execution_applicability import is_nonagentic_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
@@ -120,7 +121,10 @@ def heldout_rows() -> list[dict]:
                     "packages_lock": "numpy==2.3.5\n",
                 }
                 dataset = next(dataset for dataset, expected in HELDOUT_FAMILIES.items() if expected == family)
-                task["tags"] = ["agentic"] if index == 0 else []
+                if index == 0:
+                    # The manifest's agentic column measures the contract, not a stored
+                    # tag: task 0 declares a workspace deliverable, which needs an actor.
+                    task["output_paths"] = ["/app/solution.py"]
                 contract = {"dataset": dataset, "pass_rate_passed": 5, "pass_rate_total": 8, "pass_rate": 0.625}
                 task["resources"]["verifier"].append(
                     inline_resource("config.json", json.dumps({"contract": contract}).encode()).model_dump(mode="json")
@@ -282,7 +286,7 @@ def test_selection_imports_image_graders_from_admitted_components(tmp_path):
             "task_id": task.id,
             "family": family,
             "aaii_category": AAII_CATEGORIES[family],
-            "agentic": "agentic" in original["tags"],
+            "agentic": not is_nonagentic_task(task),
             "grader_kind": "in_process" if family == STRUCTURAL_FAMILY else "package",
             "upstream_pass_rate": None if family == STRUCTURAL_FAMILY else 0.625,
         }
@@ -629,6 +633,9 @@ def eval_lite_recipe(tmp_path: Path, benchmark: str = "mmlu") -> EvalLiteRecipe:
         converted_task(tool_call, nemo_row(f"Native tool request {i}")).model_copy(update={"id": f"agent-{i}"})
         for i in range(4)
     ]
+    # agent-0 measures agentic (a workspace deliverable needs an actor); the rest stay
+    # predicted-action reply tasks so the manifest's agentic column varies across the panel.
+    tasks[0] = tasks[0].model_copy(update={"output_paths": ("/app/solution.py",)})
     tasks.append(tasks[2].model_copy(update={"id": "agent-2-copy"}))
     cases = list(evaluation_cases(str(corpus)))
     if mmlu:
@@ -757,7 +764,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
             "task_id": task.id,
             "family": "agents" if agent else questions.family,
             "aaii_category": "agents" if agent else questions.aaii_category,
-            "agentic": agent,
+            "agentic": not is_nonagentic_task(task),
             "grader_kind": "in_process" if agent else "package",
             "part": (
                 "nemotron-nvidia/nemotron-rl-agentic-conversational-tool-use-pivot-v1/predicted-action"

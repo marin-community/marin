@@ -21,6 +21,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.source_fingerprints import SourceFingerprint, SourceIdentitySurvey
 
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
+from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.registry import read_registry_json
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
@@ -86,6 +87,29 @@ def changed_source_declarations(before: dict, after: dict) -> set[str]:
     }
 
 
+def unexempted_missing(missing: set[str], current: dict[str, dict]) -> set[str]:
+    """The changed sources the fingerprint gate still requires.
+
+    The overlap requirement applies to sources being admitted — entering or
+    remaining Available (ruling 7b3b9c10). An Excluded source carrying typed
+    claims is exempt: it is not served for training, its overlap risk is typed
+    in the claims, and the fingerprints seal when the measurement chain does.
+    A later Excluded-to-Available transition re-runs this gate at the
+    transition, so the exemption never escapes into the training set. The
+    claims read from the declaration's own field or, for the base-model
+    declarations that project without a measured population, from the claims
+    registry.
+    """
+    unexempt = set()
+    for source_id in missing:
+        declaration = current.get(source_id) or {}
+        claims = declaration.get("exclusion_claims") or manual_exclusion_claims(source_id)
+        if declaration.get("status") == "Excluded" and claims:
+            continue
+        unexempt.add(source_id)
+    return unexempt
+
+
 def prepare_review(base_ref: str, index: Path, output: Path, changed_output: Path) -> set[str]:
     root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
     current = canonical_source_map(source_declarations(root))
@@ -100,7 +124,7 @@ def prepare_review(base_ref: str, index: Path, output: Path, changed_output: Pat
     references = canonical_source_map(
         {key: FingerprintReference.model_validate(value) for key, value in read_registry_json(index).items()}
     )
-    missing = changed - references.keys()
+    missing = unexempted_missing(changed - references.keys(), current)
     if missing:
         raise ValueError(f"Fingerprint every changed source before admission: {sorted(missing)}")
     fingerprints: dict[str, SourceFingerprint | None] = dict.fromkeys(current)

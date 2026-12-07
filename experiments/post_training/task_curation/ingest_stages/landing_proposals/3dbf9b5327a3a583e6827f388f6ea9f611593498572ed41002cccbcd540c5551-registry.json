@@ -1,0 +1,42 @@
+{
+  "expected": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "b345d16032c31b47ca8dd98cd253f983de889b0f",
+      "path": "experiments/post_training/task_curation/registry-objects/6ebb8e3f6db543e78c35188870a0f1ddec3dd1ac02d054ac52e712d470db6c04.json",
+      "sha256": "6ebb8e3f6db543e78c35188870a0f1ddec3dd1ac02d054ac52e712d470db6c04"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "b345d16032c31b47ca8dd98cd253f983de889b0f",
+      "path": "experiments/post_training/task_curation/registry-objects/a61171bc74a53900b7846c265c60ff24b7c548bece2ad940a5121f4dffb32d11.json",
+      "sha256": "a61171bc74a53900b7846c265c60ff24b7c548bece2ad940a5121f4dffb32d11"
+    },
+    "dedup": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "c5b50f568cbc70e759e2f99a16636baef1018350",
+      "path": "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+      "sha256": "0a3c08b8154e11fd95c44d91d3d930327a178da74cba507134653ccd81fef301"
+    }
+  },
+  "proposed": {
+    "fingerprints": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "259309da5fe7b6d51b74637855bb5f3aaa8698cd",
+      "path": "experiments/post_training/task_curation/registry-objects/bad3261cfcb0e0e4e52c86f568c3c8def19b2781f29cd6cd1524d55972828a3f.json",
+      "sha256": "bad3261cfcb0e0e4e52c86f568c3c8def19b2781f29cd6cd1524d55972828a3f"
+    },
+    "locators": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "259309da5fe7b6d51b74637855bb5f3aaa8698cd",
+      "path": "experiments/post_training/task_curation/registry-objects/4ff81c35b54459c3e560eb82acb018c3d730a57a56b15d9f0cf67137eb16ae7d.json",
+      "sha256": "4ff81c35b54459c3e560eb82acb018c3d730a57a56b15d9f0cf67137eb16ae7d"
+    },
+    "dedup": {
+      "repo": "open-athena/marin-rl-data-atlas-registry",
+      "revision": "c5b50f568cbc70e759e2f99a16636baef1018350",
+      "path": "experiments/post_training/task_curation/datasets/within_source_dedup.json",
+      "sha256": "0a3c08b8154e11fd95c44d91d3d930327a178da74cba507134653ccd81fef301"
+    }
+  }
+}

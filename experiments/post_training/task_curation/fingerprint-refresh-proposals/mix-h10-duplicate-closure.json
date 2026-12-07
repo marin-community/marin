@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:laion__mix_h10_reward_proportional-v2",
+      "previous_input_sha256": "a164150f9f71390d4f59cdadca9a08d6c68cdb80a30aa42360dc6c6177e02369",
+      "refreshed_input_sha256": "8eea659c5022d9c63ae9973286c33338b6439f52fa087bfa35579d9b8a0b8a7f",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/taskspec-repin-20261126/source-identities-a076735b7baf39a8.json",
+      "survey_sha256": "a076735b7baf39a8eadd140a85ade3ab198d7567b725a639a1953cbd020e070c"
+    }
+  ]
+}

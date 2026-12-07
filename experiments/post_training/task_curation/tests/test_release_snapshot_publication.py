@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +28,7 @@ def _inputs(tmp_path, **overrides) -> sp.SnapshotPublicationInputs:
         "census_receipt": ("census-default.json", {"results": []}),
         "identity_receipt": ("identity-default.json", {"fingerprints": {}}),
         "backend_receipt": ("backend-default.json", {"sources": []}),
+        "contracts": ("contracts-default.json", {"contracts": []}),
     }
     defaults = {
         name: refs.get(name, _write_json(tmp_path, filename, document))
@@ -107,10 +109,60 @@ def test_verify_survey_alignment_refuses_mismatch(tmp_path):
         sp.verify_survey_alignment(inputs, {"Test:One": {}, "Test:Two": {}})
 
 
+@pytest.mark.parametrize(
+    ("status", "population", "accepted"),
+    [("Excluded", None, True), ("Available", None, False), ("Excluded", {"measured_tasks": 3}, False)],
+)
+def test_identity_coverage_allows_only_unpopulated_excluded_inventory(tmp_path, status, population, accepted):
+    current = {
+        "Test:One": {"status": "Available", "actor_census_input": {"measured_tasks": 2}},
+        "Test:Unfingerprinted": {"status": status, "actor_census_input": population},
+    }
+    binding = {"catalog_root": "s3://test/catalog", "snapshot_id": "assembly-test-v1"}
+    documents = {
+        "identity_receipt": {**binding, "fingerprints": {"Test:One": {"task_count": 2}}},
+        "backend_receipt": {**binding, "sources": [{"source_id": source_id} for source_id in current]},
+    }
+    refs = {name: _write_json(tmp_path, name + ".json", document) for name, document in documents.items()}
+    inputs = _inputs(tmp_path, refs=refs)
+    if not accepted:
+        with pytest.raises(ValueError, match=r"missing.*Test:Unfingerprinted"):
+            sp.verify_survey_alignment(inputs, current)
+        return
+    assert sp.verify_survey_alignment(inputs, current) == (documents["identity_receipt"], documents["backend_receipt"])
+
+
+@pytest.mark.parametrize(
+    ("survey", "field"),
+    [
+        (None, None),
+        ("identity_receipt", "snapshot_id"),
+        ("backend_receipt", "snapshot_id"),
+        ("identity_receipt", "catalog_root"),
+        ("backend_receipt", "catalog_root"),
+    ],
+)
+def test_survey_publication_binding_matches_the_destination(tmp_path, survey, field):
+    current = {"Test:One": {}, "Test:Two": {}}
+    binding = {"catalog_root": "s3://test/catalog", "snapshot_id": "assembly-test-v1"}
+    documents = {
+        "identity_receipt": {**binding, "fingerprints": current},
+        "backend_receipt": {**binding, "sources": [{"source_id": sid} for sid in current]},
+    }
+    if survey is not None:
+        documents[survey][field] = "another-publication"
+    refs = {name: _write_json(tmp_path, name + ".json", document) for name, document in documents.items()}
+    inputs = _inputs(tmp_path, refs=refs)
+    if survey is not None:
+        with pytest.raises(ValueError, match="publication binding"):
+            sp.verify_survey_alignment(inputs, current)
+        return
+    assert sp.verify_survey_alignment(inputs, current) == (documents["identity_receipt"], documents["backend_receipt"])
+
+
 def test_seal_contracts_refuses_uncensused_or_unregistered_targets(tmp_path, monkeypatch):
     """The census covers the whole population; every target needs a census row and a receipt."""
     one_only = _write_json(tmp_path, "census-one.json", {"results": [{"declaration": {"id": "Test:One"}}]})
-    monkeypatch.setattr(sp, "derived_contract_receipts", lambda: {"Test:One": object(), "Test:Two": object()})
     with pytest.raises(ValueError, match=r"targets missing from the census: \['Test:Two'\]"):
         sp.seal_contracts(_inputs(tmp_path, refs={"census_receipt": one_only}))
 
@@ -119,8 +171,7 @@ def test_seal_contracts_refuses_uncensused_or_unregistered_targets(tmp_path, mon
         "census-population.json",
         {"results": [{"declaration": {"id": source}} for source in ("Test:One", "Test:Two", "Test:Other")]},
     )
-    monkeypatch.setattr(sp, "derived_contract_receipts", lambda: {"Test:One": object()})
-    with pytest.raises(ValueError, match=r"targets without a derived-contract receipt: \['Test:Two'\]"):
+    with pytest.raises(ValueError, match=r"targets without a derived-contract receipt: \['Test:One', 'Test:Two'\]"):
         sp.seal_contracts(_inputs(tmp_path, refs={"census_receipt": population}))
 
 
@@ -136,26 +187,17 @@ def test_seal_contracts_verifies_actor_binding_and_seals(tmp_path, monkeypatch):
             ]
         },
     )
-    inputs = _inputs(tmp_path, refs={"census_receipt": census})
-
-    def fake_receipt(binding: dict):
-        return type(
-            "Receipt",
-            (),
-            {
-                "input": type("Input", (), {"model_dump": staticmethod(lambda mode=None: binding)})(),
-                "model_dump": staticmethod(lambda mode=None: {"input": binding}),
-            },
-        )()
-
-    monkeypatch.setattr(
-        sp,
-        "derived_contract_receipts",
-        lambda: {
-            "Test:One": fake_receipt({"x": 1, "measured_tasks": 5}),
-            "Test:Two": fake_receipt({"x": 2, "measured_tasks": 5}),
+    contracts = _write_json(
+        tmp_path,
+        "contracts.json",
+        {
+            "contracts": [
+                {"source_id": "Test:One", "input": {"x": 1, "measured_tasks": 5}},
+                {"source_id": "Test:Two", "input": {"x": 2, "measured_tasks": 5}},
+            ]
         },
     )
+    inputs = _inputs(tmp_path, refs={"census_receipt": census, "contracts": contracts})
     binding_ref = sp.seal_contracts(inputs)
     sealed = json.loads((tmp_path / "releases/rtest/fresh-contracts.json").read_text())
     # The catalog stages read the sealed document through the same helper.
@@ -163,6 +205,12 @@ def test_seal_contracts_verifies_actor_binding_and_seals(tmp_path, monkeypatch):
     assert (
         binding_ref.sha256 == hashlib.sha256((tmp_path / "releases/rtest/fresh-contracts.json").read_bytes()).hexdigest()
     )
+    original = Path(binding_ref.uri).read_bytes()
+    assert sp.seal_contracts(inputs) == binding_ref
+    assert Path(binding_ref.uri).read_bytes() == original
+    with pytest.raises(ValueError, match="already exists"):
+        sp._seal(inputs.release_root, "fresh-contracts.json", {"contracts": []})
+    assert Path(binding_ref.uri).read_bytes() == original
 
 
 def test_check_only_emits_alerts_and_zero_writes(tmp_path, monkeypatch):
@@ -182,3 +230,60 @@ def test_check_only_emits_alerts_and_zero_writes(tmp_path, monkeypatch):
     assert not (tmp_path / "releases/rtest").exists() or not list((tmp_path / "releases/rtest").iterdir())
     rows = [json.loads(line) for line in feed.read_text().splitlines()]
     assert [row["kind"] for row in rows] == ["STAGE_START", "STAGE_FINISH"]
+
+
+def test_corrected_producer_preserves_failed_attempt_bindings(tmp_path, monkeypatch):
+    inputs = _inputs(tmp_path)
+    state = {"snapshot": inputs.prior_snapshot_id, "revision": "a" * 40}
+    monkeypatch.setattr(sp, "verify_repo_state", lambda *_: state["revision"])
+    monkeypatch.setattr(sp, "verify_current_declarations", lambda _: {"Test:One": {}, "Test:Two": {}})
+    monkeypatch.setattr(sp, "verify_no_prior_drift", lambda *_: None)
+    monkeypatch.setattr(sp, "verify_survey_alignment", lambda *_: ({}, {}))
+    monkeypatch.setattr(sp, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(sp, "all_sources", dict)
+    monkeypatch.setattr(sp, "seal_contracts", lambda _: sp._seal(inputs.release_root, "fresh-contracts.json", {}))
+    monkeypatch.setattr(
+        sp, "CurationCatalog", lambda _: SimpleNamespace(current=lambda: SimpleNamespace(snapshot_id=state["snapshot"]))
+    )
+
+    def publish(*_args, **_kwargs):
+        if state["revision"] == "a" * 40:
+            raise ValueError("adapter failed")
+        state["snapshot"] = inputs.snapshot_id
+        return SimpleNamespace(model_dump=lambda **_: {"snapshot_id": inputs.snapshot_id})
+
+    kwargs = dict(check_only=False, repo_root=tmp_path, prior_declarations_uri="unused", feeds=(), publish=publish)
+    with pytest.raises(ValueError, match="adapter failed"):
+        sp.run_snapshot_publication(inputs, **kwargs)
+    bindings = Path(inputs.release_root) / "snapshot-bindings"
+    original = {path.name: path.read_bytes() for path in bindings.iterdir()}
+    state["revision"] = "b" * 40
+    result = sp.run_snapshot_publication(inputs, **kwargs)
+    assert result["source_revision"] == "b" * 40
+    assert len(list(bindings.iterdir())) == 2
+    assert all((bindings / name).read_bytes() == raw for name, raw in original.items())
+    assert json.loads(Path(result["binding_receipt"]["uri"]).read_bytes())["source_revision"] == "b" * 40
+
+
+def test_deliberate_exclusions_carry_the_served_declaration(tmp_path, monkeypatch):
+    """A deliberately excluded source's served declaration substitutes into the
+    publication's checked current (and would publish verbatim) — the frozen layer's
+    re-pin is not adopted, and the carried document's digest is what the proof seals."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    head = _init_repo(repo)
+    served_row = {"dataset_id": "served", "dataset_revision": "r1", "pipeline": None}
+    prior_path = tmp_path / "prior.json"
+    prior_path.write_text(json.dumps({"Test:One": served_row}))
+    inputs = _inputs(tmp_path, source_revision=head, deliberate_exclusions=("Test:One",))
+    frozen_current = {
+        "Test:One": {"dataset_id": "repinned", "dataset_revision": "r2", "pipeline": None},
+        "Test:Two": {"dataset_id": "two", "dataset_revision": "r", "pipeline": None},
+    }
+    monkeypatch.setattr(sp, "verify_current_declarations", lambda inputs: dict(frozen_current))
+    monkeypatch.setattr(sp, "verify_no_prior_drift", lambda inputs, current, prior: None)
+    monkeypatch.setattr(sp, "verify_survey_alignment", lambda inputs, current: ({}, {}))
+    proof = sp.run_snapshot_publication(inputs, check_only=True, repo_root=repo, prior_declarations_uri=str(prior_path))
+    carried = {**frozen_current, "Test:One": served_row}
+    expected = hashlib.sha256((json.dumps(carried, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+    assert proof["declarations_sha256"] == expected

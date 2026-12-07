@@ -6,6 +6,7 @@
 import asyncio
 import json
 import sys
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 import pytest
@@ -133,6 +134,10 @@ def test_usage_reads_every_http_page_and_never_calls_organization_api():
                 }
                 for index, state in enumerate(states)
             ]
+            if offset and (request.query.get("sort"), request.query.get("order")) != ("createdAt", "asc"):
+                # Activity changes after the first page move its last row past
+                # the cursor in the provider's mutable default ordering.
+                rows = [rows[0], rows[2], rows[1], *rows[3:]]
             return web.json_response(
                 {"items": rows[:2] if offset == 0 else rows[2:], "nextCursor": "second" if offset == 0 else None}
             )
@@ -343,3 +348,33 @@ def test_inventory_fails_closed_after_the_bounded_retries():
     with pytest.raises(ValueError, match="Repeated sandbox ID in paginated inventory; retry the reading"):
         asyncio.run(scenario())
     assert client.reads == INVENTORY_READ_ATTEMPTS
+
+
+def test_rejected_inventory_closes_each_provider_context_before_returning():
+    context = ContextVar("inventory-request")
+    closed = []
+
+    class ContextInventory(FlakyInventoryClient):
+        def list(self, **kwargs):
+            rows = super().list(**kwargs)
+            read_number = self.reads
+
+            async def iterate():
+                token = context.set(read_number)
+                try:
+                    async for row in rows:
+                        yield row
+                finally:
+                    await rows.aclose()
+                    context.reset(token)
+                    closed.append(read_number)
+
+            return iterate()
+
+    async def scenario():
+        client = ContextInventory([[sandbox("same"), sandbox("same")]])
+        with pytest.raises(ValueError, match="Repeated sandbox ID"):
+            await account_usage_from_client(client, LIMITS)
+        assert closed == list(range(1, INVENTORY_READ_ATTEMPTS + 1))
+
+    asyncio.run(scenario())

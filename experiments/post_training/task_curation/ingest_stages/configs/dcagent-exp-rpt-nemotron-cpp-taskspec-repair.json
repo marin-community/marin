@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:DCAgent__exp_rpt_nemotron-cpp",
+  "upstream": {
+    "repository": "open-athena/dcagent__exp_rpt_nemotron-cpp-6900d67a-taskspec-20261124g",
+    "revision": "0889ee9d6b8804c01c17522691cd692e226853e5",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

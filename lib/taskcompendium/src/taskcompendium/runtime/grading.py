@@ -26,6 +26,7 @@ from shellbox.machine import Command, ExitReason, Machine, MachineFactory, Machi
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection, JudgeEndpointLocation
 from verifyit.spec import Spec, render_spec
 
+from taskcompendium.chat import CONTROL_REPLY_STATUS
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
@@ -334,6 +335,34 @@ async def _file_reward(
     return _infra_error("Grader did not write a reward file", GradingFailure.MISSING_REWARD, diagnostics)
 
 
+def _verifier_output_probe(reward: FileReward, timeout: float | None) -> Command:
+    """The empty control's post-mortem probe, parameterized by the declared reward directories.
+
+    A script grader's own diagnostics usually live beside its reward files (test.sh redirects
+    the verifier's stdout into ``test-stdout.txt`` there), so a graded zero or an infra error
+    without this output is undiagnosable: the grader command's own streams are empty because
+    the redirection consumed them.
+    """
+    directories = sorted({str(PurePosixPath(file.path).parent) for file in reward.files})
+    sections = []
+    for directory in directories:
+        sections.append(
+            f"echo '--- {directory}'; ls -la {directory} 2>&1 | tail -8; "
+            f"echo '--- exit-code:'; tail -1 {directory}/exit-code.txt 2>&1; "
+            f"echo '--- verifier stdout tail:'; tail -20 {directory}/test-stdout.txt 2>&1"
+        )
+    return Command(("bash", "-c", "; ".join(sections)), timeout=timeout, output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES)
+
+
+async def _probe_verifier_output(machine: Machine, reward: FileReward, timeout: float | None) -> str:
+    """The grader machine's verifier log directory output, empty when the probe itself fails."""
+    try:
+        result = await machine.run(_verifier_output_probe(reward, timeout))
+    except (RuntimeError, OSError):
+        return ""
+    return result.stdout.decode(errors="replace")
+
+
 async def _script_reward(
     machine: Machine, grader: ScriptGrader, timeout: float | None, preparation_timeout: float | None
 ) -> GradeResult:
@@ -356,7 +385,14 @@ async def _script_reward(
             return _infra_error(
                 f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
             )
-        return await _file_reward(machine, grader.reward, timeout, diagnostics)
+        grade = await _file_reward(machine, grader.reward, timeout, diagnostics)
+        if grade.status is Outcome.INFRA_ERROR or grade.reward == 0.0:
+            # A zero or errored outcome needs the grader machine's own verifier output: the
+            # empty control's post-mortem probes the same directory, and without it a graded
+            # zero whose streams the grader redirected is undiagnosable.
+            probe = await _probe_verifier_output(machine, grader.reward, preparation_timeout)
+            grade = replace(grade, diagnostics={**grade.diagnostics, "verifier_output": probe})
+        return grade
     if result.exit_code != 0:
         return _infra_error(
             f"Grader command failed: {result.reason}, exit={result.exit_code}", GradingFailure.EXECUTION, diagnostics
@@ -428,8 +464,17 @@ def _sandbox_grading(task: TaskSpec, task_machine: Machine | None, timeout: floa
     grader = task.grader
     if isinstance(grader, VerifyitGrader) and grader.environment is not None:
         limit = GRADING_TIMEOUT if timeout is None else timeout
+        workspace = (
+            task.environment_requirements.working_directory if task.environment_requirements is not None else None
+        )
         grading = _SandboxGrading(
-            grader, verifyit_spec(grader), grader.environment, grader_workspace(grader), limit, (), ()
+            grader,
+            verifyit_spec(grader, output_paths=task.output_paths, workspace=workspace),
+            grader.environment,
+            grader_workspace(grader),
+            limit,
+            (),
+            (),
         )
     elif isinstance(grader, ScriptGrader):
         # A grader whose source declares no verifier deadline carries None and
@@ -481,6 +526,7 @@ async def grade_in_sandbox(
     task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    host_environment: Mapping[str, str] | None = None,
 ) -> GradeResult:
     """Grade with a verifyit grader that has an environment, or with a script grader.
 
@@ -519,7 +565,15 @@ async def grade_in_sandbox(
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, task_machine, dict(os.environ), judge_connection
+        task,
+        attempt,
+        grading,
+        submissions,
+        factory,
+        machine_spec,
+        task_machine,
+        dict(os.environ) if host_environment is None else dict(host_environment),
+        judge_connection,
     )
 
 
@@ -531,6 +585,7 @@ async def grade_empty_in_sandbox(
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
     task_machine: Machine | None = None,
+    host_environment: Mapping[str, str] | None = None,
 ) -> GradeResult:
     """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
 
@@ -549,7 +604,10 @@ async def grade_empty_in_sandbox(
     else:
         assert grading.spec is not None
         answer_file = verifyit_answer_file(grading.spec)
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))),
+        reply_status=CONTROL_REPLY_STATUS if task.completion_protocol == "tool_free_single" else None,
+    )
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
         task,
@@ -559,7 +617,7 @@ async def grade_empty_in_sandbox(
         factory,
         machine_spec,
         task_machine,
-        dict(os.environ),
+        dict(os.environ) if host_environment is None else dict(host_environment),
         judge_connection,
     )
 

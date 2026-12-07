@@ -1,0 +1,33 @@
+{
+  "admission": {
+    "actor": {
+      "input": {
+        "carry_forward": null,
+        "converter_revision": "228741566a990deb0da524e8b923ec0bee92b52b",
+        "converter_version": "2026.11.22.native-prepared-images.1",
+        "dataset_id": "open-athena/fweindel-validated-tasks-mimo-v1-local-images-20261122-b-v1",
+        "dataset_revision": "9efbd74114d232e5d3607af847c75418a1a798d8",
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/fweindel-mimo-v1/2026.11.20.1/prepared-image-final-pin-v1/census/actor/.artifact.json",
+        "measured_tasks": 2509,
+        "task_specs_sha256": "68eb433d8678142985976688d4bdbdceb5b9bbf3b4170c752f5dd92c97d880a5"
+      },
+      "summary": {
+        "agentic_count": 2509,
+        "grader_type_counts": {
+          "none": 2509
+        },
+        "judge_no_reference_count": 0,
+        "judge_reference_count": 0,
+        "judge_rubric_counts": {},
+        "reply_only_count": 0,
+        "single_turn_count": 2509,
+        "task_count": 2509,
+        "workspace_graded_count": 0
+      }
+    }
+  },
+  "census_evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/fweindel-mimo-v1/2026.11.20.1/prepared-image-final-pin-v1/census/derived/0387d8af2772e0f0e405/receipt.json",
+  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
+  "source_id": "FWeindel:validated-tasks/mimo_v1",
+  "source_revision": "9efbd74114d232e5d3607af847c75418a1a798d8"
+}

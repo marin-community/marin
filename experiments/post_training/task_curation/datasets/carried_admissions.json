@@ -1,0 +1,152 @@
+{
+  "Marin:forge-main-20261117": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "Marin:forge-main-20261117"
+  },
+  "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1"
+  },
+  "Nvidia:Nemotron-RL-agent-workplace_assistant": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "Nvidia:Nemotron-RL-agent-workplace_assistant"
+  },
+  "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified"
+  },
+  "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified"
+  },
+  "RST:laion/rts-1k-rootless-apptainer": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "RST:laion/rts-1k-rootless-apptainer"
+  },
+  "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118"
+  },
+  "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2"
+  },
+  "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3"
+  },
+  "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2"
+  },
+  "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4"
+  },
+  "TaskTrove:GAIR__OpenSWE__openswe_oss": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss"
+  },
+  "TaskTrove:SWE-Gym__SWE-Gym": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:SWE-Gym__SWE-Gym"
+  },
+  "TaskTrove:laion__exp_rpt_codenet-python-v4": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__exp_rpt_codenet-python-v4"
+  },
+  "TaskTrove:laion__exp_rpt_crosscodeeval-csharp-v4": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-csharp-v4"
+  },
+  "TaskTrove:laion__exp_rpt_crosscodeeval-java-v3": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-java-v3"
+  },
+  "TaskTrove:laion__exp_rpt_crosscodeeval-typescript-v2": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-typescript-v2"
+  },
+  "TaskTrove:laion__nemotron-gym-agent-calendar-v2": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__nemotron-gym-agent-calendar-v2"
+  },
+  "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3"
+  },
+  "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success"
+  },
+  "TaskTrove:laion__r2egym-patched-full-oracle-v3": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__r2egym-patched-full-oracle-v3"
+  },
+  "TaskTrove:laion__swegym-tasks-patched-validated-v5": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:laion__swegym-tasks-patched-validated-v5"
+  },
+  "TaskTrove:tasktrove-math_openreasoning-qa": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-math_openreasoning-qa"
+  },
+  "TaskTrove:tasktrove-math_oracle-qa": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-math_oracle-qa"
+  },
+  "TaskTrove:tasktrove-math_prism-qa": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-math_prism-qa"
+  },
+  "TaskTrove:tasktrove-math_stack-qa": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-math_stack-qa"
+  },
+  "TaskTrove:tasktrove-nl2bash-rebuilt-v1": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
+  },
+  "TaskTrove:tasktrove-puzzles-qa": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-puzzles-qa"
+  },
+  "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1"
+  },
+  "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": {
+    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+    "ruling_date": "2026-12-02",
+    "source_id": "TaskTrove:tasktrove-pymethods2test-rebuilt-v1"
+  }
+}

@@ -19,10 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from finestore.rl.curation import (
-    ContentEvidenceReference,
     DatasetRelease,
     LexicalContaminationEvidence,
-    NoOracleExecutabilityPolicy,
     WithinSourceDedupEvidence,
 )
 from finestore.rl.licenses import LicenseEvidence, LicenseReceipt
@@ -49,7 +47,10 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
-from experiments.post_training.task_curation.static_retention import NoOracleStaticRetentionEvidence
+from experiments.post_training.task_curation.static_retention import (
+    NO_ORACLE_POLICY,
+    NoOracleStaticRetentionEvidence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,14 +78,6 @@ LICENSE_SOURCE = {
 }
 REGISTRY_REPO = "open-athena/marin-rl-data-atlas-registry"
 REGISTRY_PATH = "experiments/post_training/task_curation/datasets/mimo/qualification.json"
-NO_ORACLE_POLICY = NoOracleExecutabilityPolicy(
-    decision=ContentEvidenceReference(
-        uri="s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/policy/no-oracle-executability-policy-20261114.md",
-        sha256="028c7dfbc7800350eb6bf1ccb2be61b1810447f3d7fb76596318764c0e2f3953",
-    ),
-    executability_proof_required_for_no_oracle=False,
-    version=1,
-)
 NOTES = (
     "Backend-repaired pin: every task's agent environment is its digest-pinned prepared image "
     "(built in-region from the task's own Dockerfile recipe) and the grader is declared from the "

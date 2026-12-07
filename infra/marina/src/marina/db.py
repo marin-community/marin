@@ -162,8 +162,14 @@ def engine_for_role(
     *,
     pool_size: int = POOL_SIZE,
     max_overflow: int = MAX_OVERFLOW,
+    read_only: bool = False,
 ) -> Engine:
-    """An engine whose connections assume a pre-provisioned role and schema."""
+    """An engine whose connections assume a pre-provisioned role and schema.
+
+    With ``read_only``, every pooled connection also starts read-only transactions, so a
+    statement the application layer misses still fails inside Postgres. The role's grants
+    stay the primary boundary; the transaction mode is the second one.
+    """
     engine = _bare_engine(spec, pool_size=pool_size, max_overflow=max_overflow)
 
     @event.listens_for(engine, "connect")
@@ -171,6 +177,8 @@ def engine_for_role(
         cursor = dbapi_connection.cursor()
         cursor.execute(f'SET ROLE "{role}"')
         cursor.execute(f'SET search_path TO "{schema}", public')
+        if read_only:
+            cursor.execute("SET default_transaction_read_only = on")
         cursor.close()
         dbapi_connection.commit()
 
@@ -184,8 +192,10 @@ class _QueryEngine:
     retained: bool = True
 
 
-def _query_engine(spec: DatabaseSpec, schema: str, role: str) -> Engine:
-    engine = engine_for_role(spec, schema, role, pool_size=QUERY_POOL_SIZE, max_overflow=QUERY_MAX_OVERFLOW)
+def _query_engine(spec: DatabaseSpec, schema: str, role: str, *, read_only: bool = False) -> Engine:
+    engine = engine_for_role(
+        spec, schema, role, pool_size=QUERY_POOL_SIZE, max_overflow=QUERY_MAX_OVERFLOW, read_only=read_only
+    )
 
     @event.listens_for(engine, "reset")
     def reset_session(dbapi_connection, _record, reset_state) -> None:
@@ -193,6 +203,8 @@ def _query_engine(spec: DatabaseSpec, schema: str, role: str) -> Engine:
             return
         # SQL requests previously got fresh sessions. Drop temporary objects, GUCs,
         # listeners and advisory locks before sharing a connection with another request.
+        # DISCARD ALL also resets the session GUCs, so the role, search path and the
+        # read-only mode are re-applied for the next request.
         dbapi_connection.rollback()
         autocommit = dbapi_connection.autocommit
         dbapi_connection.autocommit = True
@@ -202,6 +214,8 @@ def _query_engine(spec: DatabaseSpec, schema: str, role: str) -> Engine:
                 cursor.execute("DISCARD ALL")
                 cursor.execute(f'SET ROLE "{role}"')
                 cursor.execute(f'SET search_path TO "{schema}", public')
+                if read_only:
+                    cursor.execute("SET default_transaction_read_only = on")
             finally:
                 cursor.close()
         finally:
@@ -220,21 +234,21 @@ class QueryEngineCache:
     def __init__(self, database: DatabaseSpec, capacity: int = QUERY_ENGINE_CACHE_SIZE):
         self._database = database
         self._capacity = capacity
-        self._engines: OrderedDict[tuple[str, str], _QueryEngine] = OrderedDict()
+        self._engines: OrderedDict[tuple[str, str, bool], _QueryEngine] = OrderedDict()
         self._lock = threading.Lock()
         self._closed = False
 
     @contextmanager
-    def engine(self, schema: str, role: str) -> Iterator[Engine]:
+    def engine(self, schema: str, role: str, *, read_only: bool = False) -> Iterator[Engine]:
         """Lease the fixed-role pool until the caller has returned its connections."""
         evicted = None
         with self._lock:
             if self._closed:
                 raise RuntimeError("query engine cache is closed")
-            key = (schema, role)
+            key = (schema, role, read_only)
             entry = self._engines.pop(key, None)
             if entry is None:
-                entry = _QueryEngine(_query_engine(self._database, schema, role))
+                entry = _QueryEngine(_query_engine(self._database, schema, role, read_only=read_only))
             self._engines[key] = entry
             entry.users += 1
             if len(self._engines) > self._capacity:

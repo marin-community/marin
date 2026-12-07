@@ -117,6 +117,18 @@ selection and admission counts. A checker run cannot lift them: the user approve
 a recorded registry change. Earlier declarations, task artifacts and app revisions
 remain intact.
 
+The selected license registry keeps one reviewed receipt per source. A separate
+history index, `datasets/license_receipt_history/index.json`, references immutable
+reviewed receipts for other exact source/dataset/revision combinations. Canonical
+source binding and publication checks prefer a matching selected receipt, then
+look up the exact pin in history. This lets a currently declared release keep its
+reviewed evidence while an admission lane selects evidence for its next release.
+History cannot override a matching selected receipt or transfer an exception to
+another revision or use scope. Both paths still enforce the current license gate.
+Archive additions use `reference_data.commit_reference_documents` with new shard
+paths and update the history index. Preserve existing shard bytes and the selected
+registry index.
+
 ## Current admission policy
 
 Ruling 72 (2026-11-20, clarified the same day): `CONSUMER` checks are advisory.
@@ -382,9 +394,50 @@ until its current-pin admission receipt exists.
   or retained-release receipt names a source or pin that layer does not carry.
   A retained release whose source then went through oracle filtration is the
   filtration input, and a remediated release staged for a pending source's
-  intake adoption is reported, not failed. The audit runs as an atlas-push gate
+  intake adoption is reported, not failed. A committed repair qualification may
+  supersede receipts at exactly its predecessor pin with its own sealed actor,
+  dedup, grading, lexical and retained-release families. The audit records
+  `superseded-by-repair-admission` only when the qualification's declared input
+  agrees with its sealed conversion input and the selected release equals its
+  output. The old receipts remain archived lineage; unrelated pins still fail.
+  Uncommitted qualification pointers cannot establish this relation.
+  When an older full retained receipt and a repair share the exact sealed input,
+  record their common-input supersession before landing:
+
+  ```bash
+  uv run python -m experiments.post_training.task_curation.record_family_supersession \
+    --source-id SOURCE_ID --ruling-message-id RULING_MESSAGE_ID
+  ```
+
+  The command verifies the committed pointers to the old retained receipt and
+  the repair admission, and checks that the canonical source selects the repair
+  output. It then appends a content-addressed decision under
+  `datasets/family_supersessions/`. The audit revalidates the full receipts and
+  accepts only the exact family pins named by a committed decision. Receipt
+  shards stay byte-for-byte intact. A different source, input, selected output
+  or receipt-family row pin still fails.
+  The audit runs as an atlas-push gate
   for every task-curation landing and as `python -m
   experiments.post_training.task_curation.declaration_audit`.
+
+  The release graph ends with `published_release`. It records an immutable
+  manifest only after the full census, package, hosted browser sweep, strict
+  audit, preservation checks and anonymous attribution checks pass. The manifest
+  binds the actual catalog and curriculum load IDs read back by verification,
+  independently of a later in-flight `atlas_current` selection. Catalog load IDs
+  identify catalog imports, including non-payload sources; they do not assert
+  admitted payload membership. `atlas_published_releases` stores the manifests,
+  and `atlas_publication_current` selects one per applet with a compare-and-swap
+  against the previous published manifest. This selection does not advance
+  `atlas_current` or `curriculum_current`.
+
+  Validate a frozen release's completed receipts and actual imports without
+  artifact or SQL writes:
+
+  ```bash
+  uv run python -m experiments.post_training.task_curation.release_stages \
+    --version RELEASE_ID --plan FROZEN_PLAN_JSON publication-check
+  ```
 
   The serving audit reads only the active `atlas_current.latest` load. Staged
   and historical declarations cannot satisfy it. A derived-contract receipt
@@ -630,9 +683,36 @@ and population it checks. Keep the receipt and the failed check when a gate fail
 | <span id="atlas-stage-i">i</span> Admission | Reconcile final census, deduplication, lexical, grading, control and oversight evidence. Clear every source exclusion claim and bind the exact final pin in the declaration and registry together. | [Current admission policy](#current-admission-policy); [source.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py), [declaration_audit.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/declaration_audit.py) |
 | <span id="atlas-stage-j">j</span> Upload | Upload the qualified version only when every applicable gate passes. Default to a private release, preserve its read-back receipt and provenance, and keep previous versions. | [Storage and publication](#storage-and-publication); [remediation_publish.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/remediation_publish.py) |
 
-Start ingestion from a pinned HF dataset row in the candidate intake list
-(`CANDIDATES`). Register it through the [pending source intake](#pending-source-intake)
-and [dataset declaration](#declarations) procedures.
+Use the maintained `atlas-ingest` command for one unknown source, with a reviewed
+config naming its exact HF pin, intended use, converter and regional cluster.
+It refuses sources already present in the catalog or maintained pending intake.
+Use `atlas-repair` for one existing pinned Excluded source with Reasons; it refuses
+all other starting states. Use `atlas-improve` for one existing pinned Available
+(Admitted) source with a typed improvement block: a closed allowlist of change classes
+(`environment-rebuild`, `grader-repair`, `row-content-repair`, `ruled-row-exclusion`,
+`binding-reconciliation`) whose measured steps preserve Available status — the served
+release keeps serving until the improved evidence passes every required check and lands
+atomically; a change outside the allowlist defaults to exclusion plus repair. Use
+`atlas-continue` for one existing pinned Pending source with typed pending claims
+(`PendingClaim` reasons on its declaration): it claims that declaration and reasons, and
+carries prior sealed stage receipts forward only when each receipt's exact stage inputs
+match the current execution (the carry-forward verifier binds every listed receipt by
+byte identity and exact-input digest, and a stage whose implementation version changed
+refuses its older receipts); everything else re-measures. An intake-queued row with no
+pinned declaration and no typed claims enters through `atlas-ingest`'s `CANDIDATES` row
+instead.
+All four expose `preflight`, `dry-run` and `run` modes and
+share the sealed stages. See the [command README](https://github.com/marin-community/marin/blob/atlas-env-audit/experiments/post_training/task_curation/ingest_stages/README.md)
+for configs, credentials, exact commands, resume behavior and evidence scope.
+
+New-source work claims its pinned `CANDIDATES` row. Repair claims its existing
+Excluded declaration and Reasons. Neither path permits a config to supply its
+own status, measured counts or acceptance verdicts. Local preflight invokes the
+regional worker's exact argv with small local metadata references; all dataset
+processing stays on in-region interactive CPU jobs. The pinned default SAMPLE reviewer
+runs from a separate root matching its pinned region and accelerators, and its inconclusive or unavailable result does
+not block admission. Corrupt evidence still fails verification.
+
 It is the only flow that starts every stage from scratch and creates a new source
 identity. Its exit is Available, or Excluded with typed reasons and evidence;
 incomplete work stays Pending where the status rules require it. Private
@@ -1051,9 +1131,39 @@ eval-only, snapshot-budget or superseded exclusion: an eval benchmark is a
 valid source with Use=eval, a snapshot budget queues Pending repair, and a
 superseded source is Deprecated with its replacement link.
 
-Each claim carries a typed `ExclusionEvidence` object — a receipt URI (with its
-SHA-256 where pinned), the failing check's output, an issue link for bans, or
-the missing artifact the failing stage expected. Every reason has one canonical
+Each claim carries a typed `ExclusionEvidence` object, and the evidence is
+always checkable — every kind names where a reviewer verifies the claim:
+
+| Kind | Required fields |
+| --- | --- |
+| `receipt` | the receipt's `uri` **and** its payload `sha256` |
+| `issue-link` | a `https://github.com/<owner>/<repo>/issues/<n>` `uri` |
+| `check-output` | the `uri` of the receipt or log that produced the output (plus `sha256` when pinned) |
+| `missing-artifact` | `expected`: the artifact URI the failing stage would write |
+
+`expected` is a concrete URI or a canonical stage-artifact key from the closed
+registry `STAGE_ARTIFACT_KEYS` (optionally `@<locator>` when the stage's
+output location is known) — never free text, so a reviewer can always tell
+which stage would write the artifact. The terminal reasons — `LICENSE_BAN`,
+`LICENSE_MISSING`, `NOT_RL_TASK_DATA`, `DUPLICATE_OF_SOURCE`,
+`CONTAMINATION_RISK`, `THIRD_PARTY_CREDENTIALS_REQUIRED` — have no repair
+lane, so their claims refuse `missing-artifact` and `check-output` evidence
+outright: a closed ruling is backed by the ruling receipt or issue itself.
+
+The constructor refuses any other shape, and plain note text is not evidence:
+there is no `note` kind. The invariant is enforced at every writer, not only at
+reads — the lifecycle loader and `LifecycleRow` validator, the
+atlas-repair/ingest/continue declare stages, `close-source`, the declaration
+audit (`audit_typed_status`), the release strict audit and the write/load
+paths all fail closed with the source ID and the claim. The serve-time
+declaration guard reports uncheckable evidence instead of refusing, so a
+pre-migration load never takes the live site down; the next catalog load
+repairs what serve reports. Claims whose receipt was never pinned carry
+`missing-artifact` evidence naming the canonical key of the receipt their
+reason's repair route writes, so the row stays visible and the burndown
+lanes clear it by producing that receipt.
+
+Every reason has one canonical
 compact explanation (`label`, `meaning`, `clears`) defined next to the enum in
 `REASON_EXPLANATIONS`; the status page, the guide and this reference render
 that definition and nothing else.
@@ -1717,6 +1827,26 @@ quality score does not establish execution qualification. The
 [decision and hashed observations](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-rno2a%2Fmarin%2Frl-data%2Fatlas%2Fingest-a%2F2026.11.15.1%2Fpivot-weak-grader-v1%2Fevidence.json)
 are stored at
 `s3://marin-rno2a/marin/rl-data/atlas/ingest-a/2026.11.15.1/pivot-weak-grader-v1/evidence.json`.
+
+Terminal-Pivot's recorded observations carry two measured facts. Template
+multiplicity: the 2026-12-02 pinned release (28,828 rows) holds 2,132 distinct
+task instructions; 28,803 rows (99.9%) share an instruction with another row
+(median multiplicity 10, max 134). In the 2026-12-04 #105 control sample, 213
+of 396 task descriptions (94 duplicate groups) are byte-identical to another
+task's, while every group's members differ in both pivot terminal history and
+teacher reference (median reference similarity 0.23) and carry distinct
+`native_uid`s — regenerated instances of shared templates, not copies; the
+release keeps 28,828 distinct deduplication keys. Frozen-terminal
+observations are a recording-harness defect, measured on the same release: the
+Terminus-2 incremental pane capture re-emits the stale last pane line as
+"New Terminal Output" whenever the pane is unchanged, so 731 of 28,828 rows
+(2.54%, 65 templates) end in a byte-identical observation pair and 1,210 of
+31,111 upstream rows end frozen; of 137 wedged stretches upstream, 97 later
+show the program's real output (slow commands) and 40 stay frozen (genuine
+hangs). The upstream release carries no raw pane buffers, so the true output
+in those stretches is not recoverable from the released data; the capture path
+is repaired for future recordings by the vendored-Harbor row-position
+incremental capture (port of marin-community/harbor PR #278, 2026-12-04).
 
 Multi-SWE's image-resident private grading files must be captured before its
 converter runs. Freeze an exact `CaptureInput` image index (the wire models are in
@@ -3518,7 +3648,302 @@ this exclusion does not establish an oracle score of zero. Unrecognized
 infrastructure failures remain unscored after the retry budget, while other
 population tasks continue. The summary counts exclusions by typed reason.
 
+#### Atlas definition preparation
+
+For Atlas definition drift, freeze a metadata-only plan before reading task
+payloads. A main-branch difference triggers re-verification; the executable
+definition is the exact landed integration commit and Git tree recorded in the
+plan. Compare with the recipe revision in the source's sealed census binding.
+A definition change alone does not establish a failed source.
+The planner selects only exact-current count evidence. A sealed static-retention
+binding at the current input can supersede a count snapshot from an older pin;
+if neither binds the current input, planning remains unavailable.
+
+Supply digest-bound `ArtifactRef` JSON files (`uri` and `sha256`) for the selected
+drift report and its derived exact-input census bindings. The initial pass uses
+the approved release-coordination input artifacts; their references are also
+preserved in the plan's `triggers` and `bindings` fields. This entrypoint consumes
+those inputs and does not generate a new drift census. Obtain the job names
+and regional resource approval through the normal job registration process;
+this command does not register jobs. `REVERIFICATION_ROOT` is a new artifact
+namespace in the approved cluster's region.
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  plan --triggers-ref triggers-ref.json --bindings-ref bindings-ref.json \
+  --artifact-root "$REVERIFICATION_ROOT" --cluster "$REVERIFICATION_CLUSTER" \
+  --prepare-job "$REGISTERED_PREPARE_JOB" --controls-job "$REGISTERED_CONTROLS_JOB" \
+  --output reverification-plan.json
+```
+
+The default is read-only: it reads source declarations, sealed census metadata,
+and Git objects, without downloading task populations or writing artifacts. After
+reviewing its residual evidence gaps, run the same command with `--write` from a
+clean landed checkout. `--output reverification-plan.json` then creates both
+the local plan and `reverification-plan.ref.json`, which points to the sealed
+remote plan. Submit the registered regional CPU preparation job:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  submit-prepare --plan-ref reverification-plan.ref.json
+```
+
+Preparation verifies the worker and storage region before any task I/O. It
+checks the complete frozen TaskSpec population, chooses up to 32 deterministic
+task IDs stratified by grader, backend and blocker contract, and runs static
+audits in isolated interpreters for the selected executable trees. Retained and
+prebuilt sources use the same immutable TaskSpec importer as the build; sources
+that still convert raw rows replay their registered decoder and converter at the
+frozen pin. The old baseline must come from exact-input sealed evidence or an
+actual old-definition replay. Missing evidence and unsupported runtimes become
+`UNAVAILABLE`.
+
+Each attempt seals its panel, old and current probes, comparisons and progress
+under a unique artifact namespace. For static samples, the measured outcome is
+whether the unchanged static-retention policy retains the task. `MATCHED`
+requires the complete sampled panel to match its sealed or replayed old
+outcomes; `RECIPE_DRIFT` records failed or changed current outcomes. The preparation worker
+stages oracle-bearing samples as `CONTROLS_READY`, which is not a passing control
+receipt. Physical oracle/noop execution belongs to the separately registered
+controls worker. After preparation seals `prepare.json`, save the JSON object
+printed after `PREPARE_RECEIPT` as `prepare-ref.json`, then submit that worker:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_jobs \
+  submit-controls --plan-ref reverification-plan.ref.json --preparation-ref prepare-ref.json \
+  --daytona-target us --daytona-account eval --daytona-cpu-budget 256 \
+  --job-name REGISTERED_CONTROL_ROOT
+```
+
+A retry uses a new registered root and `--prior-controls-ref` naming its previous
+sealed receipt. The preparation and frozen executable definitions stay bound to
+the original plan. A prior blocked admission must be resolved before retrying.
+
+Each qualification pass may substitute one task under a coordinator-ruled
+`environment-build-failed` exclusion. Its provider build must have conclusively
+failed. The request binds that exact task's
+failed control archive, owned-resource discovery, purge and absence receipts.
+Seal the validated request from a clean landed checkout:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_replacement \
+  --plan-ref reverification-plan.ref.json --request replacement-request.json \
+  --output replacement-request.ref.json
+```
+
+Pass `--task-replacement-ref replacement-request.ref.json` and
+`--ownership-reconciliation-ref absence.ref.json` with the retry submission.
+The regional worker verifies the original population and selects the next
+unselected task in the failed task's grader/backend/blocker stratum using the
+original seeded order. It seals that decision before executing the replacement's
+current oracle/noop pair. Every other task in the original panel must already have
+a conclusive passed CURRENT oracle/noop pair, and every other included source
+panel must be `MATCHED` or `CURRENT_QUALIFIED`. Those proofs remain linked to their
+original artifacts. The qualification index retains the typed row exclusion. The build check carries
+that decision independently of the sampled pass. An Available source must bind
+the same ruled exclusion in its [full-population oracle-filter receipt](#full-population-oracle-filter)
+at the selected dataset pin before it can ship. The build holds a source Pending
+when that full-population admission proof is missing. Pending sources ship no
+payload; sampled controls cannot replace the full receipt.
+
+Definition hashing copies cached recipe maps before adding source-specific
+qualification fields. Historical plans created with the shared mutable cache
+remain immutable. The build reconstructs their old and CURRENT hashes in the
+original plan order. A typed replay witness records exact matches to both hashes
+stored in the historical plan, preserving the original receipt identity.
+It then compares independently computed executable hashes at the frozen and
+current trees; a replay cannot clear a changed definition or an input mismatch.
+After validating the original seal, the build records the worker's imported
+distributions and their locked runtime dependencies for Linux/Python 3.12.
+Physical controls also bind Harbor's isolated `runtime` extra. Each typed
+comparison preserves both lock hashes and compares package names, versions,
+sources and artifact hashes inside those closures. Changes confined to dev
+groups, uninstalled extras or packages outside these closures do not invalidate
+a seal. Imports or interpreter markers that cannot be resolved block reuse.
+Executable code and TaskSpec identity remain separate checks.
+If the replacement's build fails, the pass stops for coordinator review; it cannot
+trigger another substitution.
+
+The physical worker uses production Harbor oracle and nop Trials under each
+selected definition's own locked runtime. It reserves two role machines per
+active control and caps admission at 64 controls within the explicitly declared
+account and vCPU budget,
+and rereads the org inventory before admitting work. A source exceeding the
+provider's per-sandbox allocation stays `UNAVAILABLE`; its limits are preserved.
+Exact-ID ownership reconciliation runs after each Trial. An unresolved sandbox
+or create request stops further admission and retains its capacity. Technical
+failures do not automatically retry a control.
+
+A registered retry can use `submit-controls --source-id SOURCE` to execute only
+that source's unresolved task pairs. It requires the exact prior control receipt
+and unchanged frozen preparation. The worker reuses that panel's conclusive task
+proofs, and carries every unselected source's prior result unchanged, including
+unavailable results. It rejects a foreign preparation, an omitted sibling result
+or unresolved prior admission. Source selection grants no qualification itself.
+
+Both numeric reward maps must match the complete old panel. Missing graded
+baselines require old-definition replay; missing evidence and unscored controls
+remain `UNAVAILABLE`. Private artifact archives preserve the actual production
+results and public-setup nop evidence. Each comparison binds the sampled input,
+old and current executable trees, and the landed collection-driver tree.
+
+Physical-proof freshness retains the original full worker-script hashes and
+driver archives. For tasks with collected oracle and noop artifacts, equal typed
+`emit-task` scope hashes permit reuse even when the full hashes differ. This scope
+includes `definition_process.py`, `reverification_packet.py` and
+`reverification_physical.py`, with only the unreachable suffix of `run_probe`
+after its unconditional task-emission return removed. Whole-function compiler
+flags and name bindings used by the emitted prefix remain part of the scope.
+A static-audit change in
+that suffix does not invalidate physical controls. Static samples keep the
+full-script comparison. Changes before the return, in packet preparation or in
+the physical control worker require re-verification; an unrecognized emission
+branch receives no scoped reuse.
+
+Save the physical worker's `CONTROL_RECEIPT` JSON object alongside the preparation
+reference in the release record. These commands produce evidence without changing
+source lifecycle or advancing a catalog pointer. The build hook reads the selected
+qualification authority and rechecks its source inputs against CURRENT.
+`UNAVAILABLE` blocks the build; report it to the coordinator.
+`RECIPE_DRIFT` requires the build to record the measured source's typed exclusion
+before selecting its payload. A complete collection job alone does not authorize
+the next build.
+
+Only Available declarations enter the population and curriculum payload. A status
+change withdraws that source's prior assignments even when its dataset pin is
+unchanged. Pending, Excluded and Deprecated sources remain in the sealed catalog
+lifecycle inventory, including rows without pins or measured populations. Their
+catalog presence satisfies explicit metadata inclusion obligations without adding
+training tasks.
+
+Pinned Hugging Face qualification URLs use the authenticated Hub reader and keep
+their original SHA checks. Streamed qualification JSON preserves integer seeds
+larger than 64 bits while decoding fractional numbers as floats.
+
+For a partial re-seal, append the new completed qualification index to the prior
+qualification authority. The maintained catalog preserves every old index and
+plan. A source uses the last appended pass that names it: a new typed exclusion cannot
+fall back to an older pass, and sources absent from the new pass keep their
+original evidence. Each freshness record names its own index and the catalog
+that selected it.
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.qualification_catalog \
+  --previous-ref previous-qualifications.ref.json --addition-ref new-pass.ref.json \
+  --artifact-root "$REVERIFICATION_ROOT/qualification-catalog" --output catalog-candidate.json
+```
+
+The default validates the existing chain and the addition against their paired
+receipts without publishing. After review, add `--write` from a clean landed
+checkout and set `--output` to the selected qualification reference file. Land
+that reference through the normal Atlas landing path. Blocked or forged indexes
+cannot enter the catalog.
+
+A mixed pass can publish a conclusive selection with
+`reverification_index --write-conclusive-selection`. This appends the unchanged
+full index as observation evidence and selects every conclusive source decision,
+including measured demotions. It cannot select an unavailable source, omit a
+measured failure, or bypass an admission or ownership blocker. Pass the returned
+selection reference to `qualification_catalog --addition-ref`. The catalog retains every
+unavailable check as a build blocker for Available sources, even if an older seal
+still exists. A later validated catalog decision for that source supersedes its
+earlier unavailable report. Freshness checks still require the current input and
+executable definition. Other sources keep their actual executed definition hashes.
+Publishing a selection leaves `reverification_index`'s blocked exit status intact.
+
+A staged pass uses `reverification_jobs plan --deferral-ref` with a pinned
+request naming the exact current census input, existing ruled task exclusions,
+registered publication job and coordinator ruling. The planner accepts it only
+when the measured source needs re-verification and its ruled rows remain
+unpublished. Select an early hold through `qualification_catalog --deferrals-ref`
+before running the partial pass. It adds a deferral entry without inventing a
+completed qualification pass.
+
+Deferral publication stages the exact request bytes beside the catalog, so a
+regional worker does not depend on the submitting computer's files. To repair an
+older catalog containing local deferral requests, run `qualification_catalog
+--previous-ref old-catalog.ref.json --regionalize-deferrals --artifact-root
+"$REGIONAL_ROOT/qualification-catalog" --output staged-catalog.ref.json --write`.
+This creates new catalog envelopes and an append-only relocation receipt,
+preserving request hashes, qualification proofs and source decisions. Review and
+land the new reference before submitting a worker that consumes it.
+A registered publication retry may change only its job and ruling; the new ruling
+must record the exact previous deferral in `retry_of`.
+
+The plan and index retain the deferral. The build continues to require
+re-verification even if publication changes the source's dataset pin. A later
+qualification pass can satisfy the hold only with a seal at the source's current
+input and CURRENT code, or a measured exclusion at that input. Task exclusion
+rulings remain cumulative across the catalog, including after that later pass.
+
+For a ruled `environment-build-failed` row in a fully oracle-qualified source,
+`ruled_subset_publication` publishes the exact parent rows minus the ruled IDs
+inside the registered regional CPU job. The request pins the canonical parent,
+active hold, registry snapshot, count-policy citations and landed producer.
+Every retained TaskSpec, runtime and public-text identity stays unchanged. The
+worker checks the original full oracle ledger, recounts the new population,
+recomputes fingerprints and overlap review, and carries the original zero-overlap
+marks and physical SAMPLE records only when the retained task bytes, runtime,
+public text and seeded SAMPLE panel match the qualified parent. It makes no
+oracle or model requests. A changed panel or nonzero lexical measurement requires
+a separate qualification path.
+
+```bash
+uv run python -m experiments.post_training.task_curation.ruled_subset_publication seal \
+  --request publication-request.json --request-ref publication-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_publication submit \
+  --request-ref publication-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_landing \
+  --result-ref publication-result.ref.json --proposal subset-registry-update.json
+```
+
+`ruled_subset_landing` stages complete immutable admitted-release and SAMPLE
+receipt families with the new fingerprint and locators. Review and commit these
+pointers, then pass the proposal to `atlas-push --registry-update`. Its lock
+compares the fingerprint and locator registry pointers and every original
+receipt-family part, refusing concurrent updates instead of dropping their rows.
+The declaration audit accepts
+the archived parent's per-pin receipts only through a committed, validated subset
+receipt at its exact selected output. The source remains held until a separately
+registered CURRENT re-seal qualifies the newly published pin.
+Catalog deserialization validates the subset's typed population and count
+bindings without fetching its S3 proof or count audit receipt. Publication, the landing command
+and the committed declaration audit verify all sealed parent, proof and count
+bytes; unavailable or mismatched evidence fails admission.
+
+If the fingerprint or locator registry advances before the subset lands, run a
+registered `ruled_subset_resurvey` job pinning both current fingerprint and
+locator registry revisions and the current declaration catalog. Its request pins the original
+publication result, regional artifact directory, cluster, producer revision and
+registered job name. It rechecks the same population
+bytes and the normal overlap gates, with no publication, oracle or model calls.
+Seal and submit the request through the maintained entry point:
+
+```bash
+uv run python -m experiments.post_training.task_curation.ruled_subset_resurvey seal \
+  --request refresh-request.json --request-ref refresh-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_resurvey submit \
+  --request-ref refresh-request.ref.json
+uv run python -m experiments.post_training.task_curation.ruled_subset_landing \
+  --result-ref publication-result.ref.json --survey-ref refresh-result.ref.json \
+  --proposal subset-registry-update.json
+```
+
+The landing rejects a refresh for another publication, source or registry, and
+still compares the complete admitted-release and SAMPLE receipt families and both
+registry pointers under the push lock.
+
 #### Targeted requalification after an approved harness change
+
+Static plans freeze their build route from the original producer summary or a
+verified prior correction. A missing route for an unresolved Docker build is
+`UNAVAILABLE`. Future ingests persist their static route summaries beside the
+filter. If an older ingest omitted that summary, `reverification_static_route
+derive-ingest` can record an explicit derivation from its sealed declaration
+stage, admission binding and archived producer argument. It requires the exact
+source, complete static binding, filter and producer revision to match. The
+derived record remains separate from the original evidence, and its correction
+job re-runs the unchanged frozen panel before it can replace the comparison.
 
 An explicit source-specific decision may replace a fresh full-population pass with
 a targeted pass. Record that decision and the exact old/new payload and backend
@@ -4918,7 +5343,11 @@ including versioned subdirectories; historical root shards remain untouched. The
 `license_publication` helper preserves the checked upstream license fields,
 original card and notices, and pinned evidence URLs. `license_source` identifies
 the checked dataset grant; `license_input` separately records the physical input
-pin. Every new private pin must pass its own license check before its publication
+pin. A ruled non-Hugging Face resolved source (for example the Stack Exchange
+CC Data Dump statement at archive.org) publishes through its declaration's
+single checked evidence document — matched by url and sha256, never re-fetched,
+since the live page can drift — with the same card fields and a verbatim receipt
+in `publication-provenance.json`. Every new private pin must pass its own license check before its publication
 receipt is returned. Fresh per-source private repositories may be written
 independently. Shared registry appends take
 `~/.local/share/atlas-push/registry.lock` only for fresh refs → upload → readback;
@@ -5092,11 +5521,13 @@ population and actor bindings the grading census measured, and for every task de
   `unknown` value.
 
 A population with more than one grader type derives the source-level value `mixed` and
-carries a per-value task-count breakdown. Declared shape tags (`agentic`, `single-turn`,
-`multi-turn`, `reply-only`) may remain only where they agree with the derived shape; the
-binder fails the source when a declared shape tag contradicts it, so hand-written shape
-tags drift instead of silently disagreeing. Declared tags keep only what the contract
-cannot tell: license, family and upstream provenance.
+carries a per-value task-count breakdown. Shape tags (`agentic`, `single-turn`,
+`multi-turn`, `reply-only`) are assigned by the build from this measured summary; no
+declaration carries them, and stored copies (archived admissions, registry objects) are
+ignored and never re-stored. A current population binding receives exactly the tags its
+measurement supports; an unmeasured or stale population carries no shape tags at all and
+stays pending. Tags keep only what the contract cannot tell: license, family and upstream
+provenance.
 
 Run the census in each data region exactly like the grading census, reusing its frozen
 bindings, then stage the per-region `receipts.json` indexes into
@@ -5115,8 +5546,9 @@ uv run iris --cluster marin job run --target-cluster cw-us-east-02a \
   --upload-hf derived-contract-census/staging/east-NEW_VERSION.json
 ```
 
-`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it exposes the
-derived summary only while the measured population binding matches the configured pin, and
+`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it assigns the
+shape tags and exposes the derived summary only while the measured population binding
+matches the configured pin, and
 projects the typed fields (`derived_agentic`, `derived_turns`, `derived_reply_only`,
 `derived_workspace_graded`, `grader_type`, `grader_type_counts`, judge rubric and reference
 counts) onto the catalog declaration the Atlas serves.

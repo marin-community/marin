@@ -39,8 +39,13 @@ def row_source(recipe: SourceRecipe, locator: str) -> Source:
     )
 
 
+def task_id(recipe_name: str, source: Source) -> str:
+    """The task id a recipe derives from one row's full source provenance."""
+    return f"{recipe_name}-{canonical_sha256(source.model_dump())}"
+
+
 def row_task_id(recipe: SourceRecipe, source: Source) -> str:
-    return f"{recipe.name}-{canonical_sha256(source.model_dump())}"
+    return task_id(recipe.name, source)
 
 
 def convert_row(row: RawRow, convert: Converter, context: ConversionContext) -> NormalizedTask | ImportRejection:

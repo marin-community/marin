@@ -48,6 +48,15 @@ def main() -> None:
     parser.add_argument("--concurrency", default="4")
     parser.add_argument("--bases", default="", help="A comma-separated base filter; empty runs every base.")
     parser.add_argument("--seed", default="")
+    parser.add_argument("--release-repo", default="", help="The keep-only release repo (empty = the module default).")
+    parser.add_argument(
+        "--release-revision", default="", help="The keep-only release revision (empty = the module default)."
+    )
+    parser.add_argument(
+        "--pinned-population",
+        default="",
+        help="The population the licence verification binds (empty = the module default).",
+    )
     parser.add_argument("--cpu", default="8")
     parser.add_argument("--memory", default="32GB")
     parser.add_argument("--disk", default="256GB")
@@ -55,11 +64,12 @@ def main() -> None:
     args = parser.parse_args()
 
     script_url = RAW_SCRIPT.format(revision=args.revision)
+    release_args = " ".join(f"'{value}'" for value in (args.release_repo, args.release_revision, args.pinned_population))
     command = (
         f"mkdir -p /workspace && curl -fsSL {script_url} -o /workspace/run_fidelity_gate.sh && "
         f"bash /workspace/run_fidelity_gate.sh {args.revision} {args.condensed_bindings} "
         f"{args.upstream_bindings} {args.report_root} {args.per_base} {args.concurrency} "
-        f"'{args.bases}' '{args.seed}'"
+        f"'{args.bases}' '{args.seed}' {release_args}"
     )
     argv = [
         "uv",

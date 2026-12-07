@@ -18,6 +18,7 @@ from finestore.rl.curation import ActorCensusInput, DatasetRelease, LexicalUse
 from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from huggingface_hub import HfApi, hf_hub_download
+from huggingface_hub.utils import validate_repo_id
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -29,10 +30,7 @@ from experiments.post_training.task_curation.datasets.lexical_measurements impor
 from experiments.post_training.task_curation.lexical_binding import LexicalMeasurementReceipt
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
 from experiments.post_training.task_curation.license_publication import (
-    LicensePublication,
     check_publication,
-    licensed_dataset_card,
-    prepare_license_publication,
     require_publication_license,
 )
 from experiments.post_training.task_curation.native_quick import source_slug
@@ -42,6 +40,8 @@ from experiments.post_training.task_curation.retention_plan import RetentionPlan
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 LOGGER = logging.getLogger(__name__)
+HUB_REPO_NAME_LIMIT = 96
+RETENTION_SLUG_LIMIT = 55
 TASK_SCHEMA = pa.schema(
     [
         ("id", pa.string()),
@@ -130,10 +130,17 @@ def verify_raw_archive(plan: ReleasePlan, archive: RawSourceArchive) -> DatasetR
     return DatasetRelease(repo=archive.repo, revision=archive.revision, url=archive.url)
 
 
-def retention_repo(plan: ReleasePlan, version: str) -> str:
-    slug = source_slug(plan.source_id)[:55].rstrip("-")
-    key = hashlib.sha256(plan.source_id.encode()).hexdigest()[:8]
-    return f"open-athena/{slug}-{key}-retained-{version}"
+def retention_repo(source_id: str, version: str) -> str:
+    """Reserve the immutable version and source hash within the Hub name limit."""
+    key = hashlib.sha256(source_id.encode()).hexdigest()[:8]
+    suffix = f"-{key}-retained-{version}"
+    available = HUB_REPO_NAME_LIMIT - len(suffix)
+    if available < 1:
+        raise ValueError("Retention version leaves no room for a source name")
+    slug = source_slug(source_id)[: min(RETENTION_SLUG_LIMIT, available)].rstrip("-")
+    repo = f"open-athena/{slug}{suffix}"
+    validate_repo_id(repo)
+    return repo
 
 
 def read_drop_ids(plan: ReleasePlan) -> set[str]:
@@ -145,10 +152,32 @@ def read_drop_ids(plan: ReleasePlan) -> set[str]:
     return set(identifiers)
 
 
+def ruled_row_locator(task_spec: dict) -> str:
+    """The upstream row locator a ruled exclusion binds, from the task spec.
+
+    Ruled exclusions bind ``Source.row`` (stable under the pinned source across
+    converter revisions) because the per-conversion task id hashes the importer
+    revision. The converter stamps a locator on every task, so a spec without
+    one fails closed: a silent ``None`` would leave a ruled task in the sample
+    or the selection instead of refusing.
+    """
+    locator = (task_spec.get("source") or {}).get("row")
+    if not locator:
+        raise ValueError(f"ruled-exclusion binding requires a source row locator; task {task_spec.get('id')!r} has none")
+    return locator
+
+
+def ruled_locators(exclusions) -> frozenset[str]:
+    """The row locators a plan's or document's ruled exclusions bind."""
+    return frozenset(entry.task_id for entry in exclusions)
+
+
 def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original: Path | None) -> dict:
-    """Select the manifest's exact complement, keeping serialized task and runtime bytes."""
+    """Select the combined manifest's complement plus the plan's ruled exclusions,
+    keeping serialized task and runtime bytes."""
     drops = read_drop_ids(plan)
-    seen_drops = set()
+    ruled = ruled_locators(plan.ruled_exclusions)
+    seen_drops, seen_ruled = set(), set()
     hashes = {}
     raw_count = 0
     shards = []
@@ -162,8 +191,10 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
                         selected, all_rows = [], []
                         for row in batch.to_pylist():
                             identifier, encoded = row["id"], row["task_spec"]
-                            if json.loads(encoded)["id"] != identifier:
+                            spec = json.loads(encoded)
+                            if spec["id"] != identifier:
                                 raise ValueError(f"Frozen task ID differs: {identifier}")
+                            locator = ruled_row_locator(spec) if ruled else None
                             runtime = row["runtime"]
                             digest = hashlib.sha256(encoded.encode()).hexdigest()
                             entry = {
@@ -182,6 +213,11 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
                                     raise ValueError(f"Duplicate frozen task ID: {identifier}")
                                 seen_drops.add(identifier)
                                 continue
+                            if locator is not None and locator in ruled:
+                                if locator in seen_ruled:
+                                    raise ValueError(f"Duplicate ruled task row: {locator}")
+                                seen_ruled.add(locator)
+                                continue
                             if identifier in hashes:
                                 raise ValueError(f"Duplicate frozen task ID: {identifier}")
                             hashes[identifier] = (digest, hashlib.sha256(runtime.encode()).hexdigest())
@@ -194,7 +230,7 @@ def filter_population(plan: ReleasePlan, specs_dir: str, output: Path, original:
         finally:
             if original_writer is not None:
                 original_writer.close()
-    if seen_drops != drops or raw_count != plan.raw_count or len(hashes) != plan.retained_count:
+    if seen_drops != drops or seen_ruled != ruled or raw_count != plan.raw_count or len(hashes) != plan.retained_count:
         raise ValueError(f"Frozen selection does not match plan: {plan.source_id}")
     return {"hashes": hashes, "input_shards": shards}
 
@@ -220,9 +256,7 @@ def verify_retained(tasks: Path, expected: dict[str, tuple[str, str]]) -> str:
     return digest.hexdigest()
 
 
-def dataset_card(
-    plan: ReleasePlan, *, population: str, count: int, evidence_root: str, publication: LicensePublication
-) -> str:
+def retention_card_body(plan: ReleasePlan, *, population: str, count: int, evidence_root: str) -> str:
     body = (
         f"# {plan.source_id}\n\n"
         f"Private TaskCompendium {population}; {count:,} tasks. Use: {plan.lexical_use.value}.\n\n"
@@ -234,13 +268,22 @@ def dataset_card(
         "Evaluation and benchmark populations remove only duplicates; lexical overlap is measured only.\n\n"
         f"Duplicate manifest: `{plan.drop_manifest_uri}`. "
         f"Combined manifest: `{plan.combined_drop_manifest_uri}`.\n\n"
-        f"Frozen input: `{plan.input_artifact}`; declared TaskSpec digest: `{plan.task_specs_sha256}`. "
+        + (
+            (
+                f"Coordinator-ruled exclusions: {plan.ruled_drop_count:,} task(s) dropped on a measured "
+                "task-level defect; the plan's ruled-exclusion records carry each typed reason and its "
+                "sealed evidence receipt.\n\n"
+            )
+            if plan.ruled_drop_count
+            else ""
+        )
+        + f"Frozen input: `{plan.input_artifact}`; declared TaskSpec digest: `{plan.task_specs_sha256}`. "
         f"Plan evidence: `{plan.evidence_url}`; publication evidence: `{evidence_root}`. "
         "The accompanying manifest records the lexical measurement and drop manifest.\n\n"
         "Retained TaskSpec and runtime bytes are unchanged. Readback verifies every retained content hash "
         "and count. This mechanical selection supplies no new oracle, execution or quality qualification.\n"
     )
-    return licensed_dataset_card(body, publication, pretty_name="Atlas TaskCompendium retention release")
+    return body
 
 
 def publish_plan(
@@ -251,6 +294,7 @@ def publish_plan(
     raw_archive: RawSourceArchive | None,
     *,
     measurement_receipt: LexicalMeasurementReceipt | None = None,
+    index_path: Path = LICENSE_RECEIPT_INDEX,
 ) -> dict:
     """Publish one approved selection and its immutable regional readback receipt.
 
@@ -261,10 +305,9 @@ def publish_plan(
     """
     if plan.data_restriction is None:
         raise ValueError(f"Staged release plan declares no restriction tier: {plan.source_id}")
+    repo = retention_repo(plan.source_id, version)
     require_public_data(plan.data_restriction, plan.source_id, plan.lexical_use.value + " release")
-    require_publication_license(
-        license_receipt, plan.source_id, plan.source_dataset_id, plan.source_revision, plan.lexical_use.value
-    )
+    require_publication_license(license_receipt, plan.source_id, plan.source_dataset_id, plan.lexical_use.value)
     snapshot_required = (
         plan.lexical_use is LexicalUse.TRAIN
         and plan.raw_lexical_count > 0
@@ -332,7 +375,6 @@ def publish_plan(
         raise ValueError(f"Frozen lexical measurement differs: {plan.source_id}")
     with TemporaryDirectory(prefix="atlas-retention-") as scratch:
         root = Path(scratch)
-        publication = prepare_license_publication(license_receipt, root, use=plan.lexical_use.value)
         tasks = root / "tasks.parquet"
         original = root / "original.parquet" if snapshot_required else None
         selected = filter_population(plan, metadata["specs_output_dir"], tasks, original)
@@ -352,57 +394,65 @@ def publish_plan(
             + "\n"
         )
         card = root / "README.md"
-        repo = retention_repo(plan, version)
         original_pin = {
             "repo": raw_pin.repo if raw_pin is not None else plan.source_dataset_id,
             "revision": raw_pin.revision if raw_pin is not None else plan.source_revision,
         }
+        publish_kwargs = {
+            "data_restriction": plan.data_restriction,
+            "source_id": plan.source_id,
+            "use": plan.lexical_use.value,
+            "pretty_name": "Atlas TaskCompendium retention release",
+            "index_path": index_path,
+        }
         if original is not None:
             card.write_text(
-                dataset_card(
+                retention_card_body(
                     plan,
                     population="unfiltered converted archive",
                     count=plan.raw_count,
                     evidence_root=str(output),
-                    publication=publication,
                 )
             )
             original_repo = repo.replace("-retained-", "-original-")
-            original_revision = publish(
+            original_publication = publish(
                 original,
                 card,
                 original_repo,
-                data_restriction=plan.data_restriction,
-                evidence_files=(manifest, *publication.notice_files),
-            )
-            original_license = check_publication(
-                plan.source_id, original_repo, original_revision, plan.lexical_use.value
+                evidence_files=(manifest,),
+                **publish_kwargs,
             )
             (output / "converted-original-pin.json").write_text(
-                json.dumps({"repo": original_repo, "revision": original_revision, "license_check": original_license})
+                json.dumps(
+                    {
+                        "repo": original_publication.repo,
+                        "revision": original_publication.revision,
+                        "license_check": original_publication.license_check,
+                    }
+                )
                 + "\n",
                 auto_mkdir=True,
             )
         card.write_text(
-            dataset_card(
+            retention_card_body(
                 plan,
                 population="retained release",
                 count=plan.retained_count,
                 evidence_root=str(output),
-                publication=publication,
             )
         )
         duplicate_manifest, combined_manifest = root / "duplicates.parquet", root / "combined-drops.parquet"
         copy(plan.drop_manifest_uri, str(duplicate_manifest))
         copy(plan.combined_drop_manifest_uri, str(combined_manifest))
-        revision = publish(
+        publication = publish(
             tasks,
             card,
             repo,
-            data_restriction=plan.data_restriction,
-            evidence_files=(manifest, duplicate_manifest, combined_manifest, *publication.notice_files),
+            evidence_files=(manifest, duplicate_manifest, combined_manifest),
+            **publish_kwargs,
         )
-        final_license = check_publication(plan.source_id, repo, revision, plan.lexical_use.value)
+        revision = publication.revision
+        final_license = publication.license_check
         downloaded = Path(hf_hub_download(repo, "tasks.parquet", repo_type="dataset", revision=revision))
         if verify_retained(downloaded, hashes) != content_sha256:
             raise ValueError(f"Readback content digest differs: {plan.source_id}")
@@ -456,11 +506,7 @@ def main() -> None:
     receipts = read_license_receipts(args.license_receipts)
     for plan in plans:
         require_publication_license(
-            receipts.get(plan.source_id),
-            plan.source_id,
-            plan.source_dataset_id,
-            plan.source_revision,
-            plan.lexical_use.value,
+            receipts.get(plan.source_id), plan.source_id, plan.source_dataset_id, plan.lexical_use.value
         )
     staged_measurements = None
     if args.lexical_receipts is not None:
@@ -483,6 +529,7 @@ def main() -> None:
                 receipts[plan.source_id],
                 raw_archives.get(plan.source_id),
                 measurement_receipt=None if staged_measurements is None else staged_measurements[plan.source_id],
+                index_path=args.license_receipts,
             )
             for plan in plans
         ]

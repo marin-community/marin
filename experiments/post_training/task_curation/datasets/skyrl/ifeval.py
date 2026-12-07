@@ -190,7 +190,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.NEMOTRON,
                 family="instruction-following",
-                tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/ifeval"),
+                tags=("rlvr", "license:cc-by-4.0", "gym/ifeval"),
             ),
             config=CurationRecipe(
                 name="nemotron_if",
@@ -201,11 +201,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.JSONL,
                 ),
                 convert=convert_nemotron_if,
-                # Held at the sealed version: this source's receipts are re-cut by
-                # its own re-seal (the last of the five), whose admission landing
-                # bumps it to "2" with them. Bumping it earlier would fail the
-                # within-source dedup binding, which refuses any pin mismatch.
-                version="1",
+                # The admission landing (L2) ships this bump together with the
+                # refreshed receipt families bound at this version.
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=NEMOTRON_RUBRIC,
                 controls=CONTROLS,
@@ -224,7 +222,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.ALLENAI,
                 family="instruction-following",
-                tags=("rlvr", "single-turn", "license:odc-by", "gym/ifeval"),
+                tags=("rlvr", "license:odc-by", "gym/ifeval"),
             ),
             config=CurationRecipe(
                 name="rlvr_ifeval",

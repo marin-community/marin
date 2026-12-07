@@ -1,0 +1,18 @@
+{
+  "source_id": "TaskTrove:laion__magicoder-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-magicoder-v4-acde1110-retained-e056b6e13b7e8811abdae244dd7b42f595a2eed2",
+    "revision": "734ed199be67f195f37df0b4ceb777771d44eb66",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-magicoder-v4-acde1110-20261201a",
+    "cluster": "cw-us-east-02a"
+  }
+}

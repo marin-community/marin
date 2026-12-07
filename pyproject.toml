@@ -14,6 +14,12 @@ dependencies = [
     # The source-fingerprint tool's baseline worktree (origin/main) imports tomli; the
     # declaration comparisons run the baseline against this environment.
     "tomli>=2.0",
+    # The vendored harbor package's daytona environments import its LLM stack
+    # (the native-shape census reaches machine_spec through it).
+    "tenacity>=9.1.2",
+    # The census's native path measures the rows' Daytona demands through the
+    # vendored harbor machinery, whose daytona environments import the SDK.
+    "daytona>=0.200.2",
 
     "marin-fray",
     "marin-haliax",
@@ -54,6 +60,12 @@ dependencies = [
     # as marin-dupekit's runtime dependency. `scripts/rust_mode.py dev` swaps
     # marin-dupekit-native to a local source build.
     "marin-dupekit",
+    # The ingest stages' backend controls build declared environments through taskforge.
+    "marin-taskforge",
+    # The vendored harbor_config's task-id models (the native-shape census imports them).
+    "shortuuid",
+    # StructEval's local grader tests use the parser pinned in its runtime environment.
+    "xmltodict==0.14.2",
 ]
 
 [project.scripts]
@@ -63,6 +75,10 @@ fast-track = "experiments.grug.fast_track.launch:main"
 data-belay = "experiments.data_belay.__main__:cli"
 # The scripted Atlas release pipeline: `atlas-release --version <id> --plan <doc> <mode>`.
 atlas-release = "experiments.post_training.task_curation.release_stages.__main__:main"
+atlas-ingest = "experiments.post_training.task_curation.ingest_stages.__main__:ingest_main"
+atlas-repair = "experiments.post_training.task_curation.ingest_stages.__main__:repair_main"
+atlas-continue = "experiments.post_training.task_curation.ingest_stages.__main__:continue_main"
+atlas-improve = "experiments.post_training.task_curation.ingest_stages.__main__:improve_main"
 
 [project.optional-dependencies]
 # Keep this CUDA stack separate from marin-levanter[gpu] while JaxPP requires
@@ -131,6 +147,12 @@ override-dependencies = [
     "aiofiles>=24.1.0",
     "anthropic>=0.71.0",
     "antlr4-python3-runtime==4.11",
+    # latex2sympy2_extended 1.11.0, math-verify 0.9.0's pin, raises on every LaTeX percentage under
+    # antlr 4.9.3 and 4.11: its converter calls FUNC_GAMMA, which only its 4.13.2 parser has. This
+    # build checks FUNC_GAMMA last and ships the 1.11.0 parsers. vendor/skyrl/pyproject.toml and the
+    # grader environments (task_curation/datasets/environments.py) pin the same commit. Drop all three
+    # once math-verify pins a latex2sympy2_extended release with the fix.
+    "latex2sympy2-extended @ git+https://github.com/XiaoyuanWang111/latex2sympy2_extended@8178050ae0122dbe8ef711c8e7ee1b724b8e98c4",
     "python-multipart>=0.0.27",
     "wheel>=0.46.2",
     "datasets>=5.0.1,<6",
@@ -431,6 +453,12 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The decon report renderer embeds CSS/JS/HTML as long string literals; wrapping
 # those lines hurts readability far more than the length limit helps.
 "experiments/datakit/decontam/viewer/report.py" = ["E501"]
+# Atlas migration modules freeze historical SQL snapshots verbatim; reflowing the
+# embedded SQL would break the recorded digests and the frozen-migration rule.
+"lib/finestore/src/finestore/atlas/migrations/m000*.py" = ["E501"]
+# The licence-ban registry is one versioned JSON document; its rationale and
+# evidence lines are recorded strings, not code to reflow.
+"infra/marina/apps/rl_data_catalog/server/license_registry.py" = ["E501"]
 # The protected SHARED guest controller must run on task images whose best
 # interpreter is 3.9, where `datetime.UTC` (3.11+) does not exist; the module
 # docstring's lazy-annotation contract covers the PEP 604 unions. UP017's

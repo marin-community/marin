@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/project-numina-numinamath-lean-0b42dac3-retained-20261126-c-numina-lean-v8",
+      "dataset_revision": "5c969b8a3daca6f47d3e7dd44bfc3943c0982b9a",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/project-numina-numinamath-lean-0b42dac3-retained-20261126-c-numina-lean-v8",
+  "old_output_revision": "5c969b8a3daca6f47d3e7dd44bfc3943c0982b9a",
+  "predecessor_repository": "project-numina/NuminaMath-LEAN",
+  "predecessor_revision": "51fa67f1f647ae1ecd81eef9f19306aa8a7b3a94",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/02d152ec5e26c92ec06301f6ee399d0db5f39e2c9a4329184c751c3919ef270b.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "5e583c5f0ac4bfd646d3c459f2c7656b3fc471a1",
+    "sha256": "02d152ec5e26c92ec06301f6ee399d0db5f39e2c9a4329184c751c3919ef270b"
+  },
+  "repair_output_repository": "open-athena/project-numina-numinamath-lean-0b42dac3-retained-d0e32487bacd8e6d6bf9e1812ac0ae5621c454a0",
+  "repair_output_revision": "04cc1a208460100233fe0bacbf983add731d7252",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_numina_20261127_v1/part-000.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "5e5dddf4646b5f181ce73d9d613e23b2fa57a9ec",
+    "sha256": "a382bccd81b68891c94c0cd062fbb8d0b631e33a61c09be08c9b68433b99497d"
+  },
+  "ruling_message_id": "b6de2188b2c8246bf271aee8cc1de593",
+  "source_id": "project-numina:NuminaMath-LEAN"
+}

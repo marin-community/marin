@@ -7,11 +7,12 @@ import asyncio
 import logging
 import math
 from collections import Counter
+from contextlib import aclosing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import NotRequired, TypedDict
 
-from daytona import AsyncDaytona, AsyncSandbox
+from daytona import AsyncDaytona, AsyncSandbox, ListSandboxesQuery, SandboxListSortDirection, SandboxListSortField
 from daytona_api_client_async import SandboxDesiredState, SandboxState
 
 from shellbox.backends.daytona.connection import DaytonaConnection
@@ -19,6 +20,7 @@ from shellbox.backends.daytona.connection import DaytonaConnection
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 30.0
+INVENTORY_PAGE_SIZE = 100
 # The provider occasionally repeats an ID across pagination boundaries; re-read the
 # whole inventory a bounded number of times with a short backoff before failing closed.
 INVENTORY_READ_ATTEMPTS = 3
@@ -163,15 +165,21 @@ class RepeatedSandboxIdError(ValueError):
 async def _read_inventory_once(client: AsyncDaytona) -> list[AsyncSandbox]:
     sandboxes = []
     seen = set()
-    async for sandbox in client.list(request_timeout=REQUEST_TIMEOUT_SECONDS):
-        if sandbox.id in seen:
-            raise RepeatedSandboxIdError(f"Repeated sandbox ID {sandbox.id} in paginated inventory")
-        seen.add(sandbox.id)
-        sandboxes.append(sandbox)
+    query = ListSandboxesQuery(
+        limit=INVENTORY_PAGE_SIZE, sort=SandboxListSortField.CREATEDAT, order=SandboxListSortDirection.ASC
+    )
+    # Activity and names can move rows between pages. Use immutable creation
+    # order, and close the instrumented SDK generator in this task on rejection.
+    async with aclosing(client.list(query=query, request_timeout=REQUEST_TIMEOUT_SECONDS)) as inventory:
+        async for sandbox in inventory:
+            if sandbox.id in seen:
+                raise RepeatedSandboxIdError(f"Repeated sandbox ID {sandbox.id} in paginated inventory")
+            seen.add(sandbox.id)
+            sandboxes.append(sandbox)
     return sandboxes
 
 
-async def _inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
+async def inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
     """Read every sandbox across all SDK result pages and account regions.
 
     Re-reads the whole inventory up to ``INVENTORY_READ_ATTEMPTS`` times with a short
@@ -196,7 +204,7 @@ async def _inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
 
 async def account_usage_from_client(client: AsyncDaytona, limits: OrganizationLimits) -> AccountUsage:
     """Aggregate allocations using provider compute and disk quota rules."""
-    sandboxes = await _inventory_sandboxes(client)
+    sandboxes = await inventory_sandboxes(client)
     organization_ids = {sandbox.organization_id for sandbox in sandboxes}
     if len(organization_ids) > 1 or (sandboxes and not all(organization_ids)):
         raise ValueError("Sandbox inventory must identify exactly one organization")

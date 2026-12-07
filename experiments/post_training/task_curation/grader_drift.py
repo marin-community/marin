@@ -200,8 +200,8 @@ def measure_main_recipe_reference(
     with ``fetch=False``.
     """
     if fetch:
-        _git(repo_root, "fetch", "origin", "main")
-        main_ref = "FETCH_HEAD"
+        _git(repo_root, "fetch", "origin", "main:refs/remotes/origin/main")
+        main_ref = "origin/main"
     revision = _git(repo_root, "rev-parse", main_ref)
     merge_base = _git(repo_root, "merge-base", source_revision, revision)
     files = {path: _blob_at(repo_root, revision, path) for path in paths}

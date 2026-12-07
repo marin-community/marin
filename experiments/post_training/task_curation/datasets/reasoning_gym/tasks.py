@@ -366,7 +366,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.REASONING_GYM,
                 family="reasoning-gym",
-                tags=("rlvr", "single-turn", "generator", "gym/reasoning_gym"),
+                tags=("rlvr", "generator", "gym/reasoning_gym"),
                 task_format=TaskFormat.TASKSPEC,
             ),
             config=CurationRecipe(

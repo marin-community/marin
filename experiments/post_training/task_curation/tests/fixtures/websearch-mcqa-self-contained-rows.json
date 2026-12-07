@@ -1,0 +1,218 @@
+[
+  {
+    "id": "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2-0026aa2bc1ed6f10daa9c6f8fa43253f7ffac3d769857797b0c178ad28ecba9a",
+    "context": {
+      "events": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": "In a dielectric material, the relationship between the electric displacement field \\( \\mathbf{D} \\), the electric field \\( \\mathbf{E} \\), and the polarization \\( \\mathbf{P} \\) is given by \\( \\mathbf{D} = \\varepsilon_0 \\mathbf{E} + \\mathbf{P} \\). Which of the following statements is true regarding the dielectric constant \\( \\varepsilon_r \\) for a material under different conditions?\nA: \\( \\varepsilon_r \\) is always greater than 1 and increases with increasing temperature.\nB: \\( \\varepsilon_r \\) can be less than 1 for some materials under specific conditions, such as negative permittivity in certain meta-materials.\nC: \\( \\varepsilon_r \\) is independent of the applied electric field strength.\nD: \\( \\varepsilon_r \\) decreases with increasing frequency in all dielectric materials.\n\nReturn one option letter from A through D."
+        }
+      ]
+    },
+    "environment_requirements": {
+      "capabilities": [],
+      "command_semantics": null,
+      "docker_image": null,
+      "docker_build": null,
+      "working_directory": null,
+      "setup_commands": [],
+      "environment_variables": {},
+      "tool_providers": {},
+      "packages_lock": null,
+      "package_spec": null
+    },
+    "execution_requirements": {
+      "cpus": 1,
+      "memory_mb": 4096,
+      "storage_mb": 20480,
+      "agent_timeout_sec": 900.0,
+      "verifier_timeout_sec": 600.0
+    },
+    "final_tools": [],
+    "interaction_tools": [],
+    "tool_bindings": {},
+    "output_paths": [],
+    "answer_type": "text",
+    "answer_format": {
+      "kind": "plain_text"
+    },
+    "grader": {
+      "kind": "verifyit",
+      "mode": "mcq",
+      "parameters": {
+        "expected": "B",
+        "options": 4,
+        "output": "/app/answer.txt",
+        "empty_output": "zero"
+      },
+      "environment": null
+    },
+    "reasoning_markup": "grade",
+    "source": {
+      "dataset": "open-athena/task-trove-laion-nemotron-gym-knowledge-web-search-mcqa-79f19614-retained-20261116-v1",
+      "revision": "b8e267217010cc5a5100144e1a0a2ece5261674b",
+      "row": "tasks.parquet:2148",
+      "importer_revision": "3c5ce2b166a300fa1bf9f6dbce162759fde2a0d1"
+    },
+    "schema_version": "0.30",
+    "resources": {
+      "all": [],
+      "worker": [],
+      "oracle": [
+        {
+          "path": "environment/Dockerfile",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "IyBETyBOT1QgRURJVCDigJQgZ2VuZXJhdGVkIGJ5IG5lbW90"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "instruction.md",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "WW91IGFyZSBhbnN3ZXJpbmcgYSBtdWx0aXBsZS1jaG9pY2Ug"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "metadata.json",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "ewogICJhZGFwdGVyX2J1aWx0X2F0IjogMTc3ODk0MTQ4MSwK"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "task.toml",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "dmVyc2lvbiA9ICIxLjAiCgpbbWV0YWRhdGFdCmFkYXB0ZXIg"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        }
+      ],
+      "verifier": []
+    },
+    "tags": [
+      "qa",
+      "mcq",
+      "nemotron"
+    ],
+    "labels": {},
+    "integrity_contract": null
+  },
+  {
+    "id": "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2-0076d6bc95aac100e4346bc3ae9d8d4463f331c73f9fddc7b2643529162469fb",
+    "context": {
+      "events": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": "In a two-dimensional electron gas subjected to a strong magnetic field, the density of states exhibits quantized energy levels known as Landau levels. Which of the following statements about the density of states (DOS) at these levels is true?\nA: The DOS at each Landau level is a continuous function of energy.\nB: The DOS at each Landau level is proportional to the magnetic field strength.\nC: The DOS at each Landau level is zero, except at discrete energy values.\nD: The DOS at each Landau level is constant and independent of the magnetic field.\n\nReturn one option letter from A through D."
+        }
+      ]
+    },
+    "environment_requirements": {
+      "capabilities": [],
+      "command_semantics": null,
+      "docker_image": null,
+      "docker_build": null,
+      "working_directory": null,
+      "setup_commands": [],
+      "environment_variables": {},
+      "tool_providers": {},
+      "packages_lock": null,
+      "package_spec": null
+    },
+    "execution_requirements": {
+      "cpus": 1,
+      "memory_mb": 4096,
+      "storage_mb": 20480,
+      "agent_timeout_sec": 900.0,
+      "verifier_timeout_sec": 600.0
+    },
+    "final_tools": [],
+    "interaction_tools": [],
+    "tool_bindings": {},
+    "output_paths": [],
+    "answer_type": "text",
+    "answer_format": {
+      "kind": "plain_text"
+    },
+    "grader": {
+      "kind": "verifyit",
+      "mode": "mcq",
+      "parameters": {
+        "expected": "B",
+        "options": 4,
+        "output": "/app/answer.txt",
+        "empty_output": "zero"
+      },
+      "environment": null
+    },
+    "reasoning_markup": "grade",
+    "source": {
+      "dataset": "open-athena/task-trove-laion-nemotron-gym-knowledge-web-search-mcqa-79f19614-retained-20261116-v1",
+      "revision": "b8e267217010cc5a5100144e1a0a2ece5261674b",
+      "row": "tasks.parquet:2059",
+      "importer_revision": "3c5ce2b166a300fa1bf9f6dbce162759fde2a0d1"
+    },
+    "schema_version": "0.30",
+    "resources": {
+      "all": [],
+      "worker": [],
+      "oracle": [
+        {
+          "path": "environment/Dockerfile",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "IyBETyBOT1QgRURJVCDigJQgZ2VuZXJhdGVkIGJ5IG5lbW90"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "instruction.md",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "WW91IGFyZSBhbnN3ZXJpbmcgYSBtdWx0aXBsZS1jaG9pY2Ug"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "metadata.json",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "ewogICJhZGFwdGVyX2J1aWx0X2F0IjogMTc3ODk0MTQ4MSwK"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        },
+        {
+          "path": "task.toml",
+          "source": {
+            "kind": "inline_file",
+            "content_base64": "dmVyc2lvbiA9ICIxLjAiCgpbbWV0YWRhdGFdCmFkYXB0ZXIg"
+          },
+          "mode": "0644",
+          "mtime_ns": null
+        }
+      ],
+      "verifier": []
+    },
+    "tags": [
+      "qa",
+      "mcq",
+      "nemotron"
+    ],
+    "labels": {},
+    "integrity_contract": null
+  }
+]

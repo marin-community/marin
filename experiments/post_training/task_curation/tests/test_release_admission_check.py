@@ -15,7 +15,13 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from finestore.rl.curation import QualifiedSourceDeclaration, SourceOrigin, source_display_name, source_identifier
+from finestore.rl.curation import (
+    QualifiedSourceDeclaration,
+    SourceDeclaration,
+    SourceOrigin,
+    source_display_name,
+    source_identifier,
+)
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.machine import Backend, NetworkPolicy, UnsupportedMachineSpec
@@ -144,6 +150,58 @@ def _declarations_document(identifier: str = "fixture") -> dict:
     return {SOURCE_ID: _declaration(identifier=identifier)}
 
 
+def _excluded_metadata() -> dict:
+    raw = {
+        **_declaration(),
+        "status": "Excluded",
+        "exclusion_claims": [
+            {
+                "reason": "environment-artifact-missing",
+                "evidence": {
+                    "kind": "missing-artifact",
+                    "message": "No population was published.",
+                    "expected": "population-release-receipt",
+                },
+            }
+        ],
+    }
+    return SourceDeclaration.model_validate(
+        {key: value for key, value in raw.items() if key in SourceDeclaration.model_fields}
+    ).model_dump(mode="json")
+
+
+def test_admission_review_accepts_typed_excluded_base_rows_but_still_requires_backend_coverage():
+    declaration = _excluded_metadata()
+    assert "current_release" not in declaration and "within_source_dedup" not in declaration
+    survey = _survey_with_matrix(SOURCE_ID, blocked=False, checkers=_accepting_local_checkers())
+    report = admission_check.review_admissions({SOURCE_ID: declaration}, survey, set())
+    assert report.ok and report.review_source_count == 1
+    with pytest.raises(ValueError, match="backend survey carries no row"):
+        admission_check.review_admissions({SOURCE_ID: declaration}, survey.model_copy(update={"sources": []}), set())
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        admission_check.review_admissions({SOURCE_ID: {**declaration, "unknown_metadata_field": True}}, survey, set())
+
+
+def test_admission_review_rejects_available_rows_without_qualified_population_fields():
+    declaration = {**_excluded_metadata(), "status": "Available", "exclusion_claims": []}
+    with pytest.raises(ValueError, match=r"current_release|within_source_dedup"):
+        admission_check.review_admissions(
+            {SOURCE_ID: declaration},
+            _survey_with_matrix(SOURCE_ID, blocked=False, checkers=_accepting_local_checkers()),
+            set(),
+        )
+
+
+def test_admission_review_still_refuses_retired_metadata_rows(monkeypatch):
+    monkeypatch.setattr(admission_check, "retired_admission_source_ids", lambda: {SOURCE_ID})
+    with pytest.raises(ValueError, match="Retired sources remain in the release population"):
+        admission_check.review_admissions(
+            {SOURCE_ID: _excluded_metadata()},
+            _survey_with_matrix(SOURCE_ID, blocked=False, checkers=_accepting_local_checkers()),
+            set(),
+        )
+
+
 def _inputs(
     tmp_path: Path, declarations: dict, survey: BackendSurvey, **overrides
 ) -> admission_check.AdmissionCheckInputs:
@@ -235,16 +293,14 @@ def _rejecting():
     return rejecting
 
 
-def test_review_admissions_reports_every_blocked_source_at_once():
+def test_runtime_fit_does_not_downgrade_prepared_sources():
     declarations = {SOURCE_ID: _declaration(), SECOND_ID: _declaration(identifier="fixture-two")}
     survey = _survey_with_matrix(SOURCE_ID, blocked=True, checkers=_unit_checkers()).model_copy(
         update={"sources": [_row(SOURCE_ID, _blocked_fits()), _row(SECOND_ID, _blocked_fits())]}
     )
-    with pytest.raises(ValueError) as failure:
-        admission_check.review_admissions(declarations, survey, set())
-    message = str(failure.value)
-    assert "Admission blocked for 2 source(s)" in message
-    assert SOURCE_ID in message and SECOND_ID in message
+    report = admission_check.review_admissions(declarations, survey, set())
+    assert report.ok and report.review_source_count == 2
+    assert report.downgraded == {}
 
 
 def _blocked_fits() -> dict[str, BackendFit]:
@@ -267,18 +323,18 @@ def test_review_admissions_routes_pending_and_gates(tmp_path):
     assert report.ok and report.review_source_count == 1
 
 
-def test_run_admission_check_dry_run_fails_on_blocked_source_without_writes(tmp_path):
+def test_run_admission_check_dry_run_retains_unsupported_evidence_without_writes(tmp_path):
     declarations = _declarations_document()
     survey = _survey_with_matrix(SOURCE_ID, blocked=True, checkers=_unit_checkers())
     inputs = _inputs(tmp_path, declarations, survey)
     query = _FakeQuery(set())
-    with pytest.raises(ValueError, match="no surveyed production backend"):
-        admission_check.run_admission_check(inputs, dry_run=True, query=query, feeds=_feeds(tmp_path))
+    proof = admission_check.run_admission_check(inputs, dry_run=True, query=query, feeds=_feeds(tmp_path))
+    assert proof["downgraded"] == {}
     # Read-only: the only SQL is the prior-availability lookup, and nothing is sealed.
     assert all("INSERT" not in sql.upper() for sql in query.executed)
     assert not (tmp_path / "release" / "admission" / "admission-check.json").exists()
     rows = (tmp_path / "alerts.jsonl").read_text().splitlines()
-    assert json.loads(rows[-1])["kind"] == admission_check.alerts.KIND_FAIL
+    assert json.loads(rows[-1])["kind"] == admission_check.alerts.KIND_FINISH
 
 
 def test_run_admission_check_seals_receipt_on_a_clean_population(tmp_path):
@@ -295,12 +351,13 @@ def test_run_admission_check_seals_receipt_on_a_clean_population(tmp_path):
     assert receipt["sql_writes"] == 0
 
 
-def test_run_admission_check_refuses_snapshot_and_count_drift(tmp_path):
+def test_source_evidence_applies_across_snapshots_and_inventory_count_still_matches(tmp_path):
     declarations = _declarations_document()
     survey = _survey_with_matrix(SOURCE_ID, blocked=False, checkers=_accepting_local_checkers())
     moved = _inputs(tmp_path, declarations, survey, snapshot_id="assembly-other-v1")
-    with pytest.raises(ValueError, match="binds snapshot"):
-        admission_check.run_admission_check(moved, dry_run=True, query=_FakeQuery(set()), feeds=_feeds(tmp_path))
+    proof = admission_check.run_admission_check(moved, dry_run=True, query=_FakeQuery(set()), feeds=_feeds(tmp_path))
+    assert proof["review_source_count"] == 1
+    assert proof["downgraded"] == {}
     bad_count = _inputs(tmp_path, declarations, survey, expected_source_count=2)
     with pytest.raises(ValueError, match="expected 2"):
         admission_check.run_admission_check(bad_count, dry_run=True, query=_FakeQuery(set()), feeds=_feeds(tmp_path))

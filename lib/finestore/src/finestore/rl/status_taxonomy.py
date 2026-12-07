@@ -11,11 +11,12 @@ docs render the same explanation metadata from here. Nothing else may define
 status, stage, reason or column-value labels.
 """
 
+import re
 from collections.abc import Sequence
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SourceStatus(StrEnum):
@@ -76,39 +77,20 @@ class PendingStage(StrEnum):
     """Intake stage of a queued source that is not configured for the catalog yet.
 
     Every Pending source carries exactly one stage, computed from pipeline
-    evidence (which admission receipts and backend qualifications exist), never
+    evidence of unfinished data or grader preparation, never
     hand-entered text. ``STAGE_EXPLANATIONS`` holds each stage's canonical
     label, meaning and advancing evidence.
     """
 
     INTAKE_QUEUED = "Intake queued"
-    """No measurement receipt covers the source at all yet."""
-
-    CONSUMER_CHECK_PENDING = "Consumer check pending"
-    """The source's consumer admission decision has not approved it yet."""
+    """No prepared task data or executable-grader evidence covers the source yet."""
 
     MEASUREMENTS_PENDING = "Measurements pending"
-    """Some catalog measurement receipts exist; the rest are outstanding."""
-
-    ADMISSION_PENDING = "Admission pending"
-    """All catalog measurement receipts exist; the source awaits configuration
-    and admission into the catalog."""
+    """Task data or executable-grader preparation remains incomplete."""
 
     LEXICAL_REMEDIATION_QUEUED = "Lexical remediation queued"
     """The source waits for a remediation agent to produce the clean or
     remediated private-release receipt its training use requires."""
-
-    SNAPSHOT_REPAIR_QUEUED = "Snapshot repair queued"
-    """The actor census measured the cohort's snapshot provisioning over the
-    shared budget; a snapshot-safe rebuild re-admits the source."""
-
-    BACKEND_VERIFICATION_PENDING = "Backend verification pending"
-    """A new admission awaits the live backend qualification: no production
-    backend admits it and VERIFY is its only positive production outcome."""
-
-    BACKEND_PROFILE_PENDING = "Backend profile pending"
-    """The grader needs network while the surveyed grader profile denies it;
-    a maintained per-source profile binding re-admits the source (r22 ruling)."""
 
     BACKEND_PREPARATION_PENDING = "Backend preparation pending"
     """The grader Docker build context is unresolved on every task, so no
@@ -117,13 +99,19 @@ class PendingStage(StrEnum):
 
 
 class ExclusionEvidenceKind(StrEnum):
-    """What kind of artifact backs an exclusion claim."""
+    """What kind of artifact backs an exclusion claim.
+
+    Every kind is checkable: the evidence always names where to look. Free
+    text without a location (the old ``note`` kind) is not valid evidence and
+    no longer parses.
+    """
 
     RECEIPT = "receipt"
-    """A pinned receipt URI (optionally with its SHA-256)."""
+    """A pinned receipt: its URI plus the SHA-256 of its exact payload."""
 
     CHECK_OUTPUT = "check-output"
-    """The failing check's own output, quoted as the message."""
+    """The failing check's own output, quoted as the message, bound to the
+    receipt or log that produced it."""
 
     ISSUE_LINK = "issue-link"
     """A tracker issue that records the ruling, e.g. a license ban."""
@@ -131,8 +119,69 @@ class ExclusionEvidenceKind(StrEnum):
     MISSING_ARTIFACT = "missing-artifact"
     """The expected-but-absent artifact the failing stage would produce."""
 
-    NOTE = "note"
-    """The source declaration's own recorded note text."""
+
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
+"""The exact payload digest form every pinned evidence URI must carry."""
+
+URI_PATTERN = r"^([a-z][a-z0-9+.\-]*://|/)\S+$"
+"""An addressable artifact location: a URI scheme plus nonempty path, or an
+absolute local path (sealed fixtures and local runs write those; both resolve
+to bytes a reviewer can re-hash). The path must be nonempty: a bare scheme or
+a bare ``/`` names nothing."""
+
+LOCAL_PATH_PATTERN = r"^/[^?#]*$"
+"""The absolute-path arm of URI_PATTERN, for callers that normalize inputs."""
+
+REMOTE_URI_PATTERN = r"^[a-z][a-z0-9+.\-]*://\S+$"
+"""The remote arm of URI_PATTERN. Production documents carry only remote
+receipts: every audit of a maintained or sealed document refuses a local
+filesystem path, so a sealed fixture's tmp_path uri can never ship in the
+served Atlas. Fixture-only code (typed models, sealed local artifacts) accepts
+the full URI_PATTERN."""
+
+GITHUB_ISSUE_PATTERN = r"^https://github\.com/[\w.\-]+/[\w.\-]+/issues/\d+$"
+"""The one tracker link form an issue-link claim may cite."""
+
+STAGE_ARTIFACT_KEYS: frozenset[str] = frozenset(
+    {
+        "actor-census-receipt",
+        "admission-receipt",
+        "backend-survey-receipt",
+        "ban-registry-receipt",
+        "build-admission-receipt",
+        "consumer-receipt",
+        "contamination-receipt",
+        "count-evidence",
+        "definition-qualification-receipt",
+        "delivery-contract-census",
+        "grading-census-receipt",
+        "grader-defect-remeasurement-receipt",
+        "ingest-admission-receipt",
+        "lexical-receipt",
+        "license-receipt",
+        "measurement-receipt-set",
+        "oracle-admitted-release-receipt",
+        "oracle-release-receipt",
+        "overlap-receipt",
+        "oversight-review-receipt",
+        "population-release-receipt",
+        "remediated-release-receipt",
+        "retained-release-receipt",
+        "snapshot-identity-measurement",
+        "execution-requirement-measurement",
+        "static-retention-receipt",
+        "taskspec-conversion-receipt",
+        "upstream-inventory-receipt",
+        "within-source-dedup-receipt",
+    }
+)
+"""The closed registry of canonical stage-artifact keys a missing-artifact
+claim may name. Each key is one maintained artifact family a stage writes;
+a key may carry an ``@<locator>`` suffix when the stage's output location is
+known. Free text is refused: ``expected`` must be a concrete URI or one of
+these keys, so a reviewer can always tell which stage would write it."""
+
+CANONICAL_ARTIFACT_KEY_PATTERN = re.compile(rf"^({'|'.join(sorted(STAGE_ARTIFACT_KEYS))})(@\S+)?$")
 
 
 class ExclusionReason(StrEnum):
@@ -146,10 +195,12 @@ class ExclusionReason(StrEnum):
     LICENSE_MISSING = "license-missing"
     NOT_RL_TASK_DATA = "not-rl-task-data"
     ORACLE_FILTRATION_RETAINED_ZERO = "oracle-filtration-retained-zero"
+    STATIC_RETENTION_ZERO = "static-retention-zero"
     ACTOR_CENSUS_MISSING = "actor-census-missing"
     ACTOR_CENSUS_STALE = "actor-census-stale"
     RETAINED_POPULATION_EMPTY = "retained-population-empty"
     GRADING_CENSUS_INCOMPLETE = "grading-census-incomplete"
+    MEASUREMENT_RECEIPTS_INCOMPLETE = "measurement-receipts-incomplete"
     GRADING_CENSUS_COUNTS_INCOMPLETE = "grading-census-counts-incomplete"
     GRADER_MISSING = "grader-missing"
     LEXICAL_RECEIPT_MISSING = "lexical-receipt-missing"
@@ -159,7 +210,10 @@ class ExclusionReason(StrEnum):
     NOT_TASKSPEC_CONVERTED = "not-taskspec-converted"
     SNAPSHOT_IDENTITY_MISSING = "snapshot-identity-missing"
     EXECUTION_REQUIREMENT_MISSING = "execution-requirement-missing"
+    DELIVERY_CONTRACT_MISSING = "delivery-contract-missing"
     GRADER_DEFECT = "grader-defect"
+    RECIPE_DRIFT = "recipe-drift"
+    CONSUMER_REJECTED = "consumer-rejected"
     CONTAMINATION_RISK = "contamination-risk"
     DUPLICATE_OF_SOURCE = "duplicate-of-source"
     UNSPECIFIED_LEGACY = "unspecified-legacy"
@@ -168,6 +222,21 @@ class ExclusionReason(StrEnum):
     GRADER_JUDGE_UNAVAILABLE = "grader-judge-unavailable"
     INVALID_REFERENCE = "invalid-reference"
     THIRD_PARTY_CREDENTIALS_REQUIRED = "third-party-credentials-required"
+
+
+TERMINAL_EXCLUSION_REASONS: frozenset["ExclusionReason"] = frozenset(
+    {
+        ExclusionReason.LICENSE_BAN,
+        ExclusionReason.LICENSE_MISSING,
+        ExclusionReason.NOT_RL_TASK_DATA,
+        ExclusionReason.DUPLICATE_OF_SOURCE,
+        ExclusionReason.CONTAMINATION_RISK,
+        ExclusionReason.THIRD_PARTY_CREDENTIALS_REQUIRED,
+    }
+)
+"""Exclusions a ruling keeps closed: no repair lane produces a receipt for
+them, so their claims must cite the ruling receipt or issue itself — never
+a promised artifact."""
 
 
 class ReasonExplanation(BaseModel):
@@ -183,6 +252,131 @@ class ReasonExplanation(BaseModel):
 
     clears: str
     """One line: which pipeline step and receipt clear the reason."""
+
+
+class RemediationOwner(StrEnum):
+    """Workstreams that can clear typed exclusion Reasons."""
+
+    TASKSPEC = "repair-taskspec"
+    CENSUS = "repair-census"
+    ENV_GRADER_LEXICAL = "repair-env-grader-lexical"
+    NONE = "none"
+
+
+class RemediationStage(IntEnum):
+    """Dependency order for clearing a source's unresolved Reasons."""
+
+    CONVERSION = 0
+    ENVIRONMENT = 1
+    CENSUS = 2
+    GRADER = 3
+    LEXICAL = 4
+    TERMINAL = 5
+
+
+class ReasonRoute(BaseModel):
+    """Owner and pipeline position of one unresolved exclusion."""
+
+    model_config = ConfigDict(frozen=True)
+
+    owner: RemediationOwner
+    pipeline_order: RemediationStage
+
+
+REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
+    ExclusionReason.STATIC_RETENTION_ZERO: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.NOT_TASKSPEC_CONVERTED: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.AGENTIC_TASK_FORMAT_MISSING: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.NO_SUPPORTED_BACKEND: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.SNAPSHOT_IDENTITY_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.DELIVERY_CONTRACT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.EXECUTION_REQUIREMENT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ENVIRONMENT_ARTIFACT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ACTOR_CENSUS_MISSING: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.ACTOR_CENSUS_STALE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADING_CENSUS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADING_CENSUS_COUNTS_INCOMPLETE: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.RETAINED_POPULATION_EMPTY: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.ORACLE_FILTRATION_RETAINED_ZERO: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.OVERSIGHT_MISSING: ReasonRoute(
+        owner=RemediationOwner.CENSUS, pipeline_order=RemediationStage.CENSUS
+    ),
+    ExclusionReason.GRADER_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.RECIPE_DRIFT: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.CONSUMER_REJECTED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.GRADER_DEFECT: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.GRADER_JUDGE_UNAVAILABLE: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.INVALID_REFERENCE: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.LEXICAL_REMEDIATION_REQUIRED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.LEXICAL
+    ),
+    ExclusionReason.LEXICAL_RECEIPT_MISSING: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.LEXICAL
+    ),
+    ExclusionReason.LICENSE_BAN: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.LICENSE_MISSING: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.NOT_RL_TASK_DATA: ReasonRoute(owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL),
+    ExclusionReason.CONTAMINATION_RISK: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.DUPLICATE_OF_SOURCE: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.THIRD_PARTY_CREDENTIALS_REQUIRED: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.UNSPECIFIED_LEGACY: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+}
+
+
+def remediation_owner(reasons: Sequence[ExclusionReason]) -> RemediationOwner:
+    """Return the owner of the first unresolved Reason in pipeline order."""
+    return min((REASON_ROUTES[reason] for reason in reasons), key=lambda route: route.pipeline_order).owner
 
 
 REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
@@ -206,6 +400,13 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         meaning="Oracle filtration over the full population admitted zero tasks.",
         clears="A republished conversion whose filtration admits more than zero tasks, with a publication-seal receipt.",
     ),
+    ExclusionReason.STATIC_RETENTION_ZERO: ReasonExplanation(
+        label="Static retention zero",
+        meaning="Every task carries a verified typed static blocker, so the no-oracle retained count is zero.",
+        clears=(
+            "A census at the current pin whose static audit retains >0 tasks after the blocker contracts are qualified."
+        ),
+    ),
     ExclusionReason.ACTOR_CENSUS_MISSING: ReasonExplanation(
         label="Actor census missing",
         meaning="No actor census evidence exists for the source at all.",
@@ -225,6 +426,11 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Grading census incomplete",
         meaning="The grading census does not cover the complete retained population.",
         clears="A grading census receipt covering every retained task.",
+    ),
+    ExclusionReason.MEASUREMENT_RECEIPTS_INCOMPLETE: ReasonExplanation(
+        label="Measurement receipts incomplete",
+        meaning="The source's measurement receipt chain does not exist at its declared release pin.",
+        clears="The measurement chain seals at the declared pin through atlas-repair.",
     ),
     ExclusionReason.GRADING_CENSUS_COUNTS_INCOMPLETE: ReasonExplanation(
         label="Grading census counts incomplete",
@@ -271,10 +477,31 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         meaning="No production snapshot identity measurement exists.",
         clears="The snapshot identity measurement receipt at the current pin.",
     ),
+    ExclusionReason.DELIVERY_CONTRACT_MISSING: ReasonExplanation(
+        label="Delivery contract missing",
+        meaning=(
+            "Current-definition controls found tasks without their own declared oracle execution "
+            "or answer-delivery contract."
+        ),
+        clears=(
+            "Declare the source-owned delivery contracts through atlas-repair and pass "
+            "current-definition oracle/noop qualification."
+        ),
+    ),
     ExclusionReason.EXECUTION_REQUIREMENT_MISSING: ReasonExplanation(
         label="Execution requirement missing",
         meaning="No execution-requirement measurement exists for the population.",
         clears="The execution-requirement measurement receipt.",
+    ),
+    ExclusionReason.CONSUMER_REJECTED: ReasonExplanation(
+        label="Consumer rejected",
+        meaning="A current source-specific user ruling excludes the population for its measured consumer failure.",
+        clears="A current population and runtime receipt clearing the recorded failure and the ruling.",
+    ),
+    ExclusionReason.RECIPE_DRIFT: ReasonExplanation(
+        label="Grader recipe drift",
+        meaning="Current-definition re-verification failed or changed the sealed graded outcome.",
+        clears="Passing controls or static audit under the current recipe, followed by the normal re-admission chain.",
     ),
     ExclusionReason.GRADER_DEFECT: ReasonExplanation(
         label="Grader defect",
@@ -355,46 +582,18 @@ STATUS_EXPLANATIONS: dict[SourceStatus, ReasonExplanation] = {
 STAGE_EXPLANATIONS: dict[PendingStage, ReasonExplanation] = {
     PendingStage.INTAKE_QUEUED: ReasonExplanation(
         label="Intake queued",
-        meaning="The source is registered for intake and no standard measurement receipt covers it yet.",
-        clears="The first standard measurement receipt (actor census, lexical, grading, sample, "
-        "oracle or retained) recorded at the current pin.",
-    ),
-    PendingStage.CONSUMER_CHECK_PENDING: ReasonExplanation(
-        label="Consumer check pending",
-        meaning="The source's consumer admission decision has not approved it yet.",
-        clears="A recorded consumer decision approving the source at the runtime commit.",
+        meaning="The source has neither nonempty task data nor executable-grader evidence.",
+        clears="Prepare nonempty task data and executable graders, recording their census evidence.",
     ),
     PendingStage.MEASUREMENTS_PENDING: ReasonExplanation(
         label="Measurements pending",
-        meaning="Some standard measurement receipts exist; the rest are outstanding.",
-        clears="Every remaining standard measurement receipt at the current pin.",
-    ),
-    PendingStage.ADMISSION_PENDING: ReasonExplanation(
-        label="Admission pending",
-        meaning="Every standard measurement receipt exists; the source awaits configuration and admission.",
-        clears="Configuration and admission into the catalog at the current pin.",
+        meaning="Task data exists without complete executable-grader evidence, or data preparation is incomplete.",
+        clears="Complete the missing task data or grader preparation.",
     ),
     PendingStage.LEXICAL_REMEDIATION_QUEUED: ReasonExplanation(
         label="Lexical remediation queued",
         meaning="Training use waits on a remediation agent's clean or remediated private-release receipt.",
         clears="The remediated private-release decontamination receipt bound to the current pin.",
-    ),
-    PendingStage.SNAPSHOT_REPAIR_QUEUED: ReasonExplanation(
-        label="Snapshot repair queued",
-        meaning="The cohort's measured snapshot provisioning exceeds the shared machine-snapshot budget; "
-        "the constraint is capacity, not a property of the data.",
-        clears="A snapshot-safe rebuild whose provisioning fits the budget — declarative or registry-image "
-        "builds, shared images, LOCAL-tier routing, or snapshot cleanup — re-admitting the source.",
-    ),
-    PendingStage.BACKEND_VERIFICATION_PENDING: ReasonExplanation(
-        label="Backend verification pending",
-        meaning="No production backend admits the new source and VERIFY is its only positive production outcome.",
-        clears="A live backend qualification admitting at least one production backend at the current pin.",
-    ),
-    PendingStage.BACKEND_PROFILE_PENDING: ReasonExplanation(
-        label="Backend profile pending",
-        meaning="The grader needs network while the surveyed grader profile denies it.",
-        clears="A maintained per-source profile binding that allows the grader's network use (r22 ruling).",
     ),
     PendingStage.BACKEND_PREPARATION_PENDING: ReasonExplanation(
         label="Backend preparation pending",
@@ -552,7 +751,13 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
     return {
         "status": {status.value: item.model_dump(mode="json") for status, item in STATUS_EXPLANATIONS.items()},
         "stage": {stage.value: item.model_dump(mode="json") for stage, item in STAGE_EXPLANATIONS.items()},
-        "reason": {reason.value: item.model_dump(mode="json") for reason, item in REASON_EXPLANATIONS.items()},
+        "reason": {
+            reason.value: {**item.model_dump(mode="json"), **REASON_ROUTES[reason].model_dump(mode="json")}
+            for reason, item in REASON_EXPLANATIONS.items()
+        },
+        "pending-reason": {
+            reason.value: item.model_dump(mode="json") for reason, item in PENDING_REASON_EXPLANATIONS.items()
+        },
         "use": {value: item.model_dump(mode="json") for value, item in USE_EXPLANATIONS.items()},
         "method": {method.value: item.model_dump(mode="json") for method, item in METHOD_EXPLANATIONS.items()},
         "backend": {backend.value: item.model_dump(mode="json") for backend, item in BACKEND_EXPLANATIONS.items()},
@@ -564,22 +769,83 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
 
 
 class ExclusionEvidence(BaseModel):
-    """Typed evidence backing one exclusion claim."""
+    """Typed evidence backing one exclusion claim, always checkable.
+
+    A claim asserts something about a source; the evidence names where a
+    reviewer verifies it. Every kind therefore requires its locating fields
+    and the model refuses to construct otherwise:
+
+    - ``receipt`` requires the receipt's ``uri`` AND its payload ``sha256``.
+    - ``issue-link`` requires a GitHub issue ``uri``.
+    - ``check-output`` requires the ``uri`` of the receipt or log that
+      produced the output (plus its ``sha256`` when pinned).
+    - ``missing-artifact`` requires ``expected``: the artifact URI the
+      failing stage would write.
+
+    Plain note text is not evidence: there is no ``note`` kind.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     kind: ExclusionEvidenceKind
     message: str = Field(min_length=1)
-    """The failing check's output, the note text, or a one-line summary of the receipt."""
+    """The failing check's output, or a one-line summary of the receipt."""
 
-    uri: str | None = None
+    uri: str | None = Field(default=None, pattern=URI_PATTERN)
     """Receipt or issue URI, when the kind carries one."""
 
-    sha256: str | None = None
+    sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)
     """SHA-256 of the receipt payload, when pinned."""
 
     expected: str | None = None
     """For MISSING_ARTIFACT evidence: the artifact the failing stage expected."""
+
+    @model_validator(mode="after")
+    def checkable_kind(self) -> "ExclusionEvidence":
+        requirements = {
+            ExclusionEvidenceKind.RECEIPT: "a receipt requires its uri and payload sha256",
+            ExclusionEvidenceKind.ISSUE_LINK: "an issue link requires a GitHub issue uri",
+            ExclusionEvidenceKind.CHECK_OUTPUT: "a check output requires the uri of the receipt or log that produced it",
+            ExclusionEvidenceKind.MISSING_ARTIFACT: "a missing-artifact claim requires the expected artifact",
+        }
+        required = {
+            ExclusionEvidenceKind.RECEIPT: (("uri", self.uri), ("sha256", self.sha256)),
+            ExclusionEvidenceKind.ISSUE_LINK: (("uri", self.uri),),
+            ExclusionEvidenceKind.CHECK_OUTPUT: (("uri", self.uri),),
+            ExclusionEvidenceKind.MISSING_ARTIFACT: (("expected", self.expected),),
+        }
+        missing = [name for name, value in required[self.kind] if not value]
+        if missing:
+            raise ValueError(f"{self.kind.value} evidence is not checkable: {requirements[self.kind]}")
+        if self.expected is not None and not (
+            re.fullmatch(URI_PATTERN, self.expected) or re.fullmatch(CANONICAL_ARTIFACT_KEY_PATTERN, self.expected)
+        ):
+            raise ValueError(
+                "an expected artifact must be a concrete URI or a canonical stage-artifact key from the "
+                f"closed registry {sorted(STAGE_ARTIFACT_KEYS)}, not free text: {self.expected!r}"
+            )
+        if self.kind is ExclusionEvidenceKind.ISSUE_LINK and not re.fullmatch(GITHUB_ISSUE_PATTERN, self.uri or ""):
+            raise ValueError(f"issue-link evidence must cite a GitHub issue ({GITHUB_ISSUE_PATTERN}), not {self.uri!r}")
+        return self
+
+    @property
+    def is_backed(self) -> bool:
+        """Whether the evidence names where a reviewer verifies the claim.
+
+        The constructor already refuses unbacked evidence; this re-check
+        exists for rows assembled through paths that bypass field validation.
+        """
+        if self.kind is ExclusionEvidenceKind.RECEIPT:
+            return bool(self.uri and self.sha256)
+        if self.kind is ExclusionEvidenceKind.MISSING_ARTIFACT:
+            return bool(self.expected)
+        return bool(self.uri)
+
+
+class ExclusionBinding(StrEnum):
+    """Whether an execution or license exclusion retains measured population lineage."""
+
+    PRESERVE_MEASURED_POPULATION = "preserve-measured-population"
 
 
 class ExclusionClaim(BaseModel):
@@ -589,7 +855,133 @@ class ExclusionClaim(BaseModel):
 
     reason: ExclusionReason
     evidence: ExclusionEvidence
+    binding: ExclusionBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def measured_population_binding(self):
+        if self.binding is not None and (
+            self.reason
+            not in {
+                ExclusionReason.EXECUTION_REQUIREMENT_MISSING,
+                ExclusionReason.DELIVERY_CONTRACT_MISSING,
+                ExclusionReason.LICENSE_BAN,
+            }
+            or self.evidence.kind is not ExclusionEvidenceKind.RECEIPT
+            or not self.evidence.uri
+            or not self.evidence.sha256
+        ):
+            raise ValueError("Preserved population requires a receipt-backed execution or license exclusion")
+        if self.reason in TERMINAL_EXCLUSION_REASONS and self.evidence.kind not in {
+            ExclusionEvidenceKind.RECEIPT,
+            ExclusionEvidenceKind.ISSUE_LINK,
+        }:
+            # A terminal exclusion has no repair lane: nothing will ever produce
+            # a promised artifact, so the claim must cite the ruling receipt or
+            # issue itself instead of a missing artifact.
+            raise ValueError(
+                f"Terminal exclusion {self.reason.value} requires receipt or issue-link evidence, "
+                f"not {self.evidence.kind.value}"
+            )
+        return self
 
     @property
     def explanation(self) -> ReasonExplanation:
         return REASON_EXPLANATIONS[self.reason]
+
+
+class PendingReason(StrEnum):
+    EXAMPLES_UNMEASURED = "examples-unmeasured"
+    FILTRATION_INCOMPLETE = "filtration-incomplete"
+    BUILD_ROUTE_UNRECORDED = "build-route-unrecorded"
+
+
+def evidence_backing_findings(source_id: str, claims: Sequence[dict[str, Any]]) -> list[str]:
+    """The claim rows on one source whose evidence is not checkable.
+
+    The typed models refuse unbacked evidence at construction, but the
+    audits measure plain JSON documents (status extras, sealed declarations,
+    served rows) that never pass through pydantic as a whole. Each finding
+    names the source, the claim and the missing locating field.
+    """
+    findings = []
+    for index, claim in enumerate(claims):
+        evidence = claim.get("evidence") or {}
+        kind = evidence.get("kind")
+        try:
+            kind_value = ExclusionEvidenceKind(kind)
+        except ValueError:
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"evidence kind {kind!r} is not a member of ExclusionEvidenceKind"
+            )
+            continue
+        if kind_value is ExclusionEvidenceKind.RECEIPT and not (evidence.get("uri") and evidence.get("sha256")):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): receipt evidence carries no pinned uri+sha256"
+            )
+        elif kind_value is ExclusionEvidenceKind.ISSUE_LINK and not (
+            evidence.get("uri") and re.fullmatch(GITHUB_ISSUE_PATTERN, evidence["uri"])
+        ):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): issue-link evidence carries no GitHub issue uri"
+            )
+        elif kind_value is ExclusionEvidenceKind.CHECK_OUTPUT and not evidence.get("uri"):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                "check-output evidence carries no receipt or log uri"
+            )
+        elif kind_value is ExclusionEvidenceKind.MISSING_ARTIFACT and not evidence.get("expected"):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                "missing-artifact evidence names no expected artifact"
+            )
+        # Production documents pin remote receipts only: a local filesystem path
+        # is a sealed-fixture location that must never ship in the Atlas.
+        if evidence.get("uri") is not None and not re.fullmatch(REMOTE_URI_PATTERN, evidence["uri"]):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"evidence uri {evidence['uri']!r} is not a remote receipt location"
+            )
+        expected = evidence.get("expected")
+        if expected is not None and not (
+            re.fullmatch(REMOTE_URI_PATTERN, expected) or re.fullmatch(CANONICAL_ARTIFACT_KEY_PATTERN, expected)
+        ):
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): "
+                f"expected artifact {expected!r} is neither a remote URI nor a canonical stage-artifact key"
+            )
+        if claim.get("reason") in TERMINAL_EXCLUSION_REASONS and kind_value not in {
+            ExclusionEvidenceKind.RECEIPT,
+            ExclusionEvidenceKind.ISSUE_LINK,
+        }:
+            findings.append(
+                f"{source_id} claim {index} ({claim.get('reason')}): terminal exclusion carries "
+                f"{kind_value.value} evidence; only a receipt or issue link backs a closed ruling"
+            )
+    return findings
+
+
+class PendingClaim(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    reason: PendingReason
+    evidence: ExclusionEvidence
+
+
+PENDING_REASON_EXPLANATIONS: dict[PendingReason, ReasonExplanation] = {
+    PendingReason.BUILD_ROUTE_UNRECORDED: ReasonExplanation(
+        label="Build route unrecorded",
+        meaning="A source carries a Docker build context but no sealed qualification records its execution route.",
+        clears="Current-pin qualification recording the build route and passing the required controls or static audit.",
+    ),
+    PendingReason.EXAMPLES_UNMEASURED: ReasonExplanation(
+        label="Examples unmeasured",
+        meaning="Examples is not a measured nonnegative integer for the current population.",
+        clears="Current-pin count evidence measuring Examples as an integer greater than or equal to zero.",
+    ),
+    PendingReason.FILTRATION_INCOMPLETE: ReasonExplanation(
+        label="Filtration incomplete",
+        meaning="The current population has neither completed oracle filtration nor qualified no-oracle retention.",
+        clears="Current-pin qualification producing Complete or No Oracle filtration.",
+    ),
+}

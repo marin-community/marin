@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:DCAgent__code-contests-noblock",
+  "reason": "duplicate-of-source",
+  "ruling": "2026-12-01 (coordinator keeper ruling, rhizome message 44561ca2): keep TaskTrove:tasktrove-code-contests-built-image as the code-contests keeper; close DCAgent__code-contests-noblock duplicate-of-source into it citing the containment measurement (noblock's 8,217 rows all inside built-image's 8,222 at the declared pins) and the sealed overlap refusal; let the already-exited noblock run's refusal stand. Re-ordered 2026-12-01 (coordinator wake to pending-sweep-3): execute the noblock closure after the codenet landing. The sealed receipt is the built-image qualification run's fingerprint-overlap stage survey (execution b7bbf1b2, attempt f0e3a62b), whose measured row pairs the two sources at verdict duplicate with content-nn-v4 fractions 0.9990 (keeper to source) and 1.0 (source to keeper).",
+  "duplicate_of_source": {
+    "canonical_source_id": "TaskTrove:tasktrove-code-contests-built-image",
+    "receipt": {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/4aa58cb47cfa2d15265d4fff575a5103286509258411a2ce308b671265d5722e/e2f4c50eac756eeb48fd0ee91e94295da3af9e04/atlas-ingest/b7bbf1b22fa7c93b505c784c15df307c191805930b63d68f39fc28b5881a5c33/fingerprint-overlap/2026.11.30.2055/attempts/f0e3a62b863143918bd5cf352688afa0/unresolved.json",
+      "sha256": "b44ee8f834925287a0c9f1b2105ad40e2de34405cb535b53c23aba38179e73b7"
+    }
+  }
+}

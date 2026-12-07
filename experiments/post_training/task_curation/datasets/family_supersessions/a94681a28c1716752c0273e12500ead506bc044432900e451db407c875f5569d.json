@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
+      "dataset_revision": "7a71017f7c78bfc7938a42e28709467fa0b08908",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
+  "old_output_revision": "7a71017f7c78bfc7938a42e28709467fa0b08908",
+  "predecessor_repository": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-improved-20261204-v1",
+  "predecessor_revision": "85d7c72b3f0843ac5c44843a1a3c7fe13fc5654e",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/f8d6afb5885bda1df9d2253f6d144e7cd6accc3984f6e4311e3cf2671ce2e316.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "36b699ff2e6697741ef682898101ab5f1ccc1d2c",
+    "sha256": "f8d6afb5885bda1df9d2253f6d144e7cd6accc3984f6e4311e3cf2671ce2e316"
+  },
+  "repair_output_repository": "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-retained-1614816729be6ecc3dc49e6e269d875ebbd5f628",
+  "repair_output_revision": "e8ca80f279b277e089a66ff274e2b927b8852bb8",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-001.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "e825abc1090467e2118358084b81648933f3dd9b358fe4e2cace3d57adf83db9"
+  },
+  "ruling_message_id": "f8d6afb5885bda1df9d2253f6d144e7c",
+  "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
+}

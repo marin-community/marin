@@ -145,12 +145,13 @@ function render(data, sourceId, auxiliary) {
   }
   const difficulty = card('Difficulty', [
     ['Protocol', data.difficulty.protocol_id],
+    ['Aggregate evidence receipt', data.difficulty.sealed_snapshot && pointer(data.difficulty.sealed_snapshot.uri)],
     ...data.difficulty.models.flatMap(model => [
       [AtlasDifficulty.titles[model.solver], model.status === 'measured' ? `${model.solved}/${model.n} solved` : model.reason],
       [`${AtlasDifficulty.titles[model.solver]} sample`, model.sample_receipt && pointer(model.sample_receipt.uri)],
       [`${AtlasDifficulty.titles[model.solver]} population`, model.sample && `${number.format(model.sample.population_count)} retained tasks; seed ${model.sample.seed}${model.sample.pre_oracle_filter ? '; pre-oracle-filter; resampling required after filtering' : ''}`],
       [`${AtlasDifficulty.titles[model.solver]} model`, model.model && `${model.model.model} @ ${model.model.revision}`],
-      [`${AtlasDifficulty.titles[model.solver]} attempts`, model.measurement_id && link('Browse task attempts and rollouts →', `attempts.html?${new URLSearchParams({source: sourceId, measurement: model.measurement_id})}`)],
+      [`${AtlasDifficulty.titles[model.solver]} ${model.sealed_snapshot_id ? 'aggregate' : 'attempts'}`, model.measurement_id && link(model.sealed_snapshot_id ? 'View aggregate measurement →' : 'Browse task attempts and rollouts →', `attempts.html?${new URLSearchParams({source: sourceId, measurement: model.measurement_id})}`)],
       [`${AtlasDifficulty.titles[model.solver]} infrastructure`, model.infrastructure_attempts == null ? null : `${model.infrastructure_attempts} failed attempts preserved; ${model.pending_tasks} pending tasks; ${model.blocked_tasks ?? 0} blocked tasks`],
     ]),
     ['Historical observations', data.difficulty.historical.length ? list(data.difficulty.historical.map(model => {

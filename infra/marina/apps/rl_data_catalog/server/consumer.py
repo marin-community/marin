@@ -16,6 +16,7 @@ from finestore.rl.curation import (
     consumer_blockers,
     consumer_decision_status,
 )
+from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 from pydantic import TypeAdapter
 
 from .consumer_evidence import CONSUMER_INPUTS, CONSUMER_RUNTIME_COMMIT
@@ -87,3 +88,34 @@ def consumer_projection(declaration: dict[str, Any]) -> dict[str, Any]:
             )
         ),
     }
+
+
+def consumer_lifecycle(declaration: dict[str, Any]) -> dict[str, Any]:
+    """Apply a current consumer ruling only at the maintained lifecycle writer."""
+    projected = consumer_projection(declaration)
+    if projected["status"] == "Excluded" and projected["status"] != declaration["status"]:
+        receipt = declaration.get("consumer_receipt")
+        # The ruling consumes the frozen-population consumer check; the claim
+        # cites that receipt. A ruling without a receipt names the receipt
+        # the consumer stage would write.
+        evidence = (
+            ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+                message=projected["consumer_decision"]["user_ruling"],
+                uri=receipt["evidence_url"],
+            )
+            if receipt and receipt.get("evidence_url")
+            else ExclusionEvidence(
+                kind=ExclusionEvidenceKind.MISSING_ARTIFACT,
+                message=projected["consumer_decision"]["user_ruling"],
+                expected="consumer-receipt",
+            )
+        )
+        claim = ExclusionClaim(reason=ExclusionReason.CONSUMER_REJECTED, evidence=evidence)
+        projected = {
+            **projected,
+            "stage": None,
+            "replacement_source_id": None,
+            "exclusion_claims": [*(projected.get("exclusion_claims") or []), claim.model_dump(mode="json")],
+        }
+    return projected

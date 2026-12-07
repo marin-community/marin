@@ -194,6 +194,26 @@ keeps those slots held. These lifecycle records do not establish correct
 scoring; run the [grader controls](../../docs/references/task-curation.md#graders-and-controls)
 separately.
 
+For registered Atlas drift controls, an explicit EVAL ledger ruling can bind a
+late creation to its exact requested name and sandbox ID. The maintained
+`reverification_ownership` CLI seals that binding with `--mode discover`; the
+discovery keeps capacity reserved. After the authorized exact-ID cleanup and
+confirmed absence, run from a clean, landed checkout:
+
+```bash
+uv run python -m experiments.post_training.task_curation.release_stages.reverification_ownership \
+  --mode owned-absence --controls-ref controls.ref.json --ruling ruling.json \
+  --discovery-ref discovery.ref.json --output absence.ref.json
+```
+
+This read-only check requires absence by ID and name plus a full organization
+inventory search for the ID and exact requested name in sandbox names or label
+keys and values. It preserves the created identity as `CREATED-THEN-ABSENT`;
+it never records `NOT-CREATED` for a known creation. Any matching ID, name or
+label independently keeps capacity reserved, as does any lookup error. Retry
+admission accepts a resolved absence receipt as ownership clearance. The command
+does not purge resources or submit a retry.
+
 ## Snapshot preflight and reclamation
 
 Shellbox identifies snapshots for all launchers. One snapshot
@@ -288,6 +308,15 @@ JSON includes `organization_id`, `observed_at`, `usage_source`, `quota_source`,
 An empty inventory reports zero usage and a null organization ID, without
 querying snapshots or volumes. Duplicate IDs, mixed organizations or missing
 active allocations fail the reading instead of reporting free capacity.
+
+Each scan requests every page of the account inventory without region or state
+filters, ordered by creation time ascending with 100 rows per page. Activity
+changes and renames do not change that sort key; the query still provides a
+read-time estimate. Duplicate IDs reject the whole scan. The reader awaits SDK
+generator closure in the original async task before retrying, so the provider's
+tracing context closes there too. After three failed scans no capacity report is
+issued and that admission attempt remains blocked. Never deduplicate an
+incomplete scan into a capacity report.
 
 Inventory is an estimate at read time, not a capacity reservation. Re-read it
 before and during submissions, include the entire simultaneous batch, and

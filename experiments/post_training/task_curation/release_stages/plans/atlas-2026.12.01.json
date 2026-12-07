@@ -1,0 +1,47 @@
+{
+  "cluster": "cw-us-east-02a",
+  "drift_evidence": {
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/build-evidence/atlas-2026.12.01/8ac0c8e02e8fe94613ba2999497c6caf2e8405de/census-cache-v8seed.json",
+    "sha256": "fe0646a3a5cf0f598f45d638003a5018b8dfa4df3b2ee9756487274c1b5f980c"
+  },
+  "executed_admission_routes": {
+    "sha256": "0fbc738db7cc4c2c84320749dd949a866abc7ac7eb7cb0b8d2bd1cc329dd4ec1",
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/route-correction/20261203-structured-outputs-v3/routes-manifest.json"
+  },
+  "freeze_source_revision": "8ac0c8e02e8fe94613ba2999497c6caf2e8405de",
+  "kind": "atlas-release-config",
+  "migrations": [],
+  "preview_base_version": 47,
+  "prior_release": {
+    "backend": {
+      "sha256": "6446b3d887137a59250c2e12a763b4fd192390e99692eec05469f63c78fad938",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/identity-backend/backend-map.json"
+    },
+    "composed_coverage": {
+      "sha256": "7726a7a825c29e4c5a1ab4b882522d18ed2841676b39c97dd46b852b879b1a92",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/compose/composed/attempt-0af02211b717/coverage.json"
+    },
+    "composed_release": {
+      "sha256": "16f3ea737611800efc919b063ba41d7b6f8ab70436d58906093c19f067ec7046",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/compose/composed/attempt-0af02211b717/release.json"
+    },
+    "declarations": {
+      "sha256": "f36dc06055900cf66b91ef2e8f8c95185bedb926441afb916b469f0a11d78291",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/declarations/declarations.json"
+    },
+    "identity": {
+      "sha256": "fc1fa16291ec6cbd79afa01e12d97c46cc0bb5be351c5f171d63e776ebc10e74",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/identity-backend/source-identities.json"
+    },
+    "release_id": "atlas-2026.11.29",
+    "source_counts": {
+      "sha256": "8cac87f44ba222987a0caad01bc4bc738ae1ed0878ab772a15cc1228ccb77e8b",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/atlas-2026.11.29-2026.11.30.0703/package-inputs/source-counts.json"
+    }
+  },
+  "prior_snapshot_id": "assembly-atlas-2026.11.29-d9b58e3e0d61",
+  "production_version": 76,
+  "qc_exclusions": [],
+  "release_id": "atlas-2026.12.01",
+  "removed_sources": []
+}

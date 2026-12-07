@@ -21,7 +21,8 @@ from taskcompendium.identity import task_spec_json
 from taskcompendium.pipeline.models import RawRow, Source
 
 from experiments.post_training.task_curation.census_binding import (
-    check_receipt_evidence,
+    evidence_record,
+    receipt_evidence_mismatches,
     receipt_from_census,
 )
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
@@ -104,15 +105,17 @@ def test_staged_population_census_binds_the_release_pin_and_registers_lexically(
     assert staged.record["task_specs_sha256"] == population.task_specs_sha256
     assert staged.record["task_count"] == population.task_count == 1
 
-    # The receipt's evidence check passes against the census artifact, as in the runner.
+    # The receipt binds the durable published location and its claims check against
+    # the pod-local artifact bytes, as the runner validates before shipping.
     census_out = tmp_path / "census"
     census_out.mkdir()
-    census = {**staged.census, "path": str(census_out)}
+    census = {**staged.census, "path": "s3://example-bucket/staged-census/example"}
     (census_out / ".artifact.json").write_text(
         json.dumps({"result": {**staged.record, "path": str(census_out)}}, indent=2, sort_keys=True) + "\n"
     )
     receipt = receipt_from_census(census, None)
-    check_receipt_evidence(receipt)
+    evidence = evidence_record(str(census_out / ".artifact.json"))
+    assert receipt_evidence_mismatches(receipt, evidence) == []
 
     # The lexical registration joins the census receipt, the population and the Use declaration.
     evidence = LexicalContaminationEvidence(

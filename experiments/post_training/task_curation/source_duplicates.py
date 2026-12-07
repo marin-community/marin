@@ -36,7 +36,11 @@ from experiments.post_training.task_curation.source_population_cache import (
     read_hash_population,
     read_locator_manifest,
 )
-from experiments.post_training.task_curation.task_neighbors import SAMPLE_SIZE, SHINGLE_CACHE_BYTES
+from experiments.post_training.task_curation.task_neighbors import (
+    SAMPLE_SIZE,
+    SHINGLE_CACHE_BYTES,
+    acknowledgement_key,
+)
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id, canonical_source_map
 
 logger = logging.getLogger(__name__)
@@ -64,8 +68,39 @@ def load_acknowledgements(path: Path) -> dict[str, str]:
     return merged
 
 
-def publish_acknowledgements(pointer_path: Path, document: dict[str, str], *, message: str) -> str:
-    """Rewrite the referenced acknowledgements document and bump the committed pointer."""
+def publish_acknowledgements(
+    pointer_path: Path,
+    document: dict[str, str],
+    *,
+    message: str,
+    revocations: set[str] | None = None,
+) -> str:
+    """Rewrite the referenced acknowledgements document and bump the committed pointer.
+
+    A publish that would drop existing acknowledgement keys refuses: the registry is a
+    waiver set whose entries outlive any one publish, and a wholesale replacement
+    silently erases every other pair's recorded ruling (the 2026-11-30 structured_outputs
+    incident). Removing keys requires naming them in ``revocations`` — an explicit
+    revocation the caller owns and the message records — and the removed keys must exist
+    in the current document, so a revocation never restyles as an accident.
+    """
+    try:
+        current = load_acknowledgements(pointer_path)
+    except ValidationError:
+        # A freshly seeded pointer's referenced document is empty: nothing to drop yet.
+        current = {}
+    dropped = set(current) - set(document)
+    unexpected = dropped - set(revocations or ())
+    if unexpected:
+        preview = ", ".join(sorted(unexpected)[:4])
+        raise ValueError(
+            "Acknowledgement publish would drop existing keys without revoking them "
+            f"({len(dropped)} dropped, e.g. {preview}); pass the keys in `revocations` "
+            "to remove them explicitly"
+        )
+    missing = set(revocations or ()) - set(current)
+    if missing:
+        raise ValueError(f"Revocation names keys the registry does not carry: {sorted(missing)[:4]}")
     payload = json.dumps(document, indent=2, sort_keys=True) + "\n"
     return commit_reference_documents(pointer_path, {"acknowledgements.json": payload.encode()}, message=message)
 
@@ -120,13 +155,20 @@ def scan(
     sample_size: int = SAMPLE_SIZE,
     *,
     shingle_cache_bytes: int = SHINGLE_CACHE_BYTES,
+    response_receipts: StoragePath | None = None,
 ) -> SourceIdentitySurvey:
     """Measure shortlisted pairs with a separate shingle cache budget per population."""
     fingerprints = {key: value for key, value in survey.fingerprints.items() if value is not None}
     ordered = scan_pairs(survey, changed, top_k, labels)
     expected = {(row["left"], row["right"]): DuplicateLabel(row["expected"]) for row in labels}
+    keys = {
+        (pair.left, pair.right): acknowledgement_key(
+            pair.left, fingerprints[pair.left], pair.right, fingerprints[pair.right]
+        )
+        for pair in ordered
+    }
     reviews = []
-    responses = StoragePath(str(receipts.with_suffix(".neighbors")))
+    responses = response_receipts or StoragePath(str(receipts.with_suffix(".neighbors")))
     populations = {}
     with receipts.open("w") as output:
         for pair in ordered:
@@ -140,7 +182,9 @@ def scan(
                         fingerprints[source_id].inputs,
                         shingle_cache_bytes=shingle_cache_bytes,
                     )
-            for review in review_pairs([pair], populations, acknowledgements, responses, sample_size):
+            for review in review_pairs(
+                [pair], populations, acknowledgements, responses, sample_size, acknowledgement_keys=keys
+            ):
                 reviews.append(review)
                 output.write(review.model_dump_json() + "\n")
                 output.flush()

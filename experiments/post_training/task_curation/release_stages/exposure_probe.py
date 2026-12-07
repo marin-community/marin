@@ -12,24 +12,26 @@ For every license-withheld source the probe verifies the content routes withhold
 content (difficulty attempts and rollout with the probe marker, the curriculum
 sample and detail, and the assessment evidence route), with the response-key
 allowlist the reference scripts pinned. For every publication grant it verifies the
-upstream link and license render publicly, through the graph-supplied browser
-adapter when one is provided; otherwise the receipt records the display check as
-skipped. Any failure is reported with the failed routes listed; the receipt seals
-only on a full pass.
+upstream link and license render publicly in a fresh anonymous Chromium context.
+Tests can supply a browser adapter. Write mode never skips these checks, and the
+receipt seals only on a full pass.
 """
 
 import argparse
 import hashlib
 import json
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlencode
 
 import requests
+from finestore.rl.lifecycle import LifecycleRow
+from playwright.sync_api import Page, Response, expect, sync_playwright
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
@@ -45,6 +47,7 @@ from infra.marina.apps.rl_data_catalog.server.publication_scope import (
 )
 
 EXPOSURE_SUFFIX = "anonymous-publication-exposure"
+EXPOSURE_SCHEMA = "public-display-v2"
 PROBE_MARKER = "exposure-guard-probe"
 REQUEST_TIMEOUT = 60
 WITHHELD_RESPONSE_KEYS = frozenset({"data_restriction", "content_withheld", "withheld_reason", "content", "marker"})
@@ -53,8 +56,13 @@ HttpGet = Callable[[str, dict[str, str]], Any]
 PageFactory = Callable[[], AbstractContextManager["PublicDisplayPage"]]
 
 
+class InapplicableGrantReason(StrEnum):
+    DATASET_RELEASE_MISMATCH = "dataset-release-mismatch"
+    OUTSIDE_RELEASE_PAYLOAD = "outside-release-payload"
+
+
 class PublicDisplayPage(Protocol):
-    """The graph-supplied browser adapter for the public source pages.
+    """The browser surface required for the public source pages.
 
     ``visible_link`` and ``body_contains`` raise when the rendered page fails the
     assertion (the Playwright ``expect`` contract).
@@ -63,6 +71,38 @@ class PublicDisplayPage(Protocol):
     def goto(self, url: str) -> Any: ...
     def visible_link(self, href: str) -> None: ...
     def body_contains(self, text: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class ChromiumPublicDisplayPage:
+    page: Page
+
+    def goto(self, url: str) -> Response | None:
+        # Source pages bootstrap on DOMContentLoaded; changing only their hash
+        # must load a fresh document for the next source.
+        self.page.goto("about:blank")
+        return self.page.goto(url, wait_until="domcontentloaded")
+
+    def visible_link(self, href: str) -> None:
+        expect(self.page.locator(f"a[href={json.dumps(href)}]:visible").first).to_be_visible(
+            timeout=REQUEST_TIMEOUT * 1000
+        )
+
+    def body_contains(self, text: str) -> None:
+        expect(self.page.locator("body")).to_contain_text(text, timeout=REQUEST_TIMEOUT * 1000)
+
+
+@contextmanager
+def public_display_page() -> Iterator[PublicDisplayPage]:
+    """Open a fresh browser with no user profile, credentials or stored session."""
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.set_default_timeout(REQUEST_TIMEOUT * 1000)
+            yield ChromiumPublicDisplayPage(page)
+        finally:
+            browser.close()
 
 
 @dataclass(frozen=True)
@@ -76,6 +116,9 @@ class ExposureProbeInputs:
     publication_grants: tuple[dict, ...]
     input_check_receipt: ArtifactRef | None
     output_root: str
+    inapplicable_publication_grants: tuple[dict, ...] = ()
+    non_payload_sources: tuple[str, ...] = ()
+    publication_decision_ids: tuple[str, ...] = ()
 
     def validate(self) -> None:
         """Refuse malformed inputs before any request runs."""
@@ -87,43 +130,149 @@ class ExposureProbeInputs:
             raise ValueError("withheld_sources must be non-empty: the probe exists to verify withholding")
         if len(set(self.withheld_sources)) != len(self.withheld_sources):
             raise ValueError("withheld_sources repeats a source id")
-        if not self.publication_grants:
+        if not self.publication_grants and not self.publication_decision_ids:
             raise ValueError("publication_grants must be non-empty: the probe verifies visible attribution")
+        if len(set(self.non_payload_sources)) != len(self.non_payload_sources):
+            raise ValueError("non_payload_sources repeats a source id")
+        if self.publication_decision_ids:
+            if set(self.publication_decision_ids) != {row.source_id for row in PUBLICATION_DECISIONS}:
+                raise ValueError("Publication decision inventory differs from the standing decisions")
+            accounted = [row["source_id"] for row in self.publication_grants] + [
+                row["historical_decision"]["source_id"] for row in self.inapplicable_publication_grants
+            ]
+            if len(set(accounted)) != len(accounted) or set(accounted) != set(self.publication_decision_ids):
+                raise ValueError("Every publication decision must be accounted for exactly once")
+        if any(row["source_id"] in self.non_payload_sources for row in self.publication_grants):
+            raise ValueError("Applicable publication grant is outside the release payload")
+        if any(
+            row.get("reason") == InapplicableGrantReason.OUTSIDE_RELEASE_PAYLOAD
+            and (
+                row["historical_decision"]["source_id"] not in self.non_payload_sources
+                or row["declaration"]["id"] != row["historical_decision"]["source_id"]
+            )
+            for row in self.inapplicable_publication_grants
+        ):
+            raise ValueError("Inapplicable grant absence is not bound to the non-payload inventory")
         for position, grant in enumerate(self.publication_grants):
             missing = [key for key in ("source_id", "upstream_url", "license_id") if not grant.get(key)]
             if missing:
                 raise ValueError(f"publication grant {position} lacks {missing}")
 
 
-def exposure_lists(declarations: dict[str, dict]) -> tuple[tuple[str, ...], tuple[dict, ...]]:
+@dataclass(frozen=True)
+class ExposureLists:
+    withheld_sources: tuple[str, ...]
+    publication_grants: tuple[dict, ...]
+    inapplicable_publication_grants: tuple[dict, ...]
+    non_payload_sources: tuple[str, ...] = ()
+    publication_decision_ids: tuple[str, ...] = ()
+
+
+def exposure_lists(declarations: dict[str, dict], *, lifecycle: tuple[LifecycleRow, ...] | None = None) -> ExposureLists:
     """The license-withheld sources and public-display grants of the release's declaration cut.
 
     The withheld list is every declaration whose content the served app withholds; the
     grants are the recorded public-display decisions, each bound to its exact declared
-    release. Fails closed on a withheld source the probe cannot verify (one withheld
-    for a reason other than its license carries a different marker) and on a grant
-    whose source is missing from the cut, withheld, or declared at another release.
+    release. Historical decisions at another dataset pin confer no grant on this
+    cut. Record those separately so the anonymous API check verifies that the
+    served declaration does not inherit their approval. Applicable grants must
+    never name a withheld source.
     """
-    withheld = tuple(sorted(source_id for source_id, row in declarations.items() if content_is_withheld(row)))
-    unverifiable = [source_id for source_id in withheld if not license_content_excluded(declarations[source_id])]
+    lifecycle_rows = {row.id: row for row in lifecycle} if lifecycle is not None else {}
+    if lifecycle is not None:
+        if (
+            len(lifecycle_rows) != len(lifecycle)
+            or {row.id for row in lifecycle if row.status == "Available"} != declarations.keys()
+        ):
+            raise ValueError("Exposure payload differs from the frozen Available lifecycle set")
+    non_payload = tuple(sorted(lifecycle_rows.keys() - declarations.keys()))
+    withheld = tuple(
+        sorted(
+            {source_id for source_id, row in declarations.items() if content_is_withheld(row)}
+            | {row.id for row in lifecycle_rows.values() if row.content_withheld}
+        )
+    )
+    unverifiable = [
+        source_id
+        for source_id in withheld
+        if source_id in declarations and not license_content_excluded(declarations[source_id])
+    ]
     if unverifiable:
         raise ValueError(f"the probe verifies only license withholding; withheld for another reason: {unverifiable}")
     grants: list[dict] = []
+    inapplicable: list[dict] = []
     for decision in PUBLICATION_DECISIONS:
         declaration = declarations.get(decision.source_id)
         if declaration is None:
+            if decision.source_id in non_payload:
+                inapplicable.append(
+                    {
+                        "reason": InapplicableGrantReason.OUTSIDE_RELEASE_PAYLOAD,
+                        "historical_decision": decision.model_dump(mode="json"),
+                        "declaration": {"id": decision.source_id},
+                        "lifecycle_status": lifecycle_rows[decision.source_id].status.value,
+                    }
+                )
+                continue
             raise ValueError(f"publication grant {decision.source_id!r} names a source outside the declaration cut")
         if publication_scope_decision(declaration) != decision:
-            raise ValueError(f"publication grant {decision.source_id!r} does not match its declared release")
+            inapplicable.append(
+                {
+                    "reason": InapplicableGrantReason.DATASET_RELEASE_MISMATCH,
+                    "historical_decision": decision.model_dump(mode="json"),
+                    "declaration": {key: declaration.get(key) for key in ("id", "dataset_id", "dataset_revision")},
+                }
+            )
+            continue
         if content_is_withheld(declaration):
             raise ValueError(f"publication grant {decision.source_id!r} names a withheld source")
         grants.append(decision.model_dump(mode="json"))
-    return withheld, tuple(grants)
+    return ExposureLists(
+        withheld_sources=withheld,
+        publication_grants=tuple(grants),
+        inapplicable_publication_grants=tuple(inapplicable),
+        non_payload_sources=non_payload,
+        publication_decision_ids=tuple(row.source_id for row in PUBLICATION_DECISIONS),
+    )
+
+
+def verify_inapplicable_grants(http: HttpGet, base: str, historical: tuple[dict, ...]) -> tuple[list[dict], list[str]]:
+    """Verify old approvals do not transfer to a different served dataset release."""
+    checks: list[dict] = []
+    failures: list[str] = []
+    for row in historical:
+        declaration = row["declaration"]
+        source_id = declaration["id"]
+        if row.get("reason") == InapplicableGrantReason.OUTSIDE_RELEASE_PAYLOAD:
+            response = http(base + "api/source?" + urlencode({"source_id": source_id}), {})
+            if response.status_code != 404:
+                failures.append(f"api/source for {source_id} exposes a source outside the frozen payload")
+            else:
+                checks.append({**row, "status": "verified-not-applicable"})
+            continue
+        document = _fetch_json(
+            http, base + "api/source?" + urlencode({"source_id": source_id}), {}, source_id, "api/source", failures
+        )
+        if document is None:
+            continue
+        served = document.get("declaration")
+        if not isinstance(served, dict) or any(served.get(key) != value for key, value in declaration.items()):
+            failures.append(f"api/source for {source_id} does not match the frozen dataset release")
+        elif served.get("publication_scope") is not None:
+            failures.append(f"api/source for {source_id} inherits an inapplicable publication grant")
+        else:
+            checks.append({**row, "status": "verified-not-applicable"})
+    return checks, failures
 
 
 def seal(path: str, value: dict) -> ArtifactRef:
     """Write-once seal with byte-identical readback; returns the artifact reference."""
     raw = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+    return seal_bytes(path, raw)
+
+
+def seal_bytes(path: str, raw: bytes) -> ArtifactRef:
+    """Preserve the original digest when archiving an already sealed artifact."""
     target = StoragePath(path)
     if target.exists():
         if target.read_bytes() != raw:
@@ -253,6 +402,21 @@ def probe_withheld_source(
     return checks, failures
 
 
+def probe_absent_withheld_source(http: HttpGet, base: str, source_id: str) -> tuple[list[dict], list[str]]:
+    """Verify non-payload metadata cannot expose source content through any content route."""
+    checks, failures = [], []
+    params = {"source_id": source_id, "measurement_id": PROBE_MARKER, "attempt_id": PROBE_MARKER, "limit": "1"}
+    for route in ("source", "difficulty-attempts", "difficulty-rollout", "curriculum/tasks", "assessment"):
+        response = http(base + "api/" + route + "?" + urlencode(params), {})
+        if response.status_code == 404:
+            checks.append({"source_id": source_id, "endpoint": route, "status": "absent-from-payload"})
+        elif route == "curriculum/tasks" and response.status_code == 200 and response.json().get("tasks") == []:
+            checks.append({"source_id": source_id, "endpoint": route, "stored_samples_checked": 0})
+        else:
+            failures.append(f"api/{route} for non-payload source {source_id} returned {response.status_code}")
+    return checks, failures
+
+
 def _probe_assessment_evidence(
     http: HttpGet,
     base: str,
@@ -298,21 +462,19 @@ def _probe_assessment_evidence(
             checks.append({"source_id": source_id, "endpoint": "evidence", "content_withheld": True})
 
 
-def _approval(grant: dict, status: str) -> dict:
+def _approval(grant: dict) -> dict:
     return {
         "source_id": grant["source_id"],
         "license_id": grant["license_id"],
         "upstream_url": grant["upstream_url"],
-        "status": status,
+        "status": "verified",
     }
 
 
 def verify_public_display(
-    page_factory: PageFactory | None, grants: tuple[dict, ...], base: str
+    page_factory: PageFactory, grants: tuple[dict, ...], base: str
 ) -> tuple[list[dict], list[str]]:
-    """Verify each grant's upstream link and license render publicly; skipped without a browser."""
-    if page_factory is None:
-        return [_approval(grant, "skipped") for grant in grants], []
+    """Verify every applicable grant's upstream link and license render publicly."""
     approvals: list[dict] = []
     failures: list[str] = []
     with page_factory() as page:
@@ -330,7 +492,7 @@ def verify_public_display(
             except (AssertionError, ValueError) as error:
                 failures.append(f"public display for {source_id}: {error}")
                 continue
-            approvals.append(_approval(grant, "verified"))
+            approvals.append(_approval(grant))
     return approvals, failures
 
 
@@ -357,6 +519,7 @@ def run_exposure_probe(
                 "root": version_root(inputs.root, inputs.revision),
                 "withheld_sources": len(inputs.withheld_sources),
                 "publication_grants": len(inputs.publication_grants),
+                "inapplicable_publication_grants": len(inputs.inapplicable_publication_grants),
                 "requests": 0,
                 "browser_checks": "skipped",
                 "dry_run": True,
@@ -369,34 +532,68 @@ def run_exposure_probe(
         headers: dict[str, str] = {}
         checks: list[dict] = []
         failures: list[str] = []
+        historical_checks, historical_failures = verify_inapplicable_grants(
+            get, base, inputs.inapplicable_publication_grants
+        )
+        failures.extend(historical_failures)
+        absent_withheld = set(inputs.withheld_sources) & set(inputs.non_payload_sources)
+        if absent_withheld:
+            status_document = _fetch_json(
+                get, base + "api/source-statuses", {}, "lifecycle", "api/source-statuses", failures
+            )
+            statuses = {row["id"]: row for row in (status_document or {}).get("sources", [])}
+            for source_id in sorted(absent_withheld):
+                row = statuses.get(source_id, {})
+                if row.get("content_withheld") is not True or row.get("status") == "Available":
+                    failures.append(f"lifecycle metadata for {source_id} does not prove non-payload withholding")
         for source_id in sorted(inputs.withheld_sources):
-            source_checks, source_failures = probe_withheld_source(get, base, source_id, headers)
+            source_checks, source_failures = (
+                probe_absent_withheld_source(get, base, source_id)
+                if source_id in absent_withheld
+                else probe_withheld_source(get, base, source_id, headers)
+            )
             checks.extend(source_checks)
             failures.extend(source_failures)
-        approvals, display_failures = verify_public_display(page_factory, inputs.publication_grants, base)
+        approvals, display_failures = verify_public_display(
+            page_factory or public_display_page, inputs.publication_grants, base
+        )
         failures.extend(display_failures)
         if failures:
             raise ValueError(f"Anonymous exposure probe failed {len(failures)} check(s): {'; '.join(failures)}")
+        receipt_uri = f"{inputs.output_root}/exposure-probe.json"
+        prior = StoragePath(receipt_uri)
+        sealed_at = (
+            json.loads(prior.read_bytes())["sealed_at"]
+            if prior.exists()
+            else datetime.now(tz=UTC).isoformat(timespec="seconds")
+        )
         receipt = {
             "kind": f"atlas-{inputs.release_id}-{EXPOSURE_SUFFIX}",
             "status": "PASS",
             "revision": inputs.revision,
             "root": base,
-            "license_withheld_sources": len(inputs.withheld_sources),
+            "withheld_sources": len(inputs.withheld_sources),
+            "non_payload_sources": list(inputs.non_payload_sources),
+            "publication_decision_ids": list(inputs.publication_decision_ids),
+            **({"license_withheld_sources": len(inputs.withheld_sources)} if not inputs.non_payload_sources else {}),
             "content_route_checks": checks,
             "public_display_approvals": approvals,
+            "inapplicable_publication_grants": historical_checks,
             "anonymous": True,
-            "sealed_at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
+            "sealed_at": sealed_at,
         }
-        sealed = seal(f"{inputs.output_root}/exposure-probe.json", receipt)
+        sealed = seal(receipt_uri, receipt)
         proof = {
             "kind": receipt["kind"],
+            "release_id": inputs.release_id,
             "status": "PASS",
             "revision": inputs.revision,
             "root": base,
-            "license_withheld_sources": len(inputs.withheld_sources),
+            "withheld_sources": len(inputs.withheld_sources),
+            **({"license_withheld_sources": len(inputs.withheld_sources)} if not inputs.non_payload_sources else {}),
             "content_route_checks": len(checks),
             "public_display_approvals": len(approvals),
+            "inapplicable_publication_grants": len(historical_checks),
             "anonymous": True,
             "dry_run": False,
             "sql_writes": 0,

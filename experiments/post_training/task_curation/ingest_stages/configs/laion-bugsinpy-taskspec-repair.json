@@ -1,0 +1,18 @@
+{
+  "source_id": "TaskTrove:laion__exp_rpt_bugsinpy-v4",
+  "upstream": {
+    "repository": "open-athena/task-trove-laion-exp-rpt-bugsinpy-v4-04d1b8a1-retained-ac42aa21613fbd7b40ff3a08bb0cd82a7881c880",
+    "revision": "7325738b4d87512e10406bf7fb1fe5215ce65f70",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-bugsinpy-v4-04d1b8a1-20261201a",
+    "cluster": "cw-us-east-02a"
+  }
+}

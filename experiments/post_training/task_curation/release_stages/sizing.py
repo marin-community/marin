@@ -44,7 +44,7 @@ def history_staging_sizing(total_items: int) -> HistoryStagingSizing:
 
 @dataclass(frozen=True)
 class StageResources:
-    """Cluster resources for one stage run; every value derives from the population."""
+    """Cluster resources from a measured population curve or an explicit bounded profile."""
 
     cpu: int
     memory_gb: int
@@ -139,8 +139,8 @@ def qc_browse_sizing(total_panels: int) -> StageResources:
     SQL clients; CPU stays at the measured 4-core shape because the work is
     network-bound.
     """
-    if total_panels <= 0:
-        raise ValueError(f"qc browse sizing needs a positive panel count, got {total_panels}")
+    if total_panels < 0:
+        raise ValueError(f"qc browse sizing needs a nonnegative panel count, got {total_panels}")
     scaled = round(_QC_BROWSE_ANCHOR_WORKERS * total_panels / _QC_BROWSE_ANCHOR_PANELS)
     workers = max(_QC_BROWSE_MIN_WORKERS, min(_QC_BROWSE_MAX_WORKERS, scaled))
     return StageResources(
@@ -171,6 +171,13 @@ def embedding_sizing(total_tasks: int) -> StageResources:
         workers=workers,
         worker_cpu=_WORKER_CPU,
         worker_memory_gb=_WORKER_MEMORY_GB,
+    )
+
+
+def gpu_embedding_sizing() -> StageResources:
+    """Bound one measured accelerator execution; throughput is recorded by the run."""
+    return StageResources(
+        cpu=16, memory_gb=128, disk_gb=200, timeout_s=21_600, workers=1, worker_cpu=16, worker_memory_gb=128
     )
 
 

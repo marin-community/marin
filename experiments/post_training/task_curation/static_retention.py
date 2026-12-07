@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from finestore.rl.curation import ContentEvidenceReference, NoOracleStaticBlocker, NoOracleStaticRetentionEvidence
+from finestore.rl.curation import (
+    ContentEvidenceReference,
+    NoOracleExecutabilityPolicy,
+    NoOracleStaticBlocker,
+    NoOracleStaticRetentionEvidence,
+)
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import task_spec_sha256
@@ -20,7 +25,10 @@ from taskcompendium.pipeline.oracle_filter import MechanicalOracleTaskReceipt, O
 from taskcompendium.pipeline.static_retention import NoOracleSourceContext, StaticRetainedTaskReceipt
 from taskcompendium.runtime.resources import has_oracle_solution
 
-from experiments.post_training.task_curation.calibration_inventory import task_blockers
+from experiments.post_training.task_curation.calibration_inventory import (
+    CALIBRATION_SOLUTION_BLOCKER,
+    task_blockers,
+)
 from experiments.post_training.task_curation.harbor_inspection import native_task_checksums
 from experiments.post_training.task_curation.oracle_filter import cohort_sha256, row_runtime, row_runtime_hash, row_task
 
@@ -41,6 +49,16 @@ STATIC_REASONS = {
     "missing_packages_lock": OracleExclusionReason.ENVIRONMENT_CONTRACT_UNRESOLVED,
 }
 PARQUET_BATCH_ROWS = 128
+
+NO_ORACLE_POLICY = NoOracleExecutabilityPolicy(
+    decision=ContentEvidenceReference(
+        uri="s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/policy/no-oracle-executability-policy-20261114.md",
+        sha256="028c7dfbc7800350eb6bf1ccb2be61b1810447f3d7fb76596318764c0e2f3953",
+    ),
+    executability_proof_required_for_no_oracle=False,
+    version=1,
+)
+"""The standing no-oracle static-retention ruling; every lane retains under this one policy."""
 
 
 def collect_mixed_retention(
@@ -84,7 +102,7 @@ def collect_mixed_retention(
             or previous.runtime_sha256 != row_runtime_hash(row)
         ):
             raise ValueError(f"Mixed retention changed the original task or oracle presence: {task.id}")
-        blockers = task_blockers(task) - {"requires_calibration_solution_and_empty_liveness"}
+        blockers = task_blockers(task) - {CALIBRATION_SOLUTION_BLOCKER}
         if blockers - STATIC_REASONS.keys():
             raise ValueError(f"Unclassified static blockers for {task.id}: {sorted(blockers)}")
         identity = {"task_sha256": task_spec_sha256(task), "runtime_sha256": row_runtime_hash(row)}
@@ -176,9 +194,7 @@ def collect_static_retention(
                     raise ValueError("Static retention requires a complete, unique, known no-oracle population")
                 identifiers.add(task.id)
                 tasks.append(task)
-                blockers = task_blockers(task, docker_build=docker_build) - {
-                    "requires_calibration_solution_and_empty_liveness"
-                }
+                blockers = task_blockers(task, docker_build=docker_build) - {CALIBRATION_SOLUTION_BLOCKER}
                 if blockers - STATIC_REASONS.keys():
                     raise ValueError(f"Unclassified static blockers for {task.id}: {sorted(blockers)}")
                 if blockers:

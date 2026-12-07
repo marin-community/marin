@@ -7,7 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from finestore.rl.licenses import LicenseBan, LicenseCheckVerdict, check_license, require_license
+from finestore.rl.licenses import (
+    LicenseBan,
+    LicenseCheckVerdict,
+    LicenseDecision,
+    LicenseDecisionKind,
+    check_license,
+    require_license,
+)
 from requests import HTTPError
 
 from experiments.post_training.task_curation import license_check, license_resolution
@@ -31,10 +38,10 @@ def test_pinned_primary_license_excerpts(case):
     assert (result.verdict.value, result.rule_id.value) == (case["verdict"], case["rule"])
     assert result.evidence_url in {doc["url"] for doc in case["documents"]}
     if result.verdict is LicenseCheckVerdict.PASS:
-        require_license(receipt, receipt.source_id, receipt.dataset_id, receipt.revision, "train", ban=None)
+        require_license(receipt, receipt.source_id, "train", ban=None)
     else:
         with pytest.raises(ValueError, match="blocks ingest and admission"):
-            require_license(receipt, receipt.source_id, receipt.dataset_id, receipt.revision, "train", ban=None)
+            require_license(receipt, receipt.source_id, "train", ban=None)
 
 
 def test_openmdw_license_text_and_card_id_are_recognized():
@@ -70,19 +77,85 @@ def test_readme_scope_does_not_make_descriptions_or_yaml_a_conflicting_license()
     assert check_license(receipt.model_copy(update={"evidence": [*receipt.evidence, terms]})).rule_id.value == "F1"
 
 
-def test_conflicting_custom_terms_and_unidentified_third_party_terms_escalate():
+def test_unknown_custom_terms_fail_and_unidentified_third_party_terms_escalate():
     receipt = fixture_license("fixture", "fixture/data", "a" * 40)
     custom = license_evidence(
         "https://example.test/LICENSE", b"Contact the publisher for applicable terms.", "license_file"
     )
-    assert check_license(receipt.model_copy(update={"evidence": [*receipt.evidence, custom]})).rule_id.value == "E2"
+    uncertain_custom = receipt.model_copy(update={"evidence": [*receipt.evidence, custom]})
+    check = check_license(uncertain_custom)
+    assert (check.verdict.value, check.rule_id.value) == ("FAIL", "F2")
+    with pytest.raises(ValueError, match="FAIL F2"):
+        require_license(uncertain_custom, uncertain_custom.source_id, "train", ban=None)
     notice = license_evidence(
         "https://example.test/README.md", b"Outputs are subject to separate third-party terms.", "readme_notice"
     )
     uncertain = receipt.model_copy(update={"evidence": [*receipt.evidence, notice]})
     assert check_license(uncertain).rule_id.value == "E3"
     with pytest.raises(ValueError, match="ESCALATE E3"):
-        require_license(uncertain, uncertain.source_id, uncertain.dataset_id, uncertain.revision, "train", ban=None)
+        require_license(uncertain, uncertain.source_id, "train", ban=None)
+
+
+def test_a_cleared_repackager_aggregate_card_passes_through_its_upstream_receipt():
+    """The 2026-12-02 repackager ruling (marin#11497): the aggregate card's mixed
+    license table is not the source's licence.
+
+    A repackaged cohort whose upstream licence the user cleared (an approved
+    exception decision bound on the receipt, evidenced at the upstream pin)
+    passes through that clearance; the aggregate table's "other" row never
+    drives the verdict.
+    """
+    receipt = fixture_license("TaskTrove:fixture-repackaged", "open-athena/fixture-retained-v1", "b" * 40)
+    aggregate_card = license_evidence(
+        "https://huggingface.co/datasets/open-athena/task-trove/resolve/0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c/README.md",
+        b"---\nlicense:\n- apache-2.0\n- cc-by-4.0\n- mit\n- other\n---\n",
+        "dataset_card",
+    )
+    cleared = receipt.model_copy(
+        update={
+            "evidence": [aggregate_card, *receipt.evidence],
+            "decisions": [
+                LicenseDecision(
+                    kind=LicenseDecisionKind.EXCEPTION,
+                    approved=True,
+                    who="user",
+                    when="2026-11-15T00:00:00+00:00",
+                    source_id="TaskTrove:fixture-repackaged",
+                    dataset_id="open-athena/fixture-retained-v1",
+                    revision="b" * 40,
+                    scope=["train"],
+                    rationale="User ruling: the repackaged containers carry their upstream MIT grant.",
+                    evidence_urls=["https://huggingface.co/datasets/SWE-bench/SWE-smith/blob/ea6d7173829c"],
+                    issue_url="https://github.com/marin-community/marin/issues/11497",
+                )
+            ],
+        }
+    )
+    check = check_license(cleared)
+    assert (check.verdict.value, check.rule_id.value) == ("PASS", "P1")
+    assert "SWE-bench/SWE-smith" in check.evidence_url
+    require_license(cleared, cleared.source_id, "train", ban=None)
+
+
+def test_a_repackaged_folder_with_no_upstream_licence_still_fails_closed():
+    """The same ruling's fail-closed side: a clearance is upstream evidence, not a
+    blanket override.
+
+    A repackaged folder whose own card is mixed AND carries no approved
+    exception decision — its upstream is genuinely unlicensed or uncleared —
+    keeps the F2 failure.
+    """
+    receipt = fixture_license("TaskTrove:fixture-unlicensed", "open-athena/fixture-unlicensed-v1", "c" * 40)
+    aggregate_card = license_evidence(
+        "https://huggingface.co/datasets/open-athena/task-trove/resolve/0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c/README.md",
+        b"---\nlicense:\n- apache-2.0\n- cc-by-4.0\n- mit\n- other\n---\n",
+        "dataset_card",
+    )
+    uncleared = receipt.model_copy(update={"evidence": [aggregate_card, *receipt.evidence]})
+    check = check_license(uncleared)
+    assert (check.verdict.value, check.rule_id.value) == ("FAIL", "F2")
+    with pytest.raises(ValueError, match="FAIL F2"):
+        require_license(uncleared, uncleared.source_id, "train", ban=None)
 
 
 def test_ban_wins_and_retains_the_underlying_evidence_verdict(monkeypatch):
@@ -155,29 +228,6 @@ def test_resolver_checks_task_content_without_following_source_or_teacher_reposi
     assert check_license(receipt).rule_id.value == "F1"
 
 
-@pytest.fixture
-def pinned_dataset_metadata(monkeypatch):
-    repositories = {}
-    fetched = []
-    license_resolution._primary_license.cache_clear()
-
-    def info(_api, repository, revision):
-        documents = repositories[repository, revision]
-        return SimpleNamespace(sha=revision, siblings=[SimpleNamespace(rfilename=name) for name in documents])
-
-    def fetch(url, **_kwargs):
-        path = url.split("/datasets/", 1)[1]
-        repository, location = path.split("/resolve/", 1)
-        revision, filename = location.split("/", 1)
-        fetched.append((repository, revision, filename))
-        return repositories[repository, revision][filename]
-
-    monkeypatch.setattr(license_resolution.HfApi, "dataset_info", info)
-    monkeypatch.setattr(license_resolution, "_fetch", fetch)
-    yield repositories, fetched
-    license_resolution._primary_license.cache_clear()
-
-
 @pytest.mark.parametrize("structured", [False, True], ids=["legacy-source-pin", "license-source-yaml"])
 def test_our_wrapper_checks_its_one_declared_source_and_preserves_both_pins(pinned_dataset_metadata, structured):
     repositories, fetched = pinned_dataset_metadata
@@ -197,7 +247,7 @@ def test_our_wrapper_checks_its_one_declared_source_and_preserves_both_pins(pinn
     row = license_check.check_target(target, None)
     assert (row["verdict"], row["rule_id"]) == ("PASS", "P1")
     receipt = license_check.LicenseReceipt.model_validate(row["receipt"])
-    require_license(receipt, target.source_id, wrapper, wrapper_pin, "train", ban=None)
+    require_license(receipt, target.source_id, "train", ban=None)
     assert (receipt.dataset_id, receipt.revision) == (wrapper, wrapper_pin)
     assert receipt.resolved_source is not None
     assert (receipt.resolved_source.dataset_id, receipt.resolved_source.revision) == (parent, parent_pin)
@@ -228,8 +278,8 @@ def test_first_party_openmdw_publication_passes_from_its_own_card(pinned_dataset
     assert (receipt.dataset_id, receipt.revision) == (wrapper, wrapper_pin)
     assert receipt.resolved_source is None
     assert {repository for repository, _, _ in fetched} == {wrapper}
-    require_license(receipt, "OpenAthena:fixture", wrapper, wrapper_pin, "train", ban=None)
-    require_license(receipt, "OpenAthena:fixture", wrapper, wrapper_pin, "eval", ban=None)
+    require_license(receipt, "OpenAthena:fixture", "train", ban=None)
+    require_license(receipt, "OpenAthena:fixture", "eval", ban=None)
 
 
 def test_own_wrappers_normalize_to_first_dataset_without_following_its_lineage(pinned_dataset_metadata):
@@ -297,7 +347,12 @@ def test_wrapper_cannot_hide_a_known_parent_ban(pinned_dataset_metadata, monkeyp
     projected = licensing.license_projection(
         {"id": target.source_id, "dataset_id": wrapper, "license_receipt": row["receipt"]}
     )
-    assert projected["status"] == "Excluded"
+    assert "status" not in projected
+    lifecycle = licensing.license_lifecycle(
+        {"id": target.source_id, "dataset_id": wrapper, "license_receipt": row["receipt"]}
+    )
+    assert lifecycle["status"] == "Excluded"
+    assert lifecycle["exclusion_claims"][0]["reason"] == "license-ban"
     assert projected["license_ban"]["source_id"] == ban.source_id
 
 
@@ -412,3 +467,18 @@ def test_package_license_is_bound_to_the_exact_wheel_without_downloading_it(monk
     with pytest.raises(ValueError, match="does not bind"):
         license_resolution.resolve_license(target)
     license_resolution._primary_license.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "identifier", ["cc0", "cc0-with-notice", "cc0-1.0-with-notice", "cc0 with notice", "cc0-with-bytedance-notice"]
+)
+@pytest.mark.parametrize("kind", ["dataset_card", "license_file"])
+def test_nonstandard_cc0_ids_remain_unreviewed(identifier, kind):
+    content = (
+        f"---\nlicense: {identifier}\n---\n" if kind == "dataset_card" else f"SPDX-License-Identifier: {identifier}\n"
+    ).encode()
+    entry = license_evidence("https://example.test/license", content, kind)
+    record = fixture_license("fixture", "fixture/data", "a" * 40).model_copy(update={"evidence": [entry]})
+    assert entry.license_ids == [identifier]
+    with pytest.raises(ValueError, match="blocks ingest"):
+        require_license(record, record.source_id, "train", ban=None)

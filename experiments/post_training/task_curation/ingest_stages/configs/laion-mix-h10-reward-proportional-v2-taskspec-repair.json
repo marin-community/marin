@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:laion__mix_h10_reward_proportional-v2",
+  "upstream": {
+    "repository": "open-athena/laion__mix_h10_reward_proportional-v2-ac0b18b0-taskspec-20261124g",
+    "revision": "16cbe1fde2c02fd0e672cbc61240c25a9f2b1a3a",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

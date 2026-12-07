@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-laion-nemotron-gym-instruction-following-mul-bc32107b-retained-20261116-v1",
+      "dataset_revision": "0f5d1b91baf8fb22bce9e30f4db24a4a50e922aa",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-laion-nemotron-gym-instruction-following-mul-bc32107b-retained-20261116-v1",
+  "old_output_revision": "0f5d1b91baf8fb22bce9e30f4db24a4a50e922aa",
+  "predecessor_repository": "open-athena/task-trove-laion-nemotron-gym-instruction-following-multiturnch-4204a7e6-taskcompendium-20261112",
+  "predecessor_revision": "fa863430ce6894ee333ddf5505ee87878a69fdbe",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/9f856959643b34fce4d00cc5e8a67562e22d62f2c30164abfb582ed143e750bb.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "fddee5ff342edc1c896cb2bf3c68a039601c37ff",
+    "sha256": "9f856959643b34fce4d00cc5e8a67562e22d62f2c30164abfb582ed143e750bb"
+  },
+  "repair_output_repository": "open-athena/task-trove-laion-nemotron-gym-instruc-bc32107b-retained-df26ef1af7527db4d28eb27aaf6e256f91124cd2",
+  "repair_output_revision": "8326df449788f1938bdb3e88fc5b570ac75787d7",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-002.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "90ff03fed74acc2bb7c936c7639ba5dacd90da17ef019e9124d0cdd78d4b6c27"
+  },
+  "ruling_message_id": "9f856959643b34fce4d00cc5e8a67562",
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4"
+}

@@ -23,19 +23,22 @@ import argparse
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import requests
-from finestore.rl.status_taxonomy import PendingStage, SourceStatus
+from finestore.rl.status_taxonomy import PendingStage, SourceStatus, evidence_backing_findings
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.backend_requirements import BackendSurvey
+from taskcompendium.backend_requirements import BackendSurvey, backend_schema_sha256
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
 
 import experiments.post_training.task_curation.release_stages.alerts as alerts
+from experiments.post_training.task_curation.catalog_identity import verify_population_coverage
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.paced_query import RetryControl, open_paced_query
 from infra.marina.apps.rl_data_catalog.release_browser import evidence_sweep
 from infra.marina.apps.rl_data_catalog.release_check import CatalogReader, browser_checks
 from infra.marina.apps.rl_data_catalog.release_curriculum import curriculum_invariants
@@ -80,6 +83,8 @@ class StrictAuditInputs:
     expected_source_count: int
     retained_tasks: int
     phase: str
+    candidate_service_url: str | None = None
+    candidate_applet_id: str | None = None
 
     def validate(self) -> None:
         """Refuse malformed inputs before any read runs."""
@@ -90,6 +95,9 @@ class StrictAuditInputs:
             raise ValueError(f"phase must be one of {AUDIT_PHASES}, got {self.phase!r}")
         if self.expected_source_count <= 0 or self.retained_tasks <= 0:
             raise ValueError("expected_source_count and retained_tasks must be positive")
+        if self.candidate_service_url or self.candidate_applet_id:
+            if self.phase != "before" or not (self.candidate_service_url and self.candidate_applet_id):
+                raise ValueError("candidate source projection requires both service pins and the before phase")
 
 
 def default_reader_factory(origin: str) -> CatalogReader:
@@ -136,14 +144,7 @@ def _survey_groups(survey: SourceIdentitySurvey) -> dict[str, dict]:
 
 # The catalog load serves an Available declaration as typed Pending at one of these
 # backend stages (the registry declaration is untouched); see load.py's downgrades.
-LOAD_TIME_PENDING_STAGES = frozenset(
-    stage.value
-    for stage in (
-        PendingStage.BACKEND_VERIFICATION_PENDING,
-        PendingStage.BACKEND_PROFILE_PENDING,
-        PendingStage.BACKEND_PREPARATION_PENDING,
-    )
-)
+LOAD_TIME_PENDING_STAGES = frozenset(stage.value for stage in (PendingStage.BACKEND_PREPARATION_PENDING,))
 
 
 def served_status_matches(row: dict, declaration: dict) -> bool:
@@ -181,7 +182,6 @@ def audit_served_population(
     *,
     expected_source_count: int,
     retained_tasks: int,
-    source_revision: str,
 ) -> dict[str, list[str]]:
     """The served sources against the sealed documents, with per-source mismatches.
 
@@ -209,17 +209,20 @@ def audit_served_population(
         mismatches.setdefault("catalog", []).append(
             f"served snapshot {served['snapshot_id']!r} differs from the backend survey {survey.snapshot_id!r}"
         )
-    if survey.git_revision != source_revision:
+    if survey.schema_sha256 != backend_schema_sha256():
         mismatches.setdefault("catalog", []).append(
-            f"backend survey pins revision {survey.git_revision!r}, expected {source_revision!r}"
+            "backend survey inputs were produced by different survey code:"
+            f" survey schema {survey.schema_sha256!r}, release schema {backend_schema_sha256()!r}"
         )
-    if set(identity.fingerprints) != expected_ids:
-        mismatches.setdefault("identity-survey", []).append("identity fingerprints do not cover the release population")
+    backend_rows = _survey_rows(survey)
+    try:
+        verify_population_coverage(declarations, set(identity.fingerprints), set(backend_rows))
+    except ValueError as error:
+        mismatches.setdefault("population-coverage", []).append(str(error))
     if identity.snapshot_id != survey.snapshot_id or identity.catalog_root != survey.catalog_root:
         mismatches.setdefault("identity-survey", []).append(
             "identity survey binds a different catalog snapshot than the backend survey"
         )
-    backend_rows = _survey_rows(survey)
     orphaned = sorted(set(backend_rows) - expected_ids)
     if orphaned:
         mismatches.setdefault("backend-survey", []).append(
@@ -236,6 +239,10 @@ def audit_served_population(
                 continue
             if row.get(field) != declaration.get(field):
                 mismatches.setdefault(source_id, []).append(f"served {field} differs from the sealed declaration")
+        for finding in evidence_backing_findings(source_id, declaration.get("exclusion_claims") or []):
+            mismatches.setdefault(source_id, []).append(f"sealed declaration carries {finding}")
+        for finding in evidence_backing_findings(source_id, declaration.get("pending_claims") or []):
+            mismatches.setdefault(source_id, []).append(f"sealed declaration carries pending {finding}")
         expected_row = backend_rows.get(source_id)
         if expected_row is None:
             mismatches.setdefault(source_id, []).append("backend survey carries no row for this source")
@@ -330,10 +337,24 @@ def run_strict_audit(
     alert_feeds = feeds if feeds is not None else (alerts.WATCHDOG_FEED,)
     mode = "dry-run" if dry_run else "write"
     alerts.stage_started(inputs.release_id, "strict_audit", {"mode": mode, "phase": inputs.phase}, alert_feeds)
+    cleanup = ExitStack()
     try:
         inputs.validate()
-        build_reader = reader_factory if reader_factory is not None else default_reader_factory
-        reader = build_reader(inputs.origin)
+        source_projection = "hosted"
+        if reader_factory is not None:
+            reader = reader_factory(inputs.origin)
+            source_projection = "injected"
+        elif inputs.candidate_service_url and inputs.candidate_applet_id:
+            # Prepublication checks the code about to ship against the selected
+            # SQL cut. The predecessor app can still apply an older policy.
+            query = open_paced_query(inputs.candidate_service_url, inputs.candidate_applet_id, RetryControl())
+            session = cleanup.enter_context(requests.Session())
+            reader = CatalogReader(inputs.origin, session, query=query)
+            if reader.candidate_api is not None:
+                cleanup.callback(reader.candidate_api.close)
+            source_projection = "candidate"
+        else:
+            reader = default_reader_factory(inputs.origin)
         declarations = read_ref(inputs.declarations)
         if not isinstance(declarations, dict) or not declarations:
             raise ValueError("sealed declarations document is empty or malformed")
@@ -350,7 +371,6 @@ def run_strict_audit(
                 identity,
                 expected_source_count=inputs.expected_source_count,
                 retained_tasks=inputs.retained_tasks,
-                source_revision=inputs.source_revision,
             ),
         )
         backend_reasons = audit_backends_document(survey, reader.get("api/backends"))
@@ -389,6 +409,7 @@ def run_strict_audit(
             "phase": inputs.phase,
             "origin": inputs.origin,
             "local": inputs.local,
+            "source_projection": source_projection,
             "source_count": len(served_rows),
             "checks": checks,
             "mismatches": {},
@@ -422,6 +443,8 @@ def run_strict_audit(
             alert_feeds,
         )
         raise
+    finally:
+        cleanup.close()
 
 
 def main() -> None:

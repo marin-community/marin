@@ -1,0 +1,14 @@
+{
+  "source_id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general",
+  "upstream": {
+    "repository": "open-athena/task-trove-xiaomimimo-mimo-v2-6-rl-oss-general-17e9cc3c-retained-20261116-v1",
+    "revision": "4f503485b46029df8bd896dafeab1f22f1296b39",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

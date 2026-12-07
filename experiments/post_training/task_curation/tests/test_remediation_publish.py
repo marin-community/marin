@@ -7,6 +7,7 @@ import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pyarrow as pa
@@ -16,6 +17,7 @@ from finestore.rl.curation import (
     ActorCensusInput,
     ContentEvidenceReference,
     DaytonaMeasurement,
+    DaytonaSafety,
     LexicalContaminationEvidence,
     NoOracleExecutabilityPolicy,
     NoOracleStaticRetentionEvidence,
@@ -26,17 +28,20 @@ from finestore.rl.curation import (
     SourceQualityResult,
     WithinSourceDedupEvidence,
 )
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
+from huggingface_hub import DatasetCard
 from huggingface_hub.hf_api import RepoFile
+from huggingface_hub.utils import validate_repo_id
 from marin.execution.lazy import StepContext
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import EnvironmentRequirements, NoGrader, TaskSpec
 from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
+from taskcompendium.pipeline.task_format import TaskFormat
 
 from experiments.post_training.task_curation import (
-    calibforge_publish,
     license_publication,
     remediation_publish,
     retained_release,
@@ -117,6 +122,23 @@ def frozen_population(tmp_path):
     return plan, specs, rows
 
 
+@pytest.mark.parametrize("version", ["a" * 40, "b" * 64])
+@pytest.mark.parametrize(
+    "source_id",
+    [
+        "Nvidia:Nemotron-RL-litmus-bench-v0.2/train",
+        "TaskTrove:" + "long-source-name-" * 10,
+    ],
+)
+def test_retention_repo_preserves_full_version_with_a_hub_valid_name(source_id, version):
+    repo = remediation_publish.retention_repo(source_id, version)
+    validate_repo_id(repo)
+    key = hashlib.sha256(source_id.encode()).hexdigest()[:8]
+    assert repo.endswith(f"-{key}-retained-{version}")
+    assert len(repo.split("/")[1]) <= 96
+    assert remediation_publish.retention_repo(source_id + "-other", version) != repo
+
+
 def test_combined_selection_preserves_task_and_runtime_bytes_and_archives_original(tmp_path, frozen_population):
     plan, specs, rows = frozen_population
     retained, original = tmp_path / "retained.parquet", tmp_path / "original.parquet"
@@ -170,29 +192,6 @@ def test_unknown_manifest_task_prevents_publication(tmp_path, frozen_population)
         filter_population(plan, str(specs), tmp_path / "retained.parquet", None)
 
 
-def test_existing_hf_destination_is_never_uploaded(tmp_path, monkeypatch):
-    tasks, card = tmp_path / "tasks.parquet", tmp_path / "README.md"
-    serialized = json.dumps(json.loads(prebuilt_task("existing")["lowered_task_spec"])["task"])
-    pq.write_table(
-        pa.table({"task_spec": [serialized], "task_sha256": [hashlib.sha256(serialized.encode()).hexdigest()]}), tasks
-    )
-    card.write_text("fixture")
-    uploaded = []
-
-    class ExistingRepo:
-        def create_repo(self, *, repo_id, repo_type, private, exist_ok):
-            if not exist_ok:
-                raise FileExistsError("Repository already exists")
-
-        def upload_folder(self, **kwargs):
-            uploaded.append(kwargs["repo_id"])
-
-    monkeypatch.setattr(calibforge_publish, "HfApi", ExistingRepo)
-    with pytest.raises(FileExistsError, match="already exists"):
-        calibforge_publish.publish(tasks, card, "open-athena/existing", data_restriction=DataRestriction.OPEN)
-    assert uploaded == []
-
-
 @pytest.fixture
 def retained_receipt(frozen_population):
     plan, _, _ = frozen_population
@@ -203,6 +202,7 @@ def retained_receipt(frozen_population):
             upstream_dataset="fixture",
             upstream_name="Fixture",
             build_path="Fixture",
+            task_format=TaskFormat.TASKSPEC,
             count=3,
             oversight=OversightEvidence(
                 level=OversightLevel.SAMPLE,
@@ -596,34 +596,51 @@ def staged_publication(tmp_path, monkeypatch, frozen_population):
     hub = tmp_path / "hub"
     upstream = hub / plan.source_dataset_id
     upstream.mkdir(parents=True)
-    (upstream / "LICENSE").write_bytes(b"SPDX-License-Identifier: MIT\n")
+    license_bytes = b"SPDX-License-Identifier: MIT\n"
+    (upstream / "LICENSE").write_bytes(license_bytes)
 
     class LocalHub:
         def create_repo(self, *, repo_id, repo_type, private, exist_ok):
             (hub / repo_id).mkdir(parents=True, exist_ok=exist_ok)
 
         def repo_info(self, *args, **kwargs):
-            return SimpleNamespace(private=True)
+            return SimpleNamespace(private=True, sha=kwargs.get("revision", "c" * 40))
 
         def list_repo_tree(self, repo_id, *, repo_type, revision, recursive):
             return [
                 RepoFile(path=path.name, size=path.stat().st_size, oid="b" * 40) for path in (hub / repo_id).iterdir()
             ]
 
-        def upload_folder(self, *, repo_id, repo_type, folder_path, commit_message):
+        def upload_folder(self, *, repo_id, repo_type, folder_path, commit_message, **kwargs):
             shutil.copytree(folder_path, hub / repo_id, dirs_exist_ok=True)
             return SimpleNamespace(oid="d" * 40)
 
     def download(repo_id, filename, *, repo_type, revision):
         return str(hub / repo_id / filename)
 
-    for module in (calibforge_publish, remediation_publish, license_publication):
+    for module in (remediation_publish, license_publication):
         monkeypatch.setattr(module, "HfApi", LocalHub)
         monkeypatch.setattr(module, "hf_hub_download", download)
     monkeypatch.setattr(
         license_publication,
         "resolve_license",
         lambda target: fixture_license(target.source_id, target.dataset_id, target.revision),
+    )
+    # The chokepoint reads the parent's receipt from the registry and re-pins it:
+    # the fixture registers the pinned upstream grant and records the registry write.
+    prefix = f"https://huggingface.co/datasets/{plan.source_dataset_id}/resolve/{plan.source_revision}/"
+    parent_receipt = LicenseReceipt(
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        source_id=plan.source_id,
+        dataset_id=plan.source_dataset_id,
+        revision=plan.source_revision,
+        resolved_at=datetime(2026, 11, 15, tzinfo=UTC).isoformat(),
+        evidence=[license_evidence(prefix + "LICENSE", license_bytes, "license_file")],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    monkeypatch.setattr(
+        license_publication, "read_license_receipts", lambda index_path: {plan.source_id: parent_receipt}
     )
     return plan, receipt, canonical, hub
 
@@ -699,10 +716,14 @@ def test_repaired_population_publishes_from_exact_receipt_without_replacing_sele
     assert [(row["id"], row["runtime"]) for row in tasks] == [("retained", '{ "cpus": 2 }')]
     assert json.loads((published / "manifest.json").read_text())["lexical"]["input_dataset_id"] == plan.source_dataset_id
     assert canonical[plan.source_id].model_dump_json() == selected_before
+    # The publication carried the licence forward mechanically: the card declares the
+    # ingest record's provenance and nothing is written to the receipts registry.
+    card = DatasetCard((hub / result["repo"] / "README.md").read_text()).data.to_dict()
+    assert card["license_source"]["dataset_id"] == plan.source_dataset_id
 
 
 def test_staged_receipt_for_same_count_but_different_tasks_cannot_publish(tmp_path, staged_publication):
-    plan, receipt, _, hub = staged_publication
+    plan, receipt, _unused, hub = staged_publication
     stale = receipt.model_copy(update={"input": receipt.input.model_copy(update={"task_specs_sha256": "f" * 64})})
     with pytest.raises(ValueError, match="Frozen lexical input differs"):
         remediation_publish.publish_plan(
@@ -915,6 +936,89 @@ def test_retained_census_measures_new_pin_and_normalizes_unchanged_json(tmp_path
     assert grading.evidence.assessed_tasks == 1
     assert grading.evidence.required_counts == {"separate": 1}
     assert grading.evidence.status_counts == {"unavailable": 1}
+
+
+def _over_budget_specs(tmp_path, count: int):
+    """A retained specs parquet of `count` digest-pinned tasks with distinct images."""
+    rows = []
+    for index in range(count):
+        task = TaskSpec.model_validate(
+            json.loads(prebuilt_task(f"task-{index}", image=f"image-{index}@sha256:" + "a" * 64)["lowered_task_spec"])[
+                "task"
+            ]
+        )
+        encoded = task.model_dump_json()
+        rows.append(
+            {
+                "task_spec": encoded,
+                "task_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
+                "runtime": "{}",
+            }
+        )
+    specs = tmp_path / "published/specs"
+    specs.mkdir(parents=True)
+    tasks = specs / "part-000000.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), tasks)
+    return specs, tasks
+
+
+def _retained_publication(receipt, specs, tasks, count: int):
+    return receipt.publication.model_copy(
+        update={
+            "specs_output_dir": str(specs),
+            "tasks_parquet_sha256": file_sha256(StoragePath(str(tasks))),
+            "verified_retained_tasks": count,
+        }
+    )
+
+
+def test_retained_census_classifies_through_acceptance_evidence(tmp_path, retained_receipt, monkeypatch):
+    """The repair's declaration census binds the passing acceptance run: safe, zero snapshots.
+
+    The retained census is the receipt the repair workflow's declaration carries
+    (the in-graph census stage's receipt never reaches it), so the classification
+    applies here — ruling 2026-11-30 wired into the path the declaration reads.
+    """
+    _, receipt = retained_receipt
+    specs, tasks = _over_budget_specs(tmp_path, 11)
+    publication = _retained_publication(receipt, specs, tasks, 11)
+    monkeypatch.setattr(retained_release, "hf_hub_download", lambda *args, **kwargs: str(tasks))
+    result = census_release(
+        publication,
+        str(tmp_path / "census"),
+        "retained-code-revision",
+        acceptance_job="acceptance-fixture-job",
+        acceptance_cluster="cw-us-east-02a",
+    )
+    measurement = result["actor"]["measurement"]
+    assert measurement["daytona_machine_slots"] == 11
+    assert measurement["daytona_snapshot_count"] == 0 and measurement["daytona_execution_failures"] == 0
+    assert not measurement["daytona_unsafe_reasons"]
+    assert "acceptance-fixture-job" in measurement["daytona_count_basis"]
+    assert "2026-11-25" in measurement["daytona_count_basis"] and "2026-11-30" in measurement["daytona_count_basis"]
+    assert DaytonaMeasurement.model_validate(measurement).safety is DaytonaSafety.SAFE
+    # The declared measurement is archived inside the census record's evidence.
+    evidence = DaytonaMeasurement.model_validate(measurement)
+    assert evidence.daytona_count_basis
+
+
+def test_retained_census_without_evidence_keeps_the_declared_measurement(tmp_path, retained_receipt, monkeypatch):
+    """Snapshot accounting is unchanged for censuses without the acceptance evidence."""
+    _, receipt = retained_receipt
+    specs, tasks = _over_budget_specs(tmp_path, 11)
+    publication = _retained_publication(receipt, specs, tasks, 11)
+    monkeypatch.setattr(retained_release, "hf_hub_download", lambda *args, **kwargs: str(tasks))
+    result = census_release(publication, str(tmp_path / "census-plain"), "retained-code-revision")
+    measurement = result["actor"]["measurement"]
+    assert measurement["daytona_snapshot_count"] == 11
+    assert measurement["daytona_unsafe_reasons"] == ["too_many_snapshots"]
+
+
+def test_retained_census_refuses_a_half_named_acceptance_run(tmp_path, retained_receipt):
+    """The evidence names its job and cluster together."""
+    _, receipt = retained_receipt
+    with pytest.raises(ValueError, match="job and cluster together"):
+        census_release(receipt.publication, str(tmp_path / "census"), "retained-code-revision", acceptance_job="j")
 
 
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])

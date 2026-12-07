@@ -70,7 +70,7 @@ def load_identity(reference: ManifestReference, query: AppletQuery) -> dict[str,
     )
     query(
         (
-            "INSERT INTO atlas_identity_measurements VALUES "
+            "INSERT INTO atlas_identity_measurements (load_id, measurement_id, metadata) VALUES "
             "(:load_id,:measurement_id,CAST(:metadata AS JSONB)) ON CONFLICT DO NOTHING"
         ),
         {"load_id": load_id, "measurement_id": measurement_id, "metadata": json.dumps(metadata)},

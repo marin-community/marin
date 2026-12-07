@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/primeintellect-primeintellect-scale-swe-verified-9aff2d3c-retained-20261117swev3r1",
+      "dataset_revision": "c19c8f42c800cad9638d08c3249b6d5608636754",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/primeintellect-primeintellect-scale-swe-verified-9aff2d3c-retained-20261117swev3r1",
+  "old_output_revision": "c19c8f42c800cad9638d08c3249b6d5608636754",
+  "predecessor_repository": "open-athena/atlas-oracle-9aff2d3c617cfc6eeb3d-20261120swev3of3",
+  "predecessor_revision": "eae149f26e655a5ca40139f80d1b95ac4bda2044",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/9c5cd04a6e12bd40f3aa9d2485307cfe6c52cd04d17bda25687a46ce1c23911f.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "6d9aa0ab378d41dd7e606f88d849b9fe9a330a09",
+    "sha256": "9c5cd04a6e12bd40f3aa9d2485307cfe6c52cd04d17bda25687a46ce1c23911f"
+  },
+  "repair_output_repository": "open-athena/primeintellect-primeintellect-scale-s-9aff2d3c-retained-79a03757ecdc58af80965bfd2b19977663f15a22",
+  "repair_output_revision": "cd66a7fa14c91f819dfe89c5576dc4b4763300a5",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-001.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "e825abc1090467e2118358084b81648933f3dd9b358fe4e2cace3d57adf83db9"
+  },
+  "ruling_message_id": "9c5cd04a6e12bd40f3aa9d2485307cfe",
+  "source_id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified"
+}

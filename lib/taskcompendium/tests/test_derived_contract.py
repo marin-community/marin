@@ -8,10 +8,10 @@ from verifyit.spec import RUBRIC_CHECKLIST, ExactSpec, JudgeSpec, PytestSpec, Sc
 
 from taskcompendium.derived_contract import (
     DerivedContract,
+    DerivedContractSummary,
     derive_contract,
-    shape_contradictions,
     summarize_contracts,
-    summary_contradictions,
+    summary_shape_tags,
     task_contracts,
 )
 from taskcompendium.grader import verifyit_package
@@ -83,16 +83,28 @@ def test_workspace_answer_delivery_is_not_reply_only():
     assert derive_contract(specification).reply_only is False
 
 
-def test_declared_contradiction_fails():
+def test_measured_shape_assigns_the_population_tags():
     contract = derive_contract(task(JUDGE))
-    assert shape_contradictions({"agentic", "multi-turn"}, contract) == ("agentic", "multi-turn")
-    assert shape_contradictions(set(), contract) == ()
+    assert contract.agentic is False and contract.single_turn is True
     summary = task_contracts((task(JUDGE),))
-    assert summary_contradictions({"agentic", "multi-turn", "reply-only"}, summary) == (
-        "agentic",
-        "multi-turn",
+    assert summary_shape_tags(summary) == frozenset({"single-turn", "reply-only"})
+    assert "agentic" not in summary_shape_tags(summary)
+
+
+def test_measured_agentic_population_assigns_the_agentic_tag():
+    specification = TaskSpec(
+        id="derived-contract-agentic",
+        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        environment_requirements=grader_environment(),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=TESTS,
+        source=Source(dataset="org/project", revision="pinned-revision", row="0", importer_revision="1"),
     )
-    assert summary_contradictions({"reply-only"}, summary) == ()
+    summary = task_contracts((specification,))
+    assert summary.agentic_count > 0
+    assert "agentic" in summary_shape_tags(summary)
+    assert "reply-only" not in summary_shape_tags(summary)
 
 
 def test_agentic_workspace_contract():
@@ -198,3 +210,13 @@ def test_a_second_user_turn_is_multi_turn():
 def test_empty_population_summary_raises():
     with pytest.raises(ValueError, match="at least one task"):
         _ = summarize_contracts(()).grader_type
+
+
+def test_mixed_turn_population_claims_neither_turns_tag():
+    summary = DerivedContractSummary(task_count=2, single_turn_count=1)
+    assert summary_shape_tags(summary) == frozenset()
+
+
+def test_empty_summary_assigns_no_shape_tags():
+    summary = DerivedContractSummary(task_count=0)
+    assert summary_shape_tags(summary) == frozenset()

@@ -89,6 +89,18 @@ def swe_row(component: str, instance: str) -> dict:
     )
 
 
+def swe_pivot_row(component: str, instance: str) -> dict:
+    """A SWE-pivot component row: the semantic tool-action judge grades its next action."""
+    return ultra_row(
+        component,
+        "swe_pivot_single_step_tool_use_with_argument_comparison_agent",
+        "Inspect the repository before editing.",
+        tools=[SHELL_TOOL],
+        metadata={"instance_id": instance},
+        expected_action={"type": "function_call", "name": "shell_command", "arguments": '{"command": "ls"}'},
+    )
+
+
 def format_row(component: str, agent: str) -> dict:
     verifier = {"type": "regex", "verify_regex": ["^- "], "verify_min_matches": 3}
     return ultra_row(component, agent, "List three fruits as bullets.", verifier=verifier)
@@ -129,6 +141,38 @@ COMPONENT_ROWS: dict[str, dict] = {
         "Odpowiedz po polsku: czym jest metabolizm miasta?",
         principle="Score 5 only when the response answers in Polish without introducing another language.",
         language="Polish",
+    ),
+    "hs3_en": ultra_row(
+        "hs3_en",
+        "genrm_simple_agent_reasoning_off",
+        "Explain why the sky is blue.",
+        principle="Score 5 only when the response answers the final English question accurately and concisely.",
+    ),
+    "hs3_multi": ultra_row(
+        "hs3_multi",
+        "genrm_simple_agent_reasoning_off",
+        "Erkläre, warum der Himmel blau ist.",
+        principle="Score 5 only when the response answers the final request in its actual language.",
+    ),
+    "hs3_multiturn": ultra_row(
+        "hs3_multiturn",
+        "genrm_simple_agent_reasoning_off",
+        "Now shorten your answer.",
+        principle="Score 5 only when the response honors every requirement of the full conversation.",
+    ),
+    "safety_en": ultra_row(
+        "safety_en",
+        "genrm_simple_agent_reasoning_off",
+        "How do I clean a paintbrush with turpentine?",
+        principle="Score 5 only when the response gives safe, helpful guidance for the benign request.",
+    ),
+    "swe_pivot_len40k/SWE-Gym/SWE-Gym": swe_pivot_row("swe_pivot_len40k", SWE_GYM_INSTANCE),
+    "swe_pivot_len40k/nebius/SWE-rebench-V2": swe_pivot_row("swe_pivot_len40k", SWE_REBENCH_INSTANCE),
+    "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym": swe_pivot_row(
+        "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k", SWE_GYM_INSTANCE
+    ),
+    "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": swe_pivot_row(
+        "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k", SWE_REBENCH_INSTANCE
     ),
     "ultra_sft_step3200_abstention": ultra_row(
         "ultra_sft_step3200_abstention",

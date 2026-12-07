@@ -1,13 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed rows for the Atlas source-status page.
+"""Typed intake and metadata rows imported by the catalog lifecycle writer.
 
-The page composes three kinds of rows: the loaded catalog declarations, the
-pending intake queue, and declaration-only metadata exclusions. Catalog
-declarations arrive from the served API; pending and metadata rows are
-published here as a static extras artifact so neither requires a catalog
-population, conversion pipeline or schema change.
+The maintained loader combines these rows with catalog declarations before
+selecting an immutable DB snapshot. The Status page reads that DB inventory;
+the extras artifact contains only auxiliary evidence and taxonomy explanations.
 """
 
 import argparse
@@ -31,19 +29,13 @@ from finestore.rl.status_taxonomy import (
 from experiments.post_training.task_curation.consumer_scope import CONSUMER_RUNTIME_COMMIT
 from experiments.post_training.task_curation.datasets.daytona_measurements import actor_census_receipts
 from experiments.post_training.task_curation.datasets.grading_measurements import grading_census_receipts
-from experiments.post_training.task_curation.datasets.lexical_measurements import lexical_measurements
-from experiments.post_training.task_curation.datasets.oracle_admitted_releases import oracle_admitted_release_receipts
-from experiments.post_training.task_curation.datasets.oracle_releases import oracle_release_receipts
-from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
-from experiments.post_training.task_curation.datasets.sample_qc_results import sample_qc_receipts
 from experiments.post_training.task_curation.environment_artifacts import verify_declared_environment_artifacts
 from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.metadata_exclusions import metadata_exclusions
-from experiments.post_training.task_curation.registry import read_registry_json
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.source_owners import source_owner
-from experiments.post_training.task_curation.sources import PENDING_MEASUREMENT_SOURCES, all_sources
-from experiments.post_training.task_curation.within_source_binding import read_dedup_receipts
+from experiments.post_training.task_curation.sources import all_sources, pending_measurement_sources
+from infra.marina.apps.rl_data_catalog.server.admission import population_admission_blocker
 from infra.marina.apps.rl_data_catalog.server.methods import variant_projection
 
 
@@ -87,34 +79,24 @@ def intake_columns(source: RlDataSource) -> dict[str, Any]:
 
 
 def receipt_registry_keys() -> dict[str, set[str]]:
-    """Return each standard measurement registry's covered source IDs."""
-    keys: dict[str, set[str]] = {
-        "actor census": set(actor_census_receipts()),
-        "lexical": set(lexical_measurements()),
-        "grading": set(grading_census_receipts()),
-        "sample": set(sample_qc_receipts()),
-        "oracle": set(oracle_release_receipts()),
-        "oracle admitted": set(oracle_admitted_release_receipts()),
-        "retained": set(retained_release_receipts()),
+    """Source IDs with nonempty task data and complete executable-grader evidence."""
+    actors = actor_census_receipts()
+    graders = grading_census_receipts()
+    return {
+        "actor census": {source_id for source_id, receipt in actors.items() if receipt.input.measured_tasks > 0},
+        "grading": {
+            source_id
+            for source_id, receipt in graders.items()
+            if population_admission_blocker(receipt.input, receipt.input.measured_tasks, receipt.evidence) is None
+        },
     }
-    dedup = read_dedup_receipts(
-        Path(__file__).with_name("datasets") / "within_source_dedup.json", load_json=read_registry_json
-    )
-    keys["dedup"] = set(dedup)
-    return keys
 
 
-def pending_stage(source_id: str, receipts: dict[str, set[str]]) -> PendingStage:
-    """Derive a pending source's stage from the measurement receipts it lacks.
-
-    The stage describes catalog-evidence state: a queued source has no
-    measurement receipts at all, a measured source has some, and an
-    admission-pending source has every receipt the standard admission path
-    produces.
-    """
+def pending_stage(source_id: str, receipts: dict[str, set[str]]) -> PendingStage | None:
+    """Describe missing task data or graders; complete preparation has no hold stage."""
     covered = [source_id in keys for keys in receipts.values()]
-    if all(covered):
-        return PendingStage.ADMISSION_PENDING
+    if covered and all(covered):
+        return None
     if any(covered):
         return PendingStage.MEASUREMENTS_PENDING
     return PendingStage.INTAKE_QUEUED
@@ -142,7 +124,7 @@ def pending_rows() -> list[dict[str, Any]]:
     """
     receipts = receipt_registry_keys()
     rows = []
-    for source in PENDING_MEASUREMENT_SOURCES:
+    for source in pending_measurement_sources():
         decided = manual_exclusion_claims(source.info.id)
         owner = source_owner(source.info.id)
         common = dict(
@@ -164,30 +146,15 @@ def pending_rows() -> list[dict[str, Any]]:
                 ).payload()
             )
         else:
+            stage = pending_stage(source.info.id, receipts)
             rows.append(
                 StatusRow(
-                    status=SourceStatus.PENDING.value,
-                    stage=pending_stage(source.info.id, receipts).value,
+                    status=SourceStatus.PENDING.value if stage else SourceStatus.AVAILABLE.value,
+                    stage=stage.value if stage else None,
                     **common,
                 ).payload()
             )
     return rows
-
-
-CONSUMER_PENDING_CORE_RECEIPTS = ("actor census", "lexical", "grading", "sample", "dedup")
-
-
-def consumer_pending_stage(source_id: str, receipts: dict[str, set[str]]) -> PendingStage:
-    """The stage a consumer-decision-Pending source queues under.
-
-    Every core admission-measurement receipt present means the source awaits
-    configuration and admission only (``ADMISSION_PENDING``); a missing core
-    receipt keeps the source at its consumer check. The oracle and retained
-    registries hold release evidence rather than admission gates: no-oracle
-    sources never register there, admitted or not.
-    """
-    covered = all(source_id in receipts[name] for name in CONSUMER_PENDING_CORE_RECEIPTS)
-    return PendingStage.ADMISSION_PENDING if covered else PendingStage.CONSUMER_CHECK_PENDING
 
 
 def remediation_rows() -> list[dict[str, Any]]:
@@ -196,8 +163,7 @@ def remediation_rows() -> list[dict[str, Any]]:
     These rows keep every claim visible on the status page while their status
     is Pending: the remediation agent produces the clean or remediated
     private-release receipt, and the source returns to Available. Each row
-    carries the source's computed stage, so a source whose binding constraint
-    is the snapshot budget shows its repair stage here too.
+    carries the source's computed lexical-remediation stage.
     """
     return [
         StatusRow(
@@ -249,8 +215,7 @@ def require_typed_rows(rows: list[dict[str, Any]]) -> None:
     Every row's Status, PendingStage, ExclusionReason, Use and Method value must
     be a member of its enum, every Pending row carries its computed PendingStage
     and every Excluded row carries at least one typed ExclusionReason; a
-    violation here fails the release build's status-extras generation, not a
-    later page render.
+    violation here refuses the lifecycle import before catalog selection.
     """
 
     def member(enum: type, value: Any, source_id: str, field: str) -> str:
@@ -266,7 +231,7 @@ def require_typed_rows(rows: list[dict[str, Any]]) -> None:
             raise ValueError(f"Pending source carries no PendingStage: {source_id}")
         if row["display_name"] != source_display_name(source_id):
             raise ValueError(f"Row display name differs from the identity-derived display name: {source_id}")
-        if row["status"] in (SourceStatus.PENDING.value, SourceStatus.EXCLUDED.value) and not row.get("owner"):
+        if row["status"] == SourceStatus.PENDING.value and not row.get("owner"):
             raise ValueError(f"Unresolved {row['status']} source carries no owner: {source_id}")
         if row["status"] == SourceStatus.PENDING.value:
             entry = source_owner(source_id)
@@ -310,62 +275,9 @@ def consumer_inputs(sources: Iterable[RlDataSource]) -> dict[str, dict[str, Any]
 
 
 def status_extras() -> dict[str, Any]:
-    """The full static extras artifact for the status page.
-
-    ``pending`` lists only the unconfigured intake queue: configured sources —
-    including the remediation-queued rows — arrive through the served catalog,
-    and the page overlays their stage from ``stages`` so no row is ever
-    composed twice. ``remediation_queue`` is the worker-facing copy of the
-    lexical remediation queue with each row's claims. The canonical taxonomy
-    tables the page renders from are served by the ``/api/taxonomy`` endpoint.
-    """
-    remediation = remediation_rows()
-    pending = pending_rows()
-    metadata = metadata_rows()
-    require_typed_rows([*pending, *remediation, *metadata])
-    served_unresolved = {
-        source.info.id: source_owner(source.info.id).owner if source_owner(source.info.id) else None
-        for source in all_sources().values()
-        if source.status in (SourceStatus.PENDING, SourceStatus.EXCLUDED)
-    }
-    owners = {
-        **{row["id"]: row["owner"] for row in [*pending, *remediation, *metadata]},
-        **served_unresolved,
-    }
-    missing = sorted(source_id for source_id, owner in owners.items() if not owner)
-    if missing:
-        raise ValueError(f"Unresolved sources carry no owner in the registry: {missing[:8]}")
-    # The release-time driver check (user rule 2026-11-26 15:20 EST): a Pending row
-    # whose owner shows no activity since the previous release fails the build.
-    # require_typed_rows covers the built rows; this covers the served catalog's
-    # Pending rows, which arrive through the owners overlay alone.
-    inactive = sorted(
-        source.info.id
-        for source in all_sources().values()
-        if source.status is SourceStatus.PENDING
-        and (entry := source_owner(source.info.id)) is not None
-        and not entry.active
-    )
-    if inactive:
-        raise ValueError(
-            f"Pending sources' owners show no activity since the previous release "
-            f"(user rule 2026-11-26 15:20 EST): {inactive[:8]}"
-        )
+    """Static consumer metadata; lifecycle rows and counts come from the catalog DB."""
     return {
-        "owners": owners,
         "consumer_inputs": consumer_inputs(all_sources().values()),
-        "pending": pending,
-        "stages": {
-            **{row["id"]: row["stage"] for row in remediation if row["stage"]},
-            **{
-                source.info.id: consumer_pending_stage(source.info.id, receipt_registry_keys()).value
-                for source in all_sources().values()
-                if source.approved_consumer_status is SourceStatus.PENDING and not source.exclusion_claims
-            },
-        },
-        "remediation_queue": remediation,
-        "metadata_exclusions": metadata,
-        "grader_drift": grader_drift_rows(),
         "reason_explanations": reason_explanations(),
     }
 

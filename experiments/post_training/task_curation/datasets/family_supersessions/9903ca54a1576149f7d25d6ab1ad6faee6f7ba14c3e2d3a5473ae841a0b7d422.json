@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verif-48c10bb7-retained-20261113-v1",
+      "dataset_revision": "2486c147b956b84ff85576cd4a6f717d80f1aa67",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verif-48c10bb7-retained-20261113-v1",
+  "old_output_revision": "2486c147b956b84ff85576cd4a6f717d80f1aa67",
+  "predecessor_repository": "open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verified-v3-fe3a228d-taskcompendium-20261112",
+  "predecessor_revision": "c2dbc82c8e7e57c0966fba7a63a6e13e36305b79",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/197779464c1e07718d23dd854910adcfea4ec548fba83575ed14e641aeff9195.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "9002e81476aec9c242abe20f245a2b8c501c47f3",
+    "sha256": "197779464c1e07718d23dd854910adcfea4ec548fba83575ed14e641aeff9195"
+  },
+  "repair_output_repository": "open-athena/task-trove-dcagent-selfinstruct-naive-48c10bb7-retained-f3f12ee48b7641b2897fe47c6c766d84451fa77b",
+  "repair_output_revision": "d4b93c572107bd625eef1a9f2b452db59d472ccc",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-002.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "90ff03fed74acc2bb7c936c7639ba5dacd90da17ef019e9124d0cdd78d4b6c27"
+  },
+  "ruling_message_id": "5edc7fd95ec45bec9e3c9f31d802344b",
+  "source_id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3"
+}

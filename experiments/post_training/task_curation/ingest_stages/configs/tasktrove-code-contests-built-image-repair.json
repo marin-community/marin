@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-code-contests-built-image",
+  "upstream": {
+    "repository": "open-athena/tasktrove-code-contests-taskcompendium-20261112",
+    "revision": "5b43c6f4c2322a5808e4dbdfaf4f0052037d3607",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.code_contests_built_image_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
