@@ -187,8 +187,12 @@ def scale_with_okls(
     return optax.GradientTransformation(init, update)
 
 
-def scale_with_okls_h(*, learning_rate, **kw) -> optax.GradientTransformation:
-    """OKLS direction + the MuonH Frobenius-sphere step (``_scale_invariant_hyperball_updates``)."""
+def scale_with_okls_h(*, learning_rate, post_tx: optax.GradientTransformation | None = None,
+                      **kw) -> optax.GradientTransformation:
+    """OKLS direction + the MuonH Frobenius-sphere step (``_scale_invariant_hyperball_updates``).
+
+    ``post_tx`` (stateless use: a fresh ``init`` each step, so it keeps no state) maps the OKLS directions before the
+    sphere step: the stage-1 variant B3 passes Sparrow's transform with momentum 0 (``okls_post="sparrow"``)."""
     from experiments.grug.fast_track.optimizer import _scale_invariant_hyperball_updates
 
     inner = scale_with_okls(**kw)
@@ -197,6 +201,8 @@ def scale_with_okls_h(*, learning_rate, **kw) -> optax.GradientTransformation:
         if params is None:
             raise ValueError("scale_with_okls_h requires params for norm-preserving updates")
         directions, state = inner.update(updates, state, params)
+        if post_tx is not None:
+            directions, _ = post_tx.update(directions, post_tx.init(params), params)
         return _scale_invariant_hyperball_updates(params, directions, learning_rate), state
 
     return optax.GradientTransformation(inner.init, update)

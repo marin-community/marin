@@ -628,8 +628,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     okls_cans_gemm: str = "fp16"
     """okls kernel: ``tf32`` runs the ``okls_cans_delta`` root schedule with TF32 GEMMs instead of scaled fp16 copies."""
     okls_post: str = "none"
-    """okls stage-1 variant B2: ``ns`` orthogonalizes each OKLS direction with Muon's Newton-Schulz (this config's
-    ``coefficient_type`` table and ``backend_steps``; not ``aol``); kernel only."""
+    """okls stage-1 variants. B2, ``ns``: orthogonalizes each OKLS direction with Muon's Newton-Schulz (this config's
+    ``coefficient_type`` table and ``backend_steps``; not ``aol``); kernel only. B3, ``sparrow``: Sparrow's map on the
+    OKLS direction (``muon_sparrow_scope``'s matrices take RowClip(Spectral(Row(D))) or Row(D), every other matrix
+    Muon's Newton-Schulz of D; ``grugmuon_stacked._grug_scale_with_muon`` with momentum 0); either impl."""
     okls_eps_rel: float = 0.0
     """okls stability: take every inverse root of S + eps_rel (tr S / d) I, a ridge relative to the factor's mean
     eigenvalue (0: the release's absolute eps only). With ``okls_eps=0`` the direction ignores the gradient scale;
@@ -1083,9 +1085,15 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
                     balance=self.okls_balance, cans_delta=self.okls_cans_delta, cans_gemm=self.okls_cans_gemm,
-                    post=self.okls_post, eps_rel=self.okls_eps_rel,
+                    post="none" if self.okls_post == "sparrow" else self.okls_post, eps_rel=self.okls_eps_rel,
                     ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
                                if self.okls_post == "ns" else ()),
+                    # B3: Sparrow's map (RowClip(Spectral(Row(.))) on its matrices, Row on the gates, Muon's
+                    # Newton-Schulz elsewhere) applied to the OKLS direction; momentum 0 makes it a pure map
+                    post_tx=(_grug_scale_with_muon(momentum=0.0, nesterov=False, steps=self.backend_steps,
+                                                   muon_eps=self.muon_epsilon, coefficient_type=self.coefficient_type,
+                                                   sparrow=True, sparrow_scope=self.muon_sparrow_scope)
+                             if self.okls_post == "sparrow" else None),
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1441,13 +1449,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and self.okls_refresh_every >= 1
                     and (self.okls_impl == "kernel"
                          or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
-                             and self.okls_cans_delta is None and self.okls_post == "none"
+                             and self.okls_cans_delta is None and self.okls_post in ("none", "sparrow")
                              and self.okls_cans_gemm == "fp16" and self.okls_eps_rel == 0.0))
                     and self.okls_eps_rel >= 0.0
                     and self.okls_cans_gemm in ("fp16", "tf32")
                     and (self.okls_cans_gemm == "fp16" or self.okls_cans_delta is not None)
-                    and self.okls_post in ("none", "ns")
-                    and not (self.okls_post == "ns" and self.coefficient_type == "aol")):
+                    and self.okls_post in ("none", "ns", "sparrow")
+                    and not (self.okls_post in ("ns", "sparrow") and self.coefficient_type == "aol")):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
                                  f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
                                  f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance} "
@@ -1495,7 +1503,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"radial_pin_rho bounds a pinned group: it needs radial_pin and rho > 1, got {self.radial_pin_rho}")
         if self.muon_sparrow and self.muon_pre_norm != "none":
             raise ValueError("muon_sparrow sets its own pre-normalization; it excludes muon_pre_norm")
-        if self.muon_sparrow_scope != "up_g" and not self.muon_sparrow:
+        if self.muon_sparrow_scope != "up_g" and not (self.muon_sparrow or self.okls_post == "sparrow"):
             raise ValueError(f"muon_sparrow_scope={self.muon_sparrow_scope!r} needs muon_sparrow")
         if self.muon_sparrow and self.matrix_direction != "muon":
             raise ValueError(f"muon_sparrow replaces the Newton-Schulz direction; matrix_direction={self.matrix_direction!r}")

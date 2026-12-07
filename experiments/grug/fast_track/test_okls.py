@@ -324,3 +324,49 @@ def test_kernel_impl_matches_release(exact):
     with pytest.raises(ValueError):
         _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps_rel=-1.0)
     assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps=0.0, okls_eps_rel=0.03).okls_eps_rel == 0.03
+
+
+def test_post_sparrow_is_sparrow_of_the_okls_direction():
+    """B3 (``okls_post="sparrow"``): the sphere step moves along Sparrow's map of the OKLS direction (Sparrow's own
+    transform at momentum 0, so it keeps no state): RowClip(Spectral(Row(D))) on the tall expert w_up, Row(D) on the
+    KDA gate, Muon's Newton-Schulz of D elsewhere."""
+    from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon
+    from experiments.grug.fast_track.okls import scale_with_okls, scale_with_okls_h
+    from experiments.grug.fast_track.optimizer import _scale_invariant_hyperball_updates
+    from experiments.grug.fast_track.test_sparrow import _tree as sparrow_tree
+
+    params = sparrow_tree()
+    leaves, treedef = jax.tree.flatten(params)
+    grads = treedef.unflatten([1e-2 * jax.random.normal(jax.random.key(i), x.shape) for i, x in enumerate(leaves)])
+    kw = dict(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere", exact_root=True)
+    sp = _grug_scale_with_muon(momentum=0.0, nesterov=False, steps=5, sparrow=True)
+    b3, okls = scale_with_okls_h(learning_rate=0.1, post_tx=sp, **kw), scale_with_okls(**kw)
+    s3, s1 = b3.init(params), okls.init(params)
+    for _ in range(2):
+        got, s3 = b3.update(grads, s3, params)
+        d, s1 = okls.update(grads, s1, params)
+    mapped, _ = sp.update(d, sp.init(params), params)
+    want = _scale_invariant_hyperball_updates(params, mapped, 0.1)
+    for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(want), strict=True):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-6)
+    cols = lambda x: np.asarray(jnp.sqrt(jnp.sum(jnp.square(x), axis=-2)))  # noqa: E731  (output units)
+    up = mapped["stacked_blocks"]["stacked"]["mlp"]["expert_mlp"]["w_up"]
+    assert cols(up).max() <= 1.0 + 1e-4 and (cols(up) < 0.98).any()  # the row ball binds on some units only
+    gate, d_gate = mapped["kda_blocks"]["stacked"]["attn"]["w_g"], d["kda_blocks"]["stacked"]["attn"]["w_g"]
+    np.testing.assert_allclose(cols(gate), 1.0, atol=1e-5)
+    np.testing.assert_allclose(np.asarray(gate * cols(d_gate)[..., None, :]), np.asarray(d_gate), rtol=1e-4, atol=1e-6)
+    b1 = _scale_invariant_hyperball_updates(params, d, 0.1)["stacked_blocks"]["stacked"]["attn"]["w_o"]
+    assert not np.allclose(np.asarray(b1), np.asarray(got["stacked_blocks"]["stacked"]["attn"]["w_o"]), atol=1e-4)
+
+
+def test_post_sparrow_config_and_env():
+    from experiments.belay_loop.speedrun_arm import okls_extras
+
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_POST": "sparrow"})
+    assert extra == ("matrix_direction=okls", "okls_post=sparrow") and suffix.endswith("-sparrow")
+    _optimizer(matrix_direction="okls", okls_post="sparrow").build(10)  # either impl
+    _optimizer(matrix_direction="okls", okls_impl="kernel", okls_post="sparrow", muon_sparrow_scope="up").build(10)
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_post="sparrow", coefficient_type="aol").build(10)
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_post="sparrow", muon_sparrow=True).build(10)
