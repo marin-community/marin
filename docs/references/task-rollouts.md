@@ -855,8 +855,9 @@ Optional log probabilities align with response tokens.
 
 On cancellation, a transport may raise `ModelTurnCancelled(turn)` carrying the sampled prefix with its
 exact prompt tokens and aligned log probabilities. The engine retains that partial turn in the conversation
-without delivering it to the harness or counting it as a completed model turn. A first turn interrupted
-this way remains ungraded. With no sampled tokens, only the prompt and unanswered request are retained.
+without delivering it to the harness or counting it as a completed reply for conversation grading.
+At a total-turn deadline, file and workspace tasks can still grade state left on the machine.
+With no sampled tokens, only the prompt and unanswered request are retained.
 
 A continuation prompt preserves the full served prefix, including earlier response tokens.
 The engine rejects changed prefixes, empty response evidence, and misaligned log probabilities.

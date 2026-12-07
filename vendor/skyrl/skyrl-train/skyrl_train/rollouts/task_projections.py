@@ -159,7 +159,6 @@ def _judge_timeout_loss_masks(
 
 
 def masked_timeout_judging_enabled(runner_config: DictConfig) -> bool:
-    """Return whether the run judges masked wall-clock timeouts."""
     judge = runner_config.get("loop_judge") or {}
     return bool(judge.get("enabled", False)) and bool(judge.get("judge_masked_timeouts", False))
 
