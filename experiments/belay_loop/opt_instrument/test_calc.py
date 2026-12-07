@@ -299,3 +299,21 @@ def test_on_off_contrast_pairs_cells_with_and_without_the_feature():
     d = {"": 0.0, "S": -0.009, "SP": -0.01, "O": -0.019, "OS": -0.020, "OC": -0.013}
     c = on_off_contrast(d, "O", "SCN")
     assert set(c) == {"", "S"} and abs(c[""] + 0.019) < 1e-12 and abs(c["S"] + 0.011) < 1e-12
+
+
+def test_equal_time_pick_star_and_safe_cell_rule():
+    """Lead 10:40: moves on equal-steps deltas; a pick slower than x1.01 is judged by its one equal-time speedrun, and
+    an equal-time-safe cell that beats that value under the move rule wins."""
+    from calc import equal_time_pick
+
+    d = {"": 0.0, "S": -0.0093, "C": -0.0121, "SC": -0.0160, "O": -0.0192}
+    ratio = {"": 1.0, "S": 0.997, "C": 1.017, "SC": 1.009, "O": 1.037}
+    o = equal_time_pick(d, ratio, {})
+    assert o["pick"] == "O" and o["winner"] == "O" and "needs its one equal-time speedrun" in o["why"]
+    o = equal_time_pick(d, ratio, {"O": -0.0107})   # r14365: OKLS at equal time
+    assert o["safe_path"] == ["", "S", "SC"] and o["winner"] == "SC"  # -0.0160 < -0.0107 (non-nested: lower wins)
+    o = equal_time_pick(d, ratio, {"O": -0.0200})
+    assert o["winner"] == "O"
+    d2 = {"": 0.0, "S": -0.005}
+    o = equal_time_pick(d2, {"": 1.0, "S": 1.0}, {})
+    assert o["winner"] == "S" and o["why"].startswith("equal-time safe")

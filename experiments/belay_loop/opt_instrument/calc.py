@@ -325,3 +325,43 @@ def on_off_contrast(deltas: dict, feature: str, others: str) -> dict:
         if on is not None:
             out[k] = deltas[on] - deltas[k]
     return out
+
+
+EQUAL_TIME_SAFE = 1.01  # a config whose step-time ratio is <= this counts as equal-time safe (lead 2026-12-07 10:40)
+
+
+def equal_time_pick(deltas: dict, ratios: dict, eq_deltas: dict, safe: float = EQUAL_TIME_SAFE,
+                    on_margin: float = ON_MARGIN) -> dict:
+    """The table's pick judged at equal time (lead 2026-12-07 10:40). X = the move-rule pick on equal-steps deltas.
+    If X's step ratio is <= `safe`, X stands. Otherwise X needs its one equal-time speedrun (`eq_deltas[X]`). With it,
+    Y = the move-rule pick over the equal-time-safe configs only, and Y beats X's equal-time value under the move rule:
+    Y a subset of X (fewer features): any improvement; Y a superset: >= on_margin; neither: lower wins."""
+    path = move_rule_search(deltas, on_margin=on_margin)
+    x = path[-1]
+    out = {"path": path, "pick": x, "pick_ratio": ratios.get(x), "pick_equal_time": eq_deltas.get(x),
+           "safe_path": None, "winner": x}
+    r = ratios.get(x)
+    if r is None or r <= safe:
+        out["why"] = "equal-time safe (ratio <= %.2f)" % safe if r is not None else "no step-time ratio"
+        return out
+    if x not in eq_deltas:
+        out["why"] = "ratio > %.2f: needs its one equal-time speedrun before stage 2" % safe
+        return out
+    safe_cells = {k: v for k, v in deltas.items() if ratios.get(k) is not None and ratios[k] <= safe}
+    if "" not in safe_cells:
+        out["why"] = "no equal-time-safe start (default v1 missing)"
+        return out
+    sp = move_rule_search(safe_cells, on_margin=on_margin)
+    y = sp[-1]
+    out["safe_path"] = sp
+    xe, ye = eq_deltas[x], deltas[y]
+    if set(y) < set(x):
+        y_wins = ye < xe
+    elif set(y) > set(x):
+        y_wins = ye <= xe - on_margin + 1e-12
+    else:
+        y_wins = ye < xe
+    out["winner"] = y if y_wins else x
+    out["why"] = (f"{y or 'none'} ({ye:+.4f}, equal-time safe) {'beats' if y_wins else 'does not beat'} "
+                  f"{x or 'none'} at equal time ({xe:+.4f})")
+    return out

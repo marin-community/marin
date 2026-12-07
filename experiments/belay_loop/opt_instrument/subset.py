@@ -9,9 +9,10 @@ the step-time ratio vs none (equal-time judgement uses the ratio; delta is NOT a
 OKLS half (DECISIONS 10:24): O = OKLS (r14358's kernel) replacing the Muon direction; P does not exist under OKLS, so its
 cells are O + subsets of {S, C, N} (8). It is fitted on its own (intercept = OKLS alone vs default v1, mains + pairs of
 S/C/N under OKLS), and the OKLS on/off contrast delta(O + k) - delta(k) is printed for every k both halves have.
-Every cell prints its step-time ratio and an equal-time flag (">5% slower" when the ratio is above 1.05; its
-equal-steps delta then overstates it at equal time). The pick follows the move rule (calc.move_rule_search: ON needs
->= 0.003, OFF any gain, lowest of the qualifying) from default v1 over all cells in, on equal-steps deltas.
+Every cell prints its step-time ratio and a star when it is above 1.01 (not equal-time safe; ">5% slower" also shown).
+The pick (calc.equal_time_pick, lead 10:40): the move rule (ON >= 0.003, OFF any gain, lowest of the qualifying) from
+default v1 on equal-steps deltas gives X. A starred X is judged by its one equal-time speedrun (EQUAL_TIME, e.g. O =
+r14365), and the move-rule pick over the equal-time-safe cells wins if it beats that value under the move rule.
 
 Usage (tiger6): /scr/kaiyue/byte-belay-env/bin/python -I subset.py [SC=r14400 OSCN=r14402 ...] [--json] [--no-figure]
 Cells not given on the command line come from REUSED; a cell whose run is not done is listed and left out of the fit.
@@ -27,7 +28,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import wbread  # noqa: E402
-from calc import move_rule_search, on_off_contrast, subset_fit  # noqa: E402
+from calc import EQUAL_TIME_SAFE, equal_time_pick, on_off_contrast, subset_fit  # noqa: E402
 
 FACTORS = "SCPN"          # Muon half
 OKLS_FACTORS = "SCN"      # OKLS half (no Polar Express under OKLS)
@@ -35,7 +36,9 @@ ORDER = "O" + FACTORS     # key order: O first
 NAMES = {"O": "OKLS", "S": "Sparrow", "C": "column pre-norm", "P": "Polar Express", "N": "NorMuon"}
 SHORT = {"O": "OKLS", "S": "Sparrow", "C": "pre-norm", "P": "PE", "N": "NorMuon"}  # figure labels
 REUSED = {"": "r14007", "S": "r14008", "C": "r14016", "P": "r14018", "N": "r14039", "SCPN": "r14300", "O": "r14358"}
-SLOW = 1.05               # equal-time flag: step-time ratio above this
+SLOW = 1.05               # display: ">5% slower"
+# the one equal-time speedrun of a config whose step ratio is > 1.01 (lead 10:40): cell -> run id
+EQUAL_TIME = {"O": "r14365"}  # OKLS stable at 2864 steps (roots/2 kernel, x1.058 settings)
 
 
 def canon(key: str) -> str:
@@ -54,7 +57,10 @@ def label(key: str) -> str:
 
 
 def flag(ratio) -> str:
-    return "" if ratio is None or ratio <= SLOW else f">5% slower"
+    """'*' = not equal-time safe (ratio > 1.01: its equal-steps delta flatters it at equal time); '>5% slower' shown too."""
+    if ratio is None or ratio <= EQUAL_TIME_SAFE:
+        return ""
+    return "* >5% slower" if ratio > SLOW else "*"
 
 
 def read(cells: dict) -> list[dict]:
@@ -66,6 +72,13 @@ def read(cells: dict) -> list[dict]:
         out.append({"cell": key, "rid": rid, "status": e.get("status"), "device": e.get("device"),
                     "paloma": m.get("paloma_macro_loss") if e.get("status") == "done" else None,
                     "step_time_s": m.get("step_time_s")})
+    for r in out:
+        rid = EQUAL_TIME.get(r["cell"])
+        if rid:
+            e = L.get(rid) or {}
+            m = e.get("metrics") or {}
+            r["equal_time"] = {"rid": rid, "status": e.get("status"), "steps": m.get("steps"),
+                               "paloma": m.get("paloma_macro_loss") if e.get("status") == "done" else None}
     return out
 
 
@@ -80,6 +93,12 @@ def table(rows: list[dict]) -> dict:
         r["flag"] = flag(r["step_ratio"])
     devices = {r["device"] for r in rows if r["delta"] is not None}
     have = {r["cell"]: r["delta"] for r in rows if r["delta"] is not None}
+    ratios = {r["cell"]: r["step_ratio"] for r in rows if r["delta"] is not None}
+    eq = {}
+    for r in rows:
+        er = r.get("equal_time")
+        if er and er["paloma"] is not None:
+            eq[r["cell"]] = er["delta"] = er["paloma"] - base["paloma"]
     fit = subset_fit({k: v for k, v in have.items() if "O" not in k}, FACTORS)
     okls = {k.replace("O", ""): v for k, v in have.items() if "O" in k}
     fit_o = subset_fit(okls, OKLS_FACTORS) if okls else None
@@ -88,7 +107,7 @@ def table(rows: list[dict]) -> dict:
         r["fitted"] = f["fitted"].get(k) if f else None
         r["residual"] = f["residual"].get(k) if f else None
     return {"rows": rows, "fit": fit, "fit_okls": fit_o, "devices": sorted(d for d in devices if d),
-            "contrast": on_off_contrast(have, "O", OKLS_FACTORS), "path": move_rule_search(have)}
+            "contrast": on_off_contrast(have, "O", OKLS_FACTORS), "pick": equal_time_pick(have, ratios, eq)}
 
 
 def show(o: dict) -> str:
@@ -103,7 +122,9 @@ def show(o: dict) -> str:
     for r in sorted(o["rows"], key=lambda r: sort_key(r["cell"])):
         L.append(f"  {r['cell'] or 'none':5s} {r['rid']:7s} {str(r['status']):8s} {fmt(r['paloma'], sg=False):>7s} "
                  f"{fmt(r['delta']):>8s} {fmt(r.get('step_ratio'), 3, False):>7s} {fmt(r.get('fitted')):>8s} "
-                 f"{fmt(r.get('residual')):>8s}  {r.get('flag', '')}")
+                 f"{fmt(r.get('residual')):>8s}  {r.get('flag', '')}"
+                 + (f"  equal-time run {r['equal_time']['rid']} ({r['equal_time']['steps']} steps): "
+                    f"{fmt(r['equal_time'].get('delta'))}" if r.get("equal_time") else ""))
 
     def fit_lines(f, factors, title, main_txt):
         if f is None:
@@ -123,9 +144,13 @@ def show(o: dict) -> str:
     if o.get("contrast"):
         L.append("  OKLS on/off contrast, delta(O + k) - delta(k): " +
                  ", ".join(f"{k or 'none'} {fmt(v)}" for k, v in sorted(o["contrast"].items(), key=lambda kv: sort_key(kv[0]))))
+    pk = o["pick"]
     L.append("  move rule from default v1 (ON >= 0.003, OFF any gain, lowest of the qualifying; equal-steps deltas): " +
-             " -> ".join(k or "none" for k in o["path"]))
-    L.append("  (— = not identified by the cells in so far; equal time: judge with the step ratio)")
+             " -> ".join(k or "none" for k in pk["path"]))
+    if pk.get("safe_path"):
+        L.append("  same over the equal-time-safe cells (ratio <= 1.01): " + " -> ".join(k or "none" for k in pk["safe_path"]))
+    L.append(f"  PICK: {pk['winner'] or 'none'}  ({pk['why']})")
+    L.append("  (— = not identified by the cells in so far; * = step ratio > 1.01, not equal-time safe)")
     return "\n".join(L)
 
 
@@ -148,9 +173,13 @@ def figure(o: dict, path: str) -> None:
     lo = min(r["delta"] for r in rows)
     for yi, r in zip(y, rows):
         if r.get("step_ratio"):
-            a1.text(max(r["delta"], 0) + 0.0004, yi, f"step ×{r['step_ratio']:.3f}" + (" (>5% slower)" if r["flag"] else ""),
+            et = r.get("equal_time") or {}
+            a1.text(max(r["delta"], 0) + 0.0004, yi, f"step ×{r['step_ratio']:.3f}" + (" *" if r["flag"] else "")
+                    + (f"; equal time {et['delta']:+.4f}" if et.get("delta") is not None else ""),
                     va="center", fontsize=8, color="#3C4043")
-    a1.set_xlim(min(lo * 1.15, -0.004), 0.008)
+            if et.get("delta") is not None:
+                a1.plot([et["delta"]], [yi], marker="D", color="black", ms=6, zorder=3)
+    a1.set_xlim(min(lo * 1.15, -0.004), 0.011)
     a1.set_xlabel("final Paloma − default v1 (below 0 = better); dashed = −0.003")
     a1.grid(axis="x", alpha=0.4, ls="--")
     a1.set_title("Speedrun subsets, H100, equal steps\n(blue: Muon + parts; orange: OKLS + parts)", loc="left",
@@ -188,8 +217,8 @@ def figure(o: dict, path: str) -> None:
     grid(fig.add_axes([0.76, 0.14, 0.16, 0.25]), of, OKLS_FACTORS, t2)
     fig.text(0.01, 0.045, "Sparrow = Sparrow up_g; pre-norm = column pre-norm (out); PE = Polar Express; NorMuon = NorMuon 0.95; OKLS = r14358's kernel in place of Muon. — = not identified yet.",
              fontsize=8.5, color="#5F6368")
-    fig.text(0.01, 0.02, "Each part added to default v1 (s408, 3030 steps, same seed). Step-time ratio vs default v1 "
-             "printed beside each bar; deltas are not adjusted for it (equal-time is judged with the ratio).",
+    fig.text(0.01, 0.02, "Each part added to default v1 (s408, 3030 steps, same seed). Step-time ratio beside each bar; * = ratio > 1.01 "
+             "(not equal-time safe); black diamond = that config's own equal-time speedrun.",
              fontsize=8.5, color="#5F6368")
     fig.savefig(path, dpi=150)
     plt.close(fig)
