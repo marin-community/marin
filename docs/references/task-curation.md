@@ -251,20 +251,13 @@ tasks that need a container image or a judge service.
 
 Published versions are frozen. Give the rebuilt recipe a new version.
 
-To rebuild a mixed selection, start with `recipes/snowball-100k-agentic.json`.
-Keep the default training selection's `heldout` entries. For a preset that
-evaluates on EvalLite, put the preset's exact EvalLite version and its
-`full_validation.parquet` URI in `exclusions`. The current `2026.11.25.1`
-exclusion is:
-
-```json
-{
-  "format": "task_spec",
-  "rows": 1500,
-  "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite/2026.11.25.1/full_validation.parquet",
-  "version": "2026.11.25.1"
-}
-```
+To rebuild a mixed selection, start with
+[`recipes/snowball-100k-agentic.json`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/recipes/snowball-100k-agentic.json).
+Copy `recipe.heldout` from the default training selection's published
+`summary.json`. If the preset pins an EvalLite release in `held_out_tasks`,
+replace the historical EvalLite entry in `exclusions`. Use `format: task_spec`,
+the pinned release's version and `full_validation.parquet` URI, and its
+`summary.json` field `full_validation_rows` for `rows`.
 
 Run the driver with an admitted `--corpus`, `--selection RECIPE.json` and
 `--run` so the builder filters the training rows. Use a separate

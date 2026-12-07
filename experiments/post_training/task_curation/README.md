@@ -56,8 +56,8 @@ default to `snowball-100k@2026.11.25.1` for training and
 `eval-lite@2026.11.25.1` for held-out evaluation.
 
 The historical mixed release `snowball-100k-agentic@2026.11.19.2` records the
-full EvalLite exclusion at `2026.11.17.1`. The current EvalLite-backed agentic
-presets require a new mixed selection built with the `2026.11.25.1` exclusion.
+full EvalLite exclusion at `2026.11.17.1`. Rebuild it with the EvalLite
+exclusion pinned by the target agentic preset before passing it with `--tasks`.
 See the [historical experiment record](https://github.com/marin-community/marin/pull/11728)
 and the [selection rebuild instructions](../../../docs/references/task-curation.md#rebuild-a-snowball-training-selection).
 
