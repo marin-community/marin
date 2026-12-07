@@ -87,6 +87,21 @@ trials:
   commit: fcec21e98b
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t005
+  variant: all norms ungated (sublayer, embed, final)
+  rung: competitive-d1024
+  protocol: equal_steps
+  batch: X0301
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0301
+  wandb: []
+  settings:
+    sublayer_gated_norm: 'false'
+    embed_gated_norm: 'false'
+    final_gated_norm: 'false'
+  commit: 87b72cdc28
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 6
   rationale: -0.0055 at equal time (5% faster), borderline; +0.0066 loss at equal data; ladder and MFU not run -> 6
