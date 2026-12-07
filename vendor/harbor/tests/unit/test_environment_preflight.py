@@ -33,7 +33,7 @@ def retention_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         pytest.fail("A retention request reached backend construction")
 
     monkeypatch.setattr(
-        "harbor.environments.local.LocalMachineFactory", forbidden_backend
+        "shellbox.deployment.LocalMachineFactory", forbidden_backend
     )
     task = tmp_path / "task"
     task.mkdir()

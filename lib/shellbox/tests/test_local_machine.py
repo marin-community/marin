@@ -23,7 +23,6 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import pytest
-from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
     NPROC_HEADROOM,
@@ -32,6 +31,7 @@ from shellbox.backends.local.machine import (
     SandboxUnavailable,
     SystemDirectories,
     _archive,
+    _reap_orphaned_init,
     _submounts,
 )
 from shellbox.backends.local.python_environment import (
@@ -46,6 +46,7 @@ from shellbox.machine import (
     Command,
     DockerImage,
     ExitReason,
+    GuestPathError,
     HostImage,
     MachineSpec,
     MachineTerminated,
@@ -182,10 +183,17 @@ six==1.17.0 \\
 
 
 def make_factory(**options) -> LocalMachineFactory:
+    factory = LocalMachineFactory(**options)
+
+    async def check():
+        machine = await factory.create(MachineSpec(HostImage()))
+        await machine.close()
+
     try:
-        return LocalMachineFactory(**options)
+        asyncio.run(check())
     except SandboxUnavailable as error:
         pytest.skip(str(error))
+    return factory
 
 
 @pytest.fixture
@@ -199,52 +207,11 @@ def undelegated_factory(monkeypatch) -> LocalMachineFactory:
     return make_factory()
 
 
-def test_local_factory_reports_unsupported_host(monkeypatch):
+async def test_local_factory_reports_unsupported_host_on_start(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
+    factory = LocalMachineFactory()
     with pytest.raises(SandboxUnavailable):
-        LocalMachineFactory()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Command limits read Linux /proc")
-def test_prepared_local_images_accept_the_root_user_alias(tmp_path):
-    """Image machines run ``user="root"`` like Daytona, QEMU and ShellSim do.
-
-    PiAgent.setup execs its install commands with ``user="root"``; the name is
-    uid 0 under every other backend, so LOCAL image machines must accept it too.
-    """
-
-    class ImageHost:
-        spec = SPEC
-        image = PreparedLocalImage(root=tmp_path, environment={}, workdir="/app", entrypoint=(), arguments=(), user=None)
-        _disk = None
-        _root_fd = None
-        _namespaces = ()
-        _closed = False
-        _commands = set()
-        _run_commands = {}
-        _command_cgroups = set()
-
-        def _check_open(self):
-            pass
-
-        def _new_command_cgroup(self):
-            return None
-
-        async def _stop_command(self, process, group):
-            pass
-
-        async def close(self):
-            pass
-
-    host = ImageHost()
-    accepted = LocalMachine._command_config(host, Command(("true",), user="root"), {})
-    assert accepted["account"] is None
-    for alias in (None, "0", "0:0"):
-        assert LocalMachine._command_config(host, Command(("true",), user=alias), {})["account"] is None
-    with pytest.raises(UnsupportedMachineSpec):
-        LocalMachine._command_config(host, Command(("true",), user="1000"), {})
-    with pytest.raises(UnsupportedMachineSpec):
-        LocalMachine._command_config(host, Command(("true",), user="daemon"), {})
+        await factory.create(MachineSpec(HostImage()))
 
 
 def test_local_numeric_limits_allow_execution_without_delegation(undelegated_factory):
@@ -640,6 +607,59 @@ for entry in os.scandir("/proc"):
     on_machine(factory, SPEC, scenario)
 
 
+SUBREAPER_CLOSE_PROGRAM = """
+import asyncio, ctypes, os, signal
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.machine import HostImage, MachineSpec
+
+PR_SET_CHILD_SUBREAPER = 36
+assert ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+
+async def main():
+    machine = await LocalMachineFactory().create(MachineSpec(HostImage(), workdir="/app"))
+    init = os.dup(machine._init_pidfd)
+    keeper = machine._keeper_pidfd
+    try:
+        # A stopped launcher cannot reap init during graceful teardown.
+        signal.pidfd_send_signal(keeper, signal.SIGSTOP)
+        os.waitid(os.P_PIDFD, keeper, os.WSTOPPED)
+        await machine.close()
+        try:
+            os.waitid(os.P_PIDFD, init, os.WEXITED | os.WNOWAIT)
+        except ChildProcessError:
+            return
+        raise AssertionError("Forced close left the guest init as an unreaped child")
+    finally:
+        os.close(init)
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.requires_linux_process_api
+def test_close_reaps_guest_init_after_forced_launcher_teardown(factory):
+    result = subprocess.run([sys.executable, "-c", SUBREAPER_CLOSE_PROGRAM], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.requires_linux_process_api
+def test_orphaned_init_wait_returns_while_the_child_is_still_running():
+    async def check():
+        with subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], stdin=subprocess.PIPE
+        ) as child:
+            assert child.stdin is not None
+            pidfd = os.pidfd_open(child.pid)
+            try:
+                await asyncio.wait_for(_reap_orphaned_init(pidfd), timeout=5)
+                assert child.poll() is None
+            finally:
+                os.close(pidfd)
+                child.stdin.close()
+
+    asyncio.run(check())
+
+
 def test_the_guest_init_reaps_an_orphaned_background_process(factory):
     """A guest process orphaned by its command's exit is collected when it dies.
 
@@ -827,6 +847,25 @@ def test_files_round_trip_between_host_paths_and_commands(tmp_path, factory):
     assert on_machine(factory, SPEC, scenario).stdout == b"from filefrom directory"
     assert (downloaded / "reward.txt").read_text() == "0.5\n"
     assert (downloaded / "passwd").read_bytes() == Path("/etc/passwd").read_bytes()
+
+
+def test_byte_write_follows_symlinks_and_keeps_the_files_mode(factory, tmp_path):
+    async def scenario(machine: LocalMachine) -> None:
+        created = await machine.run(
+            Command(("sh", "-c", "printf old > script && chmod 751 script && ln -s script link"))
+        )
+        assert created.exit_code == 0
+        await machine.upload_files([("/app/link", b"new")])
+        mode = await machine.run(Command(("stat", "-c", "%a", "/app/script")))
+        assert mode.stdout == b"751\n"
+        target = tmp_path / "download"
+        await machine.download_file("/app/script", target)
+        assert target.read_bytes() == b"new"
+        with pytest.raises(GuestPathError) as raised:
+            await machine.upload_files([("/app", b"invalid")])
+        assert raised.value.errno == errno.EISDIR
+
+    on_machine(factory, SPEC, scenario)
 
 
 def test_machines_run_side_by_side_on_private_filesystems_that_close_removes(factory):
@@ -1230,7 +1269,7 @@ def test_a_python_environment_runs_its_own_interpreter_and_locked_packages(pytho
             await first.close()
         # A fresh factory must reuse the resolved installation without index access.
         monkeypatch.setenv("UV_OFFLINE", "1")
-        second = await make_factory(python_version=PYTHON_VERSION).create(spec)
+        second = await LocalMachineFactory(python_version=PYTHON_VERSION).create(spec)
         try:
             result = await second.run(Command(("python3", "-c", "import six,sys; print(sys.prefix)")))
             assert (result.exit_code, result.stdout.decode().strip()) == (0, prefix)
@@ -1780,3 +1819,34 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):
+    """Prepared LOCAL image machines run root aliases as uid 0 and reject non-root users."""
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    factory = make_factory(umoci=Path(umoci))
+
+    for alias in ("0", "0:0", "root", "root:root"):
+        assert factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=alias)
+        )
+    for non_root in ("1000", "daemon"):
+        assert not factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=non_root)
+        )
+
+    async def scenario():
+        machine = await factory.create(MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY))
+        try:
+            for alias in (None, "0", "0:0", "root", "root:root"):
+                result = await machine.run(Command(("id", "-u"), user=alias))
+                assert (result.exit_code, result.stdout.strip()) == (0, b"0"), (alias, result.stderr)
+            for non_root in ("1000", "daemon"):
+                with pytest.raises(UnsupportedMachineSpec):
+                    await machine.run(Command(("id", "-u"), user=non_root))
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
