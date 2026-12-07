@@ -14,6 +14,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wb
 from kernel_page import page_kernel  # noqa: E402  (OKLS kernel speed page)
+from subset_page import page_subsets  # noqa: E402  (bundle subset search)
 import discover  # noqa: E402  (new runs found in the campaign ledger)
 import fcntl
 import time  # noqa: E402
@@ -727,6 +728,7 @@ def main():
                    ylim=(-0.03, 0.03), total_steps=3030,
                    note="Speedrun s408 on H100 at equal steps (3030); the bundle's step time is ×1.022 the control's. Same "
                         "seed, so the two runs see the same batch at each step.")  # 1c
+        page_subsets(pdf, OUT / "1d-subset-search.png")                                         # 1d
         page_okls(pdf)                                                                         # 2  OKLS 1/2
         auto_pages(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png", H100,
                    found=found("okls", "speedrun", "gpu"), ylim=(-0.06, 0.12), total_steps=3030)  # 3  OKLS 2/2
