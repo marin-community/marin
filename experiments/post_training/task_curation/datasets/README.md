@@ -88,6 +88,79 @@ ones stay out of `final/`.
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 
+## RL data for BixBench artifact-completion failures
+
+[RL data for BixBench artifact-completion failures](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/2c3f0114edf9a5d4bae9bc00bc720f24137211dd)
+is registered in `pending_measurement_sources()` for the Atlas on
+`atlas-env-audit`. It has three separately selectable sources: `train` (5,000,
+TRAIN), `calibration` (6, EVAL), and `evaluation` (60, EVAL). The
+[converter](taskforge_artifact_completion.py) reads only each split's pinned
+Parquet file and rejects rows labeled for another split. It preserves instructions,
+worker files, tools, output paths and private graders, adopts Atlas's task ID and
+pinned row provenance, and installs the published reference program only as a private
+oracle resource. Neither `case_json` nor its answers enter the policy workspace.
+
+These synthetic tasks target missing answer-file submissions and related tool-use
+and stopping problems observed in the Mochi step-400407 coding model's
+[BixBench traces](https://applets.marina.oa.dev/a/0f466733-5be0-4230-ac6d-4c3830896049/v/8/)
+(Marina login required). They contain no BixBench benchmark examples. Improvement
+on BixBench after RL has not been measured.
+The repository and Atlas source IDs retain their `taskforge-artifact-completion`
+identity. This revision replaces the original training descriptions; the original
+release remains available at `8c031fe9f495fd251b2f25c83a8c04c0f6163542`.
+
+DeepSeek V4.1 Flash authored six generators through Taskforge's staged SDK. The
+families cover existing-result delivery, filtered aggregation, script recovery,
+stale outputs, quoted paths and optional diagnostics. The
+5,000-task expansion reused their seeded generation programs. DeepSeek then wrote
+new descriptions for all 5,000 training tasks, and GLM 5.3 independently reviewed
+each rewrite. Normalizing paths and numbers now leaves 5,000 distinct descriptions,
+up from six, with 4,711 distinct first-12-word openings. All executable requirements
+remain identical; the calibration and evaluation files are byte-identical to the
+original release. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/682a74a15d2823848b1f04c7c6d2b2bceb127406/experiments/2026-12-03-bixbench-description-diversity/README.md)
+contains the prompts, model provenance, validation and reproduction commands.
+
+The original 5,066 tasks passed their reference programs in Docker and rejected
+six invalid-answer checker inputs each (30,396 calls). That evidence is reused
+for the unchanged executable components. For all 5,000 rewrites, separate Python
+calculations from fixture files matched the expected answers, and executable-contract
+identity checks passed. Scripted full-rollout
+controls cover 12 original training and 6 calibration tasks, separately from model
+accuracy. DeepSeek saved the correct artifact and stopped cleanly on a fixed,
+balanced sample of 60/60 rewritten training tasks. It used fresh solver contexts,
+but also authored the descriptions. No model has solved the full rewritten set.
+The unchanged evaluation split retains DeepSeek's 60/60 artifact and clean-stop
+result. Splits have disjoint seeds and input files but share six computational
+templates. Small answer spaces and fixed paths limit problem diversity, and reward
+does not penalize continued looping after the correct artifact is saved.
+
+To reproduce conversion locally, generate the exact-pin license receipt and run
+the normal QUICK path. These commands also require read access to the Atlas
+catalog's referenced storage artifacts:
+
+```bash
+uv run python -m experiments.post_training.task_curation.license_check \
+  'https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion@2c3f0114edf9a5d4bae9bc00bc720f24137211dd' \
+  --source-id 'timodonnell:taskforge-artifact-completion/train' \
+  --output /tmp/taskforge-license-check.json \
+  --receipts-output /tmp/taskforge-license-receipts.json
+uv run python -m experiments.post_training.task_curation.driver \
+  --source taskforge-artifact-completion-train --mode quick \
+  --license-receipts /tmp/taskforge-license-receipts.json \
+  --output-root /tmp/taskforge-train-quick --run
+```
+
+Use the corresponding split name in both commands for held-out conversion.
+QUICK produces conversion evidence. An admitted training release still requires
+shared license-receipt publication, execution measurements for the agent and grader,
+deduplication and text-overlap receipts, reference-solution filtering of all tasks,
+and Atlas content review, as described in the
+[curation workflow](../../../../docs/references/task-curation.md).
+The source supplies its original reference program for filtering and a rubric for
+content review. External validation is recorded separately and does not certify Atlas
+admission. These entries appear in the Pending intake view after the normal
+Atlas publication workflow; they do not enter the default training selection.
+
 ## Judge-graded sources
 
 The judged, open-QA and MultiChallenge sources grade with verifyit's judge mode.
