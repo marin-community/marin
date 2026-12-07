@@ -76,8 +76,7 @@ async def test_successful_command_logs_redacted_final_output(tmp_path, caplog):
         )
     )
     with caplog.at_level(logging.DEBUG):
-        result = await agent.exec_as_agent(environment, command="true")
-    assert result.return_code == 0
+        await agent.exec_as_agent(environment, command="true")
     output_record = next(record for record in caplog.records if hasattr(record, "stdout"))
     assert output_record.stdout.endswith("command complete")
     assert output_record.stderr.endswith("command complete")

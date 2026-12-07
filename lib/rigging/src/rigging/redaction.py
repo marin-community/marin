@@ -176,7 +176,7 @@ def _redact_key_like_match(match: re.Match[str]) -> str:
 
 
 def redact_string(value: str) -> str:
-    redacted = PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
+    redacted = redact_prefixed_secrets(value)
     return KEY_LIKE_RE.sub(_redact_key_like_match, redacted)
 
 

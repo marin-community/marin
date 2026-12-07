@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 from uuid import uuid4
 
-from rigging.redaction import redact_prefixed_secrets
+from rigging.redaction import REDACTED_VALUE, redact_prefixed_secrets
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.utils.artifact_writer import write_required
@@ -45,7 +45,7 @@ def _redact_diagnostic_text(
     value = text or ""
     for secret in protected_values:
         if secret:
-            value = value.replace(secret, "<redacted>")
+            value = value.replace(secret, REDACTED_VALUE)
     return redact_prefixed_secrets(value)
 
 
@@ -65,9 +65,9 @@ def _command_output_tail(
         # fragment whose opening prefix lies before the bounded regex window.
         if value.rfind("-----BEGIN ", 0, start) > value.rfind("-----END ", 0, start):
             end = _PEM_END_RE.search(window)
-            window = "<redacted>" + (window[end.end():] if end else "")
+            window = REDACTED_VALUE + (window[end.end():] if end else "")
         else:
-            window = _LEADING_TOKEN_FRAGMENT_RE.sub("<redacted>", window, count=1)
+            window = _LEADING_TOKEN_FRAGMENT_RE.sub(REDACTED_VALUE, window, count=1)
     return _redact_diagnostic_text(window, protected_values=protected_values)[-max_chars:]
 
 
@@ -78,7 +78,7 @@ def _render_failure_evidence(
     stderr: str | None,
     redact: Callable[[str], str],
 ) -> str:
-    """Redact and serialize full command output on the artifact writer thread."""
+    """Return JSON containing redacted command-failure evidence."""
     evidence = CommandFailureEvidence(
         return_code=return_code,
         command=command,
