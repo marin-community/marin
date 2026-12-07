@@ -205,7 +205,7 @@ def sources() -> list[RlDataSource]:
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
     atlas_cohort = "tasktrove-laion__exp_rpt_stack-php-large-v9"
-    atlas_repo = f"{ATLAS_QC_DROP_ROOT}/{atlas_cohort}"
+    atlas_repo = str(StoragePath(ATLAS_QC_DROP_ROOT) / atlas_cohort)
     atlas_release = "5713015d-9720-4aa4-8aca-d41d1f45049c"
     atlas_qc_sample = "a5dae622-32e9-4fed-b412-7e3039ca6912"
     return [
