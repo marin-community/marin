@@ -18,9 +18,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-import msgspec
 from rigging.filesystem.storage_path import prefix_join
-from zephyr.readers import open_file
+from zephyr.readers import load_jsonl
 
 UPGRADE_DATASET_ID = "robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1"
 UPGRADE_REVISION = "d0de90c015c8ba74bfcb10f14001983cbd179f94"
@@ -35,9 +34,11 @@ _LEAN_BLOCK = re.compile(r"```lean4?\n(.*?)```", re.S)
 _COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.S)
 # The upgrade rewrites these lines, so they are not compared.
 _HEADER_LINE = re.compile(r"^(?:import|set_option maxHeartbeats|open)\b[^\n]*$", re.M)
-_TOKEN = re.compile(r"[^\W\d][\w.'!?]*|\d+(?:\.\d+)?|:=|<;>|[^\s\w]")
-_NAME = re.compile(r"[^\W\d][\w.'!?]*")
+_IDENTIFIER = r"[^\W\d][\w.'!?]*"
+_TOKEN = re.compile(rf"{_IDENTIFIER}|\d+(?:\.\d+)?|:=|<;>|[^\s\w]")
+_NAME = re.compile(_IDENTIFIER)
 _DECLARATION_KEYWORDS = frozenset({"theorem", "lemma"})
+_REASONING_FIELD = "reasoning_content"
 _BINDER_IN = re.compile(r"([∑∏]\s*(?:[^\W\d][\w']*|\([^()\n]*\)))\s+in(\s)")
 
 
@@ -64,14 +65,11 @@ def load_lean_upgrade(upgrade_path: str) -> LeanUpgrade:
     """Load the rows that keep their own proof from a download of the upgrade dataset."""
     unchanged: set[str] = set()
     renamed: dict[str, RenamedProof] = {}
-    decoder = msgspec.json.Decoder()
-    with open_file(prefix_join(upgrade_path, UPGRADE_FILE), "rt") as lines:
-        for line in lines:
-            proof = decoder.decode(line)
-            if proof["verified_by"] in UNCHANGED_PROOF_VERIFICATIONS:
-                unchanged.add(proof["uuid"])
-            elif proof["verified_by"] == RENAMED_PROOF_VERIFICATION:
-                renamed[proof["uuid"]] = RenamedProof(theorem_name=proof["name"], lean=proof["lean"])
+    for proof in load_jsonl(prefix_join(upgrade_path, UPGRADE_FILE)):
+        if proof["verified_by"] in UNCHANGED_PROOF_VERIFICATIONS:
+            unchanged.add(proof["uuid"])
+        elif proof["verified_by"] == RENAMED_PROOF_VERIFICATION:
+            renamed[proof["uuid"]] = RenamedProof(theorem_name=proof["name"], lean=proof["lean"])
     return LeanUpgrade(unchanged=frozenset(unchanged), renamed=renamed)
 
 
@@ -217,7 +215,7 @@ def upgrade_messages(messages: Sequence[dict], proof: RenamedProof) -> list[dict
             content, ported = result
             copies += ported
             message = {**message, "content": _rewrite_prose(content, renames, binder_in)}
-        upgraded.append(_with_prose_rewritten(message, "reasoning_content", renames, binder_in))
+        upgraded.append(_with_prose_rewritten(message, _REASONING_FIELD, renames, binder_in))
     if copies == 0:
         return None
 
@@ -231,7 +229,7 @@ def upgrade_messages(messages: Sequence[dict], proof: RenamedProof) -> list[dict
             + _rewrite_prose(content[block.end(1) :], renames, binder_in)
         ),
     }
-    upgraded.append(_with_prose_rewritten(answer, "reasoning_content", renames, binder_in))
+    upgraded.append(_with_prose_rewritten(answer, _REASONING_FIELD, renames, binder_in))
     return upgraded
 
 

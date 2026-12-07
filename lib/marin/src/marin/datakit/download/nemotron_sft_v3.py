@@ -46,9 +46,7 @@ _RESTORED_CHAT_PARTITION = "chat"
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
 _MATH_PROOFS_V1_FAMILY = "math_proofs_v1"
-_MATH_PROOFS_V1_REVISION = "97229c590831adfe96202f5cd071d444d535bf91"
 _LEAN_PARTITION = "lean"
-_UUID_FIELD = "uuid"
 _LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
@@ -171,7 +169,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
             ),
             _MATH_PROOFS_V1_FAMILY: (
                 "nvidia/Nemotron-Math-Proofs-v1",
-                _MATH_PROOFS_V1_REVISION,
+                "97229c590831adfe96202f5cd071d444d535bf91",
                 {_LEAN_PARTITION: "data/lean.jsonl"},
             ),
             "math_proofs_v2": (
@@ -360,7 +358,7 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         document = openai_chat_document(
             messages,
             hf_dataset_id,
-            source_id=row.get(_UUID_FIELD) or None,
+            source_id=row.get("uuid") or None,
             chat_template_kwargs=kwargs,
         )
         normalized_messages = [Message.from_dict(message) for message in document["messages"]]
@@ -416,14 +414,12 @@ def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
     """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
 
     The source holds every round of its prove, compile and fix loop, failed rounds included, and its proofs target
-    Lean v4.12. Rows that the upgrade left out, or whose proof a model rewrote, are dropped. Workers read the upgrade
-    from Zephyr shared data: a value held in the plan would be sent with every coordinator request, and the upgrade
-    holds about 280 MB of renamed proofs.
+    Lean v4.12. Rows that the upgrade left out, or whose proof a model rewrote, are dropped.
     """
     upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
     counter = f"nemotron_sft_v3/{_MATH_PROOFS_V1_FAMILY}/{_LEAN_PARTITION}/lean_upgrade"
     for row in rows:
-        uuid = row.get(_UUID_FIELD)
+        uuid = row.get("uuid")
         if uuid in upgrade.unchanged:
             counters.pipeline.update_counter(f"{counter}/unchanged", 1)
             yield row
@@ -457,6 +453,8 @@ def _transform_chat(
         name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
     )
     if lean_upgrade is not None:
+        # Shared data, not the plan: the plan is sent with every coordinator request, and the upgrade holds about
+        # 280 MB of renamed proofs.
         context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
         rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
