@@ -19,6 +19,11 @@ to execute tasks from the screened public release alone.
 # cohort, datasets/tasktrove/taco_built_image_repair.py with
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
+#
+# Build provenance for the Atlas v2 qc-drop cohorts below: at 031a5471db on the unmerged
+# benfeuer/atlas-v2-core branch (PR #12948), experiments/post_training/atlas_v2/enrichment/qc_drop.py
+# prunes defective tasks and republishes the cohort's tasks.parquet, and stages/qc_review.py produces
+# the Sample QC panels those entries cite.
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -37,7 +42,12 @@ from marin.execution.lazy import ArtifactStep
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import (
+    PrebuiltCohort,
+    import_atlas_prebuilt,
+    import_canonical_prebuilt,
+    import_prebuilt,
+)
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -139,6 +149,16 @@ def _canonical_cohort(
 ) -> RlDataSource[PrebuiltCohort]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
     return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+
+
+def _atlas_cohort(
+    config: PrebuiltCohort,
+    info: SourceInfo,
+    *,
+    lock_grader: _LockGraderEvidence | None = None,
+) -> RlDataSource[PrebuiltCohort]:
+    """A cohort published as Atlas v2 qc-drop rows rather than canonical task specs."""
+    return _cohort(import_atlas_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
@@ -1250,11 +1270,14 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _canonical_cohort(
+        _atlas_cohort(
             config=PrebuiltCohort(
                 name="primeintellect-swe-lego-real-data-verified",
-                version="qc-drop-20261207",
-                repo="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                version="2026.12.07.1",
+                repo=(
+                    "marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "primeintellect-primeintellect-swe-lego-real-data-verified"
+                ),
                 url=(
                     "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
                     "primeintellect-primeintellect-swe-lego-real-data-verified/"
