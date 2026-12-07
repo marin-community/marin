@@ -52,6 +52,7 @@ from marin.inference.config import (
     RemoteInferenceConfig,
     ServedModelConfig,
     VllmEngineConfig,
+    VllmLogForwarding,
     uses_native_vllm_group,
 )
 from marin.inference.dashboard_server import (
@@ -498,8 +499,14 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
+    quiet_access_logs = (
+        isinstance(service.engine, VllmEngineConfig) and service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY
+    )
     port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
-    with bind_serving_socket(job_info.advertise_host, port) as serving_socket, serve_app_background(app, serving_socket):
+    with (
+        bind_serving_socket(job_info.advertise_host, port) as serving_socket,
+        serve_app_background(app, serving_socket, access_log=not quiet_access_logs),
+    ):
         address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(
             model=model.endpoint.model,

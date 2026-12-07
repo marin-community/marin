@@ -50,6 +50,7 @@ from marin.inference.config import (
     InferenceModelConfig,
     UpstreamVllmNightly,
     VllmCompilationCacheMode,
+    VllmLogForwarding,
     VllmRouterConfig,
     normalize_vllm_option,
     vllm_option_flags,
@@ -460,6 +461,8 @@ class _LogPump:
         self._stderr_file = open(stderr_path, "w", buffering=1)  # noqa: SIM115
         # Both readers may write to the parent's stdout; serialize so lines don't interleave.
         self._sink_lock = threading.Lock()
+        self._forward_enabled = threading.Event()
+        self._forward_enabled.set()
         assert process.stdout is not None and process.stderr is not None
         self._threads = (
             threading.Thread(
@@ -474,11 +477,21 @@ class _LogPump:
         for thread in self._threads:
             thread.start()
 
+    @property
+    def forwarding_enabled(self) -> bool:
+        return self._forward_enabled.is_set()
+
+    def stop_forwarding(self) -> None:
+        """Stop emitting child output to parent fds and log files while continuing to drain pipes."""
+        self._forward_enabled.clear()
+
     def _pump(self, stream, log_file) -> None:
         # A stalled reader deadlocks the child, so a failed write must not break the drain loop:
         # guard the disk and parent-fd writes independently.
         try:
             for line in iter(stream.readline, ""):
+                if not self._forward_enabled.is_set():
+                    continue
                 try:
                     log_file.write(line)
                 except Exception:
@@ -902,6 +915,7 @@ class VllmEnvironment:
         router_port: int | None = None,
         wait_for_ready: bool = True,
         on_compilation_cache_ready: CompilationCacheReadyHook | None = None,
+        log_forwarding: VllmLogForwarding = VllmLogForwarding.ALWAYS,
     ) -> None:
         validate_vllm_mode_env()
         self.model_name_or_path, self.model = resolve_model_name_or_path(model)
@@ -921,6 +935,7 @@ class VllmEnvironment:
         self.router: RunningVllmRouter | None = None
         self._router_context = contextlib.ExitStack()
         self._ready_on_enter = wait_for_ready
+        self.log_forwarding = log_forwarding
 
         self.vllm_server: VllmServerHandle | None = None
         self.model_id: str | None = None
@@ -1011,6 +1026,8 @@ class VllmEnvironment:
                 "model_id": self.model_id,
             },
         )
+        if self.log_forwarding is VllmLogForwarding.STARTUP_ONLY and self.vllm_server.log_pump is not None:
+            self.vllm_server.log_pump.stop_forwarding()
 
     def _start_process(self) -> None:
         self.vllm_server, self._command = _start_vllm_native_process(

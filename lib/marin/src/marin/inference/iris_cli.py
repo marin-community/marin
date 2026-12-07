@@ -81,6 +81,7 @@ from marin.inference.config import (
     ServingGeometry,
     VllmEngineConfig,
     VllmLauncherType,
+    VllmLogForwarding,
     VllmRouterConfig,
     VllmSource,
     load_vllm_metric_family_additions,
@@ -115,6 +116,7 @@ _VLLM_ONLY_OPTIONS = {
     "data_parallel_size": "--data-parallel-size",
     "vllm_args": "--vllm-arg",
     "vllm_metrics_config": "--vllm-metrics-config",
+    "vllm_log_forwarding": "--vllm-log-forwarding",
     "max_num_batched_tokens": "--max-num-batched-tokens",
 }
 _LEVANTER_ONLY_OPTIONS = {
@@ -541,6 +543,13 @@ def _wait_and_report_endpoint(
 )
 @click.option("--vllm-arg", "vllm_args", multiple=True, help="Extra raw flag forwarded to `vllm serve` (repeatable).")
 @click.option(
+    "--vllm-log-forwarding",
+    type=click.Choice([mode.value for mode in VllmLogForwarding]),
+    default=VllmLogForwarding.ALWAYS.value,
+    show_default=True,
+    help="When to forward native vLLM subprocess logs to Iris stdout/stderr: 'always' or 'startup-only'.",
+)
+@click.option(
     "--vllm-metrics-config",
     type=click.Path(path_type=Path, dir_okay=False),
     default=None,
@@ -629,6 +638,7 @@ def main(
     broker: bool,
     served_model_name: str | None,
     vllm_args: tuple[str, ...],
+    vllm_log_forwarding: str,
     vllm_metrics_config: Path | None,
     vllm_version: str,
     vllm_source: str,
@@ -691,6 +701,7 @@ def main(
             startup_timeout_seconds=int(wait_timeout),
             extra_args=tuple(vllm_args),
             extra_metric_families=extra_metric_families,
+            log_forwarding=VllmLogForwarding(vllm_log_forwarding),
             router=(
                 VllmRouterConfig(
                     request_timeout_seconds=max(VllmRouterConfig.request_timeout_seconds, math.ceil(proxy_timeout))

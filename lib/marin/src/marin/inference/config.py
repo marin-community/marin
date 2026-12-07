@@ -276,6 +276,13 @@ class VllmCompilationCacheMode(StrEnum):
     CALLER_MANAGED = "caller_managed"
 
 
+class VllmLogForwarding(StrEnum):
+    """When to forward native vLLM subprocess stdout/stderr to the parent process and log files."""
+
+    ALWAYS = "always"
+    STARTUP_ONLY = "startup-only"
+
+
 @dataclass(frozen=True)
 class ResolvedModelLocator:
     """An immutable model source resolved before inference is launched."""
@@ -419,6 +426,7 @@ class VllmEngineConfig:
     extra_metric_families: frozenset[str] = frozenset()
     speculative: SpeculativeServingConfig | None = None
     router: VllmRouterConfig | None = None
+    log_forwarding: VllmLogForwarding = VllmLogForwarding.ALWAYS
 
     def __post_init__(self) -> None:
         if self.startup_timeout_seconds <= 0:

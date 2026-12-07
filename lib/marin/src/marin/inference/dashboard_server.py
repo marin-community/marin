@@ -301,6 +301,7 @@ def serve_app_background(
     name: str = "serve-dashboard",
     start_timeout_seconds: float = 30.0,
     log_level: str = "info",
+    access_log: bool = True,
 ) -> Iterator[BackgroundServer]:
     """Run ``app`` under uvicorn on an already-bound ``sock`` in a daemon thread.
 
@@ -308,7 +309,7 @@ def serve_app_background(
     be claimed before any competing socket in the process can take the port.
     """
     host, port = sock.getsockname()[:2]
-    config = uvicorn.Config(app, log_level=log_level, log_config=None, workers=1)
+    config = uvicorn.Config(app, log_level=log_level, log_config=None, access_log=access_log, workers=1)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name=name, daemon=True)
     logger.info("Starting %s on %s:%d", name, host, port)

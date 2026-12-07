@@ -19,7 +19,7 @@ from pathlib import Path
 
 import marin.inference.vllm_server as vllm_server
 import pytest
-from marin.inference.config import VllmCompilationCacheMode
+from marin.inference.config import VllmCompilationCacheMode, VllmLogForwarding
 from marin.inference.vllm_cache import VllmCompilationCache, VllmCompileIdentity
 from marin.inference.vllm_server import (
     IsolatedCudaVllm,
@@ -405,7 +405,11 @@ def test_subprocess_environment_overrides_reach_vllm():
 
 
 def _environment(
-    launcher: FakeVllmLauncher, *, timeout_seconds: float = 30, extra_args: list[str] | None = None
+    launcher: FakeVllmLauncher,
+    *,
+    timeout_seconds: float = 30,
+    extra_args: list[str] | None = None,
+    log_forwarding: VllmLogForwarding = VllmLogForwarding.ALWAYS,
 ) -> VllmEnvironment:
     return VllmEnvironment(
         vllm_server.InferenceModelConfig(name="fake-model", path=None, engine_kwargs={}),
@@ -415,6 +419,7 @@ def _environment(
         launcher=launcher,
         compilation_cache_mode=VllmCompilationCacheMode.CALLER_MANAGED,
         wait_for_ready=False,
+        log_forwarding=log_forwarding,
     )
 
 
@@ -554,3 +559,59 @@ def test_hang_times_out_after_one_start(tmp_path):
         with _environment(FakeVllmLauncher("hang", str(counter)), timeout_seconds=0.5) as environment:
             _wait_until_ready(environment)
     assert counter.read_text() == "1"
+
+
+def test_log_pump_stop_forwarding_silences_subsequent_output_without_blocking(tmp_path, capsys):
+    gate = tmp_path / "go"
+    ready = tmp_path / "ready"
+    script = (
+        "import pathlib, sys\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "print('STARTUP_READY_LINE', flush=True)\n"
+        "ready.write_text('ok')\n"
+        "while not gate.exists():\n"
+        "    pass\n"
+        "print('POST_READY_SECRET_PROMPT', flush=True)\n"
+        "print('ERROR POST_READY_SECRET_ERR', file=sys.stderr, flush=True)\n"
+        "for i in range(4000):\n"
+        "    print('x' * 64)\n"
+        "sys.stdout.flush()\n"
+    )
+    proc = _spawn(script)
+    stdout_log = tmp_path / "stdout.log"
+    stderr_log = tmp_path / "stderr.log"
+    pump = _LogPump(proc, str(stdout_log), str(stderr_log))
+    pump.start()
+    try:
+        deadline = time.monotonic() + 10.0
+        while not ready.exists() or "STARTUP_READY_LINE" not in stdout_log.read_text():
+            assert time.monotonic() < deadline, "timed out waiting for startup line"
+        pump.stop_forwarding()
+        gate.write_text("go")
+        assert proc.wait(timeout=10) == 0
+        pump.join(timeout=5)
+    finally:
+        pump.close()
+
+    captured = capsys.readouterr()
+    assert "STARTUP_READY_LINE" in captured.out
+    assert "STARTUP_READY_LINE" in stdout_log.read_text()
+    assert "POST_READY_SECRET_PROMPT" not in captured.out
+    assert "POST_READY_SECRET_ERR" not in captured.err
+    assert "POST_READY_SECRET_PROMPT" not in stdout_log.read_text()
+    assert "POST_READY_SECRET_ERR" not in stderr_log.read_text()
+
+
+def test_startup_only_log_forwarding_leaves_default_serve_args_unchanged(tmp_path):
+    argv_path = tmp_path / "argv-default.json"
+    with _environment(
+        FakeVllmLauncher("record-args", str(argv_path)),
+        log_forwarding=VllmLogForwarding.STARTUP_ONLY,
+    ) as environment:
+        _wait_until_ready(environment)
+        assert environment.vllm_server is not None
+        assert environment.vllm_server.log_pump is not None
+        assert not environment.vllm_server.log_pump.forwarding_enabled
+    argv = json.loads(argv_path.read_text())
+    assert "--uvicorn-log-level" not in argv
