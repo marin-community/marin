@@ -397,6 +397,16 @@ of repeating the Kubernetes object name.
 The RL Post-training pickers and panels describe themselves on the board. MarinSkyRL documents
 telemetry export at `docs/grafana-rl-runs.md`.
 
+Run, Job and Execution pickers use only canonical trainer producer rows
+(`lifecycle`, `policy_step`, `rollout_call`), sharing the policy with recent-run discovery.
+Engine counter growth sums nonnegative consecutive-sample differences within each
+cluster, process, resource and attribute identity before aggregation, including resets.
+
+The RL board defaults to one hour. Recent-run links clamp to each run's last hour,
+and header links open the board at its own default. Large-run engine queries can
+exceed Finelog's 30-second deadline at wider ranges; narrow the range if they time out.
+The bridge uses the same 30-second query deadline.
+
 RL panels have a 360-point budget. Overview, GPU and execution requests pass
 Grafana's interval. Execution panels use a 30-second minimum; run-wide charts use one minute.
 The bridge raises either interval as needed to keep each trend within 360 points.
