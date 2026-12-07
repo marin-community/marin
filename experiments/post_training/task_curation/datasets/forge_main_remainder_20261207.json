@@ -1,0 +1,24 @@
+{
+  "source_id": "Marin:forge-main-remainder-20261207",
+  "atlas_base_revision": "71f91c2cd0a184350d1686f5ef4efd130ad60a5f",
+  "campaign_accepted": 4378,
+  "prior_cohort": {
+    "dataset": "open-athena/forge-main-taskcompendium-20261117@2f1155cb0278fbb3dd4ee5b0685ae68800d2a143",
+    "rows": 4000
+  },
+  "remainder": 378,
+  "selection_counts": {
+    "below_coverage_tier": 134,
+    "not_clean": 244
+  },
+  "converted": 378,
+  "unconverted": 0,
+  "inventory": {
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/glm-candidate/inventory.jsonl",
+    "sha256": "31405dc4d00c60a91ac2801e26698e61a2a49946b516c7c840b6633396ab9b24"
+  },
+  "lowered_tasks": {
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/glm-candidate/tasks.parquet",
+    "sha256": "d72d403aa62134948da1a3417006ec27214e973b61bb58fdfe11ec08d7031912"
+  }
+}
