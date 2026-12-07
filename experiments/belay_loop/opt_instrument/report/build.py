@@ -207,7 +207,10 @@ def page_status(pdf):
              "  Paired gap last 20% = mean train-loss gap over the last 20% of training (amendment 1), next to every Paloma Δ.",
              "  8 blocks = the ladder so far; 2-layer blocks = updated ladder (Block AttnRes, two layers per block; person's",
              "      change of 2026-12-06). Every pair uses a control on its own ladder; the switch happens when all five new",
-             "      controls have finished. d1280 (one run) counts for both."]
+             "      controls have finished. d1280 (one run) counts for both.",
+             "  Outage restarts: the speedrun and d512 controls and three Sparrow LR screens restarted from step 0 on their old",
+             "      W&B runs, which drop every step below the step reached before the outage (1873-2377). Their curves up to there",
+             "      are the first attempt's (same config, same seed); anneal, last 20% and final Paloma are the finishing attempt's."]
     fig.text(0.04, 0.475, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
     pdf.savefig(fig); fig.savefig(OUT / "1-status.png", dpi=150); plt.close(fig)
 
