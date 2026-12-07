@@ -11,7 +11,7 @@ from dashboard_dataset import (
     validate_value,
     validate_values,
 )
-from vllm_observability import VLLM_DETAIL_MAX_WINDOW_MS, sql_string, sql_values
+from vllm_observability import LATENCY_HISTOGRAM_MEAN_NAMES, VLLM_DETAIL_MAX_WINDOW_MS, sql_string, sql_values
 
 RL_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 RL_GPU_MAX_WINDOW_MS = VLLM_DETAIL_MAX_WINDOW_MS
@@ -36,6 +36,15 @@ _CORE_NAMES = (
     "ray_spill_manager_objects_bytes",
 )
 
+# SkyRL's HTTP bridge publishes these latency histograms to the trainer's stream
+# (skyrl_train/inference_observability.py); the latency panel draws their means as stages.
+_HTTP_BRIDGE_LATENCY_MEAN_NAMES = tuple(
+    f"{family}_{component}"
+    for family in ("event_loop_lag_seconds", "json_serialization_seconds")
+    for component in ("sum", "count")
+)
+_ENGINE_LATENCY_NAMES = (*LATENCY_HISTOGRAM_MEAN_NAMES, *_HTTP_BRIDGE_LATENCY_MEAN_NAMES)
+
 # Each engine view reads one metric family, and each family gets its own source: one source
 # over every family cannot finish inside the query deadline at the tens of millions of rows a
 # live run forwards per hour.
@@ -49,9 +58,7 @@ _ENGINE_FAMILIES = {
         "num_requests_waiting",
         "kv_cache_usage_perc",
     ),
-    # Latency histograms land as *_seconds_sum / *_seconds_count pairs, so this family is a
-    # pattern rather than a fixed name list.
-    "engine_latency": None,
+    "engine_latency": _ENGINE_LATENCY_NAMES,
     "engine_prefix_cache": (
         "prefix_cache_hits_total",
         "prefix_cache_queries_total",
@@ -62,16 +69,15 @@ _ENGINE_FAMILIES = {
 
 
 def _engine_name_predicate(view: str) -> str:
-    names = _ENGINE_FAMILIES[view]
-    if names is None:
-        return "name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count'"
-    return f"name IN ({sql_values(names)})"
+    return f"name IN ({sql_values(_ENGINE_FAMILIES[view])})"
 
 
 # Node-level Ray, control-plane and engine names heartbeat on every node a run occupies, so
 # their presence marks a node as the run's for that bucket. GPU attribution reads them instead
 # of comparing every run's row counts on the node, which scans the whole cluster's rows.
-_ENGINE_PRESENCE_NAMES = tuple(name for names in _ENGINE_FAMILIES.values() if names is not None for name in names)
+_ENGINE_PRESENCE_NAMES = tuple(
+    name for names in _ENGINE_FAMILIES.values() for name in names if name not in _ENGINE_LATENCY_NAMES
+)
 _CONTROL_PLANE_NAMES = ("lifecycle", "policy_step", "rollout_call")
 _NODE_PRESENCE_NAMES = (*_ENGINE_PRESENCE_NAMES, *_CONTROL_PLANE_NAMES, *_CORE_NAMES)
 
@@ -324,7 +330,7 @@ FROM engine_queue GROUP BY 1 ORDER BY 1
 SELECT t, replace(replace(name, '_sum', ''), '_count', '') AS series,
        SUM(CASE WHEN name LIKE '%_sum' THEN delta_sum END)
            / NULLIF(SUM(CASE WHEN name LIKE '%_count' THEN delta_sum END), 0) AS value
-FROM engine_latency WHERE delta_sum IS NOT NULL AND (name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')
+FROM engine_latency WHERE delta_sum IS NOT NULL
 GROUP BY 1, 2 ORDER BY 1
 """.strip()
         ),
