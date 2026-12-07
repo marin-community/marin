@@ -80,6 +80,8 @@ def per_leaf(*, beta1, beta2, eps, expert_axis="expert") -> optax.GradientTransf
 
             if g.ndim == 4 and not mesh.empty and expert_axis in mesh.shape:
                 spec = PartitionSpec(None, expert_axis, None, None)
+                # inputs may arrive in any sharding (e.g. replicated after a jit); shard_map needs exactly ``spec``
+                g, mom, f = jax.tree.map(lambda x: jax.sharding.reshard(x, spec), (g, mom, f))
                 d, mo, fo = shard_map(run, mesh=mesh, in_specs=(PartitionSpec(), spec, spec, Factors(*[spec] * 4)),
                                       out_specs=(spec, spec, Factors(*[spec] * 4)), check_vma=False)(count, g, mom, f)
             else:
