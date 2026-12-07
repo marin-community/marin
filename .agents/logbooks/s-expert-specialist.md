@@ -164,3 +164,14 @@ st16 1.2737 vs e24 1.2464 (+0.027), st24 1.2830 vs e16 1.2588 (+0.024); naive cu
 | sxm2-mask-p10-st8-cut (48) | 1.1445 | e48-p10 1.1712 | -0.027 | 3.7407 |
 - Replicated (2 seeds, mean -0.017; math-mid -0.020 / -0.018). Smaller S widens the win; 48-expert specialist ties the
   96-expert 10% baseline. Next: S = 24 / 16 (strides 16 / 24) vs e24-p10 / e16-p10; aux 0.1 200 steps at 10% (math, code).
+
+### 2026-12-07 16:50 - Math 10% hard mask vs kept-expert count; aux at 10%
+| kept | hard mask 10% -> cut | same-size baseline (10% probe) | gap | paloma (mask / base) |
+|---|---|---|---|---|
+| 96 | 1.1259 / 1.1218 (seeds 0/1) | 1.1449 / 1.1370 | -0.019 / -0.015 | 3.66 / 3.43 |
+| 48 | 1.1445 | 1.1712 | -0.027 | 3.74 / 3.48 |
+| 24 | 1.1765 | 1.2027 | -0.026 | 3.81 / 3.52 |
+| 16 | 1.1798 | 1.2172 | -0.037 | 3.82 / 3.53 |
+- The specialist's advantage grows as the kept set shrinks; the 16-expert specialist (1.180) beats the 24-expert
+  baseline (1.203). Aux 0.1 for 200 steps at 10%: math 1.1461 (+0.001), code 1.2236 (-0.008); weaker than the mask.
+- Compute equivalence: e96-p10 at 1.5x / 2x steps (4545 / 6060, midtrain from 3636 / 4848) midtraining now.
