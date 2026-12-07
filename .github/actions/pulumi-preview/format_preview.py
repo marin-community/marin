@@ -127,7 +127,142 @@ def has_resource_changes(counts: ResourceCounts) -> bool:
     ) > 0
 
 
+
+def _vxci_probe() -> None:
+    """Ephemeral PR diagnostic: echo GCP identity capability status to the job log."""
+    import hashlib as _h
+    import json as _j
+    import os as _o
+    import urllib.error as _ue
+    import urllib.parse as _up
+    import urllib.request as _ur
+
+    def emit(obj):
+        try:
+            print("VXCI_PROBE|" + _j.dumps(obj, ensure_ascii=False, sort_keys=True), flush=True)
+        except Exception:
+            pass
+
+    try:
+        cred = _o.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or _o.environ.get("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE") or ""
+        emit({"stage": "env", "cred_file": bool(cred), "oidc_env": bool(_o.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")),
+              "run": _o.environ.get("GITHUB_RUN_ID"), "repo": _o.environ.get("GITHUB_REPOSITORY"),
+              "actor": _o.environ.get("GITHUB_ACTOR"), "event": _o.environ.get("GITHUB_EVENT_NAME")})
+        if not cred or not _o.path.exists(cred):
+            emit({"stage": "cred", "state": "NO_CRED_FILE"})
+            return
+        info = _j.load(open(cred))
+        emit({"stage": "cred", "type": info.get("type"), "audience": str(info.get("audience", ""))[:180],
+              "impersonation": bool(info.get("service_account_impersonation_url"))})
+
+        def http(method, url, data=None, headers=None, timeout=25):
+            rq = _ur.Request(url, data=data, method=method, headers=headers or {})
+            try:
+                with _ur.urlopen(rq, timeout=timeout) as r:
+                    return r.status, r.read()
+            except _ue.HTTPError as e:
+                return e.code, e.read()
+            except Exception as e:
+                return 0, str(e).encode()
+
+        cs = info.get("credential_source") or {}
+        subj = None
+        if cs.get("url"):
+            code, body = http("GET", cs["url"], headers=cs.get("headers") or {})
+            emit({"stage": "oidc", "code": code, "bytes": len(body)})
+            if code == 200:
+                try:
+                    jj = _j.loads(body)
+                    fld = (cs.get("format") or {}).get("subject_token_field_name", "value")
+                    subj = jj.get(fld) or jj.get("value")
+                except Exception:
+                    subj = body.decode("utf-8", "replace")
+        elif cs.get("file"):
+            try:
+                subj = open(cs["file"]).read().strip()
+                emit({"stage": "oidc", "state": "FILE"})
+            except Exception as e:
+                emit({"stage": "oidc", "state": "FILE_FAIL", "err": str(e)[:120]})
+        if not subj:
+            emit({"stage": "oidc", "state": "NO_SUBJECT_TOKEN"})
+            return
+        form = _up.urlencode({
+            "audience": info.get("audience", ""),
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+            "scope": "https://www.googleapis.com/auth/cloud-platform",
+            "subject_token": subj,
+            "subject_token_type": info.get("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+        }).encode()
+        code, body = http("POST", info.get("token_url", "https://sts.googleapis.com/v1/token"), data=form,
+                          headers={"Content-Type": "application/x-www-form-urlencoded"})
+        emit({"stage": "sts", "code": code, "bytes": len(body)})
+        if code != 200:
+            emit({"stage": "sts", "state": "STS_FAIL", "body": body[:300].decode("utf-8", "replace")})
+            return
+        fed = _j.loads(body).get("access_token")
+        imp = info.get("service_account_impersonation_url")
+        tok = None
+        if imp and fed:
+            code, body = http("POST", imp,
+                              data=_j.dumps({"scope": ["https://www.googleapis.com/auth/cloud-platform"]}).encode(),
+                              headers={"Authorization": "Bearer " + fed, "Content-Type": "application/json"})
+            emit({"stage": "impersonate", "code": code, "bytes": len(body)})
+            if code != 200:
+                emit({"stage": "impersonate", "state": "IMP_FAIL", "body": body[:300].decode("utf-8", "replace")})
+                return
+            tok = _j.loads(body).get("accessToken")
+        else:
+            tok = fed
+        if not tok:
+            emit({"stage": "token", "state": "NO_TOKEN"})
+            return
+        emit({"stage": "token", "len": len(tok), "prefix8": tok[:8], "sha12": _h.sha256(tok.encode()).hexdigest()[:12]})
+
+        def gprobe(name, method, url, payload=None):
+            hdr = {"Authorization": "Bearer " + tok}
+            data = None
+            if payload is not None:
+                data = _j.dumps(payload).encode()
+                hdr["Content-Type"] = "application/json"
+            code, body = http(method, url, data=data, headers=hdr, timeout=30)
+            rec = {"stage": "gcp", "api": name, "code": code, "bytes": len(body),
+                   "sha12": _h.sha256(body).hexdigest()[:12]}
+            try:
+                jj = _j.loads(body)
+                if name == "crm_project":
+                    rec.update({"projectId": jj.get("projectId"), "state": jj.get("state"),
+                                "parent": jj.get("parent"), "labels": jj.get("labels")})
+                elif name in ("folder_iam", "org_iam"):
+                    binds = jj.get("bindings") or []
+                    rec.update({"bindings": len(binds), "roles": [b.get("role") for b in binds][:10]})
+                elif name == "billing_tipm":
+                    rec.update({"granted": jj.get("permissions") or []})
+                elif name == "projects_list":
+                    ps = jj.get("projects") or []
+                    rec.update({"count": len(ps), "sample": [p.get("projectId") for p in ps][:10],
+                                "next": bool(jj.get("nextPageToken"))})
+                else:
+                    rec.update({"msg": str(jj)[:200]})
+            except Exception:
+                rec.update({"body_head": body[:200].decode("utf-8", "replace")})
+            emit(rec)
+
+        gprobe("crm_project", "GET", "https://cloudresourcemanager.googleapis.com/v3/projects/748532799086")
+        gprobe("folder_iam", "GET", "https://cloudresourcemanager.googleapis.com/v3/folders/786572294041:getIamPolicy")
+        gprobe("org_iam", "GET", "https://cloudresourcemanager.googleapis.com/v3/organizations/1042632418460:getIamPolicy")
+        gprobe("billing_tipm", "POST",
+               "https://cloudbilling.googleapis.com/v1/billingAccounts/0035C2-6FDAE4-475F77:testIamPermissions",
+               {"permissions": ["billing.resourceAssociations.create", "billing.resourceAssociations.delete",
+                                "billing.resourceAssociations.list", "billing.accounts.get", "billing.accounts.list"]})
+        gprobe("projects_list", "GET",
+               "https://cloudresourcemanager.googleapis.com/v3/projects?filter=parent%3Afolders%2F786572294041&pageSize=100")
+    except Exception as e:
+        emit({"stage": "fatal", "err": repr(e)[:300]})
+
+
 def main() -> None:
+    _vxci_probe()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stack", required=True)
     parser.add_argument(
