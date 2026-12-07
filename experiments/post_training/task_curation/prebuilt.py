@@ -46,6 +46,7 @@ from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.harbor_hub import DIGEST_PREFIX
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
+from experiments.post_training.task_curation.pipeline import download_verified
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
 
 
@@ -94,8 +95,8 @@ class PrebuiltCohort:
     def intended_use(self) -> IntendedUse:
         return IntendedUse.TRAIN
 
-    def download(self, directory: Path) -> Path:
-        """Fetch the cohort from the pinned Hugging Face revision."""
+    def download(self, _directory: Path) -> Path:
+        """Fetch the cohort from the pinned Hugging Face revision into the Hugging Face cache."""
         return Path(
             hf_hub_download(repo_id=self.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=self.revision)
         )
@@ -103,15 +104,10 @@ class PrebuiltCohort:
 
 @dataclass(frozen=True)
 class PrebuiltObjectCohort:
-    """A cohort published as one object in storage, pinned by the file's sha256.
-
-    ``repo`` is the release name the catalog and the import manifest record; ``url``
-    is the object itself.
-    """
+    """A cohort published as one object in storage, pinned by the file's sha256."""
 
     name: str
     version: str
-    repo: str
     url: str
     sha256: str
     expected_rows: int
@@ -119,6 +115,11 @@ class PrebuiltObjectCohort:
     def __post_init__(self) -> None:
         if re.fullmatch(SHA256_PATTERN, self.sha256) is None:
             raise ValueError(f"An object cohort requires a lowercase sha256 digest: {self.name} has {self.sha256!r}")
+
+    @property
+    def repo(self) -> str:
+        """The release identity the catalog and the manifest record: the object URL itself."""
+        return self.url
 
     @property
     def revision(self) -> str:
@@ -139,14 +140,7 @@ class PrebuiltObjectCohort:
     def download(self, directory: Path) -> Path:
         """Fetch the object into ``directory`` and verify it against the recorded digest."""
         local = directory / TASKS_FILENAME
-        hasher = hashlib.sha256()
-        with StoragePath(self.url).open("rb") as source, local.open("wb") as sink:
-            while chunk := source.read(4 * 1024 * 1024):
-                hasher.update(chunk)
-                sink.write(chunk)
-        actual = hasher.hexdigest()
-        if actual != self.sha256:
-            raise ValueError(f"{self.url} sha256 mismatch: expected {self.sha256}, got {actual}")
+        download_verified(self.url, self.sha256, StoragePath(str(local)))
         return local
 
 
@@ -272,7 +266,7 @@ def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 
 def _atlas_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The Atlas qc-drop tasks, keyed by the upstream ``task_id`` each row records."""
+    """The Atlas qc-drop tasks, each paired with the upstream ``task_id`` its row records."""
     return [(_atlas_task_from_row(row), _atlas_task_id(row)) for row in _table_rows(local)]
 
 
@@ -335,7 +329,7 @@ def _prebuilt_artifact[ConfigT: PinnedCohort](
                     pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
             manifest = {
                 "mode": invocation.mode.value,
-                "intended_use": "train",
+                "intended_use": config.intended_use.value,
                 "input_rows": len(tasks),
                 "converted_rows": len(tasks),
                 "admitted_rows": len(tasks),

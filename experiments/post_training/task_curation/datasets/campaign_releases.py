@@ -20,10 +20,10 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 #
-# Build provenance for the Atlas v2 qc-drop cohorts below (Atlas v2, PR #12948):
-# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and republishes the
-# cohort's tasks.parquet, and experiments/post_training/atlas_v2/stages/qc_review.py produces the
-# Sample QC panels those entries cite.
+# Build provenance for the Atlas v2 qc-drop cohorts below: experiments/post_training/atlas_v2/enrichment/
+# qc_drop.py prunes defective tasks and republishes the cohort's tasks.parquet, and
+# experiments/post_training/atlas_v2/stages/qc_review.py produces the Sample QC panels those entries
+# cite.
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -1009,7 +1009,6 @@ def sources() -> list[RlDataSource]:
             config=PrebuiltObjectCohort(
                 name="taco-built-image",
                 version="2026.12.07.1",
-                repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-taco-built-image",
                 url=(
                     "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
                     "tasktrove-tasktrove-taco-built-image/"

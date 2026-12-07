@@ -226,7 +226,6 @@ def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltObjectC
     return prebuilt.PrebuiltObjectCohort(
         name="atlas-direct",
         version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
         url=url,
         sha256=digest,
         expected_rows=rows,
@@ -251,7 +250,7 @@ def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_
 
 def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: Path):
     atlas_parquet = _write_atlas(tmp_path, ("a",))
-    with pytest.raises(ValueError, match="sha256 mismatch"):
+    with pytest.raises(ValueError, match="has SHA-256"):
         prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1), tmp_path)
 
 
