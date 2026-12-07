@@ -331,7 +331,8 @@ def cli() -> None:
 def show(version: str, model_names: tuple[str, ...], all_baselines: bool, model_config: Path | None) -> None:
     """Print each model's evaluations with resolved settings and exclusions."""
     policy = _load_policy(version)
-    targets = _select_targets(policy, model_names, all_baselines, model_config)
+    configure_coreweave_s3()
+    targets = _prepare_targets(_select_targets(policy, model_names, all_baselines, model_config))
     for target in targets:
         try:
             selected = select_evaluations(policy, target.model, baseline=target.baseline)

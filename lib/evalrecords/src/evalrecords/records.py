@@ -880,10 +880,9 @@ def evaluation_identity(evaluation: EvalRef) -> dict[str, Any]:
     excluded: dict[str, Any] = {"tasks": {"__all__": {"benchmark"}}}
     if evaluation.evalchemy is not None:
         excluded.update({"source_digest": True, "evalchemy": _EVALCHEMY_THROUGHPUT_FIELDS})
-    if evaluation.curated is not None:
-        excluded["tasks"] = True
     identity = evaluation.model_dump(mode="json", exclude=excluded)
     if evaluation.curated is not None:
+        identity["tasks"] = []
         identity["curated"]["settings"] = scoring_settings(evaluation.curated.settings.model_dump(mode="json"))
     return identity
 

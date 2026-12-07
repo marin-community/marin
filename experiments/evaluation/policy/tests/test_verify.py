@@ -7,7 +7,8 @@ from dataclasses import replace
 
 import pytest
 from evalrecords.policy_runs import Verdict, json_differences
-from evalrecords.records import PromptFormat, RunStatus
+from evalrecords.records import PromptFormat, RunStatus, evaluation_identity
+from evalrecords.rollout_results import score_curated_record
 
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.policy.identity import CheckoutState
@@ -163,3 +164,15 @@ def test_check_record_rejects_served_window_below_protocol_even_when_model_len_u
     check = check_record(record, planned, POLICY, step_succeeded=True)
     assert check.verdict is Verdict.INVALID
     assert any("below benchmark window" in problem for problem in check.problems)
+
+
+def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scoring(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
+    record = write_policy_record(planned)
+    write_archive(record.results_path, EVALUATIONS["math500"], context_window=qwen.serve.max_model_len)
+    scored = score_curated_record(record)
+    assert scored.evaluation.tasks
+    launch_identity = evaluation_identity(planned.eval_ref)
+    assert launch_identity["tasks"] == []
+    assert evaluation_identity(scored.evaluation) == launch_identity
