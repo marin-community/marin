@@ -355,6 +355,9 @@ class GrugModelConfig:
     the embedding). Empty: every ``num_layers // attn_res_num_blocks``-th layer, at most ``attn_res_num_blocks``
     sources. Otherwise exactly ``attn_res_num_blocks`` strictly increasing layers starting at 0, e.g.
     (0, 2, 4, 6, 8, 10, 12, 13) at 14 layers: two-layer blocks with the last two layers kept apart."""
+    attn_res_two_layer_blocks: bool = False
+    """Block AttnRes closes a block every two layers at any depth: starts ``0, 2, 4, ...``, so an odd last layer is
+    a block of its own. Replaces ``attn_res_num_blocks``; excludes ``attn_res_block_starts``."""
     attn_res_plain_sum: bool = False
     """Every AttnRes gate (and the final gate) returns the plain sum of its sources instead of a softmax mix: the
     standard residual stream (embedding + every earlier sublayer output), keeping the AttnRes loop's features
@@ -464,6 +467,8 @@ class GrugModelConfig:
     ``random_active_experts``; ``Transformer.__call__``'s ``active_k`` overrides the draw in every layer."""
 
     def __post_init__(self) -> None:
+        if self.attn_res_two_layer_blocks and self.attn_res_block_starts:
+            raise ValueError("attn_res_two_layer_blocks excludes attn_res_block_starts")
         random_draw = self.random_active_experts or self.random_active_experts_per_layer
         if random_draw and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
             raise ValueError("random_active_experts needs attn_res, routed experts and an even num_experts_per_token")
@@ -1841,6 +1846,8 @@ def _unstack_layers(stacked: ArrayStacked[Block]) -> list[Block]:
 
 def attn_res_block_starts(cfg: GrugModelConfig) -> tuple[int, ...]:
     """The layers at which Block AttnRes rolls the partial into a new source (``attn_res_block_starts``)."""
+    if cfg.attn_res_two_layer_blocks:
+        return tuple(range(0, cfg.num_layers, 2))
     num_blocks = cfg.attn_res_num_blocks
     if not cfg.attn_res_block_starts:
         seg = max(1, cfg.num_layers // num_blocks)
