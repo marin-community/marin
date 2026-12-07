@@ -3,13 +3,9 @@
 
 """Import an already-published TaskCompendium cohort as a runnable source.
 
-A converted dataset is published once and then read back, never regenerated: the
-published revision is the artifact a reader and a run both consume. This stage
-downloads the pinned revision through the cached Hugging Face login, validates every
-row as a task spec under the admission predicates, and records what it admitted.
-
-It converts nothing, so it cannot improve on the published cohort's review; the
-source's oversight level and evidence describe the qualification the publish recorded.
+Download the published Parquet from Hugging Face or a direct URL, validate each
+task for admission, and record the result. The source's oversight metadata
+describes the published cohort's qualification.
 """
 
 import hashlib
@@ -167,7 +163,6 @@ def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
     return [
         (_canonical_task_from_row(row), str(row.get("path") or row.get("task_id") or "")) for row in _table_rows(local)
     ]
