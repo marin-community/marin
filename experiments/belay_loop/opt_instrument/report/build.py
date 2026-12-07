@@ -423,7 +423,7 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
     # raw panels start at 10% of training (person 2026-12-06): before that the early drop sets the y range and the
     # curves carry no information; y is fitted to what is shown, per panel
     multi = len(axes2) > 1
-    fig.text(0.565, 0.965 if multi else 0.945, "Raw curves from 10% of training" + ("" if multi else f" · {settings[0]}"),
+    fig.text(0.565, 0.965 if multi else 0.945, ("Raw curves (y fitted to the last 70%)" if multi else f"Raw curves · {settings[0]} (y fitted to the last 70%)"),
              fontsize=12, weight="bold")
     if multi:
         fig.text(0.775, 0.375, xl, ha="center", fontsize=11)
@@ -435,10 +435,15 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
                                                         if lines else 1.0))
         x0 = 0.1 * xmax
         a2.set_xlim(x0, xmax)
+        # y is fitted to the last 70% of training (person 2026-12-06): the 10-30% stretch leaves through the top,
+        # so differences of a few 1e-3 stay visible; a run not yet past 30% is fitted to what it has
         ys = np.array([y for ln in lines for x, y in zip(ln.get_xdata(), ln.get_ydata())
-                       if np.isfinite(x) and np.isfinite(y) and x >= x0], float)
+                       if np.isfinite(x) and np.isfinite(y) and x >= 0.3 * xmax], float)
+        if not len(ys):
+            ys = np.array([y for ln in lines for x, y in zip(ln.get_xdata(), ln.get_ydata())
+                           if np.isfinite(x) and np.isfinite(y) and x >= x0], float)
         if len(ys):
-            lo, hi = float(ys.min()), float(ys.max()); pad = 0.05 * max(hi - lo, 0.01)
+            lo, hi = float(ys.min()), float(ys.max()); pad = 0.04 * max(hi - lo, 0.01)
             a2.set_ylim(lo - pad, hi + pad)
         else:
             a2.text(0.5, 0.5, "no run past 10% yet", transform=a2.transAxes, ha="center", va="center", fontsize=10,
