@@ -13,6 +13,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wb
+from kernel_page import page_kernel  # noqa: E402  (OKLS kernel speed page)
 
 import json  # noqa: E402
 
@@ -175,10 +176,11 @@ def page_status(pdf):
             cell.set_text_props(color=GRAY, fontsize=8)
     lines = ["Pages, grouped by stream (every candidate is compared against default v1 on the same seed):",
              "  OKLS: 2. tuning bars (final Paloma of every setting, default v1 line)   3. OKLS on default v1 − default v1, live",
-             "  Sparrow: 4. default v1 + Sparrow − default v1 (H100)   5. TPU screens",
-             "  Cheap directions: 6. pre-norm, Polar Express (ORCA next) − default v1",
-             "  Ladder: 7. default v1 + embed LR ×4 at d768/d1024/d1280   8. d1536 reference runs   9. final Paloma by rung",
-             "          10. CE vs the Belay baseline ladder   11. verdicts table",
+             "        4. kernel speed: step-time overhead vs default v1 per implementation (target ≤ 5%)",
+             "  Sparrow: 5. default v1 + Sparrow − default v1 (H100)   6. TPU screens",
+             "  Cheap directions: 7. pre-norm, Polar Express (ORCA next) − default v1",
+             "  Ladder: 8. default v1 + embed LR ×4 at d768/d1024/d1280   9. d1536 reference runs   10. final Paloma by rung",
+             "          11. CE vs the Belay baseline ladder   12. verdicts table",
              "",
              "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
              "100-step mean; below zero = candidate better. Two H100 runs of one speedrun config differed by 0.008 Paloma",
@@ -439,6 +441,7 @@ def main():
         page_okls(pdf)                                                                         # 2  OKLS 1/2
         page_pairs(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png",
                    ylim=(-0.06, 0.12), note=H100, total_steps=3030)                            # 3  OKLS 2/2
+        page_kernel(pdf, OUT / "3k-okls-kernel-speed.png")                                    # 4  OKLS kernel speed
         page_pairs(pdf, SPARROW_V1_PAIRS, "Sparrow 1/2 · default v1 + Sparrow − default v1 (H100)",
                    "4-sparrow-vs-default.png", ylim=(-0.06, 0.06), note=H100, total_steps=3030)  # 4
         page_pairs(pdf, SPARROW_PAIRS, "Sparrow 2/2 · TPU screens: with − without Sparrow", "5-sparrow-tpu.png",
