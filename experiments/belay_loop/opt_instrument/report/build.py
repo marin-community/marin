@@ -54,6 +54,8 @@ AAE_PAIRS = [("r13959", "r13944", "default v1 + embed LR ×4", "default v1", "d7
 BUNDLE = "bundle (Sparrow + column pre-norm + Polar Express + NorMuon)"
 BUNDLE_PAIRS = [("r14297", "r14006", BUNDLE + ", d512", "default v1, d512 (H100)", "d512", "d512"),
                 ("r14299", "r13944", BUNDLE + ", d768", "default v1, d768 (H100)", "d768", "d768")]
+BUNDLE_SPEEDRUN_PAIRS = [("r14300", "r14007", BUNDLE + ", speedrun", "default v1, speedrun (H100)", "speedrun",
+                          "speedrun")]
 V1 = "r14007"   # speedrun, default v1, H100: the equal-time control for every speedrun candidate
 
 
@@ -713,6 +715,10 @@ def main():
                    by_fraction=True, ylim=(-0.03, 0.03),
                    note="Bundle on TPU v4 at equal time (3.1% fewer steps: the parts' H100 overheads); control is the "
                         "finished H100 default v1 at the same rung and seed. x = fraction of training.")  # 1b
+        page_pairs(pdf, BUNDLE_SPEEDRUN_PAIRS, "Bundle · bundle − default v1, speedrun (H100)", "bundle-speedrun.png",
+                   ylim=(-0.03, 0.03), total_steps=3030,
+                   note="Speedrun s408 on H100 at equal steps (3030); the bundle's step time is ×1.022 the control's. Same "
+                        "seed, so the two runs see the same batch at each step.")  # 1c
         page_okls(pdf)                                                                         # 2  OKLS 1/2
         auto_pages(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png", H100,
                    found=found("okls", "speedrun", "gpu"), ylim=(-0.06, 0.12), total_steps=3030)  # 3  OKLS 2/2
