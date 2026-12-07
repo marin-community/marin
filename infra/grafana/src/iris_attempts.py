@@ -30,6 +30,8 @@ JOB_KEY = '"cluster", job_id, submitted_at_ms'
 _ATTEMPT_KEY = '"cluster", task_id, submitted_at_ms, attempt_id'
 # An attempt with no finish time in these states may still be running; in any other it ended unrecorded.
 _RUNNING_STATES = ("TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUNNING")
+# The alias newest_rows_sql gives its table, so a correlated filter in ``where`` can name the outer row.
+_ROW_SOURCE = "row_source"
 # iris.task rows the hub's own cluster writes carry an empty cluster; the controller rows name it.
 ROW_CLUSTER = f"COALESCE(NULLIF(\"cluster\", ''), {sql_string(FINELOG_HUB_CLUSTER)})"
 
@@ -48,7 +50,7 @@ def newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
     SELECT {key}, {columns} FROM (
         SELECT {key}, {columns},
                row_number() OVER (PARTITION BY {key} ORDER BY ts DESC, seq DESC) AS rn
-        FROM "{table}" WHERE {where}) WHERE rn = 1"""
+        FROM "{table}" AS {_ROW_SOURCE} WHERE {where}) WHERE rn = 1"""
 
 
 def _live_sample_keys_sql(sample_where: str, end_ms: int) -> str:
@@ -64,7 +66,22 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
     ``attempt_where`` narrows the attempt rows and ``sample_where`` the ``iris.task`` samples, both on
     top of the lookback (see ``lookback_sql``) and live-sample windows. Attempts that held nothing in
     the range are left out.
+
+    Before the newest-row pick, the attempt rows are narrowed to attempts that can hold the range: those with a
+    row written in the range or a live sample in the window before its end. Any other attempt's newest row is
+    older than the range start; if it finished, it finished before the range, since a row's ``ts`` is never
+    earlier than the ``finished_at`` it carries, and if it did not, it has no live sample. The filter is on the
+    recency window's partition key, so each attempt is kept or dropped whole.
     """
+    may_hold = f"""EXISTS (
+        SELECT 1 FROM (
+            SELECT "cluster", task_id, attempt_id FROM "{TASK_ATTEMPTS_TABLE}"
+            WHERE ts >= to_timestamp_millis({start_ms}) AND ts < to_timestamp_millis({end_ms}) AND {attempt_where}
+            UNION
+            SELECT {_live_sample_keys_sql(sample_where, end_ms)}
+        ) k
+        WHERE k."cluster" = {_ROW_SOURCE}."cluster" AND k.task_id = {_ROW_SOURCE}.task_id
+          AND k.attempt_id = {_ROW_SOURCE}.attempt_id)"""
     return f"""
     SELECT "cluster", job_id, submitted_at_ms, started, ended FROM (
         SELECT a."cluster", a.job_id, a.submitted_at_ms,
@@ -79,7 +96,7 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
             TASK_ATTEMPTS_TABLE,
             _ATTEMPT_KEY,
             "job_id, started_at, finished_at, state",
-            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where}",
+            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where} AND {may_hold}",
         )
     })
         ) a
@@ -90,23 +107,3 @@ def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_
           AND (a.finished_at IS NOT NULL
                OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
     ) WHERE started < ended"""
-
-
-def attempt_may_hold_sql(in_clusters: str, start_ms: int, end_ms: int) -> str:
-    """Return a ``task_attempts`` filter keeping every row of each attempt that can hold chips in the range.
-
-    Kept are attempts with a row written in the range or a live sample in the window before its end. This relies
-    on a row's ``ts`` never being earlier than the ``finished_at`` it carries, as the controller writes them. The
-    filter is on the recency window's partition key, so ``held_attempts_sql`` keeps or drops each attempt whole.
-    """
-    attempts = f'"{TASK_ATTEMPTS_TABLE}"'
-    return f"""EXISTS (
-        SELECT 1 FROM (
-            SELECT "cluster", task_id, attempt_id FROM {attempts} r
-            WHERE r.ts >= to_timestamp_millis({start_ms}) AND r.ts < to_timestamp_millis({end_ms})
-              AND r."cluster" {in_clusters}
-            UNION
-            SELECT {_live_sample_keys_sql(f"{ROW_CLUSTER} {in_clusters}", end_ms)}
-        ) k
-        WHERE k."cluster" = {attempts}."cluster" AND k.task_id = {attempts}.task_id
-          AND k.attempt_id = {attempts}.attempt_id)"""

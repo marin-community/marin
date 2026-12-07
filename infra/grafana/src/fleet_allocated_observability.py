@@ -31,7 +31,6 @@ from dashboard_dataset import (
 from iris_attempts import (
     JOB_KEY,
     ROW_CLUSTER,
-    attempt_may_hold_sql,
     held_attempts_sql,
     lookback_sql,
 )
@@ -138,7 +137,7 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
     lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
     in_clusters = f"IN ({sql_values(clusters)})"
     held = held_attempts_sql(
-        f'"cluster" {in_clusters} AND {attempt_may_hold_sql(in_clusters, start_ms, end_ms)}',
+        f'"cluster" {in_clusters}',
         f"{ROW_CLUSTER} {in_clusters}",
         start_ms,
         end_ms,
