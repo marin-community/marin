@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import subprocess
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import tomlkit
 from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata, read_selection_manifest
 from marin.execution.lazy import ArtifactStep, StepContext
 from taskcompendium.identity import canonical_sha256
@@ -25,6 +27,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from experiments.post_training.task_curation.harness_training import HarnessTrainingSpec, lower_harness_task
+from experiments.post_training.task_curation.runtime_repair import swe_rebench_bash
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
@@ -171,6 +174,33 @@ def test_lowered_wrapper_rejects_changed_bootstrap(task):
     modified = task.model_copy(update={"environment_requirements": EnvironmentRequirements(setup_commands=("true",))})
     with pytest.raises(ValueError, match="does not match the admitted"):
         lower_swe_rebench_task(modified)
+
+
+@pytest.mark.parametrize("pipeline,exit_code", [("printf ok", 0), ("false | true", 1)])
+def test_release_bash_setup_survives_native_conversion_and_outer_sh(task, tmp_path, pipeline, exit_code):
+    (tmp_path / "profile.sh").write_text("values=('quoted value' second)\n")
+    script = f"set -euo pipefail\nsource ./profile.sh\n{pipeline}\nprintf '%s' \"${{values[0]}}\"\n"
+    document = tomlkit.parse(TASK_TOML.decode())
+    document["environment"]["setup"]["command"] = script
+    raw = task.model_dump(mode="json")
+    raw["environment_requirements"]["setup_commands"] = [script]
+    raw["resources"]["verifier"] = [
+        (
+            inline_resource("task.toml", tomlkit.dumps(document).encode()).model_dump(mode="json")
+            if resource["path"] == "task.toml"
+            else resource
+        )
+        for resource in raw["resources"]["verifier"]
+    ]
+    repaired = TaskSpec.model_validate_json(swe_rebench_bash(json.dumps(raw)))
+    native = lower_swe_rebench_task(repaired)
+    original_native = lower_swe_rebench_task(TaskSpec.model_validate(raw))
+    assert native.grader == original_native.grader
+    assert native.resources == original_native.resources
+    (command,) = native.environment_requirements.setup_commands[1:]
+    result = subprocess.run(["sh", "-c", command], cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode == exit_code, result.stderr
+    assert result.stdout == ("okquoted value" if exit_code == 0 else "")
 
 
 def test_lowered_wrapper_rejects_deployment_mismatch(task):

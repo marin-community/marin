@@ -1,0 +1,58 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Repair the combined mix's image and package-local shell declarations."""
+
+import base64
+import hashlib
+import json
+import shlex
+
+import tomlkit
+from taskcompendium.models import TaskResource, TaskSpec
+from taskcompendium.runtime.resources import resource_bytes
+
+from experiments.post_training.task_curation.swe_rebench_training import SWE_REBENCH_DATASET
+from experiments.post_training.task_curation.tasktrove.harbor_export import archive_bytes
+
+MATH_TIR_IMAGE = (
+    "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:"
+    "fdf1637dd948d0aacda5c3c3d023273f3b5476cc6dbda24a80715597b66f1b67"
+)
+
+
+def math_tir_image(task_json: str, image: str) -> str:
+    """Replace only the retained math task's image, preserving its serialized fields."""
+    task = json.loads(task_json)
+    requirements = task["environment_requirements"]
+    if requirements["docker_image"] != MATH_TIR_IMAGE or requirements.get("required_backend") is not None:
+        raise ValueError(f"Expected the unpinned-backend math_tir release: {task['id']}")
+    requirements["docker_image"] = image
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
+
+
+def swe_rebench_bash(task_json: str) -> str:
+    """Wrap admitted and archived setup in Bash and hash the revised package."""
+    task = json.loads(task_json)
+    if task["source"]["dataset"] != SWE_REBENCH_DATASET:
+        raise ValueError(f"Expected the released SWE-rebench wrapper: {task['id']}")
+    (script,) = task["environment_requirements"]["setup_commands"]
+    resources = task["resources"]["verifier"]
+    (config,) = [resource for resource in resources if resource["path"] == "task.toml"]
+    document = tomlkit.parse(resource_bytes(TaskResource.model_validate(config)).decode())
+    if document["environment"]["setup"]["command"] != script:
+        raise ValueError(f"Archived and admitted setup differ: {task['id']}")
+    # A non-login Bash preserves the image's PATH, including its Conda tools.
+    command = f"bash -c {shlex.quote(script)}"
+    document["environment"]["setup"]["command"] = command
+    task["environment_requirements"]["setup_commands"] = [command]
+    config["source"] = {
+        "kind": "inline_file",
+        "content_base64": base64.b64encode(tomlkit.dumps(document).encode()).decode(),
+    }
+    files = {resource["path"]: resource_bytes(TaskResource.model_validate(resource)) for resource in resources}
+    modes = {resource["path"]: resource["mode"] for resource in resources if resource.get("mode")}
+    task["labels"]["native_archive_sha256"] = hashlib.sha256(archive_bytes(files, modes)).hexdigest()
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
