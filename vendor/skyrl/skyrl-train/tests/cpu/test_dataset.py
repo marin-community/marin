@@ -196,6 +196,19 @@ def prepared_selection(tmp_path):
     return cache, configs
 
 
+def test_canonical_parquet_rows_prepare_training_prompts(tmp_path):
+    path = tmp_path / "train.parquet"
+    prompts = ["First question", "Second question"]
+    tasks = [text_task(f"fixture:{index}", prompt=prompt) for index, prompt in enumerate(prompts)]
+    pq.write_table(pa.table({TASK_SPEC_COLUMN: [task.model_dump_json() for task in tasks]}), path)
+    configs = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+
+    dataset = SourceTaskDataset([str(path)], _selection_tokenizer(), 100, environment_configs=configs, num_workers=1)
+
+    assert [dataset.label(index) for index in range(len(dataset))] == [task.id for task in tasks]
+    assert [dataset[index][0][0]["content"] for index in range(len(dataset))] == prompts
+
+
 @pytest.mark.parametrize("cache_location", ["local", "object"])
 def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_inputs(
     prepared_selection, monkeypatch, cache_location

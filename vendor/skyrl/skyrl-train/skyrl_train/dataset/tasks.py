@@ -316,8 +316,7 @@ def canonical_machine_selections(
                 if settings[field] is None:
                     settings[field] = size
         verifier = MachineRuntimeSpec.model_validate(settings)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    return task_machine, verifier
 
 
 def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
