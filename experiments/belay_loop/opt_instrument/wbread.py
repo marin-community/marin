@@ -2,8 +2,10 @@
 
 Run ids are rloop arm ids (r14007). A rid's W&B runs are found from, in order: the ledger row's tracking_url, the
 tracking_url lines in runs/<rid>/progress.jsonl, and a search for W&B ids ``^bs-<rid>-`` / display names ``-<rid>-``
-in both campaign projects. A resumed arm can span several W&B runs; histories are stitched by step (later runs win),
-and the ledger's ``checkpoints_of`` predecessor chain is followed so early steps are not lost.
+in both campaign projects. A resumed arm can span several W&B runs; histories are stitched by step, a later run replacing every
+earlier step at or after its own first train step (calc.stitch: a restart from scratch must not leave the abandoned
+attempt's later steps behind), and the ledger's ``checkpoints_of`` predecessor chain is followed so early steps are not
+lost.
 """
 
 from __future__ import annotations
@@ -11,11 +13,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from calc import stitch  # noqa: E402
 
 CAMPAIGN = os.environ.get("RLOOP_ROOT", "/scr/kaiyue/research-loop-test/rc-probe/settings-runs/belay-wn")
 PROJECTS = ("marin-community/belay-wn", "understanding-sam/research-loop-belay-wn")
 _LEDGER = None
 _API = None
+_START: dict = {}
 
 
 def api():
@@ -112,15 +119,27 @@ def dedupe_copies(runs: list) -> list:
             or r.id.removesuffix("-copy") not in ids]
 
 
+def run_start(r) -> int | None:
+    """First step at which W&B run `r` logged train/loss (None if it logged none, e.g. an eval-only resume)."""
+    key = "/".join(r.path)
+    if key not in _START:
+        _START[key] = None
+        for row in r.scan_history(keys=["_step", "train/loss"], page_size=1):
+            _START[key] = int(row["_step"])
+            break
+    return _START[key]
+
+
 def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
-    """step -> {key: value} over every W&B run of `rid`, full resolution (scan_history), later runs override."""
+    """step -> {key: value} over every W&B run of `rid`, full resolution (scan_history), stitched by calc.stitch."""
     runs = wandb_runs(rid) if runs is None else runs
-    merged: dict[int, dict] = {}
+    per_run = []
     for r in runs:
+        rows: dict[int, dict] = {}
         for row in r.scan_history(keys=["_step"] + list(keys), page_size=10000):
-            s = int(row["_step"])
-            merged.setdefault(s, {}).update({k: row[k] for k in keys if row.get(k) is not None})
-    return merged
+            rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in keys if row.get(k) is not None})
+        per_run.append(rows)
+    return stitch(per_run, [run_start(r) for r in runs])
 
 
 def series(rid: str, key: str, runs=None) -> tuple[list[int], list[float]]:
@@ -138,13 +157,14 @@ def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[in
     groups: dict[str, list[str]] = {}
     for k in keys:
         groups.setdefault("/".join(k.split("/")[:2]), []).append(k)
-    merged: dict[int, dict] = {}
+    per_run = []
     for r in runs:
+        rows: dict[int, dict] = {}
         for gkeys in groups.values():
             for row in r.history(keys=gkeys, samples=samples, pandas=False):
-                s = int(row["_step"])
-                merged.setdefault(s, {}).update({k: row[k] for k in gkeys if row.get(k) is not None})
-    return merged
+                rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in gkeys if row.get(k) is not None})
+        per_run.append(rows)
+    return stitch(per_run, [run_start(r) for r in runs])
 
 
 def _num_steps_from_command(cmd: str) -> int | None:

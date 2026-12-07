@@ -22,7 +22,8 @@ CACHE.mkdir(parents=True, exist_ok=True)
 
 
 def _stitched_train(runs):
-    """[(step, wall_s, loss)] over runs (oldest first); later runs override overlapping steps."""
+    """[(step, wall_s, loss)] over runs (oldest first); a later run replaces every earlier step at or after its first
+    step (calc.stitch rule: a restart from scratch drops the abandoned attempt's later steps)."""
     merged = {}
     for r in runs:
         rows = [(int(x["_step"]), x.get("_runtime"), x["train/loss"])
@@ -31,6 +32,8 @@ def _stitched_train(runs):
         if not rows:
             continue
         first = rows[0][0]
+        for s in [s for s in merged if s >= first]:
+            del merged[s]
         prev = [merged[s][0] for s in merged if s < first and merged[s][0] is not None]
         off = max(prev) if prev else 0.0
         r0 = rows[0][1] or 0.0

@@ -7,6 +7,7 @@ from experiments.belay_loop.opt_instrument.calc import (
     growth_rates,
     paired_gap,
     ratio_at_fraction,
+    stitch,
     trailing_median,
     window_mean,
 )
@@ -105,3 +106,30 @@ def test_ratio_at_fraction():
     f2 = np.linspace(0, 1, 501)
     r = ratio_at_fraction(f1, np.full_like(f1, 0.3), f2, np.full_like(f2, 0.15), [0.5, 0.9])
     assert r == [2.0, 2.0]
+
+
+def test_stitch_restart_from_scratch_drops_abandoned_later_steps():
+    # attempt 1 reached step 30, attempt 2 restarted from 0 and is at step 10: steps 20/30 of attempt 1 must go
+    old = {0: {"l": 9.0}, 10: {"l": 3.0}, 20: {"l": 2.8}, 30: {"l": 2.7}}
+    new = {0: {"l": 9.1}, 10: {"l": 3.1}}
+    assert stitch([old, new], [0, 0]) == {0: {"l": 9.1}, 10: {"l": 3.1}}
+
+
+def test_stitch_resume_from_checkpoint_keeps_earlier_steps():
+    # attempt 1 logged to step 30, checkpoint at 20; attempt 2 resumes at 20
+    old = {0: {"l": 9.0}, 10: {"l": 3.0}, 20: {"l": 2.8}, 30: {"l": 2.7}}
+    new = {20: {"l": 2.81}, 40: {"l": 2.6}}
+    assert stitch([old, new], [0, 20]) == {0: {"l": 9.0}, 10: {"l": 3.0}, 20: {"l": 2.81}, 40: {"l": 2.6}}
+
+
+def test_stitch_start_is_the_first_train_step_not_the_first_row_of_the_key():
+    # an eval key first logged at 25 by the new run: the run's start (its first train step, 0) still decides
+    old = {10: {"p": 4.0}, 30: {"p": 3.5}}
+    new = {25: {"p": 3.9}}
+    assert stitch([old, new], [None, 0]) == {25: {"p": 3.9}}
+    # a run with no train steps (eval-only resume): falls back to its first row
+    assert stitch([old, {30: {"p": 3.4}}], [10, None]) == {10: {"p": 4.0}, 30: {"p": 3.4}}
+
+
+def test_stitch_skips_empty_runs():
+    assert stitch([{}, {5: {"l": 1.0}}, {}], [None, 5, None]) == {5: {"l": 1.0}}

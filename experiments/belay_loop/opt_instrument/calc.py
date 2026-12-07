@@ -31,6 +31,26 @@ def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f
             "sd": float(d.std())}
 
 
+def stitch(per_run, start=None) -> dict:
+    """Merge per-run {step: {key: value}} dicts (oldest run first) into one history.
+
+    A later run replaces every earlier row at or after its own start step (its first logged train step, given in
+    `start`, else its first row): a restart from scratch or a resume from an older checkpoint retrains those steps, so
+    the abandoned attempt's later steps must not survive past the point where the new attempt has got to. Rows at the
+    same step from the same run are merged key by key.
+    """
+    merged: dict = {}
+    for i, rows in enumerate(per_run):
+        if not rows:
+            continue
+        first = start[i] if start is not None and start[i] is not None else min(rows)
+        for s in [s for s in merged if s >= first]:
+            del merged[s]
+        for s in sorted(rows):
+            merged.setdefault(s, {}).update(rows[s])
+    return merged
+
+
 def window_mean(steps, vals, lo, hi) -> np.ndarray:
     """Mean of vals over steps in (lo, hi] for each pair; vectorized via cumulative sums on sorted steps."""
     steps, vals = np.asarray(steps, float), np.asarray(vals, float)
