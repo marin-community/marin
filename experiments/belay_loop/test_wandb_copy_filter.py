@@ -21,19 +21,30 @@ def test_filter_rejects_other_ids():
 
 
 class _Run:
-    def __init__(self, id, tags=()):
-        self.id, self.tags = id, list(tags)
+    def __init__(self, id, project="understanding-sam/research-loop-belay-wn", tags=()):
+        self.id, self.tags, self.path = id, list(tags), project.split("/") + [id]
+
+
+DST = "marin-community/belay-wn"
 
 
 def test_dedupe_copies_keeps_source_drops_copy():
-    src, cp, cp2 = _Run("a"), _Run("a", ["copied-from-understanding-sam"]), _Run("b-copy", ["copied-from-understanding-sam"])
-    assert [r for r in dedupe_copies([src, cp, cp2])] == [src, cp2]
+    src = _Run("a")
+    cp, cp2 = _Run("a", DST, ["copied-from-understanding-sam"]), _Run("a-copy", DST, ["copied-from-understanding-sam"])
+    other = _Run("b-copy", DST, ["copied-from-understanding-sam"])
+    assert dedupe_copies([src, cp, cp2, other]) == [src, other]
     assert dedupe_copies([cp]) == [cp]
 
 
+def test_dedupe_drops_untagged_drain_upload_of_a_source_run():
+    """r14006: rloop's wandb_drain synced the arm's finishing-attempt log (4963 of 10767 rows) to marin-community under
+    the source run's id, untagged. The reader keeps the source; a post-reload arm (marin-community only) is kept."""
+    src, drain, post = _Run("r14006x"), _Run("r14006x", DST), _Run("r14200x", DST)
+    assert dedupe_copies([src, drain, post]) == [src, post]
+
+
 def test_ordered_rows_sorts_a_resumed_source():
-    """r13959: scan_history returned the last resume's segment (18014..) first; logging that order made W&B drop every
-    earlier step. ordered_rows logs in step order and merges rows at one step."""
+    """ordered_rows logs in step order (W&B drops a step below a run's last step) and merges rows at one step."""
     from experiments.belay_loop.wandb_copy import ordered_rows
 
     rows = [{"_step": 3, "a": 3.0}, {"_step": 4, "a": 4.0}, {"_step": 0, "a": 0.0, "_runtime": 1.0},
@@ -52,3 +63,29 @@ def test_wait_for_rows_returns_when_indexed():
             return type("R", (), {"historyLineCount": 5 if Api.n >= 2 else 1})()
     assert wait_for_rows(Api(), "e/p/x", 5, timeout_s=5, every_s=0) == 5
     assert wait_for_rows(Api(), "e/p/x", 50, timeout_s=0, every_s=0) == 5
+
+
+class _Api:
+    def __init__(self, have):
+        self.have = have  # {id: (state, lines)}
+
+    def run(self, path):
+        cand = path.split("/")[-1]
+        if cand not in self.have:
+            raise ValueError("not found")
+        state, lines = self.have[cand]
+        return type("R", (), {"state": state, "historyLineCount": lines})()
+
+
+def test_pick_target_moves_off_a_partial_same_id_run():
+    from experiments.belay_loop.wandb_copy import pick_target
+
+    assert pick_target(_Api({}), "x", 100) == ("x", "new x")
+    assert pick_target(_Api({"x": ("finished", 100)}), "x", 100)[0] is None
+    # r14006: the drain's same-id upload held 4963 of 10767 rows; the copy must not skip it nor log into it
+    assert pick_target(_Api({"x": ("finished", 4963)}), "x", 10767) == ("x-copy", "new x-copy")
+    assert pick_target(_Api({"x": ("finished", 100), "x-copy": ("finished", 100)}), "x", 100, new_id=True)[0] is None
+    assert pick_target(_Api({"x": ("finished", 100)}), "x", 100, new_id=True) == ("x-copy", "new x-copy")
+    import pytest
+    with pytest.raises(RuntimeError):
+        pick_target(_Api({"x": ("finished", 5), "x-copy": ("running", 5)}), "x", 100)

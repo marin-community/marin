@@ -16,7 +16,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from calc import drop_ranges, refused_ranges, stitch  # noqa: E402
+from calc import drop_ranges, fill_blocks, refused_ranges, stitch  # noqa: E402
 
 CAMPAIGN = os.environ.get("RLOOP_ROOT", "/scr/kaiyue/research-loop-test/rc-probe/settings-runs/belay-wn")
 PROJECTS = ("marin-community/belay-wn", "understanding-sam/research-loop-belay-wn")
@@ -113,11 +113,12 @@ def wandb_runs(rid: str, follow_predecessors: bool = True) -> list:
 
 
 def dedupe_copies(runs: list) -> list:
-    """Drop W&B copies (wandb_copy.py: same id or <id>-copy in marin-community/belay-wn) of a run that is also listed
-    from its source project, so a copied arm is not read twice."""
-    ids = {r.id for r in runs if "copied-from-understanding-sam" not in (r.tags or [])}
-    return [r for r in runs if "copied-from-understanding-sam" not in (r.tags or [])
-            or r.id.removesuffix("-copy") not in ids]
+    """Drop every marin-community/belay-wn run of an arm that is also listed from the source project
+    understanding-sam/research-loop-belay-wn under the same id (or <id>-copy), so an arm is read once, from its source:
+    wandb_copy.py copies (tagged copied-from-understanding-sam) and rloop's wandb_drain uploads (untagged; a pre-reload
+    arm's kept log, which is its finishing attempt only, synced to the drain job's project under the same id)."""
+    src = {r.id for r in runs if "/".join(r.path[:2]) == PROJECTS[1]}
+    return [r for r in runs if "/".join(r.path[:2]) == PROJECTS[1] or r.id.removesuffix("-copy") not in src]
 
 
 def spliced_ranges(rid: str) -> list:
@@ -163,10 +164,34 @@ def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
     return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
 
 
+def finishing_every10(rid: str) -> dict:
+    """{step k: mean train loss of steps k..k+9} of a done arm's finishing attempt, from runs/<rid>/result.json
+    (train_loss_every10); {} if there is none. A from-scratch restart rewrites every step record, so for a spliced arm
+    this is the finishing attempt alone (operator, de2bf5c11)."""
+    path = os.path.join(CAMPAIGN, "runs", rid, "result.json")
+    if "/" in rid or not os.path.exists(path) or ledger().get(rid, {}).get("status") != "done":
+        return {}
+    try:
+        with open(path) as f:
+            subs = (json.load(f).get("runs") or {}).values()
+    except ValueError:
+        return {}
+    for sub in subs:
+        e = sub.get("train_loss_every10") or {}
+        if e:
+            return {int(k): float(v) for k, v in e.items()}
+    return {}
+
+
 def series(rid: str, key: str, runs=None) -> tuple[list[int], list[float]]:
+    """Sorted (steps, values) of `key`. For train/loss a spliced done arm's dropped ranges are filled from its
+    finishing attempt's 10-step means (calc.fill_blocks), as the report does."""
     h = history(rid, [key], runs)
-    steps = sorted(s for s, v in h.items() if key in v)
-    return steps, [float(h[s][key]) for s in steps]
+    pts = {s: float(v[key]) for s, v in h.items() if key in v}
+    if key == "train/loss":
+        pts = fill_blocks(pts, finishing_every10(rid), spliced_ranges(rid))
+    steps = sorted(pts)
+    return steps, [pts[s] for s in steps]
 
 
 def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[int, dict]:

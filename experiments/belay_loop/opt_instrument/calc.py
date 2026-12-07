@@ -83,6 +83,21 @@ def drop_ranges(rows: dict, ranges) -> dict:
     return {s: v for s, v in rows.items() if not any(lo <= s < hi for lo, hi in ranges)}
 
 
+def fill_blocks(points: dict, every10: dict, ranges) -> dict:
+    """{step: loss} with the dropped [lo, hi) ranges filled from the finishing attempt's 10-step means
+    (result.json train_loss_every10: block k = mean of steps k..k+9). A block that touches a range is taken from the
+    record whole, so every block mean is exactly the finishing attempt's (the report's rule, report/wb.py). r14017:
+    a from-scratch rerun after attempt 1 reached step 3029 had every step refused by W&B, so its train curve exists
+    only in the record."""
+    if not ranges or not every10:
+        return points
+    blocks = {k for k in every10 if any(lo < k + 10 and k < hi for lo, hi in ranges)}
+    out = {s: v for s, v in points.items()
+           if not any(lo <= s < hi for lo, hi in ranges) and (s // 10) * 10 not in blocks}
+    out.update({s: every10[k] for k in blocks for s in range(k, k + 10)})
+    return out
+
+
 def window_mean(steps, vals, lo, hi) -> np.ndarray:
     """Mean of vals over steps in (lo, hi] for each pair; vectorized via cumulative sums on sorted steps."""
     steps, vals = np.asarray(steps, float), np.asarray(vals, float)

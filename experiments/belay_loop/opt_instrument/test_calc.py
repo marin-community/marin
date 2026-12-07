@@ -176,3 +176,14 @@ def test_refused_ranges_two_splices_and_checkpoint_resume():
 def test_refused_ranges_none():
     assert refused_ranges("") == [] and refused_ranges(None) == []
     assert drop_ranges({1: 1}, []) == {1: 1}
+
+
+def test_fill_blocks_takes_touched_blocks_from_the_record():
+    from calc import fill_blocks
+
+    pts = {s: 9.0 for s in range(40)}  # W&B: abandoned attempt everywhere
+    rec = {k: 2.0 for k in range(0, 40, 10)}
+    out = fill_blocks(pts, rec, [(0, 22)])  # r14017-like: steps below 22 refused
+    assert [out[s] for s in (0, 21, 25, 29)] == [2.0, 2.0, 2.0, 2.0]  # block 20 touches the range: whole block filled
+    assert out[30] == 9.0 and sorted(out) == list(range(40))
+    assert fill_blocks(pts, {}, [(0, 22)]) is pts and fill_blocks(pts, rec, []) is pts

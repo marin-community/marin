@@ -49,13 +49,10 @@ def copy_one(path: str) -> str:
 
     api = wandb.Api(timeout=120)
     src = api.run(path)
-    for cand in (src.id, f"{src.id}-copy"):
-        try:
-            done = api.run(f"{DST_ENTITY}/{DST_PROJECT}/{cand}")
-            if done.state == "finished":
-                return f"skip {cand} (already copied)"
-        except Exception:
-            pass
+    want = int(getattr(src, "historyLineCount", 0) or 0)
+    target, why = pick_target(api, src.id, want, os.environ.get("COPY_ID_SUFFIX") == "-copy")
+    if target is None:
+        return why
     settings = wandb.Settings(silent=True)
     for name in ("x_disable_stats", "_disable_stats"):
         try:
@@ -72,7 +69,7 @@ def copy_one(path: str) -> str:
     # second wandb.init in the same process after that error runs offline and uploads nothing. So the id is chosen
     # before init: ``--new-id`` (COPY_ID_SUFFIX) gives every run of this pass the id <id>-copy, and mode is online so
     # a failure raises instead of logging offline.
-    run = wandb.init(id=src.id + os.environ.get("COPY_ID_SUFFIX", ""), mode="online", **kwargs)
+    run = wandb.init(id=target, mode="online", **kwargs)
     rows = 0
     for step, data in ordered_rows(src.scan_history(page_size=500)):
         run.log(data, step=step)
@@ -91,11 +88,28 @@ def copy_one(path: str) -> str:
     return f"copied {src.id} rows={rows} -> {url}"
 
 
+def pick_target(api, src_id: str, want: int, new_id: bool = False) -> tuple:
+    """(target id, note) for a copy of `src_id` holding `want` history rows, or (None, note) to skip it. A finished
+    target with all rows is a done copy. A target holding fewer (a cut-short copy, or rloop's wandb_drain upload of a
+    pre-reload arm's finishing-attempt log under the same id: r14006 4963 of 10767 rows) can't be filled, because W&B
+    drops steps logged below a run's last step, so the copy goes to <id>-copy. A free id is used as is."""
+    short = []
+    for cand in ([] if new_id else [src_id]) + [f"{src_id}-copy"]:
+        try:
+            have = api.run(f"{DST_ENTITY}/{DST_PROJECT}/{cand}")
+        except Exception:
+            return cand, f"new {cand}"
+        lines = int(getattr(have, "historyLineCount", 0) or 0)
+        if have.state == "finished" and lines >= want:
+            return None, f"skip {cand} (already copied, {lines} rows)"
+        short.append(f"{cand} ({have.state}, {lines} of {want} rows)")
+    raise RuntimeError(f"no free target for {src_id}: " + "; ".join(short))
+
+
 def ordered_rows(rows) -> list:
     """[(step, data)] in increasing step order, one entry per step (rows at the same step merged), keys starting with
-    "_" dropped and values converted by conv. W&B's scan_history of a resumed source run can return a later
-    resume's segment before the earlier steps (r13959: 18014.. first), and the target drops every step logged below
-    its current step, so the copy must log in step order (r14254 kept only 12375 of 30389 rows)."""
+    "_" dropped and values converted by conv. W&B drops a step logged below a run's last step, so the copy never relies
+    on the source's row order."""
     by_step: dict = {}
     for row in rows:
         step = row.get("_step")

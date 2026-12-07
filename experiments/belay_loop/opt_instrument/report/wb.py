@@ -70,21 +70,8 @@ CACHE_VERSION = 3  # 2: spliced arms read from their finishing attempt (a cache 
 
 
 def finishing_every10(rid):
-    """{step k: mean train loss of steps k..k+9} of a finished arm's finishing attempt, from runs/<rid>/result.json
-    (train_loss_every10). A from-scratch restart rewrites every step of the arm's step records, so for an arm whose W&B
-    run was spliced (attempt 1's early steps + the rerun's later ones) this is the finishing attempt alone."""
-    path = Path(wbread.CAMPAIGN) / "runs" / rid / "result.json"
-    if "/" in rid or not path.exists() or wbread.ledger().get(rid, {}).get("status") != "done":
-        return {}
-    try:
-        subs = (json.loads(path.read_text()).get("runs") or {}).values()
-    except ValueError:
-        return {}
-    for sub in subs:
-        e = sub.get("train_loss_every10") or {}
-        if e:
-            return {int(k): float(v) for k, v in e.items()}
-    return {}
+    """The finishing attempt's 10-step train-loss means of a done arm (wbread.finishing_every10)."""
+    return wbread.finishing_every10(rid)
 
 
 _MEMO = {}
