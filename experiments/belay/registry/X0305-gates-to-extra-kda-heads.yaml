@@ -30,3 +30,19 @@ trials:
   commit: 47c39b0b5e
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t002
+  variant: gated norms off + 1 extra KDA head per layer
+  rung: competitive-d768
+  protocol: equal_steps
+  batch: X0305
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0305
+  wandb: []
+  settings:
+    sublayer_gated_norm: 'false'
+    embed_gated_norm: 'false'
+    final_gated_norm: 'false'
+    kda_extra_heads: '1'
+  commit: 7d445d0a2d
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
