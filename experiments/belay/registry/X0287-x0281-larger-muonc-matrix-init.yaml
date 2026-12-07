@@ -135,6 +135,13 @@ trials:
   commit: d00229d1c0
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.2538
+  delta:
+  - -0.0001
+  steps: 20023
+  baseline: belay-X0281d1280-seed0 2.2539 (same commit, seed 0)
+  step_time_change: 0%
 potential:
   score: 7
   rationale: -0.0295 (v2) / -0.0261 (v1) at competitive-d768 only; equal time, full ladder and MFU not run -> 7
