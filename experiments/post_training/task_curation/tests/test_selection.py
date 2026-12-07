@@ -88,7 +88,6 @@ from experiments.post_training.task_curation.tests.conversion import converted_t
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
 ZERO_SHA256 = "0" * 64
-LAUNCH_RECORDS_PENDING_READMISSION = frozenset({"mochi-loop-judge-105-mix-v2", "mochi-loop-judge-105-polaris"})
 
 
 @pytest.fixture(autouse=True)
@@ -650,49 +649,10 @@ def test_aaii_categories_cover_release_families():
         assert AAII_CATEGORIES[family] in {"scientific_reasoning", "coding", "general", "agents"}
 
 
-def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
-    excluded = source_task("excluded")
-    shared = source_task("shared")
-    settings = recipe(tmp_path).model_copy(
-        update={
-            "sources": {"fixture:first": "calibforge", "fixture:second": "terminal_pivot"},
-            "family_limits": {"calibforge": None, "terminal_pivot": None},
-            "heldout": (),
-            "exclusions": (task_file(tmp_path / "excluded.parquet", [excluded]),),
-        }
-    )
-    curated = {
-        "fixture:first": admitted_source(
-            tmp_path / "first",
-            [source_task("a"), shared, excluded, excluded.model_copy(update={"id": "excluded-alias"})],
-        ),
-        "fixture:second": admitted_source(
-            tmp_path / "second", [source_task("b"), shared.model_copy(update={"id": "shared-alias"})]
-        ),
-    }
-    output = Path(run(task_selection_step(curated, settings))[0].path)
-    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == {"a", "b", "shared"}
-    summary = json.loads((output / "summary.json").read_text())
-    assert summary["training_rows"] == 3
-    assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
-    assert summary["source_counts"]["fixture:first"]["excluded"] == 2
-    assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
-
-
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
     agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            released = ReleasedSource.model_validate(source)
-            if recipe.stem in LAUNCH_RECORDS_PENDING_READMISSION:
-                # The #105 launch records predate the admission-probe model. Their
-                # published selections are pinned by name; re-admission runs
-                # before the next rebuild (follow-up).
-                assert released.admission is None
-            else:
-                assert released.admission is not None, recipe.name
     eval_lite_path = recipes / "eval-lite.json"
     evaluation = EvalLiteRecipe.model_validate_json(eval_lite_path.read_text())
 

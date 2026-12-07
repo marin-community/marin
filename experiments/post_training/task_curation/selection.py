@@ -108,6 +108,7 @@ AAII_CATEGORIES = MappingProxyType(
         "calendar": "format",
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
+        "goedel": "scientific_reasoning",
         "math_tir": "scientific_reasoning",
         "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
@@ -787,7 +788,7 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(canonical_sha256(task.model_dump(mode="json")) for task in tasks)
             else:
                 excluded.extend(tasks)
-        counts = write_training(
+        counts, training_family_counts = write_training(
             config,
             selection.full,
             tuple(excluded),
@@ -807,15 +808,11 @@ def prepare(config: SelectionConfig) -> None:
         )
 
         harness_datasets: set[str] = set()
-        # Only families with written rows appear: rl_compose treats every summary key as a
-        # sampleable family, so a family emptied by exclusions must not be listed.
-        training_family_counts: Counter[str] = Counter()
 
         def manifest_rows():
             yield from annotations
             for batch in pq.ParquetFile(directory / TRAIN_FILENAME).iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 for value in batch.to_pylist():
-                    training_family_counts[value["family"]] += 1
                     row = _active_selection_row(value)
                     if row.grader_kind == GraderKind.HARNESS:
                         harness_datasets.add(TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN]).source.dataset)

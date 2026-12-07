@@ -1,0 +1,97 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package",
+    "image",
+    "remote_judge",
+    "harness"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 384,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.2/protocol_full.parquet",
+      "version": "2026.12.04.2"
+    }
+  ],
+  "family_limits": {
+    "calibforge": null,
+    "goedel": null,
+    "math_tir": null,
+    "polaris": null,
+    "reasoning_gym": null,
+    "swe_rebench": null
+  },
+  "heldout": [],
+  "name": "mochi-combined-105-115",
+  "released": [
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "lowered",
+      "license": "other",
+      "rows": 1347,
+      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": false,
+      "family": "goedel",
+      "format": "task_spec",
+      "license": "cc-by-sa-4.0",
+      "rows": 1,
+      "sha256": "PLACEHOLDER",
+      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-20261207-v1@PLACEHOLDER/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": true,
+      "family": "math_tir",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 1501,
+      "sha256": "543c9aa2bed543824d55140b57d1bee352a81f4c1a4ef9e3b1b147726e741a49",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1@dddb6e9278488647988ff03e27b174c2b86bda47/tasks.parquet",
+      "version": "2026.12.03.1"
+    },
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 48657,
+      "sha256": "ccd65d02d2e023186a4695ab2f69844f4d4ba7290d7afe0e4d6a054a398b2a82",
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": true,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 2064,
+      "sha256": "967e290cd981789ca2c237e2ccf2ccf65248159e79fdff7829602844afd79ab2",
+      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1@6642249ad2ed0a92cb9c328ee9091361624148d7/tasks.parquet",
+      "version": "2026.12.04.1"
+    },
+    {
+      "agentic": true,
+      "family": "swe_rebench",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 7207,
+      "sha256": "5134a5ac7cd86b5ab7f8f570c7b6459d3afc198c6347f2733f07973fee1a9e1d",
+      "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+      "uri": "hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1@adaba5629b54ca31f8e6055ae2ae680d5555fd49/tasks.parquet",
+      "version": "2026.11.26.1"
+    }
+  ],
+  "seed": 20261207,
+  "sources": {},
+  "validation_per_family": 1,
+  "version": "2026.12.07.1"
+}

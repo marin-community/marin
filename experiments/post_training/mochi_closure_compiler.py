@@ -15,7 +15,7 @@ from experiments.post_training import rl
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE_CONTROL
 from experiments.post_training.rl_presets import ModelPresets
 
-_COMPILER_PATCH = RecipePatch(
+CLOSURE_COMPILER_PATCH = RecipePatch(
     generator=sections.Generator(
         trajectory_reward_shaping=sections.TrajectoryRewardShaping(
             enabled=True,
@@ -36,7 +36,7 @@ MOCHI_CLOSURE_COMPILER_TREATMENT = replace(
     name="mochi-closure-compiler-treatment",
     recipe=replace(
         MOCHI_LOOP_JUDGE_CONTROL.recipe,
-        config=MOCHI_LOOP_JUDGE_CONTROL.recipe.config.merge(_COMPILER_PATCH),
+        config=MOCHI_LOOP_JUDGE_CONTROL.recipe.config.merge(CLOSURE_COMPILER_PATCH),
     ),
 )
 
