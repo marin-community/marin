@@ -75,16 +75,6 @@ def test_pymethods_binding_config_binds_the_pinned_release():
     assert "oracle-filter-v1" in pins["backend-oracle:0"]["uri"]
 
 
-def test_pymethods_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
-    # the fetchable s3 census pin carries the fake sha: the HF-resolve merged
-    # receipt is gated (a 401 without the hub credential), so the mismatch
-    # probe uses the census pin the way the swe-rebench test does
-    pins = repair_releases.sealed_receipt_pins(repair_releases.PYMETHODS_SEALED_BINDING_CONFIG)
-    receipts = {"census:0": {"uri": pins["census:0"]["uri"], "sha256": "0" * 64}}
-    with pytest.raises(ValueError, match="hash mismatch"):
-        repair_releases.verify_cohort_receipts(receipts)
-
-
 @pytest.mark.manual
 def test_pymethods_verify_cohort_receipts_passes_on_the_bound_hashes():
     """The gated live verification: the pymethods census and merged receipt fetch
@@ -94,12 +84,10 @@ def test_pymethods_verify_cohort_receipts_passes_on_the_bound_hashes():
     )
 
 
-def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch():
-    pins = repair_releases.sealed_receipt_pins()
-    receipts = {
-        "census:0": dict(pins["census:0"]),
-        "lexical:0": {"uri": pins["lexical:0"]["uri"], "sha256": "0" * 64},
-    }
+def test_verify_cohort_receipts_fails_closed_on_a_hash_mismatch(tmp_path):
+    lexical = tmp_path / "lexical.json"
+    lexical.write_text('{"overlap": 0}')
+    receipts = {"lexical:0": {"uri": str(lexical), "sha256": "0" * 64}}
     with pytest.raises(ValueError, match="hash mismatch"):
         repair_releases.verify_cohort_receipts(receipts)
 
@@ -141,6 +129,7 @@ def test_pinned_bindings_carry_the_verified_values():
     assert any(pin["uri"] == oversight.receipt_uri for pin in pins.values())
 
 
+@pytest.mark.data_integration
 def test_receipt_bind_serves_available_at_the_admitted_pin():
     """The receipt-binding admission's end state: the oracle-admitted release
     receipt's own bind drives the source's population to the admitted release,

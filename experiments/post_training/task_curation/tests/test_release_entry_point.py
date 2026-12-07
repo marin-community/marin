@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.release_stages.plan_derivation impo
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
 
-EXPECTED_NODE_COUNT = 34
+EXPECTED_NODE_COUNT = 36
 
 
 @pytest.fixture(autouse=True)
@@ -224,6 +224,9 @@ def test_root_job_submission_carries_no_execution_deadline(tmp_path, plan_docume
     job's failure behavior, not a wall-clock kill.
     """
     plan = entry_point.load_plan(plan_document)
+    landing_log = tmp_path / "landings.jsonl"
+    landing_log.write_text(json.dumps({"sha": plan.source_revision}) + "\n")
+    monkeypatch.setenv("ATLAS_PUSH_LOG", str(landing_log))
     captured = {}
 
     class FakeClient:

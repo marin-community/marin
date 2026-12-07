@@ -263,6 +263,8 @@ def test_retire_claim_tolerates_a_sealed_tree_without_the_document(tmp_path):
     checkout = tmp_path / "sealed"
     checkout.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    subprocess.run(["git", "config", "user.name", "Test Fixture"], cwd=checkout, check=True)
+    subprocess.run(["git", "config", "user.email", "fixture@example.test"], cwd=checkout, check=True)
     (checkout / "seed.txt").write_text("seed\n")
     subprocess.run(["git", "add", "seed.txt"], cwd=checkout, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "sealed"], cwd=checkout, check=True)
@@ -279,6 +281,7 @@ def test_no_source_carries_two_identical_claims():
         assert len(keys) == len(set(keys)), f"{source_id} carries duplicate claims"
 
 
+@pytest.mark.data_integration
 def test_the_graded_receipts_record_the_durable_evidence_urls():
     """The projection refresh gave the actor census inputs durable s3 evidence
     URLs; the grading census receipts measure the same artifact and must carry

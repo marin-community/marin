@@ -65,6 +65,7 @@ def _with_environment(spec: TaskSpec, environment: dict) -> TaskSpec:
     )
 
 
+@pytest.mark.data_integration
 def test_every_retained_row_passes_through(retained) -> None:
     """All 621 rows convert: environments stay digest-pinned, bytes unchanged."""
     assert len(retained) == 621
@@ -82,6 +83,7 @@ def test_every_retained_row_passes_through(retained) -> None:
     assert heredoc == 50, f"expected the 50 heredoc-repaired rows, found {heredoc}"
 
 
+@pytest.mark.data_integration
 def test_the_identity_retargets_to_the_staged_row(retained) -> None:
     """The produced id/source bind the converting row: the pipeline's derived id and its locator."""
     record = retained[0]
@@ -91,6 +93,7 @@ def test_the_identity_retargets_to_the_staged_row(retained) -> None:
     assert normalized.task.source.dataset == RETAINED_REPO
 
 
+@pytest.mark.data_integration
 def test_a_docker_build_row_refuses(retained) -> None:
     """A build-context row is not the digest-pinned release's input."""
     spec = TaskSpec.model_validate_json(retained[0]["task_spec"])
@@ -102,6 +105,7 @@ def test_a_docker_build_row_refuses(retained) -> None:
         convert(FakeRow(record, 0), None)
 
 
+@pytest.mark.data_integration
 def test_an_unpinned_row_refuses(retained) -> None:
     """An actor environment with neither pin is a shape defect, never a silent passthrough."""
     spec = TaskSpec.model_validate_json(retained[0]["task_spec"])
@@ -118,6 +122,7 @@ def test_an_unpinned_row_refuses(retained) -> None:
         convert(FakeRow(record, 0), None)
 
 
+@pytest.mark.data_integration
 def test_a_mismatched_staged_id_refuses(retained) -> None:
     """The staged parquet's id column must agree with its TaskSpec."""
     record = dict(retained[0])

@@ -3,6 +3,7 @@
 
 """FinanceBench evaluation declarations."""
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import (
@@ -30,6 +31,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
         RlDataSource(
             info=SourceInfo(
+                task_format=TaskFormat.TASKSPEC,
                 data_restriction=DataRestriction.OPEN,
                 id="Evalchemy:financebench",
                 upstream_dataset="financebench",

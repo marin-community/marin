@@ -66,6 +66,7 @@ def offline_registry(request, monkeypatch):
 
     request.getfixturevalue("isolated_admission_census")
     monkeypatch.setattr(driver, "all_sources", lambda: {})
+    monkeypatch.setattr(driver, "pending_measurement_sources", lambda: ())
     # The defining module's binding is what a local import reads at call time:
     # the declaration audit's replacement-link check imports all_sources inside
     # the function, so patching only the driver's import-time binding left the
@@ -77,6 +78,19 @@ def offline_registry(request, monkeypatch):
     open_tier = lambda source_id: DataRestriction.OPEN  # noqa: E731
     monkeypatch.setattr(publication_gate, "configured_restriction", open_tier)
     monkeypatch.setattr(inventory, "configured_restriction", open_tier)
+
+
+@pytest.fixture
+def serving_model_config(tmp_path, monkeypatch):
+    """Local model metadata for serving configuration and lifecycle tests."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"max_position_embeddings": 1048576}))
+
+    def download(model, filename, *, revision):
+        assert filename == "config.json"
+        return str(config)
+
+    monkeypatch.setattr("marin.evaluation.serving_config.hf_hub_download", download)
 
 
 @pytest.fixture(scope="session")

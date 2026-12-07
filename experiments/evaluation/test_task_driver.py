@@ -14,6 +14,7 @@ import pytest
 from evalrecords.records import JudgeIdentity
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE
 from finestore.reader import ReadView
+from finestore.rl.curation import TaskFormat
 from fray.local_backend import LocalClient
 from iris.client.client import IrisClient, IrisContext, Job, iris_ctx_scope
 from iris.cluster.client import remote_client
@@ -105,7 +106,15 @@ def recovery_corpora(tmp_path):
                     expected_population=2,
                 )
                 output = tmp_path / (name + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    chat_item,
+                    context,
+                    str(source),
+                    str(output),
+                    declared_task_format=TaskFormat.TASKSPEC,
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:

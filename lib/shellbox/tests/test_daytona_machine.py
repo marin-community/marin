@@ -1932,18 +1932,13 @@ def test_daytona_job_wait_recovers_controls_without_replaying_source(tmp_path, m
                     result = await machine.run(command)
                     assert (result.exit_code, result.stdout, result.stderr) == (23, b"result", b"diagnostic")
             finally:
-                if failure == "sandbox_cleanup":
-                    with pytest.raises(DaytonaError):
-                        await machine.close()
-                else:
-                    await machine.close()
+                await machine.close()
         assert (tmp_path / "candidate-runs").read_text().splitlines() == ["one"]
         assert failed == {failure}
         assert client.closed
         if failure == "sandbox_cleanup":
-            assert not client.deleted and delete_requests == [client.sandbox.id]
-        else:
-            assert client.deleted
+            assert delete_requests == [client.sandbox.id, client.sandbox.id]
+        assert client.deleted
         assert all(not path.exists() for path in staged)
 
     asyncio.run(scenario())
@@ -2155,7 +2150,8 @@ def test_missing_native_copy_fails_before_any_create_or_ownership_request(tmp_pa
 async def test_daytona_build_context_roundtrip_preserves_empty_copy_directory(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    (source / "task_file").mkdir(mode=0o750)
+    (source / "task_file").mkdir()
+    (source / "task_file").chmod(0o750)
     dockerfile = source / "Dockerfile"
     original = b"FROM ubuntu:22.04\nCOPY ./task_file /app/task_file\n"
     dockerfile.write_bytes(original)

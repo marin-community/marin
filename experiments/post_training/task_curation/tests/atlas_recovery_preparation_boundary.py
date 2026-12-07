@@ -6,9 +6,11 @@
 import os
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import rigging.filesystem.cluster_config as cluster_config
 from iris.client import IrisClient
 from iris.cluster.types import JobName
 from iris.resources.state import JobState, TaskState
@@ -97,10 +99,16 @@ def controller_endpoint(*, cluster_name):
 
 def main():
     with (
+        patch.object(
+            cluster_config,
+            "MARIN_CLUSTER_CONFIG_DIRS",
+            (str(Path(__file__).resolve().parents[4] / "config"),),
+        ),
         patch.object(desktop, "connect_controller", controller_endpoint),
         patch.object(IrisClient, "remote", return_value=PriorBuildReader()),
         patch.object(preparation, "capture_recovery_history", side_effect=lambda: history_fixture(datetime.now(UTC))),
     ):
+        cluster_config.reset_data_config_cache()
         launcher.main()
 
 

@@ -6,11 +6,17 @@
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from huggingface_hub import DatasetCard
+from huggingface_hub.hf_api import RepoFile
+from taskcompendium.pipeline.models import IntendedUse
 
+from experiments.post_training.task_curation import license_publication
+from experiments.post_training.task_curation.license_resolution import license_evidence
 from experiments.post_training.task_curation.rewrite_release_images import (
     PROVENANCE_FILENAME,
     SUPERSEDED_REWRITES_KEY,
@@ -25,6 +31,7 @@ from experiments.post_training.task_curation.rewrite_release_images import (
     serialize,
     verify_bindings,
 )
+from experiments.post_training.task_curation.tests.license_fixtures import fixture_license
 
 REPO = "open-athena/test-release"
 REVISION = "b" * 40
@@ -245,30 +252,73 @@ def storage(monkeypatch):
 
 
 class FakeHfApi:
-    """Records create_commit calls; returns sequential fake revisions."""
+    """In-memory Hub boundary with atomic uploads and revision-specific readback."""
 
-    def __init__(self):
+    def __init__(self, initial_folder):
         self.commits: list[dict] = []
         self._next = iter("abcdef")
+        self.head = REVISION
+        self.folders = {REVISION: initial_folder}
 
-    def create_commit(self, *, repo_id, repo_type, parent_commit, commit_message, operations):
+    def create_repo(self, **kwargs):
+        raise RuntimeError("409 Conflict: the release already exists")
+
+    def list_repo_tree(self, repo, **kwargs):
+        return [
+            RepoFile(path=path.name, size=path.stat().st_size, oid="a" * 40)
+            for path in self.folders[self.head].iterdir()
+        ]
+
+    def repo_info(self, repo, **kwargs):
+        return SimpleNamespace(private=True, sha=kwargs.get("revision", self.head))
+
+    def upload_folder(self, *, repo_id, repo_type, folder_path, allow_patterns, parent_commit, commit_message):
+        assert parent_commit == self.head
         revision = "f" + next(self._next) + "e" * 38
         self.commits.append(
             {
                 "repo_id": repo_id,
                 "parent": parent_commit,
                 "revision": revision,
-                "message": commit_message,
-                "operations": [(operation.path_in_repo, operation.path_or_fileobj) for operation in operations],
+                "operations": [(name, folder_path / name) for name in allow_patterns],
             }
         )
-        return type("Commit", (), {"oid": revision})()
+        snapshot = self.folders[parent_commit].parent / revision
+        snapshot.mkdir()
+        for path in self.folders[parent_commit].iterdir():
+            (snapshot / path.name).write_bytes(path.read_bytes())
+        for name in allow_patterns:
+            (snapshot / name).write_bytes((folder_path / name).read_bytes())
+        self.head = revision
+        self.folders[revision] = snapshot
+        return SimpleNamespace(oid=revision)
 
 
 @pytest.fixture
 def hf(monkeypatch, tmp_path):
-    api = FakeHfApi()
-    monkeypatch.setattr("experiments.post_training.task_curation.rewrite_release_images.HfApi", lambda: api)
+    initial_folder = tmp_path / REVISION
+    initial_folder.mkdir()
+    card = b"---\nlicense: mit\npretty_name: Original release\ntags: [conversion]\n---\n# Original conversion report\n"
+    (initial_folder / "README.md").write_bytes(card)
+    for name in ("manifest.json", "conversion-receipts.jsonl", "conversion-exclusions.jsonl"):
+        (initial_folder / name).write_bytes(b'{"original": true}\n')
+    api = FakeHfApi(initial_folder)
+    monkeypatch.setattr(license_publication, "HfApi", lambda: api)
+    receipt = fixture_license("TaskTrove:test-source", REPO, REVISION).model_copy(
+        update={
+            "evidence": [
+                license_evidence(
+                    f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/README.md", card, "dataset_card"
+                )
+            ],
+        }
+    )
+    monkeypatch.setattr(license_publication, "read_license_receipts", lambda _path: {receipt.source_id: receipt})
+
+    def license_download(repo, name, *, repo_type, revision):
+        return str(api.folders[revision] / name)
+
+    monkeypatch.setattr(license_publication, "hf_hub_download", license_download)
     local = tmp_path / "tasks.parquet"
     pq.write_table(release_table(), local)
     monkeypatch.setattr(
@@ -706,6 +756,7 @@ def test_republish_writes_a_schema_valid_taskspec_pin(storage, hf, tmp_path, mon
         lambda repo, filename, repo_type, revision: str(source_path),
     )
     republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=REVISION,
         bindings=(ImageBinding(source_id="TaskTrove:test-source", image=IMAGE),),
@@ -732,9 +783,19 @@ def test_serialize_round_trips_each_style():
     assert serialize(document, "spaced") == '{"id": "task-0"}'
 
 
-def test_republish_commits_tasks_then_provenance(storage, hf):
+@pytest.mark.parametrize("intended_use", [IntendedUse.TRAIN, IntendedUse.EVAL])
+def test_republish_atomically_preserves_rows_provenance_and_license(storage, hf, intended_use, monkeypatch):
+    check_publication = license_publication.check_publication
+
+    def check_declared_use(source_id, dataset_id, revision, use, **kwargs):
+        if use != intended_use.value:
+            raise ValueError(f"This source only permits {intended_use.value} use")
+        return check_publication(source_id, dataset_id, revision, use, **kwargs)
+
+    monkeypatch.setattr(license_publication, "check_publication", check_declared_use)
     staged_fixtures(storage)
     provenance = republish(
+        intended_use=intended_use,
         repo=REPO,
         revision=REVISION,
         bindings=(binding(),),
@@ -744,16 +805,30 @@ def test_republish_commits_tasks_then_provenance(storage, hf):
         repair_name="image-rewrite-test",
         reason="the declared context was unresolved",
     )
-    assert len(hf.commits) == 2
-    first, second = hf.commits
+    assert len(hf.commits) == 1
+    first = hf.commits[0]
     assert first["parent"] == REVISION
-    assert first["message"].startswith("image-rewrite-test: rewrite the build contexts")
-    assert [name for name, _ in first["operations"]] == ["tasks.parquet"]
-    tasks_path = first["operations"][0][1]
-    assert second["parent"] == first["revision"]
-    assert [name for name, _ in second["operations"]] == ["repair-provenance.json"]
-    assert provenance["output_revision"] == first["revision"]
-    assert provenance["head_revision"] == second["revision"]
+    files = dict(first["operations"])
+    assert set(files) == {
+        "tasks.parquet",
+        "repair-provenance.json",
+        "README.md",
+        "UPSTREAM_README.md",
+        "publication-provenance.json",
+    }
+    tasks_path = files["tasks.parquet"]
+    embedded = json.loads(files["repair-provenance.json"].read_text())
+    assert embedded["source_revision"] == REVISION
+    assert embedded["output_revision"] is None
+    assert provenance["output_revision"] == provenance["head_revision"] == first["revision"]
+    card = DatasetCard(files["README.md"].read_text())
+    assert card.data.pretty_name == "Original release"
+    assert card.data.tags == ["conversion"]
+    assert "# Original conversion report" in card.text
+    assert "the declared context was unresolved" in card.text
+    assert card.data.license_source["dataset_id"] == REPO
+    for name in ("manifest.json", "conversion-receipts.jsonl", "conversion-exclusions.jsonl"):
+        assert (hf.folders[first["revision"]] / name).read_bytes() == (hf.folders[REVISION] / name).read_bytes()
 
     committed = pq.read_table(tasks_path)
     assert committed.num_rows == 3
@@ -789,6 +864,7 @@ def test_republish_is_idempotent_when_already_pinned(storage, hf, tmp_path, monk
         lambda repo, filename, repo_type, revision: str(pinned_path),
     )
     provenance = republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=REVISION,
         bindings=(binding(),),
@@ -854,6 +930,7 @@ def test_binding_line_two_members_stays_single_context():
 def test_rewrite_binds_each_row_to_its_own_declared_context(storage, hf, monkeypatch, tmp_path):
     per_context_release(storage, monkeypatch, tmp_path)
     provenance = republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=REVISION,
         bindings=per_context_bindings(),
@@ -896,6 +973,7 @@ def test_rewrite_binds_actor_and_grader_onto_their_own_contexts(storage, hf, mon
     )
     monkeypatch.chdir(tmp_path)
     republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=REVISION,
         bindings=per_context_bindings(),
@@ -918,6 +996,7 @@ def test_rewrite_refuses_a_declared_context_no_binding_covers(storage, hf, monke
     first, _ = per_context_bindings()
     with pytest.raises(ValueError, match="no binding"):
         republish(
+            intended_use=IntendedUse.TRAIN,
             repo=REPO,
             revision=REVISION,
             bindings=(first,),
@@ -933,6 +1012,7 @@ def test_rewrite_is_idempotent_through_its_own_per_context_output(storage, hf, m
     """Re-running the rewrite onto its own output re-verifies without committing."""
     per_context_release(storage, monkeypatch, tmp_path)
     first_pass = republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=REVISION,
         bindings=per_context_bindings(),
@@ -974,6 +1054,7 @@ def test_rewrite_is_idempotent_through_its_own_per_context_output(storage, hf, m
         )
     )
     second_pass = republish(
+        intended_use=IntendedUse.TRAIN,
         repo=REPO,
         revision=rows_revision,
         bindings=per_context_bindings(),
@@ -983,7 +1064,7 @@ def test_rewrite_is_idempotent_through_its_own_per_context_output(storage, hf, m
         repair_name="per-context-rewrite-test",
         reason="each row binds its declared context",
     )
-    assert len(hf.commits) == 2
+    assert len(hf.commits) == 1
     assert second_pass["changed_fields"] == []
     assert second_pass["output_revision"] == rows_revision
     assert second_pass["head_revision"] == rows_revision

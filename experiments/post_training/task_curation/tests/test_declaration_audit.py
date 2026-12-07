@@ -23,6 +23,11 @@ from experiments.post_training.task_curation.declaration_audit import (
 )
 
 
+@pytest.fixture(autouse=True)
+def configured_sources(monkeypatch):
+    monkeypatch.setattr(declaration_audit, "configured_sources", lambda: ())
+
+
 def pin(source_id, dataset_id="open-athena/example-source", revision="1" * 40, version="2026.11.13.1"):
     return DeclaredPin(source_id=source_id, dataset_id=dataset_id, dataset_revision=revision, converter_version=version)
 
@@ -307,6 +312,11 @@ def waived_audit_cli(monkeypatch, tmp_path):
         applet_id="preview",
         rule="stale-or-missing-serving-projection-without-declaration-drift",
         reason=ensure_current_projections.PROJECTION_WAIVER_REASON,
+    )
+    registry_index = tmp_path / "registry-index.json"
+    registry_index.write_text('{"sources": {}}')
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.release_stages.plan_derivation.REGISTRY_INDEX_PATH", registry_index
     )
     path = tmp_path / "waivers.json"
     path.write_text(waivers.model_dump_json())

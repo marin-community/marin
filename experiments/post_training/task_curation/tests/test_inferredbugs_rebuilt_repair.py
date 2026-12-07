@@ -76,6 +76,7 @@ def _sample(populations: dict, count: int) -> list[str]:
     return sorted(populations["declared"])[:count]
 
 
+@pytest.mark.data_integration
 def test_conversion_reproduces_the_republished_rows(populations) -> None:
     """The converter's rows equal the republished rows outside the retargeted identity fields."""
     for fingerprint in _sample(populations, 8):
@@ -99,6 +100,7 @@ def test_conversion_reproduces_the_republished_rows(populations) -> None:
             assert produced[key] == expected[key], f"{fingerprint}: {key} differs"
 
 
+@pytest.mark.data_integration
 def test_the_repair_pins_both_environments(populations) -> None:
     """Every converted row pins actor and grader onto the rebuilt image with no build context."""
     for fingerprint in _sample(populations, 8):
@@ -111,6 +113,7 @@ def test_the_repair_pins_both_environments(populations) -> None:
         assert grader.docker_build is None and grader.docker_image == REBUILT_IMAGE
 
 
+@pytest.mark.data_integration
 def test_a_row_with_a_tampered_hash_refuses(populations) -> None:
     """A row whose recorded content hash does not cover its bytes fails closed."""
     record = dict(populations["declared"][next(iter(sorted(populations["declared"])))])

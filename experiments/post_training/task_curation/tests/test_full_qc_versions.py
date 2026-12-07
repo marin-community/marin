@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
 from marin.inference.config import EffectiveServing
 from marin.inference.openai_chat import OpenAIChatClient
 from marin.inference.types import OpenAIEndpoint, RunningModel
@@ -41,13 +42,13 @@ def test_reviewer_versions_generate_separately_and_reuse_their_own_valid_cache(r
     for reviewer in reviewers:
         result = reviewer.review([task], REVIEW_RUBRIC)
         assert result.reviews[0].status is ReviewStatus.REVIEWED
-    assert [body["max_tokens"] for body in review_server.requests] == [4096, 8192, 16384, 32768]
+    assert [body["max_tokens"] for body in review_server.requests] == [4096, 8192, 16384, 32768, 32768]
     assert "top_p" not in review_server.requests[0] and "top_k" not in review_server.requests[0]
     assert review_server.requests[1]["top_p"] == 0.95
     assert review_server.requests[1]["top_k"] == 0
     for reviewer in reviewers:
         reviewer.review([task], REVIEW_RUBRIC)
-    assert len(review_server.requests) == 4
+    assert len(review_server.requests) == len(reviewers)
 
 
 def test_v3_retries_truncation_with_the_doubled_generation_budget(review_server):
@@ -68,6 +69,7 @@ def test_v3_retries_truncation_with_the_doubled_generation_budget(review_server)
     assert budgets == [8192, 16384]
 
 
+@pytest.mark.usefixtures("serving_model_config")
 def test_v3_serves_and_reviews_its_literal_pin_after_shared_presets_change(review_server, monkeypatch):
     spec = local_reviewer(ReviewerVersion.V3)
     identity = spec.identity

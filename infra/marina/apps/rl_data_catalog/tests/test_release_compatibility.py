@@ -55,6 +55,9 @@ from experiments.post_training.task_curation.release_stages.published_release im
     PublishedCut,
     PublishedRelease,
 )
+from experiments.post_training.task_curation.tests.admission_fixtures import (
+    isolated_admission_census as isolated_admission_census,
+)
 from experiments.post_training.task_curation.tests.admission_fixtures import load_fixture_catalog
 from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.release_gateway import (
@@ -73,6 +76,8 @@ from infra.marina.tests.test_rl_data_catalog import (
     publish_sample,
 )
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
+
+pytestmark = pytest.mark.usefixtures("isolated_admission_census")
 
 PIN = "f" * 40
 TARGET_LOAD = "target"

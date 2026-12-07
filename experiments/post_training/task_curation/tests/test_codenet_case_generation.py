@@ -171,6 +171,7 @@ def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
     assert header["generated_rows"] == 1 and header["ungeneratable_rows"] == 0 and header["chunks"] == 1
 
 
+@pytest.mark.data_integration
 def test_a_real_pinned_row_generates_through_its_own_oracle():
     rows = read_release_rows(
         "open-athena/task-trove-laion-exp-rpt-codenet-python-v4-36a8f53c-taskcompendium-20261112",

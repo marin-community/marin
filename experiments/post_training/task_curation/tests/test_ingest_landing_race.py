@@ -54,6 +54,7 @@ def no_environment_build(monkeypatch):
         target.joinpath(".venv").mkdir(exist_ok=True)
 
     monkeypatch.setattr(landing, "prepare_landing_environment", build)
+    monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
 
 
 @pytest.fixture
@@ -212,7 +213,6 @@ def test_race_resurveys_at_the_refreshed_head_and_lands(tmp_path, landing_state,
     calls = {"pushes": 0}
     captured_stage: list = []
     captured_resurvey: dict = {}
-    monkeypatch.setattr(landing, "catalog_snapshot", lambda checkout: {"catalog": {}})
     monkeypatch.setattr(landing, "stage_qualification", committing_stage(tmp_path, captured_stage))
     monkeypatch.setattr(landing, "run_resurvey", passing_resurvey(tmp_path, execution, outputs, captured_resurvey))
     monkeypatch.setattr(landing.subprocess, "run", atlas_push_race(1, calls))

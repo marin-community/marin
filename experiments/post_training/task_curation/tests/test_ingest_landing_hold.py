@@ -21,6 +21,7 @@ from experiments.post_training.task_curation.ingest_stages import qualification_
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.tests.ingest_fixtures import excluded_catalog
 
 CONFIG = Path(__file__).with_name("..").resolve() / "ingest_stages/configs/tasktrove-math-stack-qa-repair.json"
 REPORT = "memory://completed-worker-report"
@@ -31,11 +32,15 @@ def git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture()
-def checkout(tmp_path: Path) -> Path:
+def checkout(tmp_path: Path, monkeypatch) -> Path:
     """A local repository whose origin carries an atlas-env-audit branch."""
+    policy = IngestConfig.model_validate_json(CONFIG.read_bytes())
+    monkeypatch.setattr(qualification_run, "catalog_snapshot", lambda _checkout: excluded_catalog(policy))
     repo = tmp_path / "checkout"
     repo.mkdir()
     git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
     (repo / "seed.txt").write_text("seed\n")
     stub = repo / "infra" / "pre-commit.py"
     stub.parent.mkdir(parents=True)
