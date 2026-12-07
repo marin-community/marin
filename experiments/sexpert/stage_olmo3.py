@@ -58,6 +58,8 @@ DOMAINS = {
 }
 DOMAIN_MIDTRAIN_BYTES = 2_500_000_000  # zst; ~0.7B tokens at the mix's ~3.4 bytes per token
 DOMAIN_PROBE_BYTES = 400_000_000
+# Code pool shards are ~58 MB zst; 16 workers holding whole shards ran out of 64 GB.
+DOMAIN_PROBE_WORKERS = 4
 
 
 def repo_files(repo: tuple[str, str]) -> list[tuple[str, int]]:
@@ -297,16 +299,18 @@ def stage_domain(domain: str, rng: random.Random) -> None:
 
     def one(f):
         keep, dropped = [], 0
-        for d in read_docs(fetch(DOLMINO_POOL, f[0])):
+        local = fetch(DOLMINO_POOL, f[0])
+        for d in read_docs(local):
             doc_id, h = doc_keys(d)
             if (doc_id is not None and doc_id in ids) or h in hashes:
                 dropped += 1
             else:
-                keep.append(d)
+                keep.append({"id": d.get("id"), "text": d["text"]})
+        os.remove(local)
         return keep, dropped
 
     stats = collections.Counter()
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
+    with concurrent.futures.ThreadPoolExecutor(DOMAIN_PROBE_WORKERS) as ex:
         for k, (docs, dropped) in enumerate(ex.map(one, plan)):
             split = {"train": [], "val": []}
             for d in docs:
@@ -318,6 +322,8 @@ def stage_domain(domain: str, rng: random.Random) -> None:
                     write_jsonl_gz(f"{root}/probe/{name}/{k:05d}.jsonl.gz", part)
                 stats[f"{name}_docs"] += len(part)
             stats["dropped_in_midtrain_sample"] += dropped
+            if k % 25 == 0:
+                logger.info("%s probe %d/%d %s", domain, k + 1, len(plan), dict(stats))
     with fsspec.open(f"{root}/probe/stats.json", "w") as fh:
         json.dump(dict(stats), fh)
     logger.info("%s probe done: %s", domain, dict(stats))
