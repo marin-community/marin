@@ -380,17 +380,3 @@ with the identical output and run configuration to resume raw attempts.
 curated checkpoint menus. The reference training pipeline uses the same entrypoint.
 Historical Evalchemy archive readers remain available for saved results. Reproducing
 an old vendor-dependent campaign replay requires its recorded checkout.
-
-## Serve a checkpoint without tokenizer files
-
-`marin-serve iris` serves an HF model or an export directory and prints a shared
-OpenAI-compatible endpoint. For an export that carries no tokenizer files, name
-the tokenizer and optionally pin its revision:
-
-```bash
-uv run marin-serve iris s3://my-bucket/export --gpu H100x8 \
-  --tokenizer org/tokenizer@<commit-sha>
-```
-
-The tokenizer supplies the tool chat template unless `--chat-template` overrides
-it. See `uv run marin-serve iris --help` for the other serving options.
