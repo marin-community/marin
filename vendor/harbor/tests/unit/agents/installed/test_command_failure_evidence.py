@@ -11,20 +11,30 @@ from harbor.agents.installed.mini_swe_agent import MiniSweAgent
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("credential_source", ["protected", "huggingface"])
+@pytest.mark.parametrize("credential_source", ["protected", "huggingface", "jwt", "pem"])
+@pytest.mark.parametrize("secret_length", [32, 20000])
 async def test_failed_install_preserves_error_tail_without_credentials(
-    tmp_path, caplog, credential_source
+    tmp_path, caplog, credential_source, secret_length
 ):
-    secret = (
-        "synthetic-protected-credential"
-        if credential_source == "protected"
-        else "hf_" + "Q" * 32
-    )
+    payload = "Q" * secret_length
+    match credential_source:
+        case "protected":
+            secret = "synthetic-protected-credential-" + payload
+        case "huggingface":
+            secret = "hf_" + payload
+        case "jwt":
+            secret = "eyJ" + payload + "." + payload + "." + payload
+        case "pem":
+            secret = "-----BEGIN PRIVATE KEY-----\n" + payload + "\n-----END PRIVATE KEY-----"
     protected = frozenset({secret}) if credential_source == "protected" else frozenset()
     agent = MiniSweAgent(logs_dir=tmp_path, protected_values=protected)
+    # The credential crosses the final 2000-character cut. Long credentials
+    # also cross the wider pre-redaction window.
     stderr = (
-        "package installation preamble\n" * 100
+        "package installation preamble\n" * 1000
         + secret
+        + "\n"
+        + "y" * 1940
         + "\nterminal dependency failure"
     )
     environment = SimpleNamespace(
@@ -45,12 +55,33 @@ async def test_failed_install_preserves_error_tail_without_credentials(
     assert evidence["stderr"].endswith("terminal dependency failure")
     assert evidence["stderr"].startswith("package installation preamble")
     assert "terminal dependency failure" in str(caught.value)
-    assert secret not in str(caught.value)
+    assert "Q" * 16 not in str(caught.value)
     assert secret not in json.dumps(evidence)
     logged = repr([vars(record) for record in caplog.records])
     assert "RUN_MODE" in logged
     assert "synthetic-runtime-value" not in logged
-    assert secret not in logged
+    assert "Q" * 16 not in logged
+    output_record = next(record for record in caplog.records if hasattr(record, "stderr"))
+    assert output_record.stderr.endswith("terminal dependency failure")
+
+
+@pytest.mark.asyncio
+async def test_successful_command_logs_redacted_final_output(tmp_path, caplog):
+    secret = "hf_" + "Q" * 32
+    output = "preamble\n" * 1000 + secret + "\n" + "y" * 1940 + "\ncommand complete"
+    agent = MiniSweAgent(logs_dir=tmp_path)
+    environment = SimpleNamespace(
+        exec=AsyncMock(
+            return_value=SimpleNamespace(return_code=0, stdout=output, stderr=output)
+        )
+    )
+    with caplog.at_level(logging.DEBUG):
+        result = await agent.exec_as_agent(environment, command="true")
+    assert result.return_code == 0
+    output_record = next(record for record in caplog.records if hasattr(record, "stdout"))
+    assert output_record.stdout.endswith("command complete")
+    assert output_record.stderr.endswith("command complete")
+    assert "Q" * 16 not in repr(vars(output_record))
 
 
 @pytest.mark.asyncio

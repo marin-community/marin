@@ -1,5 +1,7 @@
 import functools
 import json
+import logging
+import re
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -23,6 +25,9 @@ REQUIRED_MODEL_PRICE_FIELDS = frozenset(
 )
 
 COMMAND_ERROR_TAIL = 2000
+COMMAND_REDACTION_CONTEXT = 8192
+_LEADING_TOKEN_FRAGMENT_RE = re.compile(r"\A[A-Za-z0-9_.-]+")
+_PEM_END_RE = re.compile(r"-----END [A-Z ]+-----")
 
 
 @dataclass(frozen=True)
@@ -44,12 +49,26 @@ def _redact_diagnostic_text(
     return redact_prefixed_secrets(value)
 
 
-def _command_output_tail(text: str | None, max_chars: int = COMMAND_ERROR_TAIL) -> str:
-    """Keep the tail of a command's captured output, bounded before redaction."""
+def _command_output_tail(
+    text: str | None,
+    *,
+    protected_values: frozenset[str],
+    max_chars: int = COMMAND_ERROR_TAIL,
+) -> str:
+    """Redact with context before keeping the final diagnostic characters."""
     value = text or ""
-    if len(value) > max_chars:
-        return value[-max_chars:]
-    return value
+    context = max(COMMAND_REDACTION_CONTEXT, max(map(len, protected_values), default=0))
+    start = max(0, len(value) - max_chars - context)
+    window = value[start:]
+    if start:
+        # Tokens and PEM blocks have no fixed maximum length. Suppress a
+        # fragment whose opening prefix lies before the bounded regex window.
+        if value.rfind("-----BEGIN ", 0, start) > value.rfind("-----END ", 0, start):
+            end = _PEM_END_RE.search(window)
+            window = "<redacted>" + (window[end.end():] if end else "")
+        else:
+            window = _LEADING_TOKEN_FRAGMENT_RE.sub("<redacted>", window, count=1)
+    return _redact_diagnostic_text(window, protected_values=protected_values)[-max_chars:]
 
 
 def _render_failure_evidence(
@@ -390,13 +409,6 @@ class BaseInstalledAgent(BaseAgent, ABC):
         Override in subclasses if the command output needs parsing."""
         return stdout.strip()
 
-    def _truncate_output(self, text: str | None, max_len: int = 1000) -> str:
-        if not text:
-            return "None"
-        if len(text) > max_len:
-            return text[:max_len] + " ... [truncated]"
-        return text
-
     async def _exec(
         self,
         environment: BaseEnvironment,
@@ -421,13 +433,15 @@ class BaseInstalledAgent(BaseAgent, ABC):
             _redact_diagnostic_text, protected_values=self._protected_values
         )
 
-        self.logger.debug(
-            f"Running command: {redact_diagnostic(command)}",
-            extra={
-                "user": str(user),
-                "env_keys": sorted(merged_env or {}),
-            },
-        )
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                "Running command: %s",
+                redact_diagnostic(command),
+                extra={
+                    "user": str(user),
+                    "env_keys": sorted(merged_env or {}),
+                },
+            )
 
         result = await environment.exec(
             command=f"set -o pipefail; {command}",
@@ -441,17 +455,18 @@ class BaseInstalledAgent(BaseAgent, ABC):
                 command=command, result=result, redact_diagnostic=redact_diagnostic
             )
 
-        self.logger.debug(
-            "Command outputs captured",
-            extra={
-                "stdout": self._truncate_output(
-                    redact_diagnostic(_command_output_tail(result.stdout))
-                ),
-                "stderr": self._truncate_output(
-                    redact_diagnostic(_command_output_tail(result.stderr))
-                ),
-            },
-        )
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                "Command outputs captured",
+                extra={
+                    "stdout": _command_output_tail(
+                        result.stdout, protected_values=self._protected_values
+                    ),
+                    "stderr": _command_output_tail(
+                        result.stderr, protected_values=self._protected_values
+                    ),
+                },
+            )
         return result
 
     async def _raise_command_failure_error(
@@ -463,8 +478,12 @@ class BaseInstalledAgent(BaseAgent, ABC):
     ) -> None:
         """Publish redacted evidence and chain write failures under the command error."""
         redacted_command = redact_diagnostic(command)
-        redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
-        redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
+        redacted_tail = _command_output_tail(
+            result.stdout, protected_values=self._protected_values
+        )
+        redacted_err_tail = _command_output_tail(
+            result.stderr, protected_values=self._protected_values
+        )
         failure_path = self.logs_dir / "command-failures" / f"{uuid4().hex}.json"
         evidence_error: Exception | None = None
         try:
@@ -482,20 +501,21 @@ class BaseInstalledAgent(BaseAgent, ABC):
             )
         except Exception as error:
             evidence_error = error
-        self.logger.debug(
-            "Command failed",
-            extra={
-                "return_code": result.return_code,
-                "stdout": self._truncate_output(redacted_tail),
-                "stderr": self._truncate_output(redacted_err_tail),
-            },
-        )
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                "Command failed",
+                extra={
+                    "return_code": result.return_code,
+                    "stdout": redacted_tail,
+                    "stderr": redacted_err_tail,
+                },
+            )
         # Multi-step trials move the agent logs into the step directory.
         failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
         message = (
             f"Command failed (exit {result.return_code}): {redacted_command}\n"
-            f"stdout tail: {redacted_tail[-COMMAND_ERROR_TAIL:]}\n"
-            f"stderr tail: {redacted_err_tail[-COMMAND_ERROR_TAIL:]}\n"
+            f"stdout tail: {redacted_tail}\n"
+            f"stderr tail: {redacted_err_tail}\n"
             f"Full redacted output: {failure_relpath}"
         )
         if evidence_error is not None:
