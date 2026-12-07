@@ -117,6 +117,13 @@ trials:
   commit: 87b72cdc28
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.395
+  delta:
+  - 0.0008
+  steps: 39210
+  baseline: belay-X0281d1024-seed0 2.3942 (same commit, seed 0)
+  step_time_change: -4%
 - id: t006
   variant: all norms ungated (sublayer, embed, final)
   rung: competitive-d1280
