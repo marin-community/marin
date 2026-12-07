@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
-from evalrecords.records import RunStatus, read_record
+from evalrecords.records import RunStatus, ServingParams, read_record
 from marin.evaluation.runner import _record
 from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
@@ -297,7 +297,18 @@ def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_pa
     (batch,) = launch_plan.batches
     assert batch.max_concurrent == POLICY.evaluations_per_server
     (evaluation,) = batch.evaluations
-    record = read_record(_record(batch, evaluation.identity, RunStatus.SUCCEEDED, None, {}, {}, {}))
+    record = read_record(
+        _record(
+            batch,
+            evaluation.identity,
+            RunStatus.SUCCEEDED,
+            None,
+            {},
+            {},
+            {},
+            serving=ServingParams(max_model_len=qwen.serve.max_model_len, effective=True),
+        )
+    )
     write_archive(record.results_path, EVALUATIONS["math500"], context_window=qwen.serve.max_model_len)
     planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
     check = check_record(record, planned, POLICY, step_succeeded=True)

@@ -10,6 +10,7 @@ from evalrecords.policy_runs import (
     PolicyRunId,
     Verdict,
     curated_archive_problems,
+    effective_served_window,
     is_dirty_run,
     json_differences,
     short_json,
@@ -22,7 +23,7 @@ from evalrecords.records import (
     read_record,
     record_path,
 )
-from evalrecords.rollout_results import score_curated_record
+from evalrecords.rollout_results import archive_context_window, score_curated_record
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.evaluation.launch import POLICY_RECORDS_PREFIXES
@@ -95,6 +96,13 @@ def _record_problems(
             step_succeeded=step_succeeded,
         )
     )
+    if record.status is RunStatus.SUCCEEDED:
+        archive_window = archive_context_window(record.results_path)
+        served_window = effective_served_window(record)
+        if archive_window is None:
+            problems.append("archive has no run descriptor")
+        elif served_window is not None and archive_window != served_window:
+            problems.append(f"archive window {archive_window} differs from served window {served_window}")
     return tuple(problems)
 
 

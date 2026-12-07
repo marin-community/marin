@@ -16,6 +16,7 @@ from evalrecords.records import (
     PromptFormat,
     Provenance,
     RunStatus,
+    ServingParams,
     write_record,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
@@ -79,8 +80,10 @@ def write_policy_record(
     created_at: str = "2026-12-01T00:00:00+00:00",
     results_path: str | None = None,
     git_dirty: bool | None = None,
+    served_window: int | None = None,
 ) -> EvalRunRecord:
     """Write a real EvalRunRecord and optional StepStatus marker under ``planned.records_prefix``."""
+    window = planned.model.serve.max_model_len if served_window is None else served_window
     run_id = PolicyRunId.make(
         version=policy.version,
         model=planned.model.name,
@@ -100,6 +103,7 @@ def write_policy_record(
         eval=planned.eval_ref,
         hardware=HardwareRef(platform="gpu", accelerator="H100x4", region_or_cluster="cw-us-east-02a"),
         status=status,
+        serving=ServingParams(max_model_len=window, effective=window is not None),
         error=None if status is RunStatus.SUCCEEDED else "boom",
         results_path=results_path or prefix_join(planned.records_prefix, f"{run_id}/results"),
         metrics={},

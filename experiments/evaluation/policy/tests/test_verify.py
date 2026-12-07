@@ -73,8 +73,9 @@ def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
     [
         pytest.param("failed_status", "infra_failed", id="failed-status"),
         pytest.param("missing_step_marker", "step did not finish", id="missing-step-marker"),
-        pytest.param("missing_archive", "effective served context window", id="missing-archive"),
+        pytest.param("missing_archive", "run descriptor", id="missing-archive"),
         pytest.param("wrong_window", "server window", id="wrong-server-window"),
+        pytest.param("archive_window_mismatch", "archive window", id="archive-window-mismatch"),
         pytest.param("wrong_results_path", "archive path", id="foreign-results-path"),
         pytest.param("dirty_checkout", "uncommitted changes", id="dirty-checkout"),
     ],
@@ -93,9 +94,10 @@ def test_noncompliant_runs_report_problems(qwen, tmp_path, case, expected_fragme
         status=status,
         step_succeeded=(case != "missing_step_marker"),
         results_path=foreign_path,
+        served_window=32_768 if case == "wrong_window" else None,
     )
     if case not in {"failed_status", "missing_archive"}:
-        window = 32_768 if case == "wrong_window" else qwen.serve.max_model_len
+        window = 32_768 if case in {"wrong_window", "archive_window_mismatch"} else qwen.serve.max_model_len
         write_archive(record.results_path, EVALUATIONS["math500"], context_window=window)
     check = check_record(record, planned, POLICY, step_succeeded=(case != "missing_step_marker"))
     assert check.verdict is Verdict.INVALID
@@ -159,7 +161,7 @@ def test_check_record_rejects_served_window_below_protocol_even_when_model_len_u
     records = str(tmp_path / "records")
     native = replace(qwen, name="qwen-native", serve=replace(qwen.serve, max_model_len=None, auto_overrides=False))
     planned = plan_for(native, {"mrcr-32k"}, records_prefix=records, baseline=False)["mrcr-32k"]
-    record = write_policy_record(planned)
+    record = write_policy_record(planned, served_window=16_384)
     write_archive(record.results_path, EVALUATIONS["mrcr-32k"], context_window=16_384)
     check = check_record(record, planned, POLICY, step_succeeded=True)
     assert check.verdict is Verdict.INVALID

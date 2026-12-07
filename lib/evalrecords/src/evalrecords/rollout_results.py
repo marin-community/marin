@@ -24,7 +24,6 @@ from evalrecords.records import (
     MetricKind,
     PromptFormat,
     ResolvedEvaluationSelection,
-    ServingParams,
     TaskCoverage,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
@@ -358,6 +357,15 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
     return scores
 
 
+def archive_context_window(results_path: str) -> int | None:
+    """Return the positive integer context window recorded in ``results_path``'s run descriptor, or None."""
+    payload = ReadView(results_path).read_blob(RUN_OBJECT)
+    if payload is None:
+        return None
+    raw_window = json.loads(payload).get("config", {}).get("model", {}).get("context_window")
+    return raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
+
+
 def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     """Derive benchmark scores from one FineStore snapshot, leaving the producer record unchanged.
 
@@ -372,13 +380,6 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
         return record
     run = json.loads(payload)
     manifests = {entry["dataset"]: entry["manifest"] for entry in run["datasets"]}
-    raw_window = run.get("config", {}).get("model", {}).get("context_window")
-    archive_window = (
-        raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
-    )
-    serving = (record.serving or ServingParams()).model_copy(
-        update={"max_model_len": archive_window, "effective": archive_window is not None}
-    )
     scores = benchmark_scores(reader)
     metrics = {name: score.metrics for name, score in scores.items()}
     tasks = [
@@ -396,7 +397,6 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
             "metrics": metrics,
             "canonical_metrics": metrics,
             "coverage": {name: score.coverage for name, score in scores.items()},
-            "serving": serving,
             "evaluation": record.evaluation.model_copy(
                 update={
                     "tasks": tuple(tasks),
