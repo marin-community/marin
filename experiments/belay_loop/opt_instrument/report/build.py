@@ -83,8 +83,8 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
 # Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
-# AttnRes with two layers per block, the updated ladder. Pairs never mix ladders; the switch happens when all five new
-# controls have finished. d1280 r13946 counts for both.
+# AttnRes with two layers per block, a ladder update that was dropped (person, 2026-12-07 10:46; r14071 stopped).
+# Pairs never mix ladders. d1280 r13946 counts for both.
 CONTROLS = [("r14007", "speedrun, default v1, H100 (equal-time control) · 8 blocks", 3030),
             ("r13998", "speedrun, default v1, TPU (control for the TPU screens) · 8 blocks", 3030),
             ("r14006", "d512, default v1 · 8 blocks", 10767),
@@ -94,7 +94,7 @@ CONTROLS = [("r14007", "speedrun, default v1, H100 (equal-time control) · 8 blo
             ("r14064", "d512, default v1 · 2-layer blocks", 10767),
             ("r14065", "d768, default v1 · 2-layer blocks", 30389),
             ("r14067", "d1024, default v1 · 2-layer blocks", 39210),
-            ("r14071", "d1536, default v1 · 2-layer blocks", 35568)]
+            ("r14071", "d1536, default v1 · 2-layer blocks (stopped)", 35568)]
 STREAM_FILES = {"directions": "no runs yet (agent started 2026-12-06)"}
 # candidates that reach the ladder: {plain name: {rung: run id}}
 LADDER_CANDIDATES: dict = {}
@@ -297,9 +297,8 @@ def page_status(pdf):
              "  + OKLS / + Sparrow / + pre-norm / + Polar Express / + NorMuon / + ORCA = default v1 with that change to the",
              "      matrix direction only.   X0250, X0281, X0287v2 = earlier Belay ladder recipes (reference lines).",
              "  Paired gap last 20% = mean train-loss gap over the last 20% of training (amendment 1), next to every Paloma Δ.",
-             "  8 blocks = the ladder so far; 2-layer blocks = updated ladder (Block AttnRes, two layers per block; person's",
-             "      change of 2026-12-06). Every pair uses a control on its own ladder; the switch happens when all five new",
-             "      controls have finished. d1280 (one run) counts for both.",
+             "  8 blocks = the ladder; 2-layer blocks = the dropped ladder update (Block AttnRes, two layers per block; proposed",
+             "      2026-12-06, dropped 2026-12-07 10:46). Every pair uses a control on its own ladder. d1280 (one run) counts for both.",
              "  Outage restarts: arms restarted after the outages reopened their old W&B runs, which refused every step below",
              "      the old last step. Every figure reads such an arm from its finishing attempt only: the abandoned attempt's steps",
              "      are replaced by the finishing attempt's own record (10-step means) once the arm has finished; a running one",
@@ -520,15 +519,13 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
 
 
 def default_v1_ladders():
-    """(current, faded): default v1 per rung on each ladder. The 2-layer-block ladder becomes current only when every one
-    of its controls has finished (DECISIONS 16:35); until then the 8-block ladder is current and the new one is shown
-    faded as "in progress". Returns ((name, {rung: paloma}), (name, {rung: paloma}))."""
+    """(current, faded): default v1 per rung on each ladder. The 2-layer-block ladder was dropped (person, DECISIONS
+    2026-12-07 10:46; r14071 stopped), so the 8-block ladder stays current and the 2-layer runs are shown faded as a
+    record. Returns ((name, {rung: paloma}), (name, {rung: paloma}))."""
     old = {r: f for r, rid in LADDER_REFS["default_v1_runs"].items() if (f := final(R(rid)))}
     new_runs = LADDER_REFS["default_v1_runs_2layer"]
     new = {r: f for r, rid in new_runs.items() if (f := final(R(rid)))}
-    if len(new) == len(new_runs):
-        return ("default v1 (2-layer blocks)", new), ("default v1 (8 blocks, old ladder)", old)
-    return ("default v1 (8 blocks)", old), ("default v1 (2-layer blocks, in progress)", new)
+    return ("default v1 (8 blocks)", old), ("default v1 (2-layer blocks, dropped)", new)
 
 
 def page_ladder_paloma(pdf):
@@ -766,10 +763,10 @@ def main():
         page_pairs(pdf, D1536_PAIRS, "Ladder checks 2/2 · d1536 reference runs − default v1", "8-d1536.png",
                    ylim=None, total_steps=35568,
                    note="These fill the d1536 point of the CE plot (no extrapolation). About 50 h each on 32 H100.")  # 8
-        page_pairs(pdf, ladder_update_pairs(), "Ladder update · 2-layer blocks − 8 blocks", "8u-ladder-update.png",
+        page_pairs(pdf, ladder_update_pairs(), "Ladder update (dropped) · 2-layer blocks − 8 blocks", "8u-ladder-update.png",
                    by_fraction=True, ylim=(-0.03, 0.03), ladder="default v1",
-                   note="Same recipe, seed and steps; only the AttnRes block size changes (d1280 is the same model on both "
-                        "ladders). The ladder pages switch to 2-layer blocks once all of these have finished.")  # 8u
+                   note="DROPPED (person, 2026-12-07 10:46): a record, not a decision input; d1536 was stopped and the ladder "
+                        "stays on 8 blocks. Same recipe, seed and steps; only the AttnRes block size changes.")  # 8u
         page_ladder_paloma(pdf)                                                                # 9  Ladder 1/2
         page_ladder_ce(pdf)                                                                    # 10 Ladder 2/2 (CE)
         page_ladder(pdf)                                                                       # 10b issue-11785 CE figure
