@@ -37,7 +37,9 @@ import optax
 from jax import shard_map
 from jax.sharding import PartitionSpec, reshard
 
-from .cans import cans_inv_sqrt, exact_inv_sqrt
+import functools as _ft
+
+from .cans import CANS_SCHEDULES, cans_inv_sqrt, cans_inv_sqrt_delta, exact_inv_sqrt
 from .core import MM_MODES, Factors, check_ablate, direction, factor_update, roots, start_rows, warm_rows
 
 NORMS = ("sphere", "matrix")
@@ -122,16 +124,19 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
-    refresh_every: int = 1, balance: bool = False, expert_axis: str | None = "expert", exclude_axes=("replica_dcn",),
+    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, expert_axis: str | None = "expert", exclude_axes=("replica_dcn",),
     ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
-    shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release)."""
+    shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release).
+    ``cans_delta``: CANS with the shorter schedule for eigenvalue ratios down to ``cans_delta``
+    (``cans.CANS_SCHEDULES``; None: the release's 10 steps)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
-            and mm in MM_MODES and refresh_every >= 1):
+            and mm in MM_MODES and refresh_every >= 1
+            and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
-                         f"mm={mm!r} refresh_every={refresh_every}")
-    root_fn = ROOTS[root]
+                         f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r}")
+    root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta)
     check_ablate(tuple(ablate))
     kw = dict(ablate=tuple(ablate))  # benchmarks only (core.okls_update)
 

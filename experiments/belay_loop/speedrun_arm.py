@@ -1737,7 +1737,8 @@ OKLS_ENV = "OKLS"
 """Operator node okls (2026-12-06): ``OKLS=1`` replaces MuonH's Newton-Schulz direction with Tilde's Online
 KL-Shampoo (``matrix_direction=okls``); ``OKLS_BETA1``, ``OKLS_BETA2``, ``OKLS_EPS`` and ``OKLS_NORM`` set its knobs
 (unset: the release defaults); ``OKLS_IMPL=kernel``, ``OKLS_MM`` and ``OKLS_REFRESH`` select the batched kernel and its
-speed knobs (okls stage-1 step 1); ``OKLS_BALANCE=1`` the factor-scale gauge fix (kernel only). Unset OKLS adds
+speed knobs (okls stage-1 step 1); ``OKLS_BALANCE=1`` the factor-scale gauge fix and ``OKLS_CANS_DELTA`` the shorter
+root schedule (kernel only). Unset OKLS adds
 nothing."""
 
 
@@ -1753,7 +1754,8 @@ def okls_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]
     knobs = (("OKLS_BETA1", "okls_beta1", float, "b"), ("OKLS_BETA2", "okls_beta2", float, "s"),
              ("OKLS_EPS", "okls_eps", float, "e"), ("OKLS_NORM", "okls_norm", str, ""),
              ("OKLS_IMPL", "okls_impl", str, ""), ("OKLS_MM", "okls_mm", str, ""),
-             ("OKLS_REFRESH", "okls_refresh_every", int, "k"), ("OKLS_BALANCE", "okls_balance", _flag, "bal"))
+             ("OKLS_REFRESH", "okls_refresh_every", int, "k"), ("OKLS_BALANCE", "okls_balance", _flag, "bal"),
+             ("OKLS_CANS_DELTA", "okls_cans_delta", float, "cd"))
     if not env.get(OKLS_ENV):
         if any(env.get(k) for k, *_ in knobs):
             raise ValueError("OKLS_* knobs need OKLS=1")

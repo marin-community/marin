@@ -604,6 +604,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """okls kernel: recompute the inverse roots on every k-th update only (k = 1: every update, the release; kernel
     only). Changes the algorithm."""
     okls_balance: bool = False
+    okls_cans_delta: float | None = None
+    """okls kernel: CANS root schedule for eigenvalue ratios down to this (``okls_kernel.cans.CANS_SCHEDULES``: 1e-2 to
+    1e-6, 5 to 10 steps; None: the release's 10 steps; kernel only). Eigenvalues below it get a floored root."""
     """okls stability: rescale each matrix's factor pair to equal mean eigenvalues after every update (the direction
     is invariant to that ratio, which otherwise drifts toward the eps floor; kernel only)."""
     kls_norm: str = "matrix"
@@ -1054,7 +1057,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
-                    balance=self.okls_balance,
+                    balance=self.okls_balance, cans_delta=self.okls_cans_delta,
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1407,7 +1410,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and self.okls_norm in OKLS_NORMS and self.okls_impl in OKLS_IMPLS and self.okls_mm in MM_MODES
                     and self.okls_refresh_every >= 1
                     and (self.okls_impl == "kernel"
-                         or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance))):
+                         or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
+                             and self.okls_cans_delta is None))):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
                                  f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
                                  f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance}")

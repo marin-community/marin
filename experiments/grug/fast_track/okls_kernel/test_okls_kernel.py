@@ -350,3 +350,66 @@ def test_transform_conds_match_per_matrix_updates(refresh, balance):
             want, got = np.asarray(d, np.float64), _matrices(dirs[k])
             np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4 * max(np.abs(want).max(), 1e-30),
                                        err_msg=f"{k} step {count}")
+
+
+def test_cans_schedules_converge():
+    """Each ``CANS_SCHEDULES`` entry takes every eigenvalue ratio in [delta, 1] to |x - 1| <= 1e-3 (exact arithmetic,
+    scalar recursion), and the 1e-6 entry needs the release's 10 steps."""
+    from experiments.grug.fast_track.okls_kernel.cans import CANS_SCHEDULES
+
+    steps = {}
+    for delta, coeffs in CANS_SCHEDULES.items():
+        s = np.logspace(np.log10(delta), 0, 4001)
+        y, z = s.copy(), np.ones_like(s)
+        for a, b in coeffs:
+            x = z * y
+            y, z = a * y + b * y * x, a * z + b * x * z
+        assert np.max(np.abs(z * np.sqrt(s) - 1)) < 1e-3, delta  # the root itself
+        steps[delta] = len(coeffs)
+    assert steps == {1e-2: 5, 1e-3: 6, 1e-4: 7, 1e-5: 9, 1e-6: 10}
+
+
+@pytest.mark.parametrize("kappa,delta,tol", [(30, 1e-2, 1e-2), (1e2, 1e-3, 1e-2), (1e3, 1e-4, 1e-2),
+                                             (1e4, 1e-5, 1e-2)])
+def test_cans_delta_roots(kappa, delta, tol):
+    """fp16 GEMMs: a schedule that covers the spectrum (with the bound's overshoot) gives the root to the fp16 floor
+    (numpy emulation at 256 dims, 2026-12-06: 5e-4 to 4e-3, no worse than the release's 10 steps); eigenvalues far
+    below delta get a finite, floored root."""
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt, cans_inv_sqrt_delta
+
+    n = 48
+    q, _ = np.linalg.qr(np.random.default_rng(0).standard_normal((n, n)))
+    ev = np.logspace(0, -np.log10(kappa), n) * 0.5
+    s = jnp.asarray((q * ev) @ q.T, jnp.float32)[None]
+    exact = (q / np.sqrt(ev)) @ q.T
+    got = np.asarray(jax.jit(lambda x: cans_inv_sqrt_delta(x, delta))(s)[0], np.float64)
+    rel = np.linalg.norm(got - exact) / np.linalg.norm(exact)
+    release = np.asarray(jax.jit(cans_inv_sqrt)(s)[0], np.float64)
+    assert rel < tol and rel < 3 * np.linalg.norm(release - exact) / np.linalg.norm(exact) + 1e-3, rel
+    # far outside the schedule: finite, and no larger than the exact root (a floor, not a blow-up)
+    ev2 = ev.copy()
+    ev2[-1] = ev[0] * delta * 1e-3
+    s2 = jnp.asarray((q * ev2) @ q.T, jnp.float32)[None]
+    got2 = np.asarray(cans_inv_sqrt_delta(s2, delta)[0], np.float64)
+    assert np.all(np.isfinite(got2))
+    assert np.linalg.eigvalsh(0.5 * (got2 + got2.T)).max() <= 1.05 / np.sqrt(ev2[-1])
+
+
+def test_cans_delta_in_the_transform():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    params = _tree(jax.random.key(0))
+    base = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact")
+    short = okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_delta=1e-4)
+    sb, ss = base.init(params), short.init(params)
+    for step in range(3):
+        grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(70 + step), p.shape), params)
+        a, sb = jax.jit(base.update)(grads, sb, params)
+        b, ss = jax.jit(short.update)(grads, ss, params)
+        for k in params:
+            x, y = np.asarray(a[k], np.float64), np.asarray(b[k], np.float64)
+            assert np.linalg.norm(x - y) / np.linalg.norm(x) < CANS_TOL, (k, step)
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_delta=3e-4)  # no such schedule
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", cans_delta=1e-4)

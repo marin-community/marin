@@ -116,7 +116,7 @@ def _local(count, g, f: OKLSFactors, *, beta1: float, beta2: float, eps: float, 
 
 def scale_with_okls(
     *, beta1: float, beta2: float, eps: float, norm: str, exact_root: bool = False, impl: str = "release",
-    mm: str = "highest", refresh_every: int = 1, balance: bool = False,
+    mm: str = "highest", refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None,
 ) -> optax.GradientTransformation:
     """OKLS directions of every 2D/3D/4D leaf (the MuonH matrix groups); see the module docstring.
     ``exact_root`` (tests) takes S^-1/2 by eigh instead of the CANS iteration. ``impl="kernel"`` runs the same
@@ -132,10 +132,11 @@ def scale_with_okls(
         # okls_bench only (wrong results): OKLS_KERNEL_ABLATE=root,warm skips those parts to time them
         ablate = tuple(a for a in os.environ.get("OKLS_KERNEL_ABLATE", "").split(",") if a)
         return okls_directions(beta1=beta1, beta2=beta2, eps=eps, norm=norm, root="exact" if exact_root else "cans",
-                               mm=mm, refresh_every=refresh_every, balance=balance, expert_axis="expert",
+                               mm=mm, refresh_every=refresh_every, balance=balance, cans_delta=cans_delta,
+                               expert_axis="expert",
                                exclude_axes=("replica_dcn",), ablate=ablate)
-    if mm != "highest" or refresh_every != 1 or balance:
-        raise ValueError("mm, refresh_every and balance need impl=kernel")
+    if mm != "highest" or refresh_every != 1 or balance or cans_delta is not None:
+        raise ValueError("mm, refresh_every, balance and cans_delta need impl=kernel")
     root = _exact_inv_sqrt if exact_root else scaled_cans_coupled_ns
 
     def init(params):
