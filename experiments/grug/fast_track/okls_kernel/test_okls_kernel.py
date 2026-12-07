@@ -237,7 +237,7 @@ def test_bench_modes_agree():
     from experiments.grug.fast_track.okls_kernel import okls_directions
 
     shapes = parse_shapes("1x2x6x10,2@10x6,3x8x8")
-    assert shapes == [(1, 2, 6, 10), (10, 6), (10, 6), (3, 8, 8)] and len(parse_shapes("d512")) > 40
+    assert shapes == [(1, 2, 6, 10), (10, 6), (10, 6), (3, 8, 8)] and len(parse_shapes("d512")) == 40
     grads = [jax.random.normal(jax.random.key(i), s) for i, s in enumerate(shapes)]
     kw = dict(beta1=B1, beta2=B2, eps=EPS)
     a_tx, b_tx = per_leaf(**kw), okls_directions(**kw)
