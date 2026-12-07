@@ -723,7 +723,7 @@ class RecordingSnapshotClient:
     def __init__(self):
         self.snapshot_params = None
         self.sandbox_params = None
-        self.sandbox = SimpleNamespace(process=SimpleNamespace(exec=_provider_exec))
+        self.sandbox = SimpleNamespace(id="recording-sandbox", process=SimpleNamespace(exec=_provider_exec))
         self.closed = False
         self.snapshot = self
 
