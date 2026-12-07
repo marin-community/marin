@@ -175,3 +175,15 @@ st16 1.2737 vs e24 1.2464 (+0.027), st24 1.2830 vs e16 1.2588 (+0.024); naive cu
 - The specialist's advantage grows as the kept set shrinks; the 16-expert specialist (1.180) beats the 24-expert
   baseline (1.203). Aux 0.1 for 200 steps at 10%: math 1.1461 (+0.001), code 1.2236 (-0.008); weaker than the mask.
 - Compute equivalence: e96-p10 at 1.5x / 2x steps (4545 / 6060, midtrain from 3636 / 4848) midtraining now.
+
+### 2026-12-07 17:30 - Round sxm3 (math, 10% probe, hard mask): core-vs-sink ideas
+- Document sink experts (`sexpert_sink_groups`): non-S experts split into G groups; each training document may route
+  only to S + one random group, so document-specific learning lands in sinks and shared structure in S / attention /
+  shared experts (after "memorization sinks"). QB thresholds count each expert only on tokens allowed to use it
+  (per-(token, expert) weights). Runs: G=18 (16 sink experts/doc) and G=36 (8/doc) cut to 96; G=23 with S=16 cut to 16.
+- Whole-document S-only routing (`--sexpert-s-only-doc-frac` 0.25 / 0.5): every token of a sampled document routes to
+  S only, matching the post-cut condition better than per-token S-only.
+- Warmup-stable-decay (Larry): `--opt-set decay=606 --opt-set muonc_anneal_air=false` keeps LR and the LR-tied MuonC
+  decay at peak until the midtrain switch, then cosine over the 606 midtrain steps; matched pairs at 96 and 16 kept.
+- Compute equivalence: e96-p10 at 1.5x / 2x steps midtraining.
+- Ops: midtrains now launched from a registry (`pending.sh`), run by hand at each check.
