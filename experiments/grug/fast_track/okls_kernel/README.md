@@ -68,6 +68,12 @@ I, and OKLS becomes normalized momentum.
 | β2 .98 | 0.71 | 10^0.6 | 2.868 |
 | `eps=0, eps_rel=0.03` | — | 10^2.6 | 2.544 |
 | `eps=0, eps_rel=0.03`, β2 .98 | — | 10^2.3 | 2.762 |
+| `eps=0, eps_rel=0.03, warm_ridge=0` | — | 10^2.6 | **2.509** |
+| `eps=0, eps_rel=0.03, warm_ridge=0`, β2 .98 | — | 10^2.5 | **2.514** |
+
+Both slow modes are gone with `eps=0, eps_rel=0.03, warm_ridge=0`. It also preconditions from the first step (median
+condition number 10^3 at step 50 instead of 10^1.2), which helps early training. These are 800-step reads. A
+full-length check is pending.
 
 The options:
 - `eps_rel` takes every inverse root of S + eps_rel·(tr S / d)·I, a ridge relative to the factor's own mean eigenvalue.
