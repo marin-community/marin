@@ -1920,29 +1920,49 @@ def direction_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...],
     return extra, label, metrics
 
 
-ACT_GRAD_CLIP_ENVS = ("ACT_GRAD_CLIP", "ACT_GRAD_CLIP_SITES")
+ACT_GRAD_CLIP_ENVS = ("ACT_GRAD_CLIP", "ACT_GRAD_CLIP_SITES", "ACT_GRAD_CLIP_MODE", "ACT_GRAD_CLIP_BETA")
 """Operator-optimizer direction (2026-12-06): activation-gradient clipping (``model.act_grad_clip_k``). Unset adds
 nothing (run, label and tag exactly as before):
 - ``ACT_GRAD_CLIP`` k > 0: each token's activation gradient at a site is clipped to k x the batch's RMS token norm;
 - ``ACT_GRAD_CLIP_SITES`` ``blocks`` (default: every AttnRes block boundary and the embedding output) or
-  ``branches`` (also every attention / MLP sublayer input, ``act_grad_clip_branches``)."""
+  ``branches`` (also every attention / MLP sublayer input, ``act_grad_clip_branches``);
+- ``ACT_GRAD_CLIP_MODE`` (operator 2026-12-07) ``batch`` (default, as above), ``ema_token`` (each token against
+  k x an EMA across steps of the site's RMS) or ``ema_batch`` (the whole site scaled when its batch RMS exceeds
+  k x that EMA); ``act_grad_clip_mode``, label ``e`` / ``eb``;
+- ``ACT_GRAD_CLIP_BETA`` the EMA decay (default 0.99, ``act_grad_clip_ema_beta``; label ``b<beta>`` otherwise)."""
+
+_AGC_MODE_LABELS = {"batch": "", "ema_token": "e", "ema_batch": "eb"}
 
 
 def act_grad_clip_env(env=None) -> tuple[tuple[str, ...], str, dict]:
     """The model overrides, label suffix and arm-result metrics of ``ACT_GRAD_CLIP_ENVS``."""
     env = os.environ if env is None else env
     k_text, sites = env.get("ACT_GRAD_CLIP") or "", env.get("ACT_GRAD_CLIP_SITES") or ""
-    if sites and not k_text:
-        raise ValueError("ACT_GRAD_CLIP_SITES picks the act_grad_clip sites; it needs ACT_GRAD_CLIP")
+    mode, beta_text = env.get("ACT_GRAD_CLIP_MODE") or "batch", env.get("ACT_GRAD_CLIP_BETA") or ""
+    if (sites or mode != "batch" or beta_text) and not k_text:
+        raise ValueError("ACT_GRAD_CLIP_SITES / _MODE / _BETA shape act_grad_clip; they need ACT_GRAD_CLIP")
     if not k_text:
         return (), "", {}
     k = float(k_text)
     if not k > 0 or sites not in ("", "blocks", "branches"):
         raise ValueError(f"ACT_GRAD_CLIP must be > 0, ACT_GRAD_CLIP_SITES blocks or branches: {k_text!r}, {sites!r}")
+    if mode not in _AGC_MODE_LABELS:
+        raise ValueError(f"ACT_GRAD_CLIP_MODE must be one of {tuple(_AGC_MODE_LABELS)}, got {mode!r}")
+    beta = float(beta_text) if beta_text else 0.99
+    if beta_text and (mode == "batch" or not 0.0 < beta < 1.0):
+        raise ValueError(f"ACT_GRAD_CLIP_BETA is the ema modes' decay in (0, 1), got {beta_text!r} with mode {mode}")
     branches = sites == "branches"
-    model_sets = (f"act_grad_clip_k={k!r}", *(("act_grad_clip_branches=true",) if branches else ()))
-    label = f"-agc{k:g}" + ("br" if branches else "")
-    return model_sets, label, {"act_grad_clip_k": k, "act_grad_clip_branches": float(branches)}
+    model_sets = (
+        f"act_grad_clip_k={k!r}",
+        *(("act_grad_clip_branches=true",) if branches else ()),
+        *((f"act_grad_clip_mode={mode}",) if mode != "batch" else ()),
+        *((f"act_grad_clip_ema_beta={beta!r}",) if beta_text else ()),
+    )
+    label = f"-agc{k:g}" + _AGC_MODE_LABELS[mode] + (f"b{beta:g}" if beta_text else "") + ("br" if branches else "")
+    metrics = {"act_grad_clip_k": k, "act_grad_clip_branches": float(branches)}
+    if mode != "batch":
+        metrics.update(act_grad_clip_ema_batch=float(mode == "ema_batch"), act_grad_clip_ema_beta=beta)
+    return model_sets, label, metrics
 
 
 def ladder(args) -> None:
