@@ -55,10 +55,9 @@ The ungated [Snowball](../snowball_rl.py) and [Mochi](../mochi_rl.py) presets
 default to `snowball-100k@2026.11.25.1` for training and
 `eval-lite@2026.11.25.1` for held-out evaluation.
 
-The historical mixed release `snowball-100k-agentic@2026.11.19.2` contains
-100,000 one-turn tasks and 5,608 agentic tasks. It records the full EvalLite
-exclusion at `2026.11.17.1`. The current EvalLite-backed agentic presets require
-a new mixed selection built with the `2026.11.25.1` exclusion.
+The historical mixed release `snowball-100k-agentic@2026.11.19.2` records the
+full EvalLite exclusion at `2026.11.17.1`. The current EvalLite-backed agentic
+presets require a new mixed selection built with the `2026.11.25.1` exclusion.
 See the [historical experiment record](https://github.com/marin-community/marin/pull/11728)
 and the [selection rebuild instructions](../../../docs/references/task-curation.md#rebuild-a-snowball-training-selection).
 
