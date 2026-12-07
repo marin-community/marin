@@ -21,6 +21,15 @@ from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+# Authored setup scripts use Bash idioms (pipefail); run them in the image's Bash and
+# name the missing shell when an image ships only sh.
+_BASH_SETUP = (
+    "sh",
+    "-c",
+    'command -v bash >/dev/null 2>&1 || { echo "Environment setup requires bash in the task image" >&2; exit 127; }; '
+    'exec bash -c "$1"',
+    "task-setup",
+)
 
 
 def setup_commands(
@@ -33,7 +42,7 @@ def setup_commands(
     """Build setup commands in the machine workspace with its setup identity."""
     user = setup_user(spec)
     for script in requirements.setup_commands:
-        yield Command(("sh", "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+        yield Command((*_BASH_SETUP, script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:

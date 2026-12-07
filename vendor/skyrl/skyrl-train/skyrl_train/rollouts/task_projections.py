@@ -292,6 +292,7 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
+        rollouts = [with_timeout_failure(rollout, self.error_handling) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
@@ -312,7 +313,7 @@ class WholeTaskProjection:
             classes,
             metrics,
         )
-        _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
+        _attach_structural_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -329,6 +330,7 @@ class StepTaskProjection:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
+        rollouts = [with_timeout_failure(rollout, self.error_handling) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         samples = []
         decisions = []
@@ -362,7 +364,7 @@ class StepTaskProjection:
         batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
+        _attach_structural_violations(batch, samples, ends_attempt=final_steps)
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -588,18 +590,87 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     if not ends_attempt:
         return count
     earlier = rollout.conversations[:-1]
-    return count + sum(
-        step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps
+    return (
+        count
+        + rollout.earlier_reasoning_violations
+        + sum(step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps)
     )
 
 
-def _attach_reasoning_violations(
-    batch: TrajectoryBatch, rows: Sequence[TrainingRollout], ends_attempt: Sequence[bool]
+def _attach_structural_violations(
+    batch: TrajectoryBatch,
+    rows: Sequence[TrainingRollout],
+    ends_attempt: Sequence[bool],
 ) -> None:
     batch["reasoning_span_violations"] = [
         _reasoning_violation_count(row, last) for row, last in zip(rows, ends_attempt, strict=True)
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
+    if any(step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY) for row in rows for step in row.steps):
+        batch[CLOSURE_VIOLATIONS_KEY] = [
+            [
+                replace(
+                    StructuralViolation(**error),
+                    token_index=step.response_end + 1 - len(step.turn.response_token_ids) + error["token_index"],
+                )
+                for step in row.steps
+                for error in step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY, ())
+            ]
+            for row in rows
+        ]
+
+
+def _prompt_groups(
+    excluded: Sequence[bool],
+    batch: TrajectoryBatch,
+    rollouts: Sequence[TrainingRollout],
+    request: TaskRequestBatch,
+) -> list[list[bool]]:
+    """Group the final batch rows of each trajectory under the prompt that requested it.
+
+    A GRPO group holds every sample drawn from one prompt, so the mask
+    audit needs per-prompt groups of final rows, not per-trajectory step
+    groups. Prompts come from ``trajectory_ids`` when the request carries
+    them and from ``task_id`` otherwise, where one task's repeats form its
+    group. A prompt's repeats are always requested together — one
+    ``prepare_trajectory_request`` call repeats one row's uid into one
+    request batch — so a group never spans two request batches and summing
+    per-batch group counts is exact.
+    """
+    final_steps = batch.get("is_last_step") or [True] * len(excluded)
+    ids = batch.get("trajectory_ids") or request.trajectory_ids
+    prompts = (
+        [identifier.instance_id for identifier in ids] if ids is not None else [rollout.task_id for rollout in rollouts]
+    )
+    groups: dict[str, list[bool]] = {}
+    for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):
+        if last:
+            groups.setdefault(prompt, []).append(masked)
+    return [flags for _, flags in sorted(groups.items())]
+
+
+def _merge_timeout_audit(
+    metrics: dict[str, float], batch: TrajectoryBatch, excluded: Sequence[bool], final_steps: Sequence[bool]
+) -> None:
+    """Count classified (failed) timeouts and how many of them are masked."""
+    stop_reasons = batch.get("stop_reasons") or [None] * len(excluded)
+    # Only timeouts that failed grading are ever classified; passing timeouts
+    # keep their reward and never enter the masking audit. A final row is a
+    # failed timeout exactly when it carries the synthetic AgentTimeoutError
+    # identity that ``with_timeout_failure`` attached to the record.
+    identities = batch.get(ERROR_IDENTITIES_KEY) or [None] * len(excluded)
+    failed_timeouts = [
+        last
+        and identity is not None
+        and identity.exception_type == AGENT_TIMEOUT_ERROR
+        and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
+        for last, identity, stop in zip(final_steps, identities, stop_reasons, strict=True)
+    ]
+    masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, failed_timeouts, strict=True)]
+    # Counts only: rollout_counter_metrics sums this prefix across batches and
+    # derives the fraction from the summed counts.
+    metrics[MASKED_TIMEOUTS_METRIC] = float(sum(masked_timeouts))
+    metrics[TIMEOUTS_METRIC] = float(sum(failed_timeouts))
 
 
 def _prompt_groups(

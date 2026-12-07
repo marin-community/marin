@@ -21,7 +21,7 @@ from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskD
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
-from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
+from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader, TaskSpec
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
@@ -347,3 +347,84 @@ def fork_records(tmp_path):
         yield records
     finally:
         enabled = False
+
+
+def test_dataset_records_longest_prompt_for_the_plan_time_response_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 4)
+    rows = [
+        {
+            "prompt": [{"role": "user", "content": prompt}],
+            "env_class": "gsm8k",
+            "reward_spec": {"ground_truth": "0"},
+            "data_source": "fixture",
+            "teacher_route": "math",
+        }
+        for prompt in ("short question", "word " * 30, "word " * 90)
+    ]
+    path = tmp_path / "tasks.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    from skyrl_train.dataset.dataset import PromptDataset
+
+    # The stub tokenizer's length is the rendered string's character count.
+    dataset = PromptDataset([str(path)], _StubTokenizer(), 1000, num_workers=2)
+    assert dataset.prompts_dropped_too_long == 0
+    assert dataset.longest_prompt_tokens == len("word " * 90)
+    strict = PromptDataset([str(path)], _StubTokenizer(), 200, num_workers=2)
+    assert strict.prompts_dropped_too_long == 1
+    # The longest SURVIVING prompt is recorded, never a length the filter already dropped.
+    assert strict.longest_prompt_tokens == len("word " * 30)
+
+
+def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prompt():
+    from skyrl_train.config.driver_validation import validate_prompt_and_response_fit
+
+    def config(max_generate_length, max_input_length, max_model_len=None):
+        generator = OmegaConf.create(
+            {
+                "max_input_length": max_input_length,
+                "response_reserve_tokens": max_generate_length,
+                "engine_init_kwargs": {} if max_model_len is None else {"max_model_len": max_model_len},
+                "sampling_params": {"max_generate_length": max_generate_length},
+            }
+        )
+        return SimpleNamespace(generator=generator)
+
+    dataset = SimpleNamespace(longest_prompt_tokens=8)
+
+    # A plan whose cap plus the longest prompt fits is accepted.
+    validate_prompt_and_response_fit(config(24, 10), dataset, None)
+    # A serving window smaller than input plus cap rejects the plan with the measured numbers.
+    with pytest.raises(ValueError, match="8 tokens"):
+        validate_prompt_and_response_fit(config(24, 10, max_model_len=30), dataset, None)
+    # The fitted plan from the first case still fits an exactly sufficient model limit.
+    validate_prompt_and_response_fit(config(24, 10, max_model_len=32), dataset, None)
+
+
+def test_family_exclusions_skip_cached_rows_and_preserve_original_task_identity(prepared_selection):
+    cache, configs = prepared_selection
+    rows = pq.read_table(cache.path)
+    tasks = [TaskSpec.model_validate_json(document) for document in rows.column(TASK_SPEC_COLUMN).to_pylist()]
+    write_selection_panel(Path(cache.path).parent, tasks, "fixture", "2026.11.19.1",
+                          lambda task: {"family": "math_tir" if task.id == "fixture:1" else "keep"})
+    rows = rows.set_column(rows.schema.get_field_index(FAMILY_COLUMN), FAMILY_COLUMN, pa.array(["keep", "math_tir", "keep"]))
+    pq.write_table(rows, cache.path)
+    source = {cache.path: ("s3://fixture/selection/train.parquet", cache.identity)}
+    full = SourceTaskDataset(
+        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs,
+        prepared_cache=cache, input_artifacts=source, num_workers=1,
+    )
+    config = get_default_config()
+    config.trainer.max_prompt_length = 1000
+    OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
+    OmegaConf.update(config, "runtime.input_artifacts", source, force_add=True)
+    OmegaConf.update(config, "runtime.input_excluded_families", {cache.path: ["math_tir"]}, force_add=True)
+    selected = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])
+    assert [selected.label(i) for i in range(len(selected))] == ["fixture:4", "fixture:3"]
+    selected_inputs = selected.collate_fn(list(selected))
+    full_inputs = full.collate_fn(list(full))
+    assert [(item["input"].spec, item["input"].metadata.evaluation_identity) for item in selected_inputs] == [
+        (full_inputs[index]["input"].spec, full_inputs[index]["input"].metadata.evaluation_identity) for index in (0, 2)
+    ]
+    assert [(item["input"].input_row.uri, item["input"].input_row.index) for item in selected_inputs] == [
+        ("s3://fixture/selection/train.parquet", 0), ("s3://fixture/selection/train.parquet", 2),
+    ]

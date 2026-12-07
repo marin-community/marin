@@ -42,3 +42,15 @@ def runtime_profile_for_strategy(
 def task_setup_command(profile: RuntimeProfile) -> str:
     """Return the Iris setup invocation for the selected frozen profile."""
     return shlex.join(("bash", f"{MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh", profile.value))
+
+
+def local_sandbox_preflight_script() -> str:
+    """Require the pinned image's LOCAL toolchain before starting Ray workers."""
+    return """set -eu
+for tool in bwrap skopeo umoci; do
+  command -v "$tool" >/dev/null || {
+    echo "LOCAL sandbox toolchain is incomplete: missing $tool in the task image" >&2
+    exit 1
+  }
+done
+"""

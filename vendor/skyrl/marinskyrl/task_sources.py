@@ -68,6 +68,7 @@ class DirectoryDataSource:
     identity: str
     local_path: str
     relative_path: str
+    excluded_families: tuple[str, ...] = ()
     kind: Literal[DataSourceKind.DIRECTORY] = DataSourceKind.DIRECTORY
 
     def resolved_path(self) -> str:
@@ -118,6 +119,7 @@ def data_source(value: Mapping[str, Any]) -> DataSource:
     except KeyError as error:
         raise ValueError("Data source requires a kind") from error
     if kind is DataSourceKind.DIRECTORY:
+        fields["excluded_families"] = tuple(fields.get("excluded_families", ()))
         return DirectoryDataSource(kind=kind, **fields)
 
     selection_value = fields.pop("selection")

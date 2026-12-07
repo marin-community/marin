@@ -385,6 +385,8 @@ generator:
   inference_engine_mp_backend: false
   n_samples_per_prompt: 5
   max_input_length: ${trainer.max_prompt_length}
+  # Minimum response room after a prompt; authored ContextBudget limits derive this value.
+  response_reserve_tokens: ${generator.sampling_params.max_generate_length}
   vllm_v1_disable_multiproc: true
   enable_prefix_caching: true
   enable_chunked_prefill: true
@@ -508,6 +510,14 @@ generator:
       # `rollout` subtracts it once from the reward. `marker` subtracts it from the loop credit at the token
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
+    closure_compiler:
+      # Failed-only token penalties; max_penalty=0 collects diagnostics without charging them.
+      enabled: false
+      markup_weight: 0.25
+      json_weight: 0.25
+      schema_weight: 0.15
+      stray_weight: 0.1
+      max_penalty: 1.0
 
   # Sampled export for static preference pairs.
   trajectory_retention:
@@ -562,6 +572,7 @@ trajectory_runner:
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.
+    max_retained_trace_bytes: 17179869184 # Hard per-worker evidence budget; exceeding it fails the run.
     progress_timeout_seconds: 21600 # fail a worker's requests when none of them completes for this long
     # Zero starts workers together; a positive interval staggers their imports and tokenizer loads.
     start_interval_seconds: 0.0

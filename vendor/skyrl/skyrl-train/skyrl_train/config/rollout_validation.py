@@ -10,6 +10,7 @@ from marinskyrl.runtime_options import WeightSyncTransport
 
 GROUPS_PER_FAMILY_KEY = "trainer.rollout_buffer.groups_per_family"
 FAMILY_COLUMN = "family"
+TASK_SPEC_COLUMN = "task_spec"
 SPARE_PROMPTS_PER_POOL = 1
 
 

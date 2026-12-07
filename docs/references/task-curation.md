@@ -164,6 +164,9 @@ Omit `--run` to print the artifact and its dependencies. Source IDs in the recip
 must all be present in the campaign or saved corpus. Optional `source_limits`
 must cover every source and sum to each family quota. Changing quotas, the seed,
 source artifacts, the source allowlist or the heldout input requires a new recipe version.
+Set a family's `family_limits` value to `null` to retain every eligible task after
+exclusions and deduplication. This mode does not combine with `source_limits`.
+The summary's `training_family_counts` records the actual written pool sizes.
 The output lives under the active artifact root at
 `rl-data/task-selection/<name>/<version>`; `--cache-dir` selects a local root.
 
@@ -705,7 +708,8 @@ preservation contract and must be deferred by the converter.
 not prove the artifact stages them. Run the lowered spec's own
 `environment_requirements.setup_commands` in its declared base image, with its
 resources installed under `/setup_files`, then compare the files it writes at the
-native recipe's `COPY` destinations against the same expectation set. A spec that
+native recipe's `COPY` destinations against the same expectation set. Setup scripts
+run verbatim under Bash; the task image must provide `bash` on `PATH`. A spec that
 declares no setup commands reports `no_setup_commands` rather than passing: a hook
 the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
