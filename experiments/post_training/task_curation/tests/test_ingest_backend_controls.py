@@ -197,7 +197,7 @@ class SimTaskMachineFactory:
         return None
 
     async def create(self, spec: MachineSpec):
-        return await ShellSimMachineFactory().create(replace(spec, source=PackageSpec()))
+        return await ShellSimMachineFactory().create(replace(spec, source=PackageSpec(), cpus=None))
 
 
 class SimTaskMachines:
@@ -274,6 +274,18 @@ def test_task_machine_controls_grade_the_oracle_and_the_fresh_noop(monkeypatch):
     controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
     checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
     assert sim.started == 2  # the oracle grading bridges one machine; the noop uses a fresh one
+    assert {check.check: check.status for check in checks} == {"golden": CheckStatus.PASS, "empty": CheckStatus.PASS}
+
+
+def test_collect_grader_controls_use_the_declared_shellsim_actor():
+    task = collect_grader_task()
+    actor = EnvironmentRequirements(
+        package_spec=PackageSpec(), command_semantics=CommandSemantics.SHELL_SIMULATOR, working_directory="/app"
+    )
+    task = task.model_copy(update={"environment_requirements": actor})
+    controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
+    machines = backend.CampaignMachines(image_factory=SimTaskMachineFactory())
+    _, checks = sampled_task_controls(task, controls, machines)
     assert {check.check: check.status for check in checks} == {"golden": CheckStatus.PASS, "empty": CheckStatus.PASS}
 
 
