@@ -1,20 +1,28 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Inverse square roots of batched SPD matrices for OKLS.
+"""Inverse square roots of batched symmetric positive semi-definite matrices.
 
-``cans_inv_sqrt``: the tilde-research release's scaled CANS coupled Newton-Schulz iteration (CANS polynomials of
-arXiv:2506.10935, 10 steps, fp16 GEMMs with fp32 accumulation, spectrum scaled by a strict upper bound on the largest
-eigenvalue: min(Wolkowicz-Styan, Minc-Sainte-Marie)). ``exact_inv_sqrt``: eigh (tests, references).
+``cans_inv_sqrt(s, delta)`` runs the coupled Newton-Schulz iteration for S^-1/2 with one polynomial per step, in the
+spirit of Chebyshev-accelerated Newton-Schulz (CANS, arXiv:2506.10935). With the spectrum scaled into (0, 1] by an
+upper bound L on the largest eigenvalue, Y_0 = S / L and Z_0 = I, each step k takes
 
-``cans_inv_sqrt_delta(s, delta)``: the same coupled iteration with a schedule for the spectrum the matrices actually
-have. The release's 10 steps are what eigenvalue ratios down to delta = lambda_min / (1.01 x the bound) = 1e-6 need:
-in exact arithmetic they reach 3e-5 there and fail below (2e-1 at 1e-7). A narrower spectrum needs fewer steps, and
-the fp16 GEMMs cap the root's accuracy at 0.15-0.3% (256-512 dims) anyway, so ``CANS_SCHEDULES`` holds greedy
-minimax schedules (each step's p(x) = a + b x minimizes max |1 - x p(x)^2| on the current interval, which reproduces
-the release's 10 steps at 1e-6) run to |x - 1| <= 1e-3 on [delta, 1]: 5 steps for delta = 1e-2, 6 for 1e-3, 7 for
-1e-4, 9 for 1e-5, 10 for 1e-6. Eigenvalues below delta * bound do not converge: their root stays below
-(delta * bound)^-1/2 times a constant, a relative floor like a relative eps.
+    X_k = Z_k Y_k,   Y_{k+1} = Y_k p_k(X_k),   Z_{k+1} = p_k(X_k) Z_k,   p_k(x) = a_k + b_k x,
+
+so that Z_k -> (S / L)^-1/2 and the root is Z_K / sqrt(L). On an eigenvalue s every step maps x = s z^2 to
+x p(x)^2; ``CANS_SCHEDULES[delta]`` holds greedy minimax schedules: each step's (a, b) minimizes max |1 - x p(x)^2|
+over the interval the previous steps leave, starting from [delta, 1], until |x - 1| <= 1e-3. They take 5 steps for
+delta = 1e-2, 6 for 1e-3, 7 for 1e-4, 9 for 1e-5 and 10 for 1e-6 (generated offline, 2026-12-06;
+``test_cans_schedules_converge`` checks them). Eigenvalues below delta L do not converge: their root stays below a
+constant times (delta L)^-1/2, a relative floor.
+
+``gemm="fp16"``: Y and Z are kept in float32 and every GEMM runs on float16 copies with float32 accumulation, each
+copy scaled so its largest possible eigenvalue (from the scalar recursion, ``_schedule_bounds``) maps to 2^14, well
+inside float16's range. ``gemm="tf32"``: plain float32 matrices with TF32 tensor-core GEMMs (float16's 10-bit
+mantissa, float32's range), so no copies and no scales.
+
+``lambda_max_bound`` gives L: the smaller of two classical bounds, Wolkowicz-Styan and the Collatz-Wielandt bound of
+|S|. ``exact_inv_sqrt``: eigh, for tests and references.
 """
 
 from __future__ import annotations
@@ -26,46 +34,9 @@ import jax.numpy as jnp
 import numpy as np
 
 _HI = jax.lax.Precision.HIGHEST
+_M = 16384.0  # 2^14: the fp16 operands' largest eigenvalue, with 4x headroom below float16's max (65504)
 
-# ──────────── CANS polynomial coefficients (arXiv:2506.10935), as the release ────────────
-CANS_COEFFS = [
-    (5.182503604966906, -5.178098480082684),
-    (2.586120737395915, -0.6479542005271643),
-    (2.567364126726186, -0.6454968804392178),
-    (2.520560084348265, -0.6393528082067044),
-    (2.410759275435182, -0.6248683598710716),
-    (2.1883348130094173, -0.5952022073798908),
-    (1.8595760874873613, -0.5504490972723968),
-    (1.589020160467417, -0.5126569802066718),
-    (1.5051653981684994, -0.5007377068751799),
-    (1.5, -0.5),
-]
-_M = 16384.0
-_Z_MAX = [1.0, 5.183, 13.403, 34.409, 86.731, 209.09, 457.55, 850.85, 1352.0, 2035.0, 3052.5]
-_Y_MAX = [1.0, 1.297, 1.726, 1.473, 1.545, 1.415, 1.273, 1.148, 1.0, 1.0, 1.0]
-_P_MAX = [1.0, 3.98, 3.95, 3.88, 3.71, 3.32, 2.60, 1.73, 1.15, 1.008, 1.0]
-_S_Z = [_M / z for z in _Z_MAX]
-_S_Y = [_M / y for y in _Y_MAX]
-_S_P = [_M / p for p in _P_MAX]
-_ALPHA_Y_0 = CANS_COEFFS[0][1] * _S_Y[1] / (_S_Y[0] ** 2)
-_BETA_Y_0 = CANS_COEFFS[0][0] * _S_Y[1] / _S_Y[0]
-_Z_SCALE_0 = CANS_COEFFS[0][1] * _S_Z[1] / _S_Y[0]
-_Z_DIAG_ADD_0 = CANS_COEFFS[0][0] * _S_Z[1]
-_ALPHA_P, _ALPHA_Y, _BETA_Y, _ALPHA_Z, _BETA_Z = [], [], [], [], []
-for _k in range(1, 10):
-    _a, _b = CANS_COEFFS[_k]
-    _ALPHA_P.append(_S_P[_k] / (_S_Z[_k] * _S_Y[_k]))
-    _ALPHA_Y.append(_b * _S_Y[_k + 1] / (_S_Y[_k] * _S_P[_k]))
-    _BETA_Y.append(_a * _S_Y[_k + 1] / _S_Y[_k])
-    _ALPHA_Z.append(_b * _S_Z[_k + 1] / (_S_Z[_k] * _S_P[_k]))
-    _BETA_Z.append(_a * _S_Z[_k + 1] / _S_Z[_k])
-_ALPHA_Z[8] /= _S_Z[10]
-_BETA_Z[8] /= _S_Z[10]
-_F32_MAX = float(np.finfo(np.float32).max)
-
-
-# greedy minimax schedules (see the module docstring), generated offline with scipy (2026-12-06); |x - 1| <= 1e-3 on
-# [delta, 1] in exact arithmetic (``test_cans_schedules_converge`` checks this with numpy)
+# greedy minimax schedules (see the module docstring); |x - 1| <= 1e-3 on [delta, 1] in exact arithmetic
 CANS_SCHEDULES = {
     0.01: ((3.3877380183694608, -3.052016232765291), (2.0689120400931325, -0.8406076014062962), (1.6525360807714766, -0.5843488556710571), (1.508528848339515, -0.5045992603957962), (1.5000252511561312, -0.5000135968359729),),  # 5 steps, |x-1| <= 2.3e-05 on [delta, 1]
     0.001: ((3.60399305583968, -3.4901351563248566), (2.4511493636744133, -1.1345304885135794), (2.1683954655650317, -0.9092976672293511), (1.7303858718457108, -0.629170682590762), (1.5201528292092708, -0.5108895510391877), (1.500141540058896, -0.5000762157502573),),  # 6 steps, |x-1| <= 1.3e-04 on [delta, 1]
@@ -76,8 +47,8 @@ CANS_SCHEDULES = {
 
 
 def _schedule_bounds(coeffs):
-    """Per step k, bounds on the spectra of Y_k, Z_k and X_k = Z_k Y_k over eigenvalues s in [0, 1] (scalar
-    recursion), for the fp16 scales: each fp16 operand is scaled so its largest eigenvalue maps to _M."""
+    """Per step k, bounds on the spectra of Y_k, Z_k and X_k = Z_k Y_k over eigenvalues s in [0, 1] (the scalar
+    recursion), for the fp16 scales."""
     s = np.concatenate([[0.0], np.logspace(-14, 0, 6001)])
     y, z = s.copy(), np.ones_like(s)
     out = []
@@ -89,6 +60,7 @@ def _schedule_bounds(coeffs):
 
 
 _BOUNDS = {d: _schedule_bounds(c) for d, c in CANS_SCHEDULES.items()}
+CANS_GEMMS = ("fp16", "tf32")
 
 
 def _t(x):
@@ -100,12 +72,12 @@ def _mm(a, b):
 
 
 def _hmm(a, b):
-    """fp16 x fp16 GEMM with fp32 accumulation (torch.baddbmm(..., out_dtype=float32))."""
+    """fp16 x fp16 GEMM with fp32 accumulation."""
     return jnp.matmul(a, b, preferred_element_type=jnp.float32)
 
 
-def _diag(x):
-    return jnp.diagonal(x, axis1=-2, axis2=-1)
+def _tf32(a, b):
+    return jnp.matmul(a, b, precision=jax.lax.DotAlgorithmPreset.TF32_TF32_F32, preferred_element_type=jnp.float32)
 
 
 def _add_diag(x, v):
@@ -114,64 +86,39 @@ def _add_diag(x, v):
     return x + jnp.asarray(v, x.dtype)[..., None, None] * eye if jnp.ndim(v) else x + v * eye
 
 
-def _estimate_max_eigenvalue(a):
-    """Strict upper bound on the largest eigenvalue: min(Wolkowicz-Styan, Minc-Sainte-Marie), as the release."""
+def lambda_max_bound(a):
+    """An upper bound on the largest eigenvalue of each symmetric matrix of the batch ``a`` (n x n): the smaller of
+
+    - Wolkowicz-Styan (1980): m + s sqrt(n - 1), with m = tr(a) / n and s^2 = tr(a^2) / n - m^2;
+    - Collatz-Wielandt for the entrywise |a| with the positive vector d = |a| 1: max_i (|a| d)_i / d_i, which bounds
+      the spectral radius of |a| and so every eigenvalue of a.
+
+    The matrix is first divided by its largest absolute entry, so the squares and sums stay in float32's range. An
+    all-zero matrix gives 0."""
     n = a.shape[-1]
-    diag = _diag(a)
-    c = jnp.maximum(jnp.max(jnp.abs(diag), axis=-1) * (n / math.sqrt(_F32_MAX)), 1e-30)
-    c_inv = 1.0 / c
-    abs_s = jnp.abs(a * c_inv[..., None, None])
-    m_s = jnp.sum(diag, axis=-1) * (c_inv / n)
-    f_s_n = jnp.sqrt(jnp.sum(jnp.square(abs_s), axis=(-2, -1))) * (1.0 / math.sqrt(n))
-    s_s = jnp.sqrt(jnp.maximum((f_s_n + m_s) * (f_s_n - m_s), 0.0))
-    ws = c * (m_s + s_s * math.sqrt(n - 1))
-    d_s = jnp.maximum(jnp.sum(abs_s, axis=-1), 1e-12)
-    y_s = jnp.einsum("...ij,...j->...i", abs_s, d_s, precision=_HI)
-    minc = c * jnp.max(y_s / d_s, axis=-1)
-    return jnp.minimum(ws, minc)
+    scale = jnp.max(jnp.abs(a), axis=(-2, -1))
+    x = a / jnp.maximum(scale, 1e-30)[..., None, None]
+    mean = jnp.trace(x, axis1=-2, axis2=-1) / n
+    spread = jnp.sqrt(jnp.maximum(jnp.sum(jnp.square(x), axis=(-2, -1)) / n - jnp.square(mean), 0.0))
+    ws = mean + spread * math.sqrt(max(n - 1, 0))
+    ax = jnp.abs(x)
+    d = jnp.sum(ax, axis=-1)
+    ratio = jnp.einsum("...ij,...j->...i", ax, d, precision=_HI) / jnp.maximum(d, 1e-30)
+    cw = jnp.max(ratio, axis=-1)
+    return scale * jnp.minimum(ws, cw)
 
 
-def cans_inv_sqrt(s):
-    """S^-1/2 of SPD ``s`` (batched): the release's 10-step coupled Newton-Schulz with CANS polynomials."""
-    s = s.astype(jnp.float32)
-    # floored: an all-zero factor (a matrix still waiting for its first nonzero gradient, a padding row) then gives
-    # finite roots (eigenvalue 0 is inside the iteration's scaled range) instead of 0/0
-    lmax = jnp.maximum(_estimate_max_eigenvalue(s) * 1.01, 1e-30)
-    y = s * (_S_Y[0] / lmax)[..., None, None]
-    z = _add_diag(y * _Z_SCALE_0, _Z_DIAG_ADD_0)
-    yh = y.astype(jnp.float16)
-    y = _BETA_Y_0 * y + _ALPHA_Y_0 * _hmm(yh, yh)
-    for k in range(8):
-        yh, zh = y.astype(jnp.float16), z.astype(jnp.float16)
-        ph = (_ALPHA_P[k] * _hmm(zh, yh)).astype(jnp.float16)
-        y, z = _BETA_Y[k] * y + _ALPHA_Y[k] * _hmm(yh, ph), _BETA_Z[k] * z + _ALPHA_Z[k] * _hmm(ph, zh)
-    yh, zh = y.astype(jnp.float16), z.astype(jnp.float16)
-    ph = (_ALPHA_P[8] * _hmm(zh, yh)).astype(jnp.float16)
-    w = (_BETA_Z[8] * z + _ALPHA_Z[8] * _hmm(ph, zh)) * jax.lax.rsqrt(lmax)[..., None, None]
-    return 0.5 * (w + _t(w))
-
-
-CANS_GEMMS = ("fp16", "tf32")
-
-
-def _tf32(a, b):
-    return jnp.matmul(a, b, precision=jax.lax.DotAlgorithmPreset.TF32_TF32_F32, preferred_element_type=jnp.float32)
-
-
-def cans_inv_sqrt_delta(s, delta: float, gemm: str = "fp16"):
-    """S^-1/2 of SPD ``s`` (batched) by the coupled iteration with the ``CANS_SCHEDULES[delta]`` schedule.
-
-    ``gemm="fp16"``: the release's precision layout (fp32 Y and Z, the identity part of each step in fp32, fp16 GEMM
-    operands scaled to the step's spectral bound, fp32 accumulation). ``"tf32"``: the same steps as plain fp32
-    matrices with TF32 tensor-core GEMMs (fp16's 10-bit mantissa, fp32's range): no fp16 copies, no scales, so no
-    convert passes (5.6 of the fp16 kernel's ~18 ms on GB200, r14190); a numpy emulation at 256 dims gives the fp16
-    path's accuracy (5e-4 to 5e-3 for kappa 1e2 to 1e5 at the matching delta)."""
+def cans_inv_sqrt(s, delta: float = 1e-6, gemm: str = "fp16"):
+    """S^-1/2 of the batch ``s`` by the coupled iteration with the ``CANS_SCHEDULES[delta]`` schedule (module
+    docstring); ``gemm`` is ``fp16`` or ``tf32``. The result is symmetrized."""
     if delta not in CANS_SCHEDULES or gemm not in CANS_GEMMS:
         raise ValueError(f"cans delta must be one of {sorted(CANS_SCHEDULES)} and gemm one of {CANS_GEMMS}, "
                          f"got {delta!r}, {gemm!r}")
     coeffs, bounds = CANS_SCHEDULES[delta], _BOUNDS[delta]
     s = s.astype(jnp.float32)
-    lmax = jnp.maximum(_estimate_max_eigenvalue(s) * 1.01, 1e-30)
+    # floored: an all-zero factor (a matrix still waiting for its first nonzero gradient, a padding row) then gets
+    # finite roots (eigenvalue 0 is inside the scaled range) instead of 0/0
+    lmax = jnp.maximum(lambda_max_bound(s) * 1.01, 1e-30)
     y = s * (1.0 / lmax)[..., None, None]
     z = None  # identity
     last = len(coeffs) - 1
@@ -209,3 +156,6 @@ def cans_inv_sqrt_delta(s, delta: float, gemm: str = "fp16"):
 def exact_inv_sqrt(s):
     w, v = jnp.linalg.eigh(0.5 * (s + _t(s)))
     return _mm(v * jax.lax.rsqrt(jnp.maximum(w, 1e-30))[..., None, :], _t(v))
+
+
+__all__ = ["CANS_GEMMS", "CANS_SCHEDULES", "cans_inv_sqrt", "exact_inv_sqrt", "lambda_max_bound"]

@@ -10,14 +10,14 @@ batches Shampoo's blocks the same way). Two kinds of bucket:
 
 - replicated leaves: the bucket's rows are padded to a multiple of the device count and split across the devices
   (``shard_axes``, every mesh axis of size > 1 but ``exclude_axes``); each device updates its rows only, and the
-  directions are all-gathered back. The release port computed every such root on every device.
+  directions are all-gathered back, so no device computes every root.
 - leaves sharded over ``expert_axis`` on dim 1 (4D (L, E, m, n) expert banks): each device updates its own experts
   inside one ``shard_map``, every same-shape bank of the bucket together.
 
 The update runs in phases over all buckets (``core``: warm start, factor update, roots, direction), and its two
 data-dependent branches, the warm start (any matrix's first nonzero gradient) and the ``refresh_every`` roots, are
 one ``lax.cond`` each around every bucket: on GPU a cond's predicate is read by the host, which stalls the launch
-pipeline, and one cond per bucket cost 3.7 ms of a 59 ms update (GB200 r14100).
+pipeline, and one cond per bucket cost 3.7 ms of a 59 ms update on GB200.
 
 The state (momentum, factors, roots) lives in the bucket layout, sharded as the work is, so no state moves between
 steps. ``norm="matrix"`` rescales each matrix's direction to |D|_F = sqrt(n) (n its fan-out: Muon's norm);
@@ -39,7 +39,7 @@ from jax.sharding import PartitionSpec, reshard
 
 import functools as _ft
 
-from .cans import CANS_GEMMS, CANS_SCHEDULES, cans_inv_sqrt, cans_inv_sqrt_delta, exact_inv_sqrt
+from .cans import CANS_GEMMS, CANS_SCHEDULES, cans_inv_sqrt, exact_inv_sqrt
 from .core import MM_MODES, Factors, check_ablate, direction, factor_update, newton_schulz, relative_ridge, roots, start_rows, warm_rows
 
 NORMS = ("sphere", "matrix")
@@ -114,7 +114,7 @@ def _matrix_norm(d, piece: Piece):
     return d * (target / jnp.maximum(jnp.sqrt(jnp.sum(jnp.square(d), axis=(-2, -1), keepdims=True)), 1e-30))
 
 
-def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
+def default_shard_axes(mesh, exclude_axes=()) -> tuple:
     """Mesh axes of size > 1 but ``exclude_axes`` (those, if every axis > 1 is excluded)."""
     if mesh is None or mesh.empty:
         return ()
@@ -125,29 +125,27 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
-    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, cans_gemm: str = "fp16",
+    refresh_every: int = 1, balance: bool = False, cans_delta: float = 1e-6, cans_gemm: str = "fp16",
     post: str = "none", eps_rel: float = 0.0, warm_ridge: float = 1.0,
-    ns_coeffs: tuple = (), expert_axis: str | None = "expert", exclude_axes=("replica_dcn",), ablate: tuple = (),
+    ns_coeffs: tuple = (), expert_axis: str | None = "expert", exclude_axes=(), ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
-    shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release).
-    ``cans_delta``: CANS with the shorter schedule for eigenvalue ratios down to ``cans_delta``
-    (``cans.CANS_SCHEDULES``; None: the release's 10 steps); ``cans_gemm="tf32"`` runs those steps with TF32 GEMMs
-    (needs ``cans_delta``). ``post="ns"``: Muon's Newton-Schulz on each OKLS
-    direction with the per-step ``ns_coeffs`` ((a, b, c), ...) (variant B2; ``core.newton_schulz``). ``eps_rel``: every
-    root (warm start and refresh) is taken of S + eps_rel (tr S / d) I (``core.relative_ridge``; 0: the release); it
-    turns ``balance`` on. ``warm_ridge``: the warm start's isotropic term (``core``; 1: the release; 0 needs eps_rel)."""
+    shards dim 1 of 4D expert banks (None: no such leaves); ``exclude_axes`` names mesh axes the replicated buckets
+    are not split over (for example a slow cross-host axis). ``balance``: see ``core``. ``root="cans"`` takes the
+    roots by the coupled iteration with the ``cans.CANS_SCHEDULES[cans_delta]`` schedule (10 steps at the default
+    1e-6, 7 at 1e-4) and ``cans_gemm`` (``fp16`` or ``tf32``) GEMMs; ``root="exact"`` by eigh. ``post="ns"``: Muon's
+    Newton-Schulz on each OKLS direction with the per-step ``ns_coeffs`` ((a, b, c), ...) (``core.newton_schulz``).
+    ``eps_rel``: every root (warm start and refresh) is taken of S + eps_rel (tr S / d) I (``core.relative_ridge``);
+    it turns ``balance`` on. ``warm_ridge``: the warm start's isotropic term (``core``; 0 needs eps_rel)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
             and mm in MM_MODES and refresh_every >= 1
-            and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))
-            and cans_gemm in CANS_GEMMS and (cans_gemm == "fp16" or cans_delta is not None)
+            and cans_delta in CANS_SCHEDULES and cans_gemm in CANS_GEMMS
             and post in POSTS and (post == "none" or len(ns_coeffs) > 0) and eps_rel >= 0.0
             and warm_ridge >= 0.0 and (warm_ridge > 0.0 or eps_rel > 0.0)):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
                          f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r} cans_gemm={cans_gemm!r} post={post!r} "
                          f"ns_coeffs={ns_coeffs!r} eps_rel={eps_rel!r} warm_ridge={warm_ridge!r}")
-    root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta,
-                                                                            gemm=cans_gemm)
+    root_fn = _ft.partial(cans_inv_sqrt, delta=cans_delta, gemm=cans_gemm) if root == "cans" else ROOTS[root]
     root_fn = relative_ridge(root_fn, float(eps_rel))
     balance = bool(balance) or eps_rel > 0  # the gauge pin (core: eps_rel)
     check_ablate(tuple(ablate))

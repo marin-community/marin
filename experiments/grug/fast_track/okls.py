@@ -37,14 +37,16 @@ from experiments.grug.fast_track.kl_shampoo import _expert_sharded, _put, _specs
 
 OKLS_NORMS = ("sphere", "matrix")
 
-# The CANS root lives in the self-contained kernel package (one copy); these names keep the port's API.
-from experiments.grug.fast_track.okls_kernel.cans import (  # noqa: E402
+# The per-leaf port (impl="release") still runs on the previous, transcribed root, kept only until
+# test_rewrite_parity.py has compared it with the rewrite (lead 10:13); the next commit deletes both.
+from experiments.grug.fast_track.okls_kernel._transcribed_cans import (  # noqa: E402
     _add_diag,
-    _estimate_max_eigenvalue,
     _mm,
     _t,
 )
-from experiments.grug.fast_track.okls_kernel.cans import cans_inv_sqrt as scaled_cans_coupled_ns  # noqa: E402
+from experiments.grug.fast_track.okls_kernel._transcribed_cans import (  # noqa: E402
+    cans_inv_sqrt as scaled_cans_coupled_ns,
+)
 from experiments.grug.fast_track.okls_kernel.cans import exact_inv_sqrt as _exact_inv_sqrt  # noqa: E402
 
 OKLS_IMPLS = ("release", "kernel")
@@ -134,7 +136,8 @@ def scale_with_okls(
         # okls_bench only (wrong results): OKLS_KERNEL_ABLATE=root,warm skips those parts to time them
         ablate = tuple(a for a in os.environ.get("OKLS_KERNEL_ABLATE", "").split(",") if a)
         return okls_directions(beta1=beta1, beta2=beta2, eps=eps, norm=norm, root="exact" if exact_root else "cans",
-                               mm=mm, refresh_every=refresh_every, balance=balance, cans_delta=cans_delta,
+                               mm=mm, refresh_every=refresh_every, balance=balance,
+                               cans_delta=1e-6 if cans_delta is None else cans_delta,  # None: the 10-step schedule
                                cans_gemm=cans_gemm, post=post, ns_coeffs=ns_coeffs, eps_rel=eps_rel, warm_ridge=warm_ridge,
                                expert_axis="expert",
                                exclude_axes=("replica_dcn",), ablate=ablate)

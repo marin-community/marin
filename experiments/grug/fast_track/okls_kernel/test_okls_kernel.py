@@ -3,7 +3,7 @@
 
 """okls_kernel tests (self-contained: JAX, optax, numpy, pytest). CPU; no training.
 
-(1) the bucket plan; (2) the transform matches an independent float64 transcription of the release ``okls_step``
+(1) the bucket plan; (2) the transform matches a float64 reference of the OKLS update equations (``_Ref``)
 over a trajectory (exact roots: tight; CANS: to the fp16 iteration's accuracy), for wide, tall, square, 3D and 4D
 leaves in one tree; (3) on 4 CPU devices, buckets spread over the devices and expert banks sharded over the expert
 axis give the unsharded result, with the state's sharding fixed across steps; (4) a zero first gradient warm-starts
@@ -47,7 +47,8 @@ def _inv_sqrt(s):
 
 
 class _Ref:
-    """The release okls_step direction of one matrix, float64, exact roots, warm start on the first nonzero G."""
+    """The OKLS update of one matrix written directly from its equations (README, Algorithm), float64, exact (eigh)
+    roots, warm start on the first nonzero G."""
 
     def __init__(self, m, n, b1=B1, b2=B2, eps=EPS):
         self.m, self.n, self.b1, self.b2, self.eps = m, n, b1, b2, eps
@@ -94,7 +95,7 @@ def test_plan():
 
 @pytest.mark.parametrize("root", ["exact", "cans"])
 @pytest.mark.parametrize("norm", ["sphere", "matrix"])
-def test_matches_release_trajectory(root, norm):
+def test_matches_float64_reference(root, norm):
     from experiments.grug.fast_track.okls_kernel import okls_directions
 
     tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, norm=norm, root=root)
@@ -188,7 +189,7 @@ SHARDED = textwrap.dedent('''
     from experiments.grug.fast_track.okls_kernel import okls_directions
     from experiments.grug.fast_track.okls_kernel import test_okls_kernel as t
     assert jax.device_count() == 4
-    mesh = Mesh(np.asarray(jax.devices()).reshape((1, 2, 2, 1)), ("replica_dcn", "data", "expert", "model"),
+    mesh = Mesh(np.asarray(jax.devices()).reshape((1, 2, 2, 1)), ("replica", "data", "expert", "model"),
                 axis_types=(AxisType.Explicit,) * 4)
     specs = {"wide": P(None, None), "tall": P(None, "data"), "stack": P(None, None, None), "sq": P(None, None, None),
              "bank": P(None, "expert", None, None)}
@@ -224,15 +225,16 @@ SHARDED = textwrap.dedent('''
 
 
 def test_sharded_matches_unsharded():
-    root = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 4))
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(os.path.join(here, *[".."] * 4))
     env = {**os.environ, "XLA_FLAGS": "--xla_force_host_platform_device_count=4", "JAX_PLATFORMS": "cpu",
-           "PYTHONPATH": root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+           "PYTHONPATH": os.pathsep.join([root, here, os.environ.get("PYTHONPATH", "")])}
     proc = subprocess.run([sys.executable, "-c", SHARDED], env=env, capture_output=True, text=True, timeout=800)
     assert "SHARDED_OK" in proc.stdout, proc.stdout[-3000:] + proc.stderr[-6000:]
 
 
 def test_bench_modes_agree():
-    """bench.py's per-leaf (release structure) and bucketed modes compute the same directions; both run."""
+    """bench.py's per-leaf and bucketed modes compute the same directions; both run."""
     from experiments.grug.fast_track.okls_kernel.bench import bench, parse_shapes, per_leaf
     from experiments.grug.fast_track.okls_kernel import okls_directions
 
@@ -358,7 +360,7 @@ def test_relative_ridge_fixes_the_eps_slow_mode():
     d_big, cond_big = _shrinking_run(1.0, 1e-7, 0.0)
     d_small, cond_small = _shrinking_run(1e-6, 1e-7, 0.0)
     unit = lambda d: d / np.linalg.norm(d, axis=(-2, -1), keepdims=True)  # noqa: E731  (the sphere step's view)
-    assert np.max(np.abs(unit(d_small) - unit(d_big))) > 0.05  # the release: the floor swamps the small factors
+    assert np.max(np.abs(unit(d_small) - unit(d_big))) > 0.05  # eps_rel 0: the floor swamps the small factors
     assert cond_small < 2.0 < cond_big  # ... and its preconditioner is ~I
 
     r_big, rc_big = _shrinking_run(1.0, 0.0, 0.03)
@@ -443,7 +445,7 @@ def test_transform_conds_match_per_matrix_updates(refresh, balance, eps_rel, war
 
 def test_cans_schedules_converge():
     """Each ``CANS_SCHEDULES`` entry takes every eigenvalue ratio in [delta, 1] to |x - 1| <= 1e-3 (exact arithmetic,
-    scalar recursion), and the 1e-6 entry needs the release's 10 steps."""
+    scalar recursion), with the step counts the README quotes."""
     from experiments.grug.fast_track.okls_kernel.cans import CANS_SCHEDULES
 
     steps = {}
@@ -462,24 +464,23 @@ def test_cans_schedules_converge():
                                              (1e4, 1e-5, 1e-2)])
 def test_cans_delta_roots(kappa, delta, tol):
     """fp16 GEMMs: a schedule that covers the spectrum (with the bound's overshoot) gives the root to the fp16 floor
-    (numpy emulation at 256 dims, 2026-12-06: 5e-4 to 4e-3, no worse than the release's 10 steps); eigenvalues far
+    (numpy emulation at 256 dims, 2026-12-06: 5e-4 to 4e-3); eigenvalues far
     below delta get a finite, floored root."""
-    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt, cans_inv_sqrt_delta
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt
 
     n = 48
     q, _ = np.linalg.qr(np.random.default_rng(0).standard_normal((n, n)))
     ev = np.logspace(0, -np.log10(kappa), n) * 0.5
     s = jnp.asarray((q * ev) @ q.T, jnp.float32)[None]
     exact = (q / np.sqrt(ev)) @ q.T
-    got = np.asarray(jax.jit(lambda x: cans_inv_sqrt_delta(x, delta))(s)[0], np.float64)
+    got = np.asarray(jax.jit(lambda x: cans_inv_sqrt(x, delta))(s)[0], np.float64)
     rel = np.linalg.norm(got - exact) / np.linalg.norm(exact)
-    release = np.asarray(jax.jit(cans_inv_sqrt)(s)[0], np.float64)
-    assert rel < tol and rel < 3 * np.linalg.norm(release - exact) / np.linalg.norm(exact) + 1e-3, rel
+    assert rel < tol, rel
     # far outside the schedule: finite, and no larger than the exact root (a floor, not a blow-up)
     ev2 = ev.copy()
     ev2[-1] = ev[0] * delta * 1e-3
     s2 = jnp.asarray((q * ev2) @ q.T, jnp.float32)[None]
-    got2 = np.asarray(cans_inv_sqrt_delta(s2, delta)[0], np.float64)
+    got2 = np.asarray(cans_inv_sqrt(s2, delta)[0], np.float64)
     assert np.all(np.isfinite(got2))
     assert np.linalg.eigvalsh(0.5 * (got2 + got2.T)).max() <= 1.05 / np.sqrt(ev2[-1])
 
@@ -500,8 +501,6 @@ def test_cans_delta_in_the_transform():
             assert np.linalg.norm(x - y) / np.linalg.norm(x) < CANS_TOL, (k, step)
     with pytest.raises(ValueError):
         okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_delta=3e-4)  # no such schedule
-    with pytest.raises(ValueError):
-        okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", cans_delta=1e-4)
 
 
 QUINTIC = ((3.4445, -4.7750, 2.0315),) * 5
@@ -546,16 +545,16 @@ def test_cans_tf32_roots():
     """``gemm="tf32"``: same schedule as plain fp32 matrices with TF32 GEMMs; root to the fp16 path's accuracy
     (numpy TF32 emulation at 256 dims, 2026-12-06: 5e-4 to 5e-3). Where TF32 is unsupported (CPU) the numerics are
     skipped and only the validation runs."""
-    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt_delta
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt
 
     with pytest.raises(ValueError):
-        cans_inv_sqrt_delta(jnp.eye(4)[None], 1e-4, gemm="fp8")
+        cans_inv_sqrt(jnp.eye(4)[None], 1e-4, gemm="fp8")
     n = 48
     q, _ = np.linalg.qr(np.random.default_rng(1).standard_normal((n, n)))
     ev = np.logspace(0, -3, n)
     s = jnp.asarray((q * ev) @ q.T, jnp.float32)[None]
     exact = (q / np.sqrt(ev)) @ q.T
-    got = np.asarray(_tf32_or_skip(jax.jit(lambda x: cans_inv_sqrt_delta(x, 1e-4, gemm="tf32")), s)[0], np.float64)
+    got = np.asarray(_tf32_or_skip(jax.jit(lambda x: cans_inv_sqrt(x, 1e-4, gemm="tf32")), s)[0], np.float64)
     assert np.linalg.norm(got - exact) / np.linalg.norm(exact) < 1e-2
 
 
@@ -563,7 +562,7 @@ def test_tf32_modes_in_the_transform():
     from experiments.grug.fast_track.okls_kernel import okls_directions
 
     with pytest.raises(ValueError):
-        okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_gemm="tf32")  # needs cans_delta
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_gemm="fp8")
     params = _tree(jax.random.key(0))
     base = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact")
     fast = okls_directions(beta1=B1, beta2=B2, eps=EPS, mm="tf32", cans_delta=1e-4, cans_gemm="tf32")
@@ -581,3 +580,23 @@ def test_tf32_modes_in_the_transform():
     for k in params:
         x, y = np.asarray(a[k], np.float64), np.asarray(b[k], np.float64)
         assert np.linalg.norm(x - y) / np.linalg.norm(x) < CANS_TOL, k
+
+
+def test_lambda_max_bound():
+    """``lambda_max_bound`` bounds the largest eigenvalue from above, within the classical bounds' slack (at most n
+    times), across scales from 1e-30 to 1e30; an all-zero matrix gives 0."""
+    from experiments.grug.fast_track.okls_kernel import lambda_max_bound
+
+    rng = np.random.default_rng(3)
+    for n in (2, 7, 64):
+        for scale in (1e-30, 1e-6, 1.0, 1e30):
+            a = rng.standard_normal((5, n, 2 * n))
+            s = (a @ np.swapaxes(a, -1, -2)) / (2 * n)
+            s[1] = np.diag(np.logspace(0, -6, n))  # diagonal: Collatz-Wielandt is exact
+            s *= scale
+            true = np.linalg.eigvalsh(s)[..., -1]
+            got = np.asarray(lambda_max_bound(jnp.asarray(s, jnp.float32)), np.float64)
+            assert np.all(np.isfinite(got)) and np.all(got >= true * (1 - 1e-5)), (n, scale)
+            assert np.all(got <= n * true * (1 + 1e-5)), (n, scale)
+            np.testing.assert_allclose(got[1], true[1], rtol=1e-5)
+    assert float(lambda_max_bound(jnp.zeros((1, 4, 4)))[0]) == 0.0

@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Standalone OKLS benchmark (JAX + optax only): the time of one OKLS direction update over a set of matrix leaves,
-the release's per-leaf structure against this package's batched, device-spread transform.
+a per-leaf baseline against this package's batched, device-spread transform.
 
     python -m okls_kernel.bench --shapes d512 --iters 20            # on every local GPU
     python -m okls_kernel.bench --shapes 2x384x256x384,30@512x512     # count@shape; 4D = expert bank
 
 Modes:
-- ``per_leaf``: the compact release's structure: every leaf on its own, every device computing every leaf (expert
+- ``per_leaf``: the straightforward structure: every leaf on its own, every device computing every leaf (expert
   banks excepted: they are sharded over the devices, as any multi-GPU port must). Same math as ``bucketed``.
 - ``bucketed``: ``okls_directions`` (shape buckets, replicated buckets spread over the devices).
 Each mode is timed after 3 warm-up calls; ``--mm`` and ``--refresh-every`` pass through to the bucketed mode.
@@ -31,8 +31,8 @@ from .cans import cans_inv_sqrt
 from .core import Factors, okls_update
 from .transform import okls_directions
 
-# The MuonH matrix leaves of the Belay d512 ladder rung (6 layers: 2 MLA + 4 KDA, 384 experts of 256 x 384). The
-# leading 4D leaves are expert banks (layer, expert, m, n).
+# The hidden matrix leaves of a 6-layer mixture-of-experts language model with width 512 (2 MLA + 4 KDA attention
+# layers, 384 experts of 256 x 384): the README's benchmark. The leading 4D leaves are expert banks (layer, expert, m, n).
 D512 = (
     [(2, 384, 256, 384), (2, 384, 384, 256), (4, 384, 256, 384), (4, 384, 384, 256)]
     + [(2, 512, 512)] * 5 + [(4, 512, 512)] * 5
@@ -54,7 +54,7 @@ def parse_shapes(arg: str) -> list[tuple]:
 
 
 def per_leaf(*, beta1, beta2, eps, expert_axis="expert") -> optax.GradientTransformation:
-    """The release's per-leaf structure (see module docstring)."""
+    """The per-leaf baseline (see module docstring)."""
 
     def init(params):
         def one(p):

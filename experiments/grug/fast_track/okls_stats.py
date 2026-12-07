@@ -32,7 +32,8 @@ import numpy as np
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 from experiments.grug.fast_track.law_ball import family
-from experiments.grug.fast_track.okls import OKLSFactors, OKLSState, _estimate_max_eigenvalue, _mm, _t
+from experiments.grug.fast_track.okls import OKLSFactors, OKLSState, _mm, _t
+from experiments.grug.fast_track.okls_kernel.cans import lambda_max_bound
 
 POWER_STEPS = 12
 EARLY_STEPS, EARLY_EVERY = 300, 10
@@ -63,7 +64,7 @@ def matrix_stats(f: OKLSFactors, eps: float, beta2: float) -> dict:
         safe = jnp.maximum(mean, 1e-38)
         out[f"scale_{side}"] = mean
         out[f"floor_{side}"] = (eps / (1.0 - beta2)) / safe
-        bound = _estimate_max_eigenvalue(s)
+        bound = lambda_max_bound(s)
         out[f"top_{side}"] = bound / safe
         lmax, pmax = _sigma1(s), _sigma1(p)  # lambda_max(S); lambda_max(P) = lambda_min(S)^-1/2 for an exact root
         out[f"cond_{side}"] = lmax * jnp.square(pmax)  # lambda_max / lambda_min: what the root iteration must cover

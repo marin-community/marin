@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""One OKLS update of a batch of same-shape matrices (B, m, n): the release's ``okls_step`` direction, no sharding.
+"""One OKLS (online KL-Shampoo) update of a batch of same-shape matrices (B, m, n), no sharding.
 
 Per matrix G with momentum M, factors S_a (m x m), S_b (n x n) and their inverse roots P_a, P_b:
 
@@ -11,14 +11,13 @@ Per matrix G with momentum M, factors S_a (m x m), S_b (n x n) and their inverse
                  S_b <- b2 S_b + (1 - b2)/m (P_a G)^T (P_a G) + eps I                 (previous roots: the KL rule)
                  P_a, P_b <- S_a^-1/2, S_b^-1/2;   D = P_a N P_b
 
-The release warm-starts every matrix at step 0; a matrix whose first gradients are exactly zero (an expert without
-tokens) would then start from S = eps I and produce non-finite roots, so here each matrix warm-starts on its first
-nonzero gradient and returns D = 0 until then.
+Each matrix warm-starts on its first nonzero gradient and returns D = 0 until then: a matrix whose first gradients are
+exactly zero (an expert without tokens) would otherwise start from S = eps I and produce non-finite roots.
 
 Speed knobs (both change no math at their defaults):
-- ``mm``: precision of the fp32 GEMMs of the factor update and the direction. ``highest`` (the release's fp32) or
+- ``mm``: precision of the fp32 GEMMs of the factor update and the direction. ``highest`` (fp32) or
   ``bf16x3`` (three bf16 tensor-core passes, ~fp32 accuracy).
-- ``balance`` (stability; off: the release): D = S_a^-1/2 N S_b^-1/2 and the factor updates are exactly invariant
+- ``balance`` (stability; off by default): D = S_a^-1/2 N S_b^-1/2 and the factor updates are exactly invariant
   under S_a -> S_a / c, S_b -> c S_b (the KL rule feeds each side the other's root), and nothing pins that ratio: it
   drifts freely, so one side's eigenvalues can sink toward the absolute eps floor while the other's grow. ``balance``
   rescales each matrix's pair to equal mean eigenvalues (tr S_a / m = tr S_b / n) after every factor update, before
@@ -27,19 +26,19 @@ Speed knobs (both change no math at their defaults):
   still update every step), so every root is at most k - 1 steps old and the root cost per step is 1/k on average.
   This changes the algorithm. (A rolling 1/k of the rows per step would smooth the step time, but which rows are
   fresh would then depend on how the rows are split over devices.)
-- ``eps_rel`` (stability; 0: the release): every root is taken of S + eps_rel (tr S / d) I, a ridge relative to the
+- ``eps_rel`` (stability; 0 by default): every root is taken of S + eps_rel (tr S / d) I, a ridge relative to the
   factor's own mean eigenvalue, instead of relying on the absolute eps alone. Why: under the KL rule the factors
   scale like |G| (S_a ~ G S_b^-1 G^T / n), so the absolute eps floor eps / (1 - b2) is a fixed fraction of the factor
-  only while the gradient scale holds still. In the speedrun the factors shrink ~20x over the first 100 steps; at
+  only while the gradient scale holds still. In a language-model run (see README) the factors shrink ~20x over the first 100 steps; at
   eps 1e-7 or 1e-5 (and at b2 .98, whose factors shrink further) the floor ends up holding 70-100% of the mean
   eigenvalue, the preconditioner collapses to a multiple of I (median condition number 10^0.01-10^0.6 vs 10^3.3 at
-  the defaults) and OKLS degrades to normalized momentum: the "slow mode" (diagnostics okls-diag4, DECISIONS).
+  the defaults) and OKLS degrades to normalized momentum: the "slow mode" (README, Stability options).
   With eps = 0 and eps_rel > 0 the direction is invariant to the gradient scale, and the condition number of every
   damped factor is at most 1 + (lambda_max / mean) / eps_rel. eps_rel > 0 turns ``balance`` on: without an absolute
   eps nothing pins the S_a / S_b gauge, and at b2 .98 the pair drifted apart by ~1.5 decades per 200 steps (log10
-  scales -9.5 / -3.9 at step 800, okls-diag5), toward float32 underflow over a full run; the ridge is relative per
+  scales -9.5 / -3.9 at step 800), toward float32 underflow over a full run; the ridge is relative per
   factor, so balancing still changes no direction.
-- ``warm_ridge`` (1: the release): the warm start's isotropic term is warm_ridge |S_0|_F / sqrt(d) I. It is set by
+- ``warm_ridge`` (1 by default): the warm start's isotropic term is warm_ridge |S_0|_F / sqrt(d) I. It is set by
   the first gradient's scale and decays only as b2^t while the gradients shrink ~100x, so at b2 .98 it holds the
   preconditioner near I for ~300 steps. With eps_rel > 0 the root-time ridge already damps, and warm_ridge = 0 keeps
   only gradient statistics in the state.
@@ -187,7 +186,7 @@ def direction(p_a, nest, p_b, mm: str = "highest", ablate: tuple = ()):
 def newton_schulz(d, coeffs, eps: float = 1e-8):
     """Muon's orthogonalization of a batch of wide matrices (m <= n): Frobenius start, then per (a, b, c) step
     X <- a X + (b A + c A^2) X with A = X X^T, in bf16 (as Muon). ``okls_directions(post="ns")`` applies it to the OKLS
-    direction (the stage-1 variant B2: OKLS's preconditioned momentum, orthogonalized). Zero rows stay zero."""
+    direction (OKLS's preconditioned momentum, orthogonalized). Zero rows stay zero."""
     x = d.astype(jnp.bfloat16)
     x = x / (jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=(-2, -1), keepdims=True)) + eps).astype(x.dtype)
     for a, b, c in coeffs:
