@@ -3,6 +3,7 @@
 
 """The prebuilt importer admits a cohort only as published and only when valid."""
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -28,6 +29,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation import prebuilt
@@ -232,11 +234,6 @@ def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltObjectC
     )
 
 
-def test_a_published_cohort_resolves_its_intended_use_from_its_config(tmp_path: Path):
-    source = _atlas_source(_direct_cohort((tmp_path / "tasks.parquet").as_uri(), "0" * 64, 1))
-    assert source.intended_use == "train"
-
-
 def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_path: Path, monkeypatch):
     atlas_parquet = _write_atlas(tmp_path, ("a", "b"))
     digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
@@ -251,6 +248,21 @@ def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_
         ("a", "atlas-a"),
         ("b", "atlas-b"),
     ]
+
+
+def test_a_published_cohort_threads_its_intended_use_into_the_manifest(tmp_path: Path, monkeypatch):
+    atlas_parquet = _write_atlas(tmp_path, ("a",))
+    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    cohort = dataclasses.replace(_direct_cohort(atlas_parquet.as_uri(), digest, 1), intended_use=IntendedUse.EVAL)
+    source = _atlas_source(cohort)
+    assert source.intended_use == "eval"
+    artifact = run(
+        prebuilt.import_atlas_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime()))
+    )[0]
+    manifest = json.loads((Path(artifact.path) / "manifest.json").read_text())
+    assert manifest["intended_use"] == "eval"
 
 
 def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: Path):

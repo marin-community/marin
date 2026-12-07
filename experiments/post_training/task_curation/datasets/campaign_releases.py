@@ -20,10 +20,10 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 #
-# Build provenance for the Atlas v2 qc-drop cohorts below: experiments/post_training/atlas_v2/enrichment/
-# qc_drop.py prunes defective tasks and republishes the cohort's tasks.parquet, and
-# experiments/post_training/atlas_v2/stages/qc_review.py produces the Sample QC panels those entries
-# cite.
+# Build provenance for the Atlas v2 qc-drop cohorts below: at 031a5471db on the benfeuer/atlas-v2-core
+# branch, experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and
+# republishes the cohort's tasks.parquet, and stages/qc_review.py produces the Sample QC panels those
+# entries cite.
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace

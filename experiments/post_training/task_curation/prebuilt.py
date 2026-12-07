@@ -129,10 +129,10 @@ ROW_PATH_COLUMN = "path"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
-# Atlas v2 owns the qc-drop row schema read here: experiments/post_training/atlas_v2/enrichment/qc_drop.py
-# prunes defective tasks and republishes the cohort's tasks.parquet, and
-# experiments/post_training/atlas_v2/stages/qc_review.py produces the Sample QC panels the declarations
-# cite. This importer repeats three of that schema's column names.
+# Atlas v2 owns the qc-drop row schema read here: at 031a5471db on the benfeuer/atlas-v2-core branch,
+# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and republishes the
+# cohort's tasks.parquet, and stages/qc_review.py produces the Sample QC panels the declarations cite.
+# This importer repeats three of that schema's column names.
 _ATLAS_TASK_ID_COLUMN = "task_id"
 _ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
 _ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
