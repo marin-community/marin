@@ -14,7 +14,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, CfAccessAuthConfig, IapAuthConfig, PeerConfig
+from iris.cluster.config import AuthConfig, CfAccessAuthConfig, CfAccessServiceTokenConfig, IapAuthConfig, PeerConfig
 from iris.cluster.controller.auth import (
     _LEGACY_ISSUER,
     CONTROL_PLANE_AUDIENCES,
@@ -934,7 +934,9 @@ def test_auth_config_parses_cf_access_and_rejects_both_iap_and_cf_access():
                 "audience": "aud-123",
                 "allowed_domains": ["openathena.ai"],
                 "domain_role": "user",
-                "service_tokens": {"ci-bot": "admin"},
+                "service_tokens": {
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": {"user_id": "iris-ci", "role": "admin"},
+                },
             },
             "admin_users": ["admin@openathena.ai"],
         }
@@ -946,7 +948,9 @@ def test_auth_config_parses_cf_access_and_rejects_both_iap_and_cf_access():
         audience="aud-123",
         allowed_domains=["openathena.ai"],
         domain_role="user",
-        service_tokens={"ci-bot": "admin"},
+        service_tokens={
+            "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(user_id="iris-ci", role="admin")
+        },
         unprovisioned_role=None,
     )
 
@@ -989,7 +993,11 @@ def test_create_controller_auth_cf_access_enforces_fail_closed_policy(monkeypatc
                 audience="aud-123",
                 allowed_domains=["openathena.ai"],
                 domain_role="user",
-                service_tokens={"ci-bot": "admin"},
+                service_tokens={
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(
+                        user_id="iris-ci", role="admin"
+                    )
+                },
             ),
             admin_users=["boss@openathena.ai"],
             user_roles={"guest@partner.org": "dashboard"},
@@ -1011,9 +1019,9 @@ def test_create_controller_auth_cf_access_enforces_fail_closed_policy(monkeypatc
     assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "dev@openathena.ai"})}) == (
         VerifiedIdentity(user_id="dev@openathena.ai", role="user")
     )
-    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "ci-bot"})}) == (
-        VerifiedIdentity(user_id="ci-bot", role="admin")
-    )
+    assert policy.resolve(
+        None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "b0e517057fc3832af4f804ee2c1e0c2f.access"})}
+    ) == VerifiedIdentity(user_id="iris-ci", role="admin")
     with pytest.raises(ValueError, match="caller not authorized"):
         policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "intruder@evil.com"})})
     with pytest.raises(ValueError, match="service token not authorized"):

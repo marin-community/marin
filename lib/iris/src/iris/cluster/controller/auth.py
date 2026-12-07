@@ -45,6 +45,7 @@ from rigging.server_auth import (
     AuthOutcome,
     AuthRequest,
     CfAccessAssertionVerifier,
+    CfAccessServiceToken,
     IapAssertionVerifier,
     RequestAuthPolicy,
     TokenVerifier,
@@ -190,7 +191,7 @@ class NativeProxyAuthConfig:
     cf_access_audience: str | None = None
     cf_access_allowed_domains: tuple[str, ...] = ()
     cf_access_domain_role: str = DEFAULT_USER_ROLE
-    cf_access_service_tokens: dict[str, str] = dataclasses.field(default_factory=dict)
+    cf_access_service_tokens: dict[str, CfAccessServiceToken] = dataclasses.field(default_factory=dict)
     cf_access_unprovisioned_role: str | None = None
     federation_keys: dict[str, str] = dataclasses.field(default_factory=dict)
     admin_users: tuple[str, ...] = ()
@@ -764,7 +765,10 @@ def create_controller_auth(
             audience=cf.audience,
             role_resolver=_cf_role_resolver,
             allowed_domains=cf.allowed_domains,
-            service_tokens=cf.service_tokens,
+            service_tokens={
+                common_name: CfAccessServiceToken(user_id=entry.user_id, role=entry.role)
+                for common_name, entry in cf.service_tokens.items()
+            },
             domain_role=cf.domain_role,
         )
 

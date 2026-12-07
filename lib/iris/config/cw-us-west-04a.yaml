@@ -65,9 +65,9 @@ auth:
       -----END PUBLIC KEY-----
   allowed_submitters:
     - "*@openathena.ai"
-    # Cloudflare Access Service Tokens (iris-ci, iris-loom)
-    - b0e517057fc3832af4f804ee2c1e0c2f.access
-    - 548b213e2ae61e866b9af6707e16539f.access
+    # Cloudflare Access Service Tokens
+    - iris-ci
+    - iris-loom
 
 platform:
   label_prefix: iris-ci

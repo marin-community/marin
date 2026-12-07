@@ -17,6 +17,7 @@ from rigging.server_auth import (
     CF_ACCESS_COOKIE_NAME,
     AuthRequest,
     CfAccessAssertionVerifier,
+    CfAccessServiceToken,
     CidrAuthenticator,
     IapAssertionVerifier,
     PolicyAuthInterceptor,
@@ -563,7 +564,7 @@ def _make_cf_verifier(
     *,
     user_roles: dict[str, str] | None = None,
     allowed_domains: tuple[str, ...] = (),
-    service_tokens: dict[str, str] | None = None,
+    service_tokens: dict[str, CfAccessServiceToken] | None = None,
     domain_role: str = "user",
 ) -> CfAccessAssertionVerifier:
     roles = user_roles or {}
@@ -611,11 +612,13 @@ def test_cf_access_verifier_accepts_known_service_token_and_rejects_unknown(cf_r
     verifier = _make_cf_verifier(
         primary.public_key(),
         allowed_domains=("openathena.ai",),
-        service_tokens={"ci-deployer": "admin"},
+        service_tokens={
+            "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceToken(user_id="iris-ci", role="admin")
+        },
     )
-    valid_token = _sign_cf_jwt(primary, claims={"common_name": "ci-deployer"})
+    valid_token = _sign_cf_jwt(primary, claims={"common_name": "b0e517057fc3832af4f804ee2c1e0c2f.access"})
     assert verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: valid_token}) == VerifiedIdentity(
-        user_id="ci-deployer", role="admin"
+        user_id="iris-ci", role="admin"
     )
 
     unknown_token = _sign_cf_jwt(primary, claims={"common_name": "rogue-bot"})

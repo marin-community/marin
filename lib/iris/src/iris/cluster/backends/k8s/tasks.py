@@ -639,6 +639,7 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
     task_outputs: TaskOutputPolicy | None = None
@@ -768,6 +769,8 @@ def _build_logship_sidecar(
     task_id_wire: str,
     controller_address: str | None,
     logship_image: str,
+    *,
+    log_server_address: str | None = None,
 ) -> dict:
     """Build the native log-shipping sidecar container spec.
 
@@ -776,9 +779,9 @@ def _build_logship_sidecar(
     the pod still reaches Succeeded/Failed when only the task container exits,
     and the kubelet terminates the sidecar after it. The sidecar tails the task
     container's CRI log file from the node (mounted read-only via the
-    ``varlogpods`` hostPath) and pushes lines to finelog. It resolves the log
-    server via the controller and pushes unauthenticated — the finelog log
-    service performs no auth, matching the controller's own writes.
+    ``varlogpods`` hostPath) and pushes lines to finelog. When
+    ``log_server_address`` is set, the sidecar connects directly to finelog
+    without querying the controller's authenticated EndpointService.
 
     Runs ``logship_image`` (the iris controller image) rather than the task
     image, which lacks the iris package until the task's own dependency sync.
@@ -790,6 +793,8 @@ def _build_logship_sidecar(
     ]
     if controller_address:
         env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+    if log_server_address:
+        env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
         "name": _LOGSHIP_CONTAINER_NAME,
         "image": logship_image,
@@ -1263,7 +1268,12 @@ def _build_pod_manifest(
     init_containers: list[dict] = []
     if sidecars:
         init_containers.append(
-            _build_logship_sidecar(iris_env["IRIS_TASK_ID"], config.controller_address, config.logship_image)
+            _build_logship_sidecar(
+                iris_env["IRIS_TASK_ID"],
+                config.controller_address,
+                config.logship_image,
+                log_server_address=config.log_server_address,
+            )
         )
         volumes.append(
             {

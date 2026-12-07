@@ -32,6 +32,12 @@ pub enum NativeAuthMode {
     Enforcing,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CfAccessServiceToken {
+    pub user_id: String,
+    pub role: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct NativeAuthConfig {
     pub mode: NativeAuthMode,
@@ -60,7 +66,7 @@ pub struct NativeAuthConfig {
     #[serde(default = "default_user_role")]
     pub cf_access_domain_role: String,
     #[serde(default)]
-    pub cf_access_service_tokens: HashMap<String, String>,
+    pub cf_access_service_tokens: HashMap<String, CfAccessServiceToken>,
     #[serde(default)]
     pub cf_access_unprovisioned_role: Option<String>,
     #[serde(default)]
@@ -191,7 +197,7 @@ struct CfAccessVerifier {
     issuer: String,
     allowed_domains: Vec<String>,
     domain_role: String,
-    service_tokens: HashMap<String, String>,
+    service_tokens: HashMap<String, CfAccessServiceToken>,
     unprovisioned_role: Option<String>,
     admin_users: Vec<String>,
     user_roles: HashMap<String, String>,
@@ -620,7 +626,7 @@ impl CfAccessVerifier {
         audience: String,
         allowed_domains: Vec<String>,
         domain_role: String,
-        service_tokens: HashMap<String, String>,
+        service_tokens: HashMap<String, CfAccessServiceToken>,
         unprovisioned_role: Option<String>,
         admin_users: Vec<String>,
         user_roles: HashMap<String, String>,
@@ -632,6 +638,13 @@ impl CfAccessVerifier {
             .to_string();
         if normalized_domain.is_empty() || audience.is_empty() {
             return Err("CF Access team_domain and audience must not be empty".to_string());
+        }
+        for (common_name, entry) in &service_tokens {
+            if entry.user_id.trim().is_empty() || entry.role.trim().is_empty() {
+                return Err(format!(
+                    "CF Access service token {common_name:?} requires non-empty user_id and role"
+                ));
+            }
         }
         let issuer = format!("https://{normalized_domain}");
         let certs_url = format!("{issuer}/cdn-cgi/access/certs");
@@ -752,9 +765,18 @@ impl CfAccessVerifier {
         if let Some(raw_cn) = claims.common_name.as_deref() {
             let common_name = raw_cn.trim();
             if !common_name.is_empty() {
-                let role = if let Some(role) = self.service_tokens.get(common_name) {
-                    Some(role.clone())
-                } else if let Some(role) = self.user_roles.get(common_name) {
+                if let Some(entry) = self.service_tokens.get(common_name) {
+                    return Ok(VerifiedIdentity {
+                        user_id: entry.user_id.clone(),
+                        role: entry.role.clone(),
+                        audience: None,
+                        job_id: None,
+                        endpoint: None,
+                        federation_peer: None,
+                        expires_at: claims.exp,
+                    });
+                }
+                let role = if let Some(role) = self.user_roles.get(common_name) {
                     Some(role.clone())
                 } else if self.admin_users.iter().any(|u| u == common_name) {
                     Some(ADMIN_ROLE.to_string())
@@ -840,6 +862,52 @@ C/edCMRM78P8eQTBCDUTK1ywSYaszvQZvneiW6gNtWEJndSreEcyyUdVvg==
         .unwrap()
     }
 
+    const RSA_PRIVATE_KEY: &[u8] = br#"-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCzjwe1Pilr3HNh
+mMFEZUIl4vDFeCKYuT6xVKG7sdeUIcS7OJUG1TjKVqKaNvjpYaUS7ovgJO8OXysY
+h7bxXCpHTDRI52GXDgD9DglNpV1Ew+rgStyQcpRhk9SoXZWZONs+S99FCZmLPb4G
+mFWI0TStksA+AHGl5+B0KmWf/7UwxcVypWkwjfGK72RF5+SP1O4iLD4aC9JaUUfx
+UON25dZK4yAk/ydwDvv3Pg9ncenigyf0kro9jGAsARPs1+BC+FojiFY0/ljtay/E
+fWQUc0WB5dXr+1KLngfdAfteliGDHtnlpHyOWHPpsGNECcdNwYS0W6k5o5WoB+Zm
+PkAVkpA5AgMBAAECggEAAU+HFoA3iG9lorXdHEkSbmkdiY120C9S+TOlUhPKX20P
+LPAs6025YkW3XmGOF9MEA9M8r2RJn+zbKUzNTa3264oPfCQ/Or1qDa7Ra9EMER1O
+fLhjK4VAlsU/2UJEnieTdx0R6kS3i5QF6/Gm9y6SwD0Y3OL/MV8zzNlF4GD7Eznt
+NYa6YDLjh6LACz9LO2EOqbs9y3dY96vW0ybzZItCHdc3t3OjXtJaDuIiTpFwsx8g
+9W0L5mZrchkQauyFKeWJ0O/FRFAebTUaLXAszJVhYV66j8GJVtlMYQvq6wS71tgb
+PGb8z+JcCEVTnPcrKqH4Dacr+i8x7JHUnxOygGqSoQKBgQDZ88Y+D/rNwa19LsT6
+2UBVP3VHac1yIfTXIu/dqgMqJw3Fk2IVQ/QjsEUNqqIZZFTZJexFuBQ3eenhEl+T
+WOpMbub6xu0aAAeNTXHsv/thcKE0YIfwpFNQlhTeFG7sag7rWI6tuCMjOcvFE39y
+i+rmnVleieQittYPMYyV8lBBoQKBgQDS53WYvMMuNVc2XDCjHYILlixY1+bqRwwa
+pwg7QDH9GDdBMUxb+hVshTbZF5ZX/DuCfICv0TjTqkJE/OLhmGdxUqcARty9g+If
+zRTWg6pqHv1cDQmBrBWudpiUmCLeXNqkXKszC10HCO+3p0I3bjdhFcBVEKaS16OX
+K/YN4an3mQKBgAEkBHqYrNBc3iKUlxVVA8Aud9eq1xds1BI4LZc0Z5XV5H2POukv
+lNyG9KWQqg6F9ue4CheHUhvEOJQj+3oS8g76WZ0gY2dKbr+vkxQRISiuZTmX874v
+rfvy/SL4amg0WeWjbgO8vfpWOBnM81LPJqiUVD5pbFc+K7qioMC8Ju1hAoGBAIqT
+BISP+prA94XDOz3h5JGiYY8ahSIH/p8AgvsTagUHRT7zml2Qy0TbnrcztVgoZh2N
+mqxrBzCkXRihJJ3gGo+uJAadiOqI3inRAVEVgAJsTEKQWl+2ZySTzhtMfxSl5A88
+yEwouj4mFAQSxQJQy9hhh1cdMqWnRFjOzMRAMwJ5AoGAasu6tnwP/YLh2MQdbLeY
+Kjd6MjEAYuFcKabTyK+GKyOAmPyIjZrVLVqCCbn3DX5PARQpBYAxBgzbqK6O9UyO
+fMEmvcF9qoYs5SC67tMJ2NO3LOXuNiUXicxYOslbYbdwptt16N6dBJt+k8RhAgky
+g23g7FY0B7vYQ+P0/sLsEK0=
+-----END PRIVATE KEY-----"#;
+    const RSA_PUBLIC_KEY: &[u8] = br#"-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs48HtT4pa9xzYZjBRGVC
+JeLwxXgimLk+sVShu7HXlCHEuziVBtU4ylaimjb46WGlEu6L4CTvDl8rGIe28Vwq
+R0w0SOdhlw4A/Q4JTaVdRMPq4ErckHKUYZPUqF2VmTjbPkvfRQmZiz2+BphViNE0
+rZLAPgBxpefgdCpln/+1MMXFcqVpMI3xiu9kRefkj9TuIiw+GgvSWlFH8VDjduXW
+SuMgJP8ncA779z4PZ3Hp4oMn9JK6PYxgLAET7NfgQvhaI4hWNP5Y7WsvxH1kFHNF
+geXV6/tSi54H3QH7XpYhgx7Z5aR8jlhz6bBjRAnHTcGEtFupOaOVqAfmZj5AFZKQ
+OQIDAQAB
+-----END PUBLIC KEY-----"#;
+
+    #[derive(Serialize)]
+    struct TestCfServiceTokenClaims<'a> {
+        aud: [&'a str; 1],
+        exp: u64,
+        iss: &'a str,
+        common_name: &'a str,
+    }
+
     #[tokio::test]
     async fn iap_verifier_checks_signature_and_audience() {
         let verifier = verifier().await;
@@ -849,5 +917,104 @@ C/edCMRM78P8eQTBCDUTK1ywSYaszvQZvneiW6gNtWEJndSreEcyyUdVvg==
         assert_eq!(identity.role, "dashboard");
         assert_eq!(identity.audience, None);
         assert!(verifier.verify(&token("wrong-audience"), 0).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cf_access_verifier_maps_service_token_common_name_to_friendly_user_id() {
+        let mut service_tokens = HashMap::new();
+        service_tokens.insert(
+            "b0e517057fc3832af4f804ee2c1e0c2f.access".to_string(),
+            CfAccessServiceToken {
+                user_id: "iris-ci".to_string(),
+                role: "user".to_string(),
+            },
+        );
+        let verifier = CfAccessVerifier::new(
+            "openathena-ai-pages.cloudflareaccess.com".to_string(),
+            "cf-aud".to_string(),
+            vec!["openathena.ai".to_string()],
+            "user".to_string(),
+            service_tokens,
+            None,
+            vec![],
+            HashMap::new(),
+        )
+        .unwrap();
+        {
+            let mut cache = verifier.cache.lock().await;
+            cache.keys.insert(
+                "cf-key".to_string(),
+                DecodingKey::from_rsa_pem(RSA_PUBLIC_KEY).unwrap(),
+            );
+            cache.expires_at = Instant::now() + Duration::from_secs(60);
+        }
+
+        let sign = |common_name: &str| {
+            let mut header = Header::new(Algorithm::RS256);
+            header.kid = Some("cf-key".to_string());
+            encode(
+                &header,
+                &TestCfServiceTokenClaims {
+                    aud: ["cf-aud"],
+                    exp: unix_time() + 60,
+                    iss: "https://openathena-ai-pages.cloudflareaccess.com",
+                    common_name,
+                },
+                &EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY).unwrap(),
+            )
+            .unwrap()
+        };
+
+        let identity = verifier
+            .verify(&sign("b0e517057fc3832af4f804ee2c1e0c2f.access"), 0)
+            .await
+            .unwrap();
+        assert_eq!(identity.user_id, "iris-ci");
+        assert_eq!(identity.role, "user");
+
+        assert!(verifier.verify(&sign("unknown.access"), 0).await.is_err());
+    }
+
+    #[test]
+    fn native_auth_config_deserializes_cf_access_service_tokens() {
+        let json = r#"{
+            "mode": "enforcing",
+            "issuers": [],
+            "jwks": {"keys": []},
+            "leeway_seconds": 0,
+            "cache_capacity": 16,
+            "cache_ttl_seconds": 60,
+            "control_audience": "iris",
+            "proxy_audience": "iris-proxy",
+            "proxy_scope": "proxy",
+            "federation_audience": "federation",
+            "session_cookie": "iris_session",
+            "iap_public_keys_url": "https://www.gstatic.com/iap/verify/public_key",
+            "iap_issuer": "https://cloud.google.com/iap",
+            "cf_access_service_tokens": {
+                "b0e517057fc3832af4f804ee2c1e0c2f.access": {"user_id": "iris-ci", "role": "user"},
+                "852955793d8c6ddb3704dde1aff513eb.access": {"user_id": "iris-grafana", "role": "dashboard"}
+            },
+            "default_user_role": "user"
+        }"#;
+        let config: NativeAuthConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            config
+                .cf_access_service_tokens
+                .get("b0e517057fc3832af4f804ee2c1e0c2f.access"),
+            Some(&CfAccessServiceToken {
+                user_id: "iris-ci".to_string(),
+                role: "user".to_string(),
+            })
+        );
+        assert_eq!(
+            config
+                .cf_access_service_tokens
+                .get("852955793d8c6ddb3704dde1aff513eb.access"),
+            Some(&CfAccessServiceToken {
+                user_id: "iris-grafana".to_string(),
+                role: "dashboard".to_string(),
+            })
+        );
     }
 }

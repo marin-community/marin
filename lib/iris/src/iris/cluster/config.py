@@ -620,13 +620,28 @@ class IapAuthConfig(_Config):
     unprovisioned_role: UserRole = "dashboard"
 
 
+class CfAccessServiceTokenConfig(_Config):
+    """Friendly principal name and role granted to a Cloudflare Access service token."""
+
+    user_id: str
+    role: UserRole = "user"
+
+    @field_validator("user_id")
+    @classmethod
+    def _non_empty_user_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("service_tokens[].user_id must not be empty")
+        return stripped
+
+
 class CfAccessAuthConfig(_Config):
     url: str = ""
     team_domain: str = ""
     audience: str = ""
     allowed_domains: list[str] = Field(default_factory=list)
     domain_role: UserRole = "user"
-    service_tokens: dict[str, UserRole] = Field(default_factory=dict)
+    service_tokens: dict[str, CfAccessServiceTokenConfig] = Field(default_factory=dict)
     # Role for an authenticated email outside user_roles/admin_users/allowed_domains.
     # None (default) fails closed and rejects unprovisioned callers.
     unprovisioned_role: UserRole | None = None

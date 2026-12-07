@@ -238,14 +238,28 @@ CF_ACCESS_COOKIE_NAME = "CF_Authorization"
 _CF_ACCESS_CERTS_CACHE_LIFESPAN_SECONDS = 3600
 
 
+@dataclass(frozen=True, slots=True)
+class CfAccessServiceToken:
+    """Principal identity and role granted to an authorized Cloudflare Access service token."""
+
+    user_id: str
+    role: str
+
+    def __post_init__(self) -> None:
+        if not self.user_id.strip():
+            raise ValueError("CfAccessServiceToken requires a non-empty user_id")
+        if not self.role.strip():
+            raise ValueError("CfAccessServiceToken requires a non-empty role")
+
+
 class CfAccessAssertionVerifier:
     """Verifies Cloudflare Access's signed RS256 JWT assertion.
 
     Extracts the JWT from ``cf-access-jwt-assertion`` (falling back to the
     ``CF_Authorization`` cookie for browser requests), verifies its RS256
     signature, ``aud``, and ``iss`` against the team's JWKS endpoint, and maps
-    the authenticated ``email`` or service-token ``common_name`` to a role.
-    Fails closed when an authenticated caller has no resolved role.
+    the authenticated ``email`` or service-token ``common_name`` to an identity
+    and role. Fails closed when an authenticated caller has no resolved role.
     """
 
     def __init__(
@@ -257,7 +271,7 @@ class CfAccessAssertionVerifier:
         certs_url: str | None = None,
         jwks_client: jwt.PyJWKClient | None = None,
         allowed_domains: Collection[str] = (),
-        service_tokens: Mapping[str, str] | None = None,
+        service_tokens: Mapping[str, CfAccessServiceToken] | None = None,
         domain_role: str = "user",
     ):
         normalized_domain = team_domain.strip().removeprefix("https://").rstrip("/")
@@ -322,9 +336,10 @@ class CfAccessAssertionVerifier:
         raw_common_name = payload.get("common_name")
         if isinstance(raw_common_name, str) and raw_common_name.strip():
             common_name = raw_common_name.strip()
-            role = self._service_tokens.get(common_name)
-            if role is None:
-                role = self._role_resolver(common_name)
+            entry = self._service_tokens.get(common_name)
+            if entry is not None:
+                return VerifiedIdentity(user_id=entry.user_id, role=entry.role)
+            role = self._role_resolver(common_name)
             if role is None:
                 raise ValueError("service token not authorized")
             return VerifiedIdentity(user_id=common_name, role=role)

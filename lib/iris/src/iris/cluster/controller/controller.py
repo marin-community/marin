@@ -22,7 +22,7 @@ import uvicorn
 from finelog.client import RemoteLogHandler
 from rigging import telemetry
 from rigging.filesystem.storage_path import prefix_join
-from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, TokenVerifier
+from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, CfAccessServiceToken, TokenVerifier
 from rigging.timing import Duration, ExponentialBackoff, RateLimiter, Timestamp, TokenBucket
 from sqlalchemy import Row
 
@@ -893,7 +893,10 @@ class Controller:
                 else DEFAULT_USER_ROLE
             ),
             cf_access_service_tokens=(
-                dict(auth.cf_access_config.service_tokens)
+                {
+                    common_name: CfAccessServiceToken(user_id=entry.user_id, role=entry.role)
+                    for common_name, entry in auth.cf_access_config.service_tokens.items()
+                }
                 if auth is not None and auth.cf_access_config is not None
                 else {}
             ),

@@ -63,6 +63,7 @@ def make_task_backend(
     profile_table: Table | None = None,
     autoscaler: Autoscaler | None = None,
     local_scheduling_enabled: bool = True,
+    log_server_address: str | None = None,
 ) -> TaskBackend:
     """Create a TaskBackend from cluster configuration.
 
@@ -124,6 +125,7 @@ def make_task_backend(
                 host_network=kp.host_network,
                 cache_dir=kp.cache_dir or DEFAULT_TASK_CACHE_DIR,
                 controller_address=kp.controller_address or None,
+                log_server_address=log_server_address or None,
                 managed_label=managed_label,
                 task_env=dict(config.defaults.task_env),
                 task_outputs=config.task_outputs.model_copy(deep=True) if config.task_outputs is not None else None,
@@ -230,6 +232,7 @@ def make_backend(
             descriptor=descriptor,
             task_event_table=log_stack.task_event_table,
             profile_table=log_stack.profile_table,
+            log_server_address=log_stack.address or None,
         )
         logger.info("Backend created: %s", type(provider).__name__)
         return provider
