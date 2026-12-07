@@ -223,11 +223,7 @@ class MachineSpec:
 
 @dataclass(frozen=True)
 class Command:
-    """A command and its execution limits.
-
-    Set ``timeout_in_guest`` to let a backend enforce the command deadline
-    inside the guest if its outer deadline would destroy the machine.
-    """
+    """A command and its execution limits."""
 
     argv: tuple[str, ...]
     cwd: str | None = None
@@ -236,7 +232,6 @@ class Command:
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
     user: str | None = None
-    timeout_in_guest: bool = False
 
 
 @dataclass(frozen=True)
