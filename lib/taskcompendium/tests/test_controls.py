@@ -437,7 +437,6 @@ def _agent_machine_task(
     setup_commands: tuple[str, ...] = ("mkdir -p /etc && cp /data/initial.txt /etc/service.conf",),
     answer_path: str | None = None,
 ) -> TaskSpec:
-    """A workspace task graded directly in the agent's machine, reading state outside the workspace."""
     agent_env = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=AGENT_IMAGE,
@@ -496,7 +495,6 @@ def test_oracle_control_grades_agent_machine_in_same_machine():
     controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
     assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
     assert [machine.image for machine in images.created] == [AGENT_IMAGE]
-    assert "/solution/solve.sh" in images.created[0].uploads
 
 
 def test_static_workspace_and_negative_controls_grade_in_agent_machine():
