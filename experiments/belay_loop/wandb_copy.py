@@ -74,7 +74,30 @@ def copy_one(path: str) -> str:
     # a failure raises instead of logging offline.
     run = wandb.init(id=src.id + os.environ.get("COPY_ID_SUFFIX", ""), mode="online", **kwargs)
     rows = 0
-    for row in src.scan_history(page_size=500):
+    for step, data in ordered_rows(src.scan_history(page_size=500)):
+        run.log(data, step=step)
+        rows += 1
+    for k, v in json.loads(json.dumps(dict(src.summary), default=str)).items():
+        if not k.startswith("_"):
+            c = conv(v)
+            if c is not None:
+                run.summary[k] = c
+    url = run.url
+    dst_path = "/".join(run.path) if hasattr(run, "path") else f"{DST_ENTITY}/{DST_PROJECT}/{run.id}"
+    run.finish()
+    have = wait_for_rows(api, dst_path, rows)
+    if have < rows:
+        raise RuntimeError(f"copy of {src.id} holds {have} history rows of {rows} logged ({url})")
+    return f"copied {src.id} rows={rows} -> {url}"
+
+
+def ordered_rows(rows) -> list:
+    """[(step, data)] in increasing step order, one entry per step (rows at the same step merged), keys starting with
+    "_" dropped and values converted by conv. W&B's scan_history of a resumed source run can return a later
+    resume's segment before the earlier steps (r13959: 18014.. first), and the target drops every step logged below
+    its current step, so the copy must log in step order (r14254 kept only 12375 of 30389 rows)."""
+    by_step: dict = {}
+    for row in rows:
         step = row.get("_step")
         if step is None:
             continue
@@ -86,16 +109,24 @@ def copy_one(path: str) -> str:
             if c is not None:
                 data[k] = c
         if data:
-            run.log(data, step=int(step))
-            rows += 1
-    for k, v in json.loads(json.dumps(dict(src.summary), default=str)).items():
-        if not k.startswith("_"):
-            c = conv(v)
-            if c is not None:
-                run.summary[k] = c
-    url = run.url
-    run.finish()
-    return f"copied {src.id} rows={rows} -> {url}"
+            by_step.setdefault(int(step), {}).update(data)
+    return sorted(by_step.items())
+
+
+def wait_for_rows(api, path: str, want: int, timeout_s: float = 600, every_s: float = 20) -> int:
+    """History line count of the target run once it reaches `want` (W&B indexes a finished run's history with some
+    lag), or the last count seen after `timeout_s`."""
+    import time
+
+    have, t0 = 0, time.time()
+    while True:
+        try:
+            have = int(getattr(api.run(path), "historyLineCount", 0) or 0)
+        except Exception:
+            pass
+        if have >= want or time.time() - t0 > timeout_s:
+            return have
+        time.sleep(every_s)
 
 
 def main() -> None:
