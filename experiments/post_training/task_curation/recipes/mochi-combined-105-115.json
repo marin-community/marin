@@ -52,9 +52,9 @@
       "format": "task_spec",
       "license": "Apache-2.0",
       "rows": 1501,
-      "sha256": "543c9aa2bed543824d55140b57d1bee352a81f4c1a4ef9e3b1b147726e741a49",
-      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1@dddb6e9278488647988ff03e27b174c2b86bda47/tasks.parquet",
-      "version": "2026.12.03.1"
+      "sha256": "3869c8c9a5cf20502d5c9f4b3543449bae85fbc993e19377c0fe1d0080bf082a",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-arm64/tasks.parquet",
+      "version": "2026.12.07.2"
     },
     {
       "agentic": false,
@@ -93,5 +93,5 @@
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.07.1"
+  "version": "2026.12.07.2"
 }
