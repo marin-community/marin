@@ -326,13 +326,19 @@ _SCHEMA = """(
 )"""
 
 
-@pytest.fixture
-def store() -> duckdb.DuckDBPyConnection:
+def _empty_store() -> duckdb.DuckDBPyConnection:
+    """One empty table per semantic stream, with the Finelog dialect macros."""
     database = duckdb.connect()
-    # One table per semantic stream, seeded by routing each row on its service as the server does.
     for stream in sorted(set(_SEMANTIC_STREAM.values())):
         database.execute(f'CREATE TABLE "{stream}"{_SCHEMA}')
     install_finelog_dialect_macros(database)
+    return database
+
+
+@pytest.fixture
+def store() -> duckdb.DuckDBPyConnection:
+    database = _empty_store()
+    # Seeded by routing each row on its service as the server does.
     placeholders = ", ".join("?" for _ in _COLUMNS)
     service_index = _COLUMNS.index("service")
     routed: dict[str, list] = {}
@@ -664,10 +670,7 @@ def test_the_engine_panels_select_by_metric_name_alone(store) -> None:
 
 
 def test_the_latency_panel_draws_vllm_and_bridge_stages_and_nothing_without_a_count() -> None:
-    database = duckdb.connect()
-    for stream in sorted(set(_SEMANTIC_STREAM.values())):
-        database.execute(f'CREATE TABLE "{stream}"{_SCHEMA}')
-    install_finelog_dialect_macros(database)
+    database = _empty_store()
     # Cumulative histogram snapshots in two buckets: one more observation of `mean` seconds in the second.
     series = (
         ("vllm", "request_queue_time_seconds", 0.25, {"metric_source": "vllm"}),

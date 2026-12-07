@@ -43,6 +43,7 @@ _HTTP_BRIDGE_LATENCY_MEAN_NAMES = tuple(
     for family in ("event_loop_lag_seconds", "json_serialization_seconds")
     for component in ("sum", "count")
 )
+_ENGINE_LATENCY_NAMES = (*LATENCY_HISTOGRAM_MEAN_NAMES, *_HTTP_BRIDGE_LATENCY_MEAN_NAMES)
 
 # Each engine view reads one metric family, and each family gets its own source: one source
 # over every family cannot finish inside the query deadline at the tens of millions of rows a
@@ -57,7 +58,7 @@ _ENGINE_FAMILIES = {
         "num_requests_waiting",
         "kv_cache_usage_perc",
     ),
-    "engine_latency": (*LATENCY_HISTOGRAM_MEAN_NAMES, *_HTTP_BRIDGE_LATENCY_MEAN_NAMES),
+    "engine_latency": _ENGINE_LATENCY_NAMES,
     "engine_prefix_cache": (
         "prefix_cache_hits_total",
         "prefix_cache_queries_total",
@@ -75,7 +76,7 @@ def _engine_name_predicate(view: str) -> str:
 # their presence marks a node as the run's for that bucket. GPU attribution reads them instead
 # of comparing every run's row counts on the node, which scans the whole cluster's rows.
 _ENGINE_PRESENCE_NAMES = tuple(
-    name for view, names in _ENGINE_FAMILIES.items() if view != "engine_latency" for name in names
+    name for names in _ENGINE_FAMILIES.values() for name in names if name not in _ENGINE_LATENCY_NAMES
 )
 _CONTROL_PLANE_NAMES = ("lifecycle", "policy_step", "rollout_call")
 _NODE_PRESENCE_NAMES = (*_ENGINE_PRESENCE_NAMES, *_CONTROL_PLANE_NAMES, *_CORE_NAMES)
