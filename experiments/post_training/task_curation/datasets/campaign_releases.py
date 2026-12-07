@@ -36,6 +36,7 @@ from marin.execution.lazy import ArtifactStep
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import MATHTIR_SLIM_COHORT
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -915,7 +916,8 @@ def sources() -> list[RlDataSource]:
                 ),
             )
         ),
-        RlDataSource(
+        _canonical_cohort(
+            config=replace(MATHTIR_SLIM_COHORT, name="nemotron-ultra-math-tir-boxed-v11-dedup"),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
@@ -924,31 +926,27 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.NEMOTRON,
                 family="math-answer",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "1,501 first-of-group survivors of the math_tir Boxed v11 release "
-                    "(open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1 @ "
-                    "932028430a8a3c8319858a4d0ca313b0da33c7fd, 5,591 rows), dropping 4,090 exact "
-                    "upstream repeats Nemotron-RL-Ultra-Training-Blends publishes under different "
-                    "provenance. Rows are grouped by the taskcompendium deduplication_key and the "
-                    "first row of each group in source order is kept, with every survivor's bytes "
-                    "unchanged. Selection-time dedup previously collapsed the release to the same "
-                    "1,501 tasks, so the training population is unchanged. Nine of the 40 parent "
-                    "rows that fail closed on their own reference (reward 0 against their positive "
-                    "control) survive deduplication. The release manifest and "
-                    "per-group lineage receipts record the kept and dropped rows."
+                    "1,501 de-duplicated math_tir tasks repinned to the slim multiarch (amd64+arm64, <5 GB) "
+                    "Daytona-qualified image "
+                    "ghcr.io/marin-community/rl-data-math-tir-slim@sha256:"
+                    "f9f8ca51cceca9114e7e7ed94efe4690755834914977e1ab6863bc9a9feeb81c "
+                    "(Daytona snapshot ACTIVE, real RolloutEngine stateful observations 19/23, reference grade 1.0). "
+                    "Replaces the prior amd64-only math_tir Boxed v11 dedup release "
+                    f"({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
-                dataset=mathtir_dedup,
                 independent_qc=IndependentQC(
                     verdict=Verdict.SOME_ISSUES,
-                    method="read-back verification of the pinned release (sha256, row count, TaskSpec parse, "
-                    "row checksums) plus the parent v11 conversion checks and positive-control sweep; "
+                    method="Daytona arm64+amd64 slim-image qualification (snapshot ACTIVE, RolloutEngine stateful "
+                    "observations 19/23, reference grade 1.0) plus parent v11 dedup verification; "
                     "no independent model review of the task text",
                     reviewed=MATHTIR_DEDUP_ROWS,
                     admitted=MATHTIR_DEDUP_ROWS,
                     evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
                 ),
-            )
+            ),
         ),
         _rebuilt_cohort(
             config=PrebuiltCohort(

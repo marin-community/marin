@@ -5,8 +5,9 @@
 
 A converted dataset is published once and then read back, never regenerated: the
 published revision is the artifact a reader and a run both consume. This stage
-downloads the pinned revision through the cached Hugging Face login, validates every
-row as a task spec under the admission predicates, and records what it admitted.
+downloads the pinned revision through Hugging Face or direct object storage
+(``url``), validates every row as a task spec under the admission predicates,
+and records what it admitted.
 
 It converts nothing, so it cannot improve on the published cohort's review; the
 source's oversight level and evidence describe the qualification the publish recorded.
@@ -14,6 +15,7 @@ source's oversight level and evidence describe the qualification the publish rec
 
 import hashlib
 import json
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +25,7 @@ import pyarrow.parquet as pq
 from finestore.rl.curation import huggingface_dataset_url
 from huggingface_hub import hf_hub_download
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
@@ -48,10 +51,15 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    url: str | None = None
 
     @property
     def dataset(self) -> SourceReference:
-        return SourceReference(self.repo, self.revision, huggingface_dataset_url(self.repo, self.revision))
+        return SourceReference(
+            self.repo,
+            self.revision,
+            self.url if self.url is not None else huggingface_dataset_url(self.repo, self.revision),
+        )
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -60,6 +68,41 @@ class PrebuiltCohort:
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
+_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
+_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
+
+
+def _download_cohort(config: PrebuiltCohort) -> Path:
+    if config.url is None:
+        return Path(
+            hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+        )
+    fs, path = url_to_fs(config.url)
+    with tempfile.NamedTemporaryFile(prefix="prebuilt-cohort-", suffix=".parquet", delete=False) as tmp:
+        local = Path(tmp.name)
+        hasher = hashlib.sha256()
+        with fs.open(path, "rb") as src:
+            while chunk := src.read(4 * 1024 * 1024):
+                hasher.update(chunk)
+                tmp.write(chunk)
+    if config.revision.startswith("sha256:"):
+        expected = config.revision.removeprefix("sha256:")
+        actual = hasher.hexdigest()
+        if actual != expected:
+            local.unlink(missing_ok=True)
+            raise ValueError(f"{config.url} sha256 mismatch: expected {expected}, got {actual}")
+    return local
+
+
+def _canonical_task_from_row(row: dict) -> TaskSpec:
+    if TASK_SPEC_COLUMN in row:
+        task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+        if TASK_SPEC_SHA256_COLUMN in row:
+            if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
+                raise ValueError(f"Published task differs from its recorded hash: {task.id}")
+        return task
+    grader_config = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
+    return TaskSpec.model_validate(grader_config[_ATLAS_TASK_SPEC_KEY])
 
 
 def canonical_cohort(config: PrebuiltCohort) -> str:
@@ -69,15 +112,11 @@ def canonical_cohort(config: PrebuiltCohort) -> str:
     explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
     count fails here: admitting it would put tasks into training the published cohort never held.
     """
-    local = Path(
-        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
-    )
+    local = _download_cohort(config)
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
-            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-            if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
-                raise ValueError(f"Published task differs from its recorded hash: {task.id}")
+            task = _canonical_task_from_row(row)
             if task.id in seen:
                 raise ValueError(f"Duplicate published task: {task.id}")
             seen.add(task.id)
@@ -96,9 +135,7 @@ def import_cohort(config: PrebuiltCohort) -> str:
     recorded count, fails here: admitting it would put tasks into training that the
     published cohort never qualified.
     """
-    local = Path(
-        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
-    )
+    local = _download_cohort(config)
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
@@ -132,7 +169,9 @@ def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
+    return [
+        (_canonical_task_from_row(row), str(row.get("path") or row.get("task_id") or "")) for row in _table_rows(local)
+    ]
 
 
 def _table_rows(local: Path) -> list[dict]:

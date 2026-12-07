@@ -1265,7 +1265,17 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
+MATHTIR_SLIM_COHORT = PrebuiltCohort(
+    name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
+    version="2026.12.07.1",
+    repo="marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1",
+    revision="sha256:d91c901c9459f83dbff39d1b54d11f14cfbd3b0e5da7140b84358a43460ca3d8",
+    expected_rows=1501,
+    url="s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1/tasks.parquet",
+)
+
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_SLIM_COHORT,
     ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
         name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
         version="2026.12.04.1",
