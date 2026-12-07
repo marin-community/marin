@@ -1,0 +1,12 @@
+id: X0310
+slug: mla-value-norm-attention-sink-together
+name: MLA value norm + attention sink together
+category: Attention variants
+summary: This idea was drafted by a research harness; its reasoning and sources are below.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7480535103
+  author: XiaoyuanWang111
+  approved_by: ClassicLarry
