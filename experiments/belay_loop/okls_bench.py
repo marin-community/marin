@@ -236,6 +236,9 @@ def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool, stats: b
             upd, opt_state = update(grads, opt_state, params)
             jax.block_until_ready((upd, opt_state))
             times.append(time.perf_counter() - t0)
+        # the mean over whole refresh cycles: with roots every k-th update the times alternate (k = 2: refresh and
+        # kept), so the median is one of the two and only the mean is the per-update cost
+        out["update_ms_mean"] = 1e3 * sum(times) / len(times)
         times.sort()
         out["update_ms_median"] = 1e3 * times[len(times) // 2]
         out["update_ms_min"] = 1e3 * times[0]
@@ -288,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: v for k, v in res.items() if k != "leaves"}, indent=1, default=str)[:20000], flush=True)
         results.append(res)
         key = re.sub(r"[^a-z0-9]+", "_", cell.lower()).strip("_")
-        for m in ("update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
+        for m in ("update_ms_mean", "update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
             if m in res:
                 metrics[f"{key}_{m}"] = res[m]
         if "stats_ok" in res:
