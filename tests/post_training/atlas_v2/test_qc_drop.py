@@ -4,22 +4,25 @@
 """Tests for Atlas v2 qc_drop enrichment and the atlas-improve re-queueing handoff."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from click.testing import CliRunner
+from sqlalchemy import text
 from taskcompendium.task_key import format_task_key
 
+from experiments.post_training.atlas_v2 import cli as cli_module
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
     TaskCompendiumControlExecutor,
 )
+from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
 )
-from experiments.post_training.atlas_v2.cli import cli
+from experiments.post_training.atlas_v2.cli import _improve_local_or_report, _open_cli_store, cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     compute_qc_drop_keys,
@@ -653,5 +656,100 @@ def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
         assert row is not None
         assert row.status == SourceStatus.AVAILABLE
         assert row.final_task_count == 11
+    finally:
+        db2.close()
+
+
+def test_open_cli_store_uses_coreweave_for_s3(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel = object()
+    called = False
+
+    def _fake_for_coreweave() -> object:
+        nonlocal called
+        called = True
+        return sentinel
+
+    monkeypatch.setattr(S3ObjectStore, "for_coreweave", classmethod(lambda cls: _fake_for_coreweave()))
+    assert _open_cli_store("s3://marin-us-east-02a/marin/atlas-v2") is sentinel
+    assert called is True
+
+
+def test_qc_drop_commit_sha_avoids_git_and_marina_dsn_is_remote_queued(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_file = tmp_path / "iris_no_git.db"
+    store_root = tmp_path / "store"
+    db = LocalAtlasDb(db_file)
+    store = LocalObjectStore(store_root)
+    source = make_source(source_id="demo/iris-qc-drop", repo="demo/iris-qc-drop")
+    fixture = write_jsonl_fixture(
+        tmp_path / "fx",
+        [
+            {"task_id": "t1", "prompt": "Good task", "answer": "1"},
+            {"task_id": "t2", "prompt": "Bad task", "answer": "2"},
+        ],
+    )
+    deps = replace(
+        make_per_source_deps(
+            store=store,
+            fixtures_by_repo={"demo/iris-qc-drop": fixture},
+            licenses_by_repo={"demo/iris-qc-drop": ("MIT",)},
+            qc_judge=_VerdictQcJudge(verdicts_by_task_id={"t1": "good", "t2": "bad"}),
+        ),
+        storage_root=str(store_root),
+    )
+    sha = "b" * 40
+    batch = run_batch_pipeline(db=db, deps=deps, specs=[source], stage_commit_sha=sha, main_commit_sha=sha)
+    assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
+
+    # Verify ensure_schema() recreates atlas_v2_source_audit_events even when registry already exists.
+    with db._engine.begin() as conn:
+        conn.execute(text("DROP TABLE atlas_v2_source_audit_events"))
+    db.ensure_schema()
+    assert db.list_source_audit_events("demo/iris-qc-drop") == []
+    db.close()
+
+    # Simulate an Iris container with no .git directory: current_git_sha() raises.
+    monkeypatch.setattr(
+        cli_module,
+        "current_git_sha",
+        lambda: (_ for _ in ()).throw(RuntimeError("not a git repository")),
+    )
+    explicit_sha = "c" * 40
+    res = CliRunner().invoke(
+        cli,
+        [
+            "qc-drop",
+            "--dsn",
+            str(db_file),
+            "--source",
+            "demo/iris-qc-drop",
+            "--storage-root",
+            str(store_root),
+            "--commit-sha",
+            explicit_sha,
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout)
+    assert payload["dropped_count"] == 1
+    assert payload["retained_tasks"] == 1
+
+    # marina:// DSN must be treated as remote-queued (never falls through to local SQLite runner).
+    db2 = LocalAtlasDb(db_file)
+    try:
+        dedup = db2.get_valid_receipt("demo/iris-qc-drop", StageName.DEDUP)
+        assert dedup is not None and dedup.stage_commit_sha == explicit_sha
+        remote = _improve_local_or_report(
+            db=db2,
+            dsn="marina://rl_data_catalog",
+            source_id="demo/iris-qc-drop",
+            fixture_dir=None,
+            storage_root=str(store_root),
+        )
+        assert remote["executed_stages"] == []
+        assert "build_env" in remote["due_stages"]
+        assert "commit_db" in remote["due_stages"]
     finally:
         db2.close()

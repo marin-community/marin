@@ -38,6 +38,7 @@ from experiments.post_training.atlas_v2.clean_room import (
     verify_clean_room_parity,
 )
 from experiments.post_training.atlas_v2.db import (
+    MARINA_DSN_PREFIX,
     POSTGRES_DSN_PREFIXES,
     AtlasDb,
     LocalAtlasDb,
@@ -133,7 +134,9 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
 
 
 def _open_cli_store(storage_root: str) -> ObjectStore:
-    if storage_root.startswith(("s3://", "gs://")):
+    if storage_root.startswith("s3://"):
+        return S3ObjectStore.for_coreweave()
+    if storage_root.startswith("gs://"):
         return S3ObjectStore()
     return LocalObjectStore(Path(storage_root))
 
@@ -200,7 +203,7 @@ def _improve_local_or_report(
     storage_root: str,
 ) -> dict[str, Any]:
     """Execute the due improve stages locally (SQLite only) or report them for the next worker pass."""
-    if dsn.startswith(POSTGRES_DSN_PREFIXES):
+    if dsn.startswith((*POSTGRES_DSN_PREFIXES, MARINA_DSN_PREFIX)):
         valid = db.get_valid_receipts(source_id)
         due = [s.value for s in PER_SOURCE_STAGES if s not in valid]
         return {"due_stages": due, "executed_stages": [], "note": "next iris-worker pass re-runs the due stages"}
@@ -309,6 +312,11 @@ def improve_cmd(
     default=None,
     help="Optional local raw fixture directory for the --apply-improve re-run.",
 )
+@click.option(
+    "--commit-sha",
+    default=None,
+    help="Explicit git commit SHA for the new dedup receipt (required in Iris containers without .git).",
+)
 def qc_drop_cmd(
     dsn: str,
     source_id: str,
@@ -316,15 +324,17 @@ def qc_drop_cmd(
     apply_improve: bool,
     storage_root: str,
     fixture_dir: Path | None,
+    commit_sha: str | None,
 ) -> None:
     """Prune known-defective task rows from the stored Stage 7 QC panel and hand off to atlas-improve."""
     db = _open_db(dsn)
     store = _open_cli_store(storage_root)
+    resolved_sha = commit_sha or current_git_sha()
     result = run_qc_drop(
         db=db,
         store=store,
         source_id=source_id,
-        stage_commit_sha=current_git_sha(),
+        stage_commit_sha=resolved_sha,
         drop_verdicts=tuple(v.strip() for v in drop_verdicts.split(",") if v.strip()),
         storage_root=storage_root,
     )
@@ -396,7 +406,7 @@ def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, r
 def enrich_overlap_cmd(dsn: str, storage_root: str, exact_threshold: float, jaccard_threshold: float) -> None:
     """Compute cross-source overlap across Available sources and persist duplicate_groups."""
     db = _open_db(dsn)
-    store = S3ObjectStore() if storage_root.startswith(("s3://", "gs://")) else LocalObjectStore(Path(storage_root))
+    store = _open_cli_store(storage_root)
     overlaps, members = compute_cross_source_overlap(
         db=db,
         store=store,

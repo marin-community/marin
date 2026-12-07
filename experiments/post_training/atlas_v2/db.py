@@ -1890,6 +1890,7 @@ class PostgresAtlasDb(SqlAtlasDb):
 
 
 POSTGRES_DSN_PREFIXES: tuple[str, ...] = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
+MARINA_DSN_PREFIX: str = "marina://"
 
 
 def open_atlas_db(dsn: str) -> AtlasDb:
