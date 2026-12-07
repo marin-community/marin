@@ -143,15 +143,28 @@ def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypat
         prebuilt.canonical_cohort(_cohort())
 
 
+@pytest.mark.parametrize(
+    "layout, rows, pipeline",
+    [
+        ("lowered", [_task("a"), _task("b")], prebuilt.import_prebuilt),
+        ("canonical", [_canonical_row("a"), _canonical_row("b")], prebuilt.import_canonical_prebuilt),
+    ],
+    ids=["lowered", "canonical"],
+)
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])
-def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_path, monkeypatch, mode):
-    published = _write(tmp_path, [_task("a"), _task("b")])
+def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
+    tmp_path, monkeypatch, mode, layout, rows, pipeline
+):
+    if layout == "lowered":
+        published = _write(tmp_path, rows)
+    else:
+        published = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
     source = RlDataSource(
         config=_cohort(),
-        pipeline=prebuilt.import_prebuilt,
+        pipeline=pipeline,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="static",
@@ -160,7 +173,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
             origin=SourceOrigin.MARIN,
         ),
     )
-    artifact = run(prebuilt.import_prebuilt(source, PipelineOptions(mode, CampaignRuntime())))[0]
+    artifact = run(pipeline(source, PipelineOptions(mode, CampaignRuntime())))[0]
     destination = Path(artifact.path)
     manifest = json.loads((destination / "manifest.json").read_text())
     assert (manifest["mode"], manifest["intended_use"]) == (mode.value, "train")

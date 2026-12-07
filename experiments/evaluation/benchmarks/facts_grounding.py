@@ -43,7 +43,7 @@ FACTS_GROUNDING_URL = (
     "?datasetVersionNumber=17"
 )
 FACTS_GROUNDING_SHA256 = "66990aea86a91d40edcda6ebcd0d686674246dc7c07338ed8c17e1c275b1e096"
-VERSION = "2026.11.18"
+VERSION = "2026.12.06"
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
