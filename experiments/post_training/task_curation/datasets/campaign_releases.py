@@ -43,7 +43,9 @@ from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import (
+    PinnedCohort,
     PrebuiltCohort,
+    PrebuiltObjectCohort,
     import_atlas_prebuilt,
     import_canonical_prebuilt,
     import_prebuilt,
@@ -152,22 +154,22 @@ def _canonical_cohort(
 
 
 def _atlas_cohort(
-    config: PrebuiltCohort,
+    config: PrebuiltObjectCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[PrebuiltObjectCohort]:
     """A cohort published as Atlas v2 qc-drop rows rather than canonical task specs."""
     return _cohort(import_atlas_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
+    pipeline: Callable[[RlDataSource[PinnedCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PinnedCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[PinnedCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -1004,17 +1006,17 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _atlas_cohort(
-            config=PrebuiltCohort(
+            config=PrebuiltObjectCohort(
                 name="taco-built-image",
                 version="2026.12.07.1",
                 repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-taco-built-image",
-                revision="sha256:c64e9580bfc7a3bf9dea7e7263769035c8bb40e0586751704114cb14794e8d66",
-                expected_rows=5092,
                 url=(
                     "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
                     "tasktrove-tasktrove-taco-built-image/"
                     "a6f06675-9bf4-4307-81fd-9ba1818eb40f/tasks.parquet"
                 ),
+                sha256="c64e9580bfc7a3bf9dea7e7263769035c8bb40e0586751704114cb14794e8d66",
+                expected_rows=5092,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

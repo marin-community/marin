@@ -10,9 +10,8 @@ validates every row as a task spec under the admission predicates, and records
 what it admitted.
 
 A cohort is published either as a Hugging Face dataset at a git revision
-(``repo`` plus ``revision``) or as one object in object storage (``url`` plus a
-``revision`` of ``sha256:<hex>``). ``repo`` names the release in the catalog and
-in the import manifest.
+(``PrebuiltCohort``) or as one object in object storage (``PrebuiltObjectCohort``),
+which pins the file's sha256 and verifies it on every read.
 
 It converts nothing, so it cannot improve on the published cohort's review; the
 source's oversight level and evidence describe the qualification the publish recorded.
@@ -20,112 +19,147 @@ source's oversight level and evidence describe the qualification the publish rec
 
 import hashlib
 import json
+import re
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.curation import huggingface_dataset_url
+from finestore.schema import SHA256_PATTERN
 from huggingface_hub import hf_hub_download
 from marin.execution.lazy import ArtifactStep
-from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import SourceStatus
+from taskcompendium.pipeline.models import IntendedUse, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
+from experiments.post_training.task_curation.harbor_hub import DIGEST_PREFIX
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
 
-SHA256_REVISION_PREFIX = "sha256:"
-"""The revision prefix a direct-URL cohort uses to pin its file digest."""
 
-_HEX_DIGITS = frozenset("0123456789abcdef")
+class PinnedCohort(Protocol):
+    """A published cohort: its catalog identity, expected size, and local download."""
+
+    name: str
+    version: str
+    repo: str
+    expected_rows: int
+
+    @property
+    def revision(self) -> str: ...
+
+    @property
+    def dataset(self) -> SourceReference: ...
+
+    @property
+    def files(self) -> tuple[str, ...]: ...
+
+    @property
+    def intended_use(self) -> IntendedUse: ...
+
+    def download(self, directory: Path) -> Path: ...
 
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """Where a published cohort lives and how much of it this source expects.
-
-    A Hugging Face cohort pins ``repo`` (the dataset id) to a git ``revision``. A
-    direct object-storage cohort sets ``url`` and pins ``revision`` to the file's
-    ``sha256:<hex>`` digest, which every read verifies.
-    """
+    """A cohort published as a Hugging Face dataset at a git revision."""
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
-    url: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.url is not None and _sha256_digest(self.revision) is None:
-            raise ValueError(
-                f"A direct-URL cohort requires its file sha256 as revision: {self.name} has {self.revision!r}"
-            )
 
     @property
     def dataset(self) -> SourceReference:
-        return SourceReference(
-            self.repo,
-            self.revision,
-            self.url if self.url is not None else huggingface_dataset_url(self.repo, self.revision),
-        )
+        return SourceReference(self.repo, self.revision, huggingface_dataset_url(self.repo, self.revision))
 
     @property
     def files(self) -> tuple[str, ...]:
         return (TASKS_FILENAME,)
+
+    @property
+    def intended_use(self) -> IntendedUse:
+        return IntendedUse.TRAIN
+
+    def download(self, directory: Path) -> Path:
+        """Fetch the cohort from the pinned Hugging Face revision."""
+        return Path(
+            hf_hub_download(repo_id=self.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=self.revision)
+        )
+
+
+@dataclass(frozen=True)
+class PrebuiltObjectCohort:
+    """A cohort published as one object in storage, pinned by the file's sha256.
+
+    ``repo`` is the release name the catalog and the import manifest record; ``url``
+    is the object itself.
+    """
+
+    name: str
+    version: str
+    repo: str
+    url: str
+    sha256: str
+    expected_rows: int
+
+    def __post_init__(self) -> None:
+        if re.fullmatch(SHA256_PATTERN, self.sha256) is None:
+            raise ValueError(f"An object cohort requires a lowercase sha256 digest: {self.name} has {self.sha256!r}")
+
+    @property
+    def revision(self) -> str:
+        return f"{DIGEST_PREFIX}{self.sha256}"
+
+    @property
+    def dataset(self) -> SourceReference:
+        return SourceReference(self.repo, self.revision, self.url)
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        return (TASKS_FILENAME,)
+
+    @property
+    def intended_use(self) -> IntendedUse:
+        return IntendedUse.TRAIN
+
+    def download(self, directory: Path) -> Path:
+        """Fetch the object into ``directory`` and verify it against the recorded digest."""
+        local = directory / TASKS_FILENAME
+        hasher = hashlib.sha256()
+        with StoragePath(self.url).open("rb") as source, local.open("wb") as sink:
+            while chunk := source.read(4 * 1024 * 1024):
+                hasher.update(chunk)
+                sink.write(chunk)
+        actual = hasher.hexdigest()
+        if actual != self.sha256:
+            raise ValueError(f"{self.url} sha256 mismatch: expected {self.sha256}, got {actual}")
+        return local
 
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
 # Atlas v2 owns the qc-drop row schema read here: experiments/post_training/atlas_v2/enrichment/qc_drop.py
-# prunes defective tasks and republishes the cohort's tasks.parquet, and stages/qc_review.py produces
-# the Sample QC panels. Those modules are in PR #12948, so this importer duplicates three column names
-# until atlas_v2.models exports them.
+# prunes defective tasks and republishes the cohort's tasks.parquet, and
+# experiments/post_training/atlas_v2/stages/qc_review.py produces the Sample QC panels the declarations
+# cite. This importer repeats three of that schema's column names.
 _ATLAS_TASK_ID_COLUMN = "task_id"
 _ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
 _ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
-
-
-def _sha256_digest(revision: str) -> str | None:
-    """The lowercase hex digest of a ``sha256:<hex>`` revision, or ``None`` for any other revision."""
-    digest = revision.removeprefix(SHA256_REVISION_PREFIX)
-    if digest == revision or len(digest) != 64 or not set(digest) <= _HEX_DIGITS:
-        return None
-    return digest
-
-
-def _download_cohort(config: PrebuiltCohort, directory: Path) -> Path:
-    """Download the cohort into ``directory`` and verify a direct-URL cohort against its digest."""
-    if config.url is None:
-        return Path(
-            hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
-        )
-    expected = _sha256_digest(config.revision)
-    assert expected is not None  # PrebuiltCohort refuses a URL cohort without a digest
-    fs, path = url_to_fs(config.url)
-    local = directory / TASKS_FILENAME
-    hasher = hashlib.sha256()
-    with fs.open(path, "rb") as source, local.open("wb") as sink:
-        while chunk := source.read(4 * 1024 * 1024):
-            hasher.update(chunk)
-            sink.write(chunk)
-    actual = hasher.hexdigest()
-    if actual != expected:
-        raise ValueError(f"{config.url} sha256 mismatch: expected {expected}, got {actual}")
-    return local
 
 
 def _canonical_task_from_row(row: dict) -> TaskSpec:
@@ -160,9 +194,9 @@ def _row_path(row: dict) -> str:
     return str(path)
 
 
-def _validated_cohort(config: PrebuiltCohort, directory: Path, task_from_row: Callable[[dict], TaskSpec]) -> str:
+def _validated_cohort(config: PinnedCohort, directory: Path, task_from_row: Callable[[dict], TaskSpec]) -> str:
     """Download a cohort, validate every row, and return the local path."""
-    local = _download_cohort(config, directory)
+    local = config.download(directory)
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
@@ -178,7 +212,7 @@ def _validated_cohort(config: PrebuiltCohort, directory: Path, task_from_row: Ca
     return str(local)
 
 
-def canonical_cohort(config: PrebuiltCohort, directory: Path) -> str:
+def canonical_cohort(config: PinnedCohort, directory: Path) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
@@ -188,19 +222,19 @@ def canonical_cohort(config: PrebuiltCohort, directory: Path) -> str:
     return _validated_cohort(config, directory, _canonical_task_from_row)
 
 
-def atlas_cohort(config: PrebuiltCohort, directory: Path) -> str:
+def atlas_cohort(config: PinnedCohort, directory: Path) -> str:
     """Download a cohort published as Atlas qc-drop rows, validating every row."""
     return _validated_cohort(config, directory, _atlas_task_from_row)
 
 
-def import_cohort(config: PrebuiltCohort, directory: Path) -> str:
+def import_cohort(config: PinnedCohort, directory: Path) -> str:
     """Download the pinned cohort, validate every row, and return the local path.
 
     A row without a usable environment, or a cohort whose size differs from the
     recorded count, fails here: admitting it would put tasks into training that the
     published cohort never qualified.
     """
-    local = _download_cohort(config, directory)
+    local = config.download(directory)
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
@@ -219,7 +253,7 @@ def import_cohort(config: PrebuiltCohort, directory: Path) -> str:
 @dataclass(frozen=True)
 class PrebuiltImport:
     output_path: str
-    cohort: PrebuiltCohort
+    cohort: PinnedCohort
     mode: SourceProcessingMode
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
 
@@ -246,29 +280,31 @@ def _table_rows(local: Path) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
-def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
+def import_prebuilt[ConfigT: PinnedCohort](
+    source: RlDataSource[ConfigT], options: PipelineOptions
+) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
 
 
-def import_canonical_prebuilt(
-    source: RlDataSource[PrebuiltCohort], options: PipelineOptions
+def import_canonical_prebuilt[ConfigT: PinnedCohort](
+    source: RlDataSource[ConfigT], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
     return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
 
 
-def import_atlas_prebuilt(
-    source: RlDataSource[PrebuiltCohort], options: PipelineOptions
+def import_atlas_prebuilt[ConfigT: PinnedCohort](
+    source: RlDataSource[ConfigT], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as Atlas qc-drop rows back and admit its tasks."""
     return _prebuilt_artifact(source, options, atlas_cohort, _atlas_rows)
 
 
-def _prebuilt_artifact(
-    source: RlDataSource[PrebuiltCohort],
+def _prebuilt_artifact[ConfigT: PinnedCohort](
+    source: RlDataSource[ConfigT],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[PrebuiltCohort, Path], str],
+    import_cohort_rows: Callable[[PinnedCohort, Path], str],
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""

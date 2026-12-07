@@ -222,14 +222,14 @@ def _atlas_source(cohort: prebuilt.PrebuiltCohort) -> RlDataSource:
     )
 
 
-def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltCohort:
-    return prebuilt.PrebuiltCohort(
+def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltObjectCohort:
+    return prebuilt.PrebuiltObjectCohort(
         name="atlas-direct",
         version="2026.12.07.1",
         repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{digest}",
-        expected_rows=rows,
         url=url,
+        sha256=digest,
+        expected_rows=rows,
     )
 
 
