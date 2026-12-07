@@ -164,7 +164,8 @@ def _atlas_task_from_row(row: dict) -> TaskSpec:
 
 
 def _row_path(row: dict) -> str:
-    """The original path a published row records; an empty path is indistinguishable from a real one."""
+    """The original path a published row records. An empty path fails here: downstream it is
+    indistinguishable from a real one."""
     path = row.get(ROW_PATH_COLUMN)
     if not path:
         raise ValueError(f"Published row records no path: {row.get(_ATLAS_TASK_ID_COLUMN)}")
@@ -324,8 +325,8 @@ def _prebuilt_artifact[ConfigT: PinnedCohort](
                 "admitted_rows": len(tasks),
                 "rejections": {},
                 "status": "completed",
-                "repo": config.dataset.name,
-                "revision": config.dataset.revision,
+                "release": config.dataset.name,
+                "release_revision": config.dataset.revision,
                 "row_count": config.expected_rows,
                 "tasks_sha256": file_sha256(tasks_path),
             }

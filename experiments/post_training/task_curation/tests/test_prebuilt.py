@@ -232,6 +232,11 @@ def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltObjectC
     )
 
 
+def test_a_published_cohort_resolves_its_intended_use_from_its_config(tmp_path: Path):
+    source = _atlas_source(_direct_cohort((tmp_path / "tasks.parquet").as_uri(), "0" * 64, 1))
+    assert source.intended_use == "train"
+
+
 def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_path: Path, monkeypatch):
     atlas_parquet = _write_atlas(tmp_path, ("a", "b"))
     digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
