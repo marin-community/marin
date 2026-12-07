@@ -127,6 +127,8 @@ def _run(rid, wandb_id=None):
     rows = [per["/".join(r.path)] for r in runs]
     pal = wbread.stitch([{s: {PAL: v} for s, v in x["pal"]} for x in rows], [x["train"][0][0] if x["train"] else None
                                                                              for x in rows])
+    spliced = wbread.spliced_ranges(rid)  # a restart into the old W&B run: read the finishing attempt only
+    pal = wbread.drop_ranges(pal, spliced)
     pal_s = sorted(s for s, v in pal.items() if PAL in v)
     pal_v = [float(pal[s][PAL]) for s in pal_s]
     if "/" in rid:
@@ -141,7 +143,8 @@ def _run(rid, wandb_id=None):
         summ.pop(PAL, None)
     summ["steps"] = m["steps"]
     c = dict(rid=rid, project="/".join(last.path[:2]), name=last.id, display=last.display_name, state=state,
-             summary=summ, train=_stitched_train([x["train"] for x in rows]), paloma=list(zip(pal_s, pal_v)),
+             summary=summ, train=[t for t in _stitched_train([x["train"] for x in rows])
+                                  if not any(lo <= t[0] < hi for lo, hi in spliced)], paloma=list(zip(pal_s, pal_v)),
              steps=m["steps"], step_time_s=m["step_time_s"], anneal_start=m["anneal_start"], fetched=time.time(),
              per_run=per)
     path.write_text(json.dumps(c))

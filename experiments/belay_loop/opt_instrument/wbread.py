@@ -16,13 +16,14 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from calc import stitch  # noqa: E402
+from calc import drop_ranges, refused_ranges, stitch  # noqa: E402
 
 CAMPAIGN = os.environ.get("RLOOP_ROOT", "/scr/kaiyue/research-loop-test/rc-probe/settings-runs/belay-wn")
 PROJECTS = ("marin-community/belay-wn", "understanding-sam/research-loop-belay-wn")
 _LEDGER = None
 _API = None
 _START: dict = {}
+_SPLICE: dict = {}
 
 
 def api():
@@ -119,6 +120,26 @@ def dedupe_copies(runs: list) -> list:
             or r.id.removesuffix("-copy") not in ids]
 
 
+def spliced_ranges(rid: str) -> list:
+    """W&B step ranges of arm `rid` that are an abandoned attempt's (restart into the old run; calc.refused_ranges),
+    read from runs/<rid>/stdout.log and every attempt's stdout. The report and readouts drop them, so a spliced arm is
+    read from its finishing attempt only (operator 19:45)."""
+    if "/" in rid:
+        return []
+    if rid not in _SPLICE:
+        import glob
+        text = ""
+        for f in [os.path.join(CAMPAIGN, "runs", rid, "stdout.log")] + glob.glob(
+                os.path.join(CAMPAIGN, "runs", rid, "attempts", "*", "stdout.log")):
+            try:
+                with open(f, errors="replace") as fh:
+                    text += "\n".join(l for l in fh if "Cowardly refusing" in l) + "\n"
+            except OSError:
+                pass
+        _SPLICE[rid] = refused_ranges(text)
+    return _SPLICE[rid]
+
+
 def run_start(r) -> int | None:
     """First step at which W&B run `r` logged train/loss (None if it logged none, e.g. an eval-only resume)."""
     key = "/".join(r.path)
@@ -139,7 +160,7 @@ def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
         for row in r.scan_history(keys=["_step"] + list(keys), page_size=10000):
             rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in keys if row.get(k) is not None})
         per_run.append(rows)
-    return stitch(per_run, [run_start(r) for r in runs])
+    return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
 
 
 def series(rid: str, key: str, runs=None) -> tuple[list[int], list[float]]:
@@ -164,7 +185,7 @@ def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[in
             for row in r.history(keys=gkeys, samples=samples, pandas=False):
                 rows.setdefault(int(row["_step"]), {}).update({k: row[k] for k in gkeys if row.get(k) is not None})
         per_run.append(rows)
-    return stitch(per_run, [run_start(r) for r in runs])
+    return drop_ranges(stitch(per_run, [run_start(r) for r in runs]), spliced_ranges(rid))
 
 
 def _num_steps_from_command(cmd: str) -> int | None:

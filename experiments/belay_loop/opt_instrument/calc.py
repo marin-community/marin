@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 
@@ -55,6 +57,30 @@ def stitch(per_run, start=None) -> dict:
         for s in sorted(rows):
             merged.setdefault(s, {}).update(rows[s])
     return merged
+
+
+def refused_ranges(log_text: str) -> list:
+    """Step ranges [lo, hi) of a W&B run that belong to an abandoned attempt, from levanter's refusal warnings.
+
+    An arm restarted into its old W&B run (before the 2026-12-06 restart fixes) logs "Step X is less than the current
+    step N. Cowardly refusing to log metrics" while its new attempt is below N: the run's steps X..N-1 are the old
+    attempt's, and the new attempt appears only from N on. One range per distinct N, from the smallest refused X
+    (from step 0 for a restart from scratch, the resume step for a checkpoint resume). Steps before a checkpoint resume are
+    the trajectory the new attempt continues, so they are kept.
+    """
+    lo: dict = {}
+    for m in re.finditer(r"Step (\d+) is less than the current step (\d+)", log_text or ""):
+        x, n = int(m.group(1)), int(m.group(2))
+        lo[n] = min(lo.get(n, x), x)
+    # a restart from scratch (first refused step 1) also replaces step 0
+    return sorted((0 if lo[n] <= 1 else lo[n], n) for n in lo)
+
+
+def drop_ranges(rows: dict, ranges) -> dict:
+    """rows {step: ...} without the steps that fall in any [lo, hi) range."""
+    if not ranges:
+        return rows
+    return {s: v for s, v in rows.items() if not any(lo <= s < hi for lo, hi in ranges)}
 
 
 def window_mean(steps, vals, lo, hi) -> np.ndarray:

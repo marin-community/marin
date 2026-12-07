@@ -64,10 +64,6 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
                 ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "Polar Express coefficients"),
                 ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "NorMuon (β2 .95)"),
                 ("r14040", V1, "default v1 + ORCA", "default v1", "speedrun", "ORCA (γ 1, first 25%)")]
-# Control attempt switches (DECISIONS 17:02): arms restarted after an outage reopened their old W&B run, which refused
-# every step below its last one, so the control's W&B record changes attempt at these steps (same config and seed).
-# r14007's finishing attempt runs ~0.0066 above its first one, so every gap against it steps down there.
-CONTROL_SWITCHES = {"r14007": [2252], "r14006": [2377, 5804]}  # r14006: fenced again 17:12 at 5803
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
 # Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
@@ -217,9 +213,9 @@ def page_status(pdf):
              "  8 blocks = the ladder so far; 2-layer blocks = updated ladder (Block AttnRes, two layers per block; person's",
              "      change of 2026-12-06). Every pair uses a control on its own ladder; the switch happens when all five new",
              "      controls have finished. d1280 (one run) counts for both.",
-             "  Outage restarts: the speedrun and d512 controls and three Sparrow LR screens restarted from step 0 on their old",
-             "      W&B runs, which drop every step below the step reached before the outage (1873-2377). Their curves up to there",
-             "      are the first attempt's (same config, same seed); anneal, last 20% and final Paloma are the finishing attempt's."]
+             "  Outage restarts: arms restarted after the outages reopened their old W&B runs, which refused every step below",
+             "      the old last step. Every figure reads such an arm from its finishing attempt only: the abandoned attempt's steps",
+             "      are left out, so its curve starts where the finishing attempt appears in W&B (dotted line for a control)."]
     fig.text(0.04, 0.475, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
     pdf.savefig(fig); fig.savefig(OUT / "1-status.png", dpi=150); plt.close(fig)
 
@@ -302,7 +298,7 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
     shared = {p[1] for p in pairs if sum(q[1] == p[1] for q in pairs) > 1}
     # one smoothing window for every curve on the raw panel (a longer window on the control alone would bias it early)
     lens = [len(c["train"]) for c in (R(p[0]) for p in pairs) if c and c["train"]]
-    W = max(5, min(200, min(lens) // 10)) if lens else 200
+    W = max(5, min(200, max(lens) // 10)) if lens else 200  # longest curve: arms read from their finishing attempt only are short
     for i, (cand, ctrl, cname, kname, setting, short) in enumerate(pairs):
         a, b = R(cand), R(ctrl)
         col = CAT[i]
@@ -334,19 +330,23 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
                 # controls: thick and faded (dashes vanish on dense noisy curves); candidates: thin and solid on top
                 a2.plot(xx, l, color=colr, lw=3.2 if is_ctrl else 1.3, alpha=0.35 if is_ctrl else 1.0,
                         zorder=1 if is_ctrl else 3, label=nm + (" (control)" if is_ctrl else ""))
-    sw = sorted({(x, (b["train"][-1][0] + 1) if b and b["train"] else None) for ctl in {p[1] for p in pairs}
-                 for b in [R(ctl)] for x in CONTROL_SWITCHES.get(ctl, [])})
+    # Arms restarted into their old W&B run are read from the finishing attempt only (operator 19:45): the steps an
+    # abandoned attempt left in W&B are dropped (wbread.spliced_ranges), and the control's restart point is marked.
+    sw = sorted({(hi, (b["train"][-1][0] + 1) if b and b["train"] else None) for ctl in {p[1] for p in pairs}
+                 for b in [R(ctl)] for lo, hi in wb.wbread.spliced_ranges(ctl) if lo == 0})
     for k, (x, ntot) in enumerate(sw):
         if by_fraction and not ntot:
             continue
         a1.axvline(x / ntot if by_fraction else x, color=GRAY, ls=":", lw=1.4, zorder=0, gid="switch",
-                   label="control's W&B record changes attempt (outage restart)" if k == 0 else None)
+                   label="control restarted: its finishing attempt is in W&B from here" if k == 0 else None)
     a1.axhline(0, color="black", lw=1.2)
     if not any(len(ln.get_xdata()) for ln in a1.get_lines()[:-1] if ln.get_gid() != "switch"):
         a1.set_xlim(0, 1.0 if by_fraction else (total_steps or 1))
         a1.text(0.5, 0.5, "waiting for runs to start", transform=a1.transAxes, ha="center", va="center", fontsize=12, color=GRAY)
     if ylim:
         a1.set_ylim(*ylim)
+    if total_steps and not by_fraction:
+        a1.set_xlim(0, total_steps)  # the whole run, even when a control is read from a late finishing attempt
     xl = "fraction of training (each run's own steps)" if by_fraction else "step"
     a1.set_xlabel(xl); a1.set_ylabel("train-loss gap, candidate − control" + ("" if by_fraction else " (100-step mean)"))
     a1.set_title(title, loc="left"); a1.legend(frameon=False, loc="upper right", fontsize=9); style(a1)

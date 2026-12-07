@@ -8,6 +8,8 @@ from experiments.belay_loop.opt_instrument.calc import (
     paired_gap,
     ratio_at_fraction,
     stitch,
+    refused_ranges,
+    drop_ranges,
     trailing_median,
     window_mean,
 )
@@ -147,3 +149,30 @@ def test_paired_gap_standard_error_only_for_fraction_alignment():
     assert fr["align"] == "fraction"
     assert abs(fr["se"] - fr["sd"] / np.sqrt(fr["n"])) < 1e-12
     assert 0.003 < fr["se"] < 0.006
+
+
+LOG_RESTART = """W20261207 00:50:26 levanter.tracker.wandb Step 1 is less than the current step 2252. Cowardly refusing to log metrics.
+W20261207 00:52:34 levanter.tracker.wandb Step 502 is less than the current step 2252. Cowardly refusing to log metrics.
+W20261207 00:54:42 levanter.tracker.wandb Step 1504 is less than the current step 2252. Cowardly refusing to log metrics.
+"""
+
+
+def test_refused_ranges_restart_from_scratch():
+    assert refused_ranges(LOG_RESTART) == [(0, 2252)]
+    rows = {0: "a", 1: "b", 2251: "c", 2252: "d", 3000: "e"}
+    assert drop_ranges(rows, refused_ranges(LOG_RESTART)) == {2252: "d", 3000: "e"}
+
+
+def test_refused_ranges_two_splices_and_checkpoint_resume():
+    log = (LOG_RESTART.replace("2252", "2377")
+           + "W Step 5001 is less than the current step 5803. Cowardly refusing to log metrics.\n"
+           + "W Step 5400 is less than the current step 5803. Cowardly refusing to log metrics.\n")
+    # second attempt from scratch hid steps 1-2376; third resumed from a checkpoint at 5000 and hid 5001-5802 only
+    assert refused_ranges(log) == [(0, 2377), (5001, 5803)]
+    rows = {s: s for s in (0, 100, 2377, 4000, 5000, 5001, 5802, 5803, 9000)}
+    assert sorted(drop_ranges(rows, refused_ranges(log))) == [2377, 4000, 5000, 5803, 9000]
+
+
+def test_refused_ranges_none():
+    assert refused_ranges("") == [] and refused_ranges(None) == []
+    assert drop_ranges({1: 1}, []) == {1: 1}
