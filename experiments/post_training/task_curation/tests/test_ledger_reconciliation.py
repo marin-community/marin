@@ -11,69 +11,90 @@ no landed repair admission is refused, a foreign disposition is refused) and
 the staged update's exact shape.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
 from experiments.post_training.task_curation import ledger_reconciliation_command as command
-
-CHECKOUT = Path(__file__).resolve().parents[4]
-LEDGER = CHECKOUT / "experiments/post_training/task_curation/retired-inventory-only.json"
-RECORDS = CHECKOUT / "experiments/post_training/task_curation/datasets/claim_retirements"
+from experiments.post_training.task_curation import registry
 
 
-def test_reconciliation_refuses_a_row_with_no_repair_admission():
+@pytest.fixture
+def ledger_checkout(tmp_path, monkeypatch) -> Path:
+    checkout = tmp_path / "checkout"
+    pointer = checkout / command.LEDGER_RELPATH
+    pointer.parent.mkdir(parents=True)
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(
+        json.dumps(
+            {
+                "entries": [
+                    {"id": "Fixture:repaired", "disposition": "retired_admission_check"},
+                    {"id": "Fixture:unadmitted", "disposition": "retired_admission_check"},
+                    {"id": "Fixture:foreign", "disposition": "retired_receipt_binding"},
+                ]
+            }
+        )
+    )
+    reference = {
+        "repo": "fixture/registry",
+        "revision": "f" * 40,
+        "path": "ledger.json",
+        "sha256": hashlib.sha256(ledger.read_bytes()).hexdigest(),
+    }
+    pointer.write_text(json.dumps(reference))
+
+    def download(**kwargs):
+        assert kwargs == {
+            "repo_id": reference["repo"],
+            "repo_type": "dataset",
+            "revision": reference["revision"],
+            "filename": reference["path"],
+        }
+        return str(ledger)
+
+    monkeypatch.setattr(registry, "hf_hub_download", download)
+    return checkout
+
+
+def test_reconciliation_refuses_a_row_with_no_repair_admission(ledger_checkout):
     """A ledger row no claim retirement cites cannot leave the retired set."""
     with pytest.raises(ValueError, match="No landed repair admission cites these rows"):
         command.reconcile_ledger(
-            CHECKOUT,
-            ("Anthropic:hh_rlhf/harmless-base",),
-            repo="open-athena/marin-rl-data-atlas-registry",
+            ledger_checkout,
+            ("Fixture:unadmitted",),
+            repo="fixture/registry",
             parent_revision="0" * 40,
         )
 
 
-def test_reconciliation_refuses_a_foreign_disposition():
-    """Only retired_admission_check rows reconcile; the swe-rebench receipt-binding row does not."""
+def test_reconciliation_refuses_a_foreign_disposition(ledger_checkout):
+    """Only retired_admission_check rows reconcile; receipt-binding rows do not."""
     with pytest.raises(ValueError, match="Only retired_admission_check rows reconcile"):
         command.reconcile_ledger(
-            CHECKOUT,
-            ("TaskTrove:laion__exp_rpt_scaffold-v3",),
-            repo="open-athena/marin-rl-data-atlas-registry",
+            ledger_checkout,
+            ("Fixture:foreign",),
+            repo="fixture/registry",
             parent_revision="0" * 40,
         )
 
 
-def test_reconciliation_refuses_an_unknown_row():
+def test_reconciliation_refuses_an_unknown_row(ledger_checkout):
     with pytest.raises(ValueError, match="carries no rows"):
         command.reconcile_ledger(
-            CHECKOUT,
+            ledger_checkout,
             ("Test:Not-In-The-Ledger",),
-            repo="open-athena/marin-rl-data-atlas-registry",
+            repo="fixture/registry",
             parent_revision="0" * 40,
         )
 
 
-def test_reconciliation_stages_the_repaired_rows_out(tmp_path, monkeypatch):
+def test_reconciliation_stages_the_repaired_rows_out(ledger_checkout):
     """The staged update drops exactly the repair-admitted rows and cites their admissions."""
-    hs3_multi = "Nemotron:nemotron_ultra_mopd/hs3_multi"
-    checkout = tmp_path / "checkout"
-    (checkout / "experiments/post_training/task_curation").mkdir(parents=True)
-    (checkout / command.LEDGER_RELPATH).write_text(
-        json.dumps({"repo": "fixture", "revision": "f" * 40, "path": "ledger.json", "sha256": "0" * 64})
-    )
-    ledger = {
-        "entries": [
-            {"id": hs3_multi, "disposition": "retired_admission_check"},
-            {"id": "Anthropic:hh_rlhf/harmless-base", "disposition": "retired_admission_check"},
-        ]
-    }
-    monkeypatch.setattr(
-        command,
-        "read_registry_document",
-        lambda _pointer: ledger,
-    )
+    repaired = "Fixture:repaired"
+    checkout = ledger_checkout
     records = checkout / command.RECORD_DIRECTORY
     records.mkdir(parents=True)
     admission = {
@@ -86,26 +107,26 @@ def test_reconciliation_stages_the_repaired_rows_out(tmp_path, monkeypatch):
         json.dumps(
             {
                 "kind": "atlas-repair-claim-retirement-v1",
-                "source_id": hs3_multi,
+                "source_id": repaired,
                 "repair_admission": admission,
             }
         )
     )
     result = command.reconcile_ledger(
         checkout,
-        (hs3_multi,),
+        (repaired,),
         repo="fixture/registry",
         parent_revision="f" * 40,
     )
-    assert set(result["staged"]["dropped"]) == {hs3_multi}
-    assert [entry["id"] for entry in result["remaining"]] == ["Anthropic:hh_rlhf/harmless-base"]
+    assert result["staged"]["dropped"] == {repaired: registry.RegistryReference.model_validate(admission)}
+    assert [entry["id"] for entry in result["remaining"]] == ["Fixture:unadmitted", "Fixture:foreign"]
     # a row among the requested that carries no repair admission is refused,
     # not silently dropped
     (records / "retirement.json").unlink()
     with pytest.raises(ValueError, match="No landed repair admission cites these rows"):
         command.reconcile_ledger(
             checkout,
-            (hs3_multi,),
+            (repaired,),
             repo="fixture/registry",
             parent_revision="f" * 40,
         )
