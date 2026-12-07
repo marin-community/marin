@@ -1023,16 +1023,16 @@ def sources() -> list[RlDataSource]:
                 ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                    "Measured on the 5,116-task lowered parent release using production daytona_identity, "
+                    "Harbor machine_spec and Shellbox snapshot_identity. One identity covered actor and grader "
+                    "at 2 CPU / 4096 MB / 10240 MB, within the ten-identity budget. "
+                    "The parent had zero identity failures and execution-requirement refusals."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "Repaired via Atlas v2 qc-drop across 2 passes: 24 defective tasks dropped from the "
-                    "5,116-task built-image pool, leaving 5,092 tasks. Post-drop 100-task Sample QC "
-                    "improved from 0.130 (Some issues) -> 0.110 -> 0.080 (Good, 92/100 good)."
+                    "The Sample QC issue rate fell from 0.130 (Some issues) to 0.110 after the first qc-drop pass. "
+                    "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
         ),
