@@ -130,7 +130,16 @@ for impl in ("release", "kernel"):
     for step in range(3):
         g = jax.tree.map(lambda p: 1e-3 * jax.random.normal(jax.random.key(7 + step), p.shape), params)
         _, ref_state = jax.jit(tx.update)(g, ref_state, params)
-    want = jax.device_get(make_okls_stats(1e-9, 0.9482)([f for _, f in find_okls_factors(ref_state)]))
+    ref_found = find_okls_factors(ref_state)
+    want = jax.device_get(make_okls_stats(1e-9, 0.9482)([f for _, f in ref_found]))
+    if impl == "kernel":  # the mesh adds an expert bucket: compare the all-matrix summary (padding rows are unset)
+        from experiments.grug.fast_track.okls_stats import summarize
+        a = summarize([p for p, _ in found], got)
+        b = summarize([p for p, _ in ref_found], want)
+        for k in ("okls/srank", "okls/srank_mom", "okls/log10_scale_a", "okls/log10_scale_b", "okls/floor_a",
+                  "okls/floor_b", "okls/top_a", "okls/top_b"):
+            np.testing.assert_allclose(a[k], b[k], rtol=2e-3, err_msg=k)
+        continue
     assert len(got) == len(want) and len(got) >= 2, impl
     for a, b in zip(got, want):
         for k in a:
