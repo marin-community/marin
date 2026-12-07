@@ -599,6 +599,17 @@ and an eligible loss mask, individually — including failures inside mixed
 pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
 judged (eval rows record verdicts without changing rewards).
 
+**Masked wall-clock timeouts:** `judge_masked_timeouts` (must be explicit
+whenever judging is enabled; off leaves the rows unjudged) also judges a
+failed `total_turn_timeout` that the run masks, when its record still carries a
+trainable transcript and the behavior logprobs the run requests. A flag
+un-masks that row: it restores the withheld loss mask, rejoins the group
+baseline like any eligible sample, and trains on the loop penalty applied to a
+zero task reward. An unflagged verdict, a fail-closed call, or an eval row
+leaves it exactly as masked as before. It requires `AgentTimeoutError` in
+`error_handling.mask_exceptions` and whole-trajectory projection; the driver
+rejects the other combinations.
+
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
 charge is recorded under the row's `reward_shaping_components.loop_judge`, on
@@ -611,6 +622,8 @@ Every attempted call writes a JSON trace (input, verdict, reply, usage,
 latency, error) to the trace root before any penalty applies.
 
 **Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
-failures, token counts, latency, and penalties; `latency_total / calls` is the
-mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
-worker; a group's admission waits for its verdicts.
+failures, token counts, latency, and penalties; `timeouts_judged`,
+`timeouts_flagged`, and `timeouts_unmasked` count the masked-timeout policy's
+effect. `latency_total / calls` is the mean call latency. `max_concurrent`
+(default 4) bounds concurrent calls per worker; a group's admission waits for
+its verdicts.

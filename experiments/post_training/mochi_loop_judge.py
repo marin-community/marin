@@ -181,7 +181,9 @@ _SHARED_PROTOCOL = RecipePatch(
 
 # LoopJudge is mounted on the Generator section; the launch derives the
 # durable trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
-# The control arm differs ONLY here — enabled=False.
+# The control arm differs ONLY here — enabled=False. judge_masked_timeouts
+# stays explicit and off: the arms keep masked timeouts unjudged, as the
+# matched comparison in the design record requires.
 _JUDGE_PATCH = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(
@@ -189,6 +191,7 @@ _JUDGE_PATCH = RecipePatch(
             penalty=1.0,
             reward_floor=-2.0,
             max_concurrent=4,
+            judge_masked_timeouts=False,
         ),
     ),
 )
@@ -202,7 +205,8 @@ _JUDGE_PATCH = RecipePatch(
 # and leave the baseline, and the judge skips groups with excluded rows or
 # empty loss masks, so the judge arm judges only non-timeout failures; the two
 # arms still mask identically, so their comparison stays matched. Judging
-# unmasked timeouts is a candidate follow-up experiment.
+# masked timeouts is a separate lever (`loop_judge.judge_masked_timeouts`)
+# that both arms leave off here.
 _TIMEOUT_MASK = RecipePatch(
     generator=sections.Generator(
         error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),

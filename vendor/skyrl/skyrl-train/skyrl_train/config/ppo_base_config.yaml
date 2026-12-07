@@ -462,6 +462,8 @@ generator:
     # Terminal-reward floor for judged failed rows; 0 disables the floor.
     reward_floor: -2.0
     max_concurrent: 4
+    # Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory projection.
+    judge_masked_timeouts: false
     trace_root: ""
   trajectory_reward_shaping:
     schema_version: 3

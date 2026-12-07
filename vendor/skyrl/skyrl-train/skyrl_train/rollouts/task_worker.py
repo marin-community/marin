@@ -478,8 +478,12 @@ class TaskRolloutWorker:
             else nullcontext()
         )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
-        self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
+        self.projection = replace(
+            projection,
+            error_handling=self.error_handling,
+            judge_masked_timeouts=loop_judge_config.enabled and loop_judge_config.judge_masked_timeouts,
+        )
         self.loop_judge = (
             LoopJudgeCallback(loop_judge_config, projection.tokenizer, judge_connection=judge_connection)
             if loop_judge_config.enabled

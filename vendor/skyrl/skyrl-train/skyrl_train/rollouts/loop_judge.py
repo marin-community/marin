@@ -30,7 +30,11 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
     shape_trajectory_rewards,
     shaping_groups,
 )
-from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
+from skyrl_train.trajectory_runners.types import (
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
+    TrajectoryBatch,
+    TrajectoryRequestBatch,
+)
 
 # Frozen validation artifact: https://github.com/marin-community/marin-logbooks/issues/103
 # Preserve the rubric bytes, including its historical preamble, to retain its identity.
@@ -51,6 +55,8 @@ class LoopJudgeConfig:
     "Terminal-reward floor for judged failed rows; the shaping stack cannot push below it."
     max_concurrent: int = 4
     trace_root: str = ""
+    judge_masked_timeouts: bool = False
+    "Judge masked wall-clock timeouts and train a flagged one on its loop penalty."
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> "LoopJudgeConfig":
@@ -290,7 +296,10 @@ class LoopJudgeCallback:
     Every attempted call is persisted before its penalty can enter training. Judge
     failures leave rewards unchanged; trace-storage failures propagate so training
     cannot consume an unrecorded verdict. Evaluation records verdicts without
-    changing evaluation rewards.
+    changing evaluation rewards. A masked wall-clock timeout the projection marks
+    judge-eligible is judged like any other failure: a flag restores the loss mask
+    it withholds and rejoins the group baseline, while an unflagged or failed call
+    leaves it exactly as masked as before.
     """
 
     def __init__(
@@ -335,6 +344,9 @@ class LoopJudgeCallback:
             raw = [NormalizedReward.from_output(reward).outcome for reward in output["rewards"]]
             output["unshaped_rewards"] = raw
         excluded = output.get("exclude_from_baseline") or [False] * size
+        timeout_masks = output.get(JUDGE_TIMEOUT_LOSS_MASKS_KEY)
+        if timeout_masks is not None and len(timeout_masks) != size:
+            raise ValueError("judge timeout masks must have one entry per generated row")
         verifications = output["verification_results"]
         eligible = []
         for group in shaping_groups(output.get("is_last_step"), size):
@@ -342,7 +354,15 @@ class LoopJudgeCallback:
             result = verifications[last]
             if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
                 continue
-            if raw[last] > 0 or any(excluded[i] for i in group) or not any(output["loss_masks"][last]):
+            if raw[last] > 0:
+                continue
+            timeout_mask = None if timeout_masks is None else timeout_masks[last]
+            if timeout_mask is not None and excluded[last]:
+                # A masked wall-clock timeout is judged through the transcript the
+                # verdict may restore; the rest of its group must stay eligible.
+                if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
+                    continue
+            elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
                 continue
             eligible.append(group)
         metrics = output.get("rollout_metrics") or {}
@@ -359,11 +379,17 @@ class LoopJudgeCallback:
             "total_tokens",
             "penalty_total",
             FLOOR_CLIPPED_DELTA,
+            "timeouts_judged",
+            "timeouts_flagged",
+            "timeouts_unmasked",
         ):
             metrics[METRIC_PREFIX + name] = 0.0
         await asyncio.gather(*(self._judge(request, output, group) for group in eligible))
         if output.get("reward_shaping_components") is not None:
             refresh_trajectory_reward_shaping_metrics(output)
+        if timeout_masks is not None:
+            # The restore masks exist only for this pass; no later consumer reads them.
+            del output[JUDGE_TIMEOUT_LOSS_MASKS_KEY]
 
     async def _judge(self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
         async with self.slots:
@@ -381,9 +407,37 @@ class LoopJudgeCallback:
         flagged = result.verdict is not None and result.verdict.flagged
         penalty = -self.config.penalty if flagged and trace.phase == "train" else 0.0
         await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
-        self._record_call_metrics(output, result, flagged, penalty)
+        timeout_mask = self._timeout_mask(output, last)
+        unmasked = timeout_mask is not None and penalty < 0
+        self._record_call_metrics(output, result, flagged, penalty, timeout_mask, unmasked)
+        if unmasked:
+            self._unmask_timeout(output, last, timeout_mask)
         if penalty:
             self._apply_penalty(output, last, penalty)
+
+    def _timeout_mask(self, output: TrajectoryBatch, last: int) -> list[int] | None:
+        """Return the restore mask of a masked timeout the projection left judge-eligible."""
+        masks = output.get(JUDGE_TIMEOUT_LOSS_MASKS_KEY)
+        return None if masks is None else masks[last]
+
+    def _unmask_timeout(self, output: TrajectoryBatch, last: int, mask: list[int]) -> None:
+        """Return a judged timeout to training: restore its tokens and rejoin the baseline.
+
+        The projection withholds the transcript's loss mask so an unjudged timeout
+        stays exactly as masked as before; the verdict restores it. Task credit
+        stays zero, so the row trains on the loop penalty alone.
+        """
+        if any(output["loss_masks"][last]):
+            raise ValueError("a masked timeout already carries trainable tokens")
+        if len(mask) != len(output["response_ids"][last]):
+            raise ValueError("the restore mask must align with the timeout's response tokens")
+        excluded = output.get("exclude_from_baseline")
+        if excluded is None:
+            raise ValueError("un-masking a judged timeout requires baseline exclusions")
+        output["loss_masks"][last] = list(mask)
+        excluded[last] = False
+        reward = NormalizedReward.from_output(output["rewards"][last])
+        output["rewards"][last] = replace(reward, values=(0.0,) * len(reward.values)).to_output()
 
     def _trajectory_trace(
         self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]
@@ -433,10 +487,17 @@ class LoopJudgeCallback:
         return [self.tokenizer.decode(response_ids[start:end]) for start, end in spans]
 
     def _record_call_metrics(
-        self, output: TrajectoryBatch, result: JudgeResult, flagged: bool, penalty: float
+        self,
+        output: TrajectoryBatch,
+        result: JudgeResult,
+        flagged: bool,
+        penalty: float,
+        timeout_mask: list[int] | None,
+        unmasked: bool,
     ) -> None:
         """Accumulate this call's counters onto the batch's rollout metrics."""
         failed = result.error is not None
+        timeout = int(timeout_mask is not None)
         counts = {
             "calls": 1,
             "flags": int(flagged),
@@ -445,6 +506,9 @@ class LoopJudgeCallback:
             "fail_closed_parse": int(failed and result.error.cause == FAIL_CLOSED_PARSE),
             "latency_total": result.latency,
             "penalty_total": penalty,
+            "timeouts_judged": timeout,
+            "timeouts_flagged": int(flagged and timeout),
+            "timeouts_unmasked": int(unmasked),
         }
         usage = result.detail.get("usage") or {}
         counts.update(

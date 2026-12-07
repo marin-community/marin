@@ -269,6 +269,11 @@ def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[st
     """
     judge = dict(generator.get("loop_judge", {}))
     if judge.get("enabled"):
+        if "judge_masked_timeouts" not in judge:
+            raise ValueError(
+                "generator.loop_judge.enabled=true requires an explicit generator.loop_judge.judge_masked_timeouts; "
+                "set it true to un-mask a judged wall-clock timeout or false to leave masked timeouts unjudged"
+            )
         trace_jobs_root = str(exp_args.get("trace_jobs_root", ""))
         if not trace_jobs_root:
             raise ValueError("generator.loop_judge.enabled=true requires the launch to supply trace_jobs_root")
