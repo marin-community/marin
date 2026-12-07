@@ -189,6 +189,58 @@ def segmented_flash_attention_forward(
     return call(q, k, v, lower_bounds, valid.astype(jnp.int32), q_offset)
 
 
+def segmented_paged_attention_forward(
+    q: jax.Array,
+    pages: jax.Array,
+    lower_bounds: jax.Array,
+    valid: jax.Array,
+    q_offset: jax.Array,
+    page_ids: jax.Array,
+    lengths: jax.Array,
+    *,
+    softmax_scale: float,
+    kernel_config: Flash4CuteKernelConfig,
+) -> jax.Array:
+    """Run the segmented kernel on the local interleaved page pool."""
+    modules = _import_cutlass_cute()
+    tile_m, tile_n = kernel_config.forward_tile
+    page_size = pages.shape[1]
+    if q.shape[0] != 1 or q.shape[-1] != 128 or page_size % tile_n:
+        raise ValueError("Paged segmented attention requires one D128 sequence and whole tiles per page")
+    if q.dtype != pages.dtype or q.dtype not in (jnp.bfloat16, jnp.float16):
+        raise TypeError("Queries and cache must have a matching 16-bit dtype")
+    launcher = segmented_flash_attention_forward_launcher(
+        modules,
+        head_dim=q.shape[-1],
+        head_dim_v=q.shape[-1],
+        qhead_per_kvhead=2 * q.shape[2] // pages.shape[2],
+        tile_m=tile_m,
+        tile_n=tile_n,
+        num_threads=kernel_config.num_threads,
+        precise_values=True,
+        tiles_per_page=page_size // tile_n,
+    )
+    dense_specs, output_specs = _cutlass_attention_forward_specs(modules, vector_elems=8)
+    tensor_spec = modules.cjax.TensorSpec
+    page_spec = tensor_spec(divisibility=(1, 1, 1, 8), static=True)
+    metadata = tensor_spec(static=True)
+    input_specs = (dense_specs[0], page_spec, *dense_specs[3:], metadata, metadata)
+    output_shapes = (
+        jax.ShapeDtypeStruct(q.shape, q.dtype),
+        jax.ShapeDtypeStruct((q.shape[0], q.shape[2], q.shape[1]), jnp.float32),
+    )
+    args = (q, pages, lower_bounds, valid.astype(jnp.int32), q_offset, page_ids, lengths)
+    out, _ = cutlass_call(
+        launcher,
+        output_shape_dtype=output_shapes,
+        input_spec=input_specs,
+        output_spec=output_specs,
+        use_static_tensors=True,
+        softmax_scale=softmax_scale,
+    )(*args)
+    return out
+
+
 def segmented_flash_attention_backward(
     q: jax.Array,
     k: jax.Array,

@@ -170,6 +170,7 @@ def segmented_flash_attention_forward_launcher(
     tile_n: int = 64,
     num_threads: int = 128,
     precise_values: bool = False,
+    tiles_per_page: int = 0,
 ) -> Any:
     """Build a JAX/CUTLASS-callable segmented FlashAttention forward launcher.
 
@@ -184,6 +185,7 @@ def segmented_flash_attention_forward_launcher(
         tile_n: Key/value tile size.
         num_threads: CUDA threads per CTA.
         precise_values: Include the residual from casting probabilities to the input dtype.
+        tiles_per_page: Number of key tiles in a KV page. Zero selects dense KV.
 
     Returns:
         A ``cute.jit`` launcher with the JAX ``cutlass_call`` signature:
@@ -262,6 +264,8 @@ def segmented_flash_attention_forward_launcher(
             mLSE: cute.Tensor,
             softmax_scale: cutlass.Float32,
             stream: cuda.CUstream,
+            page_ids=None,
+            lengths=None,
         ):
             if cutlass.const_expr(mQ.element_type != mK.element_type or mQ.element_type != mV.element_type):
                 raise TypeError("q/k/v tensors must have the same element type")
@@ -376,6 +380,8 @@ def segmented_flash_attention_forward_launcher(
                 gmem_tiled_copy_O,
                 tiled_mma,
                 SharedStorage,
+                page_ids,
+                lengths,
             ).launch(grid=grid_dim, block=[self._num_threads, 1, 1], stream=stream)
 
         @cute.kernel
@@ -398,6 +404,8 @@ def segmented_flash_attention_forward_launcher(
             gmem_tiled_copy_O: cute.TiledCopy,
             tiled_mma: cute.TiledMma,
             SharedStorage: cutlass.Constexpr,
+            page_ids,
+            lengths,
         ):
             tidx, _, _ = cute.arch.thread_idx()
             m_block, batch_idx, q_head = cute.arch.block_idx()
@@ -410,6 +418,11 @@ def segmented_flash_attention_forward_launcher(
                 cute.ceil_div((m_block + 1) * self._m_block_size + q_offset, self._n_block_size),
                 cute.ceil_div(mK.shape[0], self._n_block_size),
             )
+            if cutlass.const_expr(tiles_per_page > 0):
+                n_block_max = min(
+                    cute.ceil_div((m_block + 1) * self._m_block_size + q_offset, self._n_block_size),
+                    page_ids.shape[0] * tiles_per_page,
+                )
             n_block = n_block_max - 1
             first_query = cutlass.min(m_block * self._m_block_size, mQ.shape[0] - 1)
             # Grug divergence from upstream FA: skip key tiles before the packed
@@ -522,16 +535,31 @@ def segmented_flash_attention_forward_launcher(
                     cute.copy(gmem_tiled_copy_QKV, tQgQ[None, m, None], tQsQ[None, m, None], pred=tQpQ[None, m, None])
                 else:
                     tQsQ[None, m, None].fill(0)
-            for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
-                if cute.elem_less(tKVcKV[0, n, 0][0], mK.layout.shape[0]):
-                    cute.copy(
+            if cutlass.const_expr(tiles_per_page > 0):
+                if n_block_min < n_block_max:
+                    self.load_paged_tile(
+                        mK,
+                        page_ids,
+                        lengths[0],
+                        n_block,
+                        kv_head,
                         gmem_tiled_copy_QKV,
-                        tKgK[None, n, None, n_block],
-                        tKsK[None, n, None],
-                        pred=tKVpKV[None, n, None],
+                        gmem_thr_copy_QKV,
+                        tKsK,
+                        tKVcKV,
+                        tKVpKV,
                     )
-                else:
-                    tKsK[None, n, None].fill(0)
+            else:
+                for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
+                    if cute.elem_less(tKVcKV[0, n, 0][0], mK.layout.shape[0]):
+                        cute.copy(
+                            gmem_tiled_copy_QKV,
+                            tKgK[None, n, None, n_block],
+                            tKsK[None, n, None],
+                            pred=tKVpKV[None, n, None],
+                        )
+                    else:
+                        tKsK[None, n, None].fill(0)
             cute.arch.cp_async_commit_group()
 
             row_max = cute.make_rmem_tensor((acc_O.shape[0][0] * acc_O.shape[1]), cutlass.Float32)
@@ -546,6 +574,10 @@ def segmented_flash_attention_forward_launcher(
                 q_head=q_head,
                 mQ=mQ,
                 mK=mK,
+                mV=mV,
+                kv_head=kv_head,
+                lengths=lengths,
+                page_ids=page_ids,
                 mLowerBounds=mLowerBounds,
                 mValid=mValid,
                 q_offset=q_offset,
@@ -555,6 +587,7 @@ def segmented_flash_attention_forward_launcher(
             )
             gmem_copy_params = SimpleNamespace(
                 gmem_tiled_copy_QKV=gmem_tiled_copy_QKV,
+                gmem_thr_copy_QKV=gmem_thr_copy_QKV,
                 tKVcKV=tKVcKV,
                 tKgK=tKgK,
                 tKsK=tKsK,
@@ -679,7 +712,20 @@ def segmented_flash_attention_forward_launcher(
 
             cute.arch.cp_async_wait_group(0)
             self.cta_sync_barrier.arrive_and_wait()
-            if is_first_n_block:
+            if cutlass.const_expr(tiles_per_page > 0):
+                self.load_paged_tile(
+                    basic_params.mV,
+                    basic_params.page_ids,
+                    basic_params.lengths[0],
+                    basic_params.n_block,
+                    basic_params.kv_head,
+                    gmem_copy_params.gmem_tiled_copy_QKV,
+                    gmem_copy_params.gmem_thr_copy_QKV,
+                    gmem_copy_params.tVsV,
+                    gmem_copy_params.tKVcKV,
+                    gmem_copy_params.tKVpKV,
+                )
+            elif is_first_n_block:
                 for n in cutlass.range_constexpr(cute.size(gmem_copy_params.tVsV.shape[1])):
                     if cute.elem_less(gmem_copy_params.tKVcKV[0, n, 0][0], basic_params.mK.layout.shape[0]):
                         cute.copy(
@@ -732,12 +778,26 @@ def segmented_flash_attention_forward_launcher(
             cute.arch.cp_async_wait_group(0)
             self.cta_sync_barrier.arrive_and_wait()
             if basic_params.n_block > 0:
-                cute.copy(
-                    gmem_copy_params.gmem_tiled_copy_QKV,
-                    gmem_copy_params.tKgK[None, None, None, basic_params.n_block - 1],
-                    gmem_copy_params.tKsK,
-                    pred=gmem_copy_params.tKVpKV,
-                )
+                if cutlass.const_expr(tiles_per_page > 0):
+                    self.load_paged_tile(
+                        basic_params.mK,
+                        basic_params.page_ids,
+                        basic_params.lengths[0],
+                        basic_params.n_block - 1,
+                        basic_params.kv_head,
+                        gmem_copy_params.gmem_tiled_copy_QKV,
+                        gmem_copy_params.gmem_thr_copy_QKV,
+                        gmem_copy_params.tKsK,
+                        gmem_copy_params.tKVcKV,
+                        gmem_copy_params.tKVpKV,
+                    )
+                else:
+                    cute.copy(
+                        gmem_copy_params.gmem_tiled_copy_QKV,
+                        gmem_copy_params.tKgK[None, None, None, basic_params.n_block - 1],
+                        gmem_copy_params.tKsK,
+                        pred=gmem_copy_params.tKVpKV,
+                    )
                 cute.arch.cp_async_commit_group()
 
             self.softmax_rescale_O(basic_params, mma_params, softmax_params, acc_S, is_first_n_block)
@@ -789,6 +849,37 @@ def segmented_flash_attention_forward_launcher(
                         mma_params.tOrVt[None, None, k],
                         mma_params.acc_O,
                     )
+
+        @cute.jit
+        def load_paged_tile(
+            self,
+            cache,
+            page_ids,
+            kv_len,
+            block,
+            head,
+            tiled_copy,
+            thread_copy,
+            shared,
+            coordinates,
+            predicate,
+        ):
+            first = block * self._n_block_size
+            physical = page_ids[block // tiles_per_page]
+            physical_block = cutlass.max(physical, 0) * tiles_per_page + block % tiles_per_page
+            tile = cute.local_tile(
+                cache[None, None, head, 0],
+                (self._n_block_size, self._head_dim_padded),
+                (physical_block, 0),
+            )
+            cached = thread_copy.partition_S(tile)
+            for n in cutlass.range_constexpr(cute.size(shared.shape[1])):
+                # The coordinate fragment was tiled at the initial N block.
+                row = first + coordinates[0, n, 0][0] % self._n_block_size
+                if row < kv_len and physical >= 0:
+                    cute.copy(tiled_copy, cached[None, n, None], shared[None, n, None], pred=predicate[None, n, None])
+                else:
+                    shared[None, n, None].fill(0)
 
         @cute.jit
         def softmax_rescale_O(
@@ -962,7 +1053,35 @@ def segmented_flash_attention_forward_launcher(
     ):
         kernel(q, k, v, lower_bounds, valid, q_offset, out, lse, softmax_scale, stream)
 
-    return _launch_segmented_flash_attention_forward
+    if not tiles_per_page:
+        return _launch_segmented_flash_attention_forward
+
+    @cute.jit
+    def _launch_paged_read(
+        stream: cuda.CUstream,
+        q: cute.Tensor,
+        pages: cute.Tensor,
+        lower_bounds: cute.Tensor,
+        valid: cute.Tensor,
+        q_offset: cute.Tensor,
+        page_ids: cute.Tensor,
+        lengths: cute.Tensor,
+        out: cute.Tensor,
+        lse: cute.Tensor,
+        *,
+        softmax_scale: cutlass.Float32,
+    ):
+        page_count, page_size, interleaved_heads, dim = pages.shape
+        # Two strided views of the same page pool, with no repacking.
+        page_layout = cute.make_layout(
+            (page_count * page_size, dim, interleaved_heads // 2, 1),
+            stride=(interleaved_heads * dim, 1, 2 * dim, 0),
+        )
+        keys = cute.make_tensor(pages.iterator, page_layout)
+        values = cute.make_tensor((pages.iterator + dim).align(16), page_layout)
+        kernel(q, keys, values, lower_bounds, valid, q_offset, out, lse, softmax_scale, stream, page_ids, lengths)
+
+    return _launch_paged_read
 
 
 @cute_launcher_factory

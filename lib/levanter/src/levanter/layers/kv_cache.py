@@ -209,3 +209,18 @@ def kv_update_unified_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K, *, max
     last_write = jnp.full(kv_pages.shape[:2], -1, dtype=jnp.int32).at[pages, slots].max(rows, mode="drop")
     keep = active & (last_write.at[pages, slots].get(mode="fill", fill_value=-1) == rows)
     return kv_pages.at[jnp.where(keep, pages, invalid_page), slots].set(kv_ev, mode="drop")
+
+
+def append_kv_pages(kv_pages: jax.Array, batch_info: PageBatchInfo, k: jax.Array, v: jax.Array) -> jax.Array:
+    """Write the valid prefix of keys and values to explicit scheduler destinations."""
+    if batch_info.page_size != kv_pages.shape[1]:
+        raise ValueError("Batch and cache page sizes must match")
+    pages, slots = batch_info.pages_and_slots()
+    return kv_update_unified_prefix(
+        kv_pages,
+        pages.array.astype(jnp.int32),
+        slots.array.astype(jnp.int32),
+        k,
+        v,
+        jnp.asarray(batch_info.num_new_tokens, jnp.int32),
+    )
