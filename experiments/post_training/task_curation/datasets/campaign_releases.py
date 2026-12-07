@@ -1250,4 +1250,52 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-laion__exp_rpt_stack-php-large-v9",
+                version="2026.12.07.1",
+                repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_stack-php-large-v9",
+                revision="sha256:26cf4188ed17194995eb44a13fb9e31a4f9910a1a8b1a4f2c9c8cc52edc8997c",
+                expected_rows=412,
+                url=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "tasktrove-laion__exp_rpt_stack-php-large-v9/"
+                    "5713015d-9720-4aa4-8aca-d41d1f45049c/tasks.parquet"
+                ),
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__exp_rpt_stack-php-large-v9",
+                upstream_name="laion/exp_rpt_stack-php-large-v9",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="unit-test-gen",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (50/462 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 88 good, "
+                        "9 some_issues, 3 unknown, 0 bad (issue_rate=0.090)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-laion__exp_rpt_stack-php-large-v9/sample/"
+                        "a5dae622-32e9-4fed-b412-7e3039ca6912.parquet"
+                    ),
+                ),
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
+                    "462-task deduped pool, leaving 412 tasks. Post-drop 100-task Sample QC improved from "
+                    "0.280 (Some issues) -> 0.210 -> 0.160 -> 0.090 (Good, 0 bad)."
+                ),
+            ),
+        ),
     ]
