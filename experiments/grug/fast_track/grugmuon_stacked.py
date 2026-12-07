@@ -147,6 +147,21 @@ def _col_clip(x, limit):
     return (x32 / jnp.maximum(1.0, norm / limit)).astype(x.dtype)
 
 
+SPARROW_IMPLS = ("fused", "reference")
+"""``fused``: the Sparrow column norm and clip run inside the bucketed Newton-Schulz on its local whole-matrix layout
+(replicated stacks, expert-sharded batches), and Row-only leaves skip Newton-Schulz; ``reference``: the first
+implementation (6edb5788f), which pins every Sparrow leaf to its parameter layout before and after Newton-Schulz, so
+its column norms reduce over sharded axes. Same math up to bf16 rounding (the fused pre-norm acts on the bf16 copy)."""
+
+
+def _unit_output_columns(wide: jax.Array, shape) -> jax.Array:
+    """Row(G) on a matrix stack already oriented wide (``_to_wide``) from a leaf of ``shape`` ([..., fan_in, fan_out]):
+    every output unit unit-norm. Output units are the wide matrix's columns unless the leaf was transposed."""
+    axis = -1 if shape[-2] > shape[-1] else -2
+    x32 = wide.astype(jnp.float32)
+    return (x32 / (jnp.sqrt(jnp.sum(jnp.square(x32), axis=axis, keepdims=True)) + 1e-8)).astype(wide.dtype)
+
+
 class ScaleByNorMuonState(NamedTuple):
     """Muon's momentum plus NorMuon's per-output-unit second moment ``nu`` ([..., 1, fan_out] per matrix leaf)."""
 
@@ -171,6 +186,7 @@ def _grug_scale_with_muon(
     sparrow=False,
     sparrow_scope="up_g",
     normuon_beta2=0.0,
+    sparrow_impl="fused",
     normuon_eps=1e-8,
 ):
     """Muon gradient transformation for the stacked model (2D/3D/4D leaves).
@@ -195,6 +211,8 @@ def _grug_scale_with_muon(
         raise ValueError(f"pre_norm must be none, in or out, got {pre_norm!r}")
     if sparrow_scope not in SPARROW_SCOPES:
         raise ValueError(f"sparrow_scope must be one of {SPARROW_SCOPES}, got {sparrow_scope!r}")
+    if sparrow_impl not in SPARROW_IMPLS:
+        raise ValueError(f"sparrow_impl must be one of {SPARROW_IMPLS}, got {sparrow_impl!r}")
     steps = int(steps)
     _newton_schulz_coefficients(coefficient_type, steps)
 
@@ -245,6 +263,11 @@ def _grug_scale_with_muon(
 
         if pre_norm != "none" and not sparrow:
             updates = jax.tree.map(lambda x: _pre_normalize(x, pre_norm), updates, is_leaf=lambda x: x is None)
+        mesh = jax.sharding.get_abstract_mesh()
+        bucketed = not (mesh.empty or not _intra_rack_axes(mesh))
+        # fused: the bucketed Newton-Schulz does the rowspec column norm and clip on its local layout (SPARROW_IMPLS)
+        fused = sparrow and sparrow_impl == "fused" and bucketed
+        modes = None
         if sparrow:
             flat, treedef = jax.tree_util.tree_flatten_with_path(updates, is_leaf=lambda x: x is None)
             modes = [sparrow_mode(_leaf_name(p), x.shape, sparrow_scope) if _is_matrix_stack(x) else "skip" for p, x in flat]
@@ -255,7 +278,7 @@ def _grug_scale_with_muon(
             pin = lambda x, t: reshard(x, t) if t is not None and hasattr(x, "ndim") else x
 
             def start(x, m, t):
-                if m == "rowspec":
+                if m == "rowspec" and not fused:
                     return _pre_normalize(pin(x, t), "out")
                 if m == "spectral" and pre_norm != "none":
                     return _pre_normalize(x, pre_norm)  # the Muon leaves take pre_norm as without sparrow
@@ -263,8 +286,7 @@ def _grug_scale_with_muon(
 
             with jax.named_scope("sparrow_start"):
                 updates = jax.tree.unflatten(treedef, [start(x, m, t) for (_, x), m, t in zip(flat, modes, targets)])
-        mesh = jax.sharding.get_abstract_mesh()
-        if mesh.empty or not _intra_rack_axes(mesh):
+        if not bucketed:
             updates = jax.tree_util.tree_map_with_path(
                 transform_array,
                 updates,
@@ -272,12 +294,13 @@ def _grug_scale_with_muon(
                 is_leaf=lambda x: x is None,
             )
         else:
-            updates = _bucketed_newton_schulz(updates, params, mesh, steps, muon_eps, coefficient_type)
+            updates = _bucketed_newton_schulz(updates, params, mesh, steps, muon_eps, coefficient_type,
+                                              modes=modes if fused else None)
         if sparrow:
             outs = jax.tree.leaves(updates, is_leaf=lambda x: x is None)
 
             def finish(o, g, m, t):
-                if m == "rowspec":
+                if m == "rowspec" and not fused:
                     return _col_clip(pin(o, t), 1.0)  # RowClip_r after Muon's shape scale: r/s * sqrt(fan_out/fan_in) = 1
                 if m == "row":
                     return _pre_normalize(pin(g, t), "out").astype(o.dtype)  # Row(G); the hyperball sets its length
@@ -334,53 +357,84 @@ def _largest_divisor_at_most(n: int, limit: int) -> int:
     return max(d for d in range(1, min(n, limit) + 1) if n % d == 0)
 
 
-def _bucketed_newton_schulz(updates, params, mesh, steps: int, eps: float, coefficient_type: CoefficientType):
+def _bucketed_newton_schulz(
+    updates, params, mesh, steps: int, eps: float, coefficient_type: CoefficientType, modes: list[str] | None = None
+):
     """Muon directions of every 2D/3D/4D leaf, batching same-shaped matrices across leaves.
 
     Each matrix is oriented wide (the transpose Newton-Schulz applies internally to tall matrices),
     cast to bf16 (its first step), and grouped with every other matrix of the same wide shape: the 2D
     and 3D leaves into one padded stack per shape (``_newtonschulz_padded_stack_sharded``), the 4D
     expert leaves into one expert-sharded batch per shape. The per-matrix math is unchanged.
+
+    ``modes`` (Sparrow, fused; one ``sparrow_mode`` per flattened leaf): ``row`` leaves are returned as given (no
+    Newton-Schulz; the caller takes Row(G)); ``rowspec`` leaves get the column pre-norm on the bucket's local copy
+    (whole matrices: replicated stacks or expert-sharded batches, so no reduction over a sharded axis) and the column
+    clip at 1 after Muon's shape scale before the reshard back. Paths without a local whole-matrix copy (4D leaves
+    without expert sharding, oversized stack buckets) pin to the parameter layout first, as the reference does.
     """
     flat, treedef = jax.tree_util.tree_flatten(updates, is_leaf=lambda x: x is None)
     param_leaves = treedef.flatten_up_to(params)
     out = list(flat)
+    modes = list(modes) if modes is not None else ["spectral"] * len(flat)
+    rowspec = lambda i: modes[i] == "rowspec"
+
+    def pinned(x, i):
+        target = _target_named_sharding(param_leaves[i])
+        return reshard(x, target) if target is not None else x
+
     stack_buckets: dict[tuple[int, int], list[int]] = {}
     expert_buckets: dict[tuple[int, int, int], list[int]] = {}
     use_expert_sharding = int(mesh.shape.get("expert", 1)) > 1
     for i, x in enumerate(flat):
         if x is None or not hasattr(x, "ndim") or x.ndim not in (2, 3, 4):
             continue
+        if modes[i] == "row":
+            continue
         rows, cols = x.shape[-2:]
         key = (min(rows, cols), max(rows, cols))
         if x.ndim == 4 and not use_expert_sharding:
-            out[i] = _newtonschulz_4d_distributed((), x, steps, eps, coefficient_type) * _muon_shape_scale(x.shape)
+            xin = _pre_normalize(pinned(x, i), "out") if rowspec(i) else x
+            res = _newtonschulz_4d_distributed((), xin, steps, eps, coefficient_type) * _muon_shape_scale(x.shape)
+            out[i] = _col_clip(pinned(res, i), 1.0) if rowspec(i) else res
         elif x.ndim == 4:
             expert_buckets.setdefault((x.shape[1], *key), []).append(i)
         else:
             stack_buckets.setdefault(key, []).append(i)
 
-    def scatter(indices: list[int], pieces: list[jax.Array], updated: jax.Array) -> None:
+    def scatter(indices: list[int], pieces: list[jax.Array], updated: jax.Array, local: bool = False) -> None:
+        # local: ``updated`` holds whole matrices on each device, so a rowspec clip reduces locally before the reshard
         offset = 0
         for i, piece in zip(indices, pieces, strict=True):
             x = flat[i]
             part = _from_wide(updated[offset : offset + piece.shape[0]], x).astype(x.dtype)
             offset += piece.shape[0]
             part = part if x.ndim == piece.ndim else part[0]
-            target = _target_named_sharding(param_leaves[i])
-            out[i] = (reshard(part, target) if target is not None else part) * _muon_shape_scale(x.shape)
+            if rowspec(i) and local:
+                out[i] = pinned(_col_clip(part * _muon_shape_scale(x.shape), 1.0), i)
+            elif rowspec(i):
+                out[i] = _col_clip(pinned(part, i) * _muon_shape_scale(x.shape), 1.0)
+            else:
+                out[i] = pinned(part, i) * _muon_shape_scale(x.shape)
 
     replicated = PartitionSpec(None, None, None)
+    def stack_piece(i, x):
+        return _to_wide((x if x.ndim == 3 else x[None]).astype(jnp.bfloat16))
+
     for indices in stack_buckets.values():
-        pieces = [_to_wide((flat[i] if flat[i].ndim == 3 else flat[i][None]).astype(jnp.bfloat16)) for i in indices]
+        pieces = [stack_piece(i, flat[i]) for i in indices]
         if sum(p.size for p in pieces) * 2 <= _NS_CHUNK_BYTES:
             # Small buckets (the ladder rungs): one replicated stack, one batched Newton-Schulz.
-            stacked = jnp.concatenate([reshard(p, replicated) for p in pieces], axis=0)
-            scatter(indices, pieces, _newtonschulz_padded_stack_sharded(stacked, steps, eps, coefficient_type))
+            local = [reshard(p, replicated) for p in pieces]
+            local = [_unit_output_columns(p, flat[i].shape) if rowspec(i) else p for p, i in zip(local, indices)]
+            stacked = jnp.concatenate(local, axis=0)
+            scatter(indices, pieces, _newtonschulz_padded_stack_sharded(stacked, steps, eps, coefficient_type), True)
             continue
         # Large buckets: one leaf at a time, distributed over its layer axis. Concatenating needs every leaf
         # replicated, a full copy of the bucket (18 GiB at hero width) on every device.
         for i, piece in zip(indices, pieces, strict=True):
+            if rowspec(i):
+                piece = stack_piece(i, _pre_normalize(pinned(flat[i], i), "out"))
             updated = _newtonschulz_padded_stack_sharded(piece, steps, eps, coefficient_type, keep_distributed=True)
             scatter([i], [piece], updated)
 
@@ -397,17 +451,19 @@ def _bucketed_newton_schulz(updates, params, mesh, steps: int, eps: float, coeff
         return jax.lax.reshape(result, stack.shape)
 
     for indices in expert_buckets.values():
+        # expert-sharded: every device holds whole matrices, so the rowspec column norms and clip are local
         pieces = [reshard(_to_wide(flat[i].astype(jnp.bfloat16)), expert_spec) for i in indices]
+        pieces = [_unit_output_columns(p, flat[i].shape) if rowspec(i) else p for p, i in zip(pieces, indices)]
         if sum(p.size for p in pieces) * 2 <= _NS_CHUNK_BYTES * jax.device_count():
             stacked = jnp.concatenate(pieces, axis=0)
             run = shard_map(local_syrk, mesh=mesh, in_specs=expert_spec, out_specs=expert_spec, check_vma=False)
-            scatter(indices, pieces, run(stacked))
+            scatter(indices, pieces, run(stacked), True)
             continue
         # Large buckets: one leaf at a time. Concatenating every layer's up and down matrices makes the bf16 input
         # and output stacks (15 GiB each per GPU at hero width) live together; per leaf they are half that.
         for i, piece in zip(indices, pieces, strict=True):
             run = shard_map(local_syrk, mesh=mesh, in_specs=expert_spec, out_specs=expert_spec, check_vma=False)
-            scatter([i], [piece], run(piece))
+            scatter([i], [piece], run(piece), True)
     return treedef.unflatten(out)
 
 

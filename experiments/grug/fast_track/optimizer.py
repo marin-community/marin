@@ -340,6 +340,7 @@ def scale_with_grug_muonh(
     sparrow_scope: str = "up_g",
     normuon_beta2: float = 0.0,
     orca_gamma: float = 0.0,
+    sparrow_impl: str = "fused",
     orca_until: int = 0,
 ) -> optax.GradientTransformation:
     """MuonH transform for the stacked model: Newton-Schulz direction + Frobenius hyperball step.
@@ -357,6 +358,7 @@ def scale_with_grug_muonh(
         sparrow=sparrow,
         sparrow_scope=sparrow_scope,
         normuon_beta2=normuon_beta2,
+        sparrow_impl=sparrow_impl,
     )
     if orca_gamma < 0:
         raise ValueError(f"orca_gamma must be >= 0, got {orca_gamma}")
@@ -660,6 +662,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     muon_sparrow_scope: str = "up_g"
     """Node sparrow: which matrices take the Sparrow direction (``grugmuon_stacked.SPARROW_SCOPES``): ``up`` (w_up only),
     ``up_g`` (w_up and the KDA output gate), ``up_g_attn`` (also attention w_q/w_k/w_v)."""
+    muon_sparrow_impl: str = "fused"
+    """Node sparrow (kernel, 2026-12-06): ``fused`` does the Sparrow column norm / clip inside the bucketed
+    Newton-Schulz and skips Newton-Schulz for Row-only leaves; ``reference`` is the first implementation
+    (``grugmuon_stacked.SPARROW_IMPLS``). Same math to bf16 rounding."""
     matrix_direction: str = "muon"
     """Operator node kls (2026-12-06): the direction of every MuonH sphere step. ``muon``: Newton-Schulz (the
     recipe). ``kl_shampoo``: the paper's QR KL-Shampoo (``kl_shampoo.py``) on the same momentum. ``okls``: Tilde's
@@ -1161,6 +1167,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 pre_norm=self.muon_pre_norm,
                 sparrow=self.muon_sparrow,
                 sparrow_scope=self.muon_sparrow_scope,
+                sparrow_impl=self.muon_sparrow_impl,
                 **direction_kw,
             )
 

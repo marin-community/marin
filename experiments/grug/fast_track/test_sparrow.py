@@ -181,3 +181,74 @@ def test_scope_env_and_config():
         dataclasses.replace(_optimizer(), muon_sparrow_scope="up").build(10)
     with pytest.raises(ValueError, match="matrix_direction"):
         dataclasses.replace(_optimizer(), muon_sparrow=True, matrix_direction="okls").build(10)
+
+
+def _mesh_tree():
+    """Recipe-named leaves whose dims shard over data=2 and expert=2: tall expert w_up (rowspec), transposed MLA
+    w_dkv (32 -> 16: its output units are rows of the wide copy), KDA w_g (row), the rest Muon."""
+    rng = np.random.default_rng(1)
+    g = lambda *s: jnp.asarray(rng.standard_normal(s) * rng.uniform(0.2, 5.0, size=s[:-1] + (1,)), jnp.float32)
+    return {
+        "stacked_blocks": {"stacked": {
+            "mlp": {"expert_mlp": {"w_up": g(2, 4, 16, 24), "w_down": g(2, 4, 24, 16)}},
+            "shared": [{"w_up": g(2, 32, 24), "w_down": g(2, 24, 32)}],
+            "attn": {"w_q": g(2, 32, 32), "w_dkv": g(2, 32, 16), "w_o": g(2, 32, 32)},
+        }},
+        "kda_blocks": {"stacked": {"attn": {"w_g": g(2, 32, 48), "w_q": g(2, 32, 32), "w_k": g(2, 32, 32),
+                                            "w_v": g(2, 32, 32)}}},
+    }
+
+
+def check_fused_matches_reference(shape, chunk_bytes=None) -> None:
+    """Under a CPU mesh (the bucketed route), the fused Sparrow path (column norm / clip inside the bucket, no
+    Newton-Schulz for Row leaves) equals the reference path on every scope, to bf16 rounding."""
+    from jax.sharding import AxisType, Mesh, NamedSharding
+    from jax.sharding import PartitionSpec as P
+
+    from experiments.grug.fast_track import grugmuon_stacked as gm
+
+    assert jax.default_backend() != "gpu"
+    if chunk_bytes is not None:
+        gm._NS_CHUNK_BYTES = chunk_bytes  # force the one-leaf-at-a-time (oversized bucket) routes
+    n = int(np.prod(shape))
+    mesh = Mesh(np.asarray(jax.devices()[:n]).reshape(shape), ("replica_dcn", "data", "expert", "model"),
+                axis_types=(AxisType.Explicit,) * 4)
+    assert gm._intra_rack_axes(mesh)
+    raw = _mesh_tree()
+    spec = lambda x: P(None, "expert", "data", "model") if x.ndim == 4 else P(None, "data", "model")
+    for scope in gm.SPARROW_SCOPES:
+        outs = {}
+        for impl in gm.SPARROW_IMPLS:
+            tx = gm._grug_scale_with_muon(sparrow=True, sparrow_scope=scope, sparrow_impl=impl)
+            with jax.set_mesh(mesh):
+                params = jax.tree.map(lambda x: jax.device_put(x, NamedSharding(mesh, spec(x))), raw)
+                upd, _ = jax.jit(tx.update)(params, tx.init(params), params)
+            outs[impl] = {gm._leaf_name(p): np.asarray(x) for p, x in jax.tree_util.tree_flatten_with_path(upd)[0]}
+        for name, ref in outs["reference"].items():
+            got = outs["fused"][name]
+            mode = gm.sparrow_mode(name, ref.shape, scope)
+            rel = np.linalg.norm(got - ref) / np.linalg.norm(ref)
+            assert rel < 2e-2, (shape, chunk_bytes, scope, name, mode, rel)
+            if mode == "row":
+                np.testing.assert_array_equal(got, ref, err_msg=f"{scope} {name}")
+            if mode == "rowspec":
+                assert np.sqrt((got.astype(np.float64) ** 2).sum(-2)).max() <= 1.0 + 1e-3, (scope, name)
+        print(f"mesh {shape} chunk={chunk_bytes} {scope}: fused == reference", flush=True)
+
+
+@pytest.mark.timeout(1800)
+def test_fused_matches_reference_on_every_route():
+    from pathlib import Path
+
+    from levanter.testing.cpu_devices import run_on_cpu_devices
+
+    head = f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); import test_sparrow as t; "
+    run_on_cpu_devices(head + "t.check_fused_matches_reference((1, 2, 2, 1)); "  # replicated stacks, expert batches
+                       "t.check_fused_matches_reference((1, 2, 1, 1)); "  # 4D leaves without expert sharding
+                       "t.check_fused_matches_reference((1, 2, 2, 1), chunk_bytes=0)",  # oversized-bucket routes
+                       device_count=4)
+
+
+def test_impl_validation():
+    with pytest.raises(ValueError, match="sparrow_impl"):
+        _grug_scale_with_muon(sparrow=True, sparrow_impl="fast")
