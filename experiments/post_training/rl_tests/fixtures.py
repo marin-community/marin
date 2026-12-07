@@ -337,7 +337,11 @@ def selection(tmp_path, monkeypatch):
     task_sets = {preset.held_out_tasks for preset in snowball_model.SNOWBALL.presets if preset.held_out_tasks}
     summary = selection_summary(910)
     for binding in training:
-        write_json(Path(recipe.selection_artifact(binding).path()) / "summary.json", summary)
+        root = Path(recipe.selection_artifact(binding).path())
+        write_json(root / "summary.json", summary)
+        # Plan-time launch validation reads the selection parquet even when the
+        # row content is irrelevant to the fixture; give every binding one.
+        write_training_families(StoragePath(str(root)), {"fixture": 0})
     candidate = recipe.selection_artifact(SELECTION_IDENTITY)
     candidate_summary = deepcopy(summary)
     counts = {"agentic": 256, "nonagentic": 256}

@@ -50,6 +50,11 @@ Iris forwards available HF/W&B/CoreWeave credentials and the current application
 bundle as read-only files; ordinary child jobs inherit that bundle by default.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
+Preset commands start a local publication watcher after detached submission by default.
+Pass `--no-follow-publication` for one-shot submission and inspect the run separately.
+Use the same launch flags for `--plan` and `--run`, including export, checkpoint,
+priority and issue options, so the planned artifact identity matches the submitted run.
+
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
 Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
 cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
@@ -327,6 +332,12 @@ a slot in its own family.
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
+A directory training input can set `excluded_families` to select a view of an immutable
+Parquet selection. Launch preflights and runtime loading apply the same family predicate;
+remaining rows retain their TaskSpecs, selection identities, and original row indices.
+Set `Preset.excluded_training_families` when composing this view through an RL preset.
+The family group counts must cover exactly the remaining families.
+
 ## Artifact and runtime boundaries
 
 Identity-bearing inputs belong in `SkyRLSpec`: model and tokenizer,
@@ -375,6 +386,28 @@ uploads. It stays armed until the worker exits, including while Python joins
 the event loop's executor. The Iris task runtime reclaims the training cluster
 after the driver exits. The trainer still closes external resources and
 flushes reports and trajectory retention before returning.
+
+Rollout workers archive each finished trajectory before waiting for its siblings, then release
+its archived conversations and captured files. Whole-trajectory training also releases per-turn
+prompt copies; step-wise training keeps the served prompts it optimizes. Final cohort grades
+update the archived attempt without rewriting conversation evidence.
+`trajectory_runner.rollout_workers.max_retained_trace_bytes` bounds each worker's active model
+request and turn evidence and its completed training records until their group finishes.
+Active token and message prefixes share unchanged storage, including across conversation resets;
+each turn keeps ranges and new suffixes. Expert-route response arrays own their data so they release
+the prompt capture. The budget replaces each trajectory's live graph charge instead of accumulating
+full-context request sizes every turn. Accounting remains conservative across trajectories. Exceeding this
+budget raises `TraceMemoryLimitExceeded` and fails the run; it does not discard samples or
+change rollout admission, lookahead, staleness, or batch geometry.
+
+Mochi's `environment.task_sessions.local.package_machine_share` reserves half the local
+machine allowance for package verifiers, with the remainder reserved for image tasks.
+Both shares use node-wide file-lock leases held for each machine's lifetime. On a
+704 GiB node, the existing 50% memory headroom and 8 GiB machine reservation permit
+44 machines: 22 image tasks and 22 package graders. Image rollouts cannot occupy
+the graders' slots. Queue time is excluded from machine startup budgets, including
+fresh grader machines; environment preparation, admitted startup, staging and the
+grader command retain their own limits.
 
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to

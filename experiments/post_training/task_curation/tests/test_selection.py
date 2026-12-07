@@ -308,6 +308,35 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert sample == read_tasks(Path(repeated.path) / VALIDATION_FILENAME)
 
 
+def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
+    excluded = source_task("excluded")
+    shared = source_task("shared")
+    settings = recipe(tmp_path).model_copy(
+        update={
+            "sources": {"fixture:first": "calibforge", "fixture:second": "terminal_pivot"},
+            "family_limits": {"calibforge": None, "terminal_pivot": None},
+            "heldout": (),
+            "exclusions": (task_file(tmp_path / "excluded.parquet", [excluded]),),
+        }
+    )
+    curated = {
+        "fixture:first": admitted_source(
+            tmp_path / "first",
+            [source_task("a"), shared, excluded, excluded.model_copy(update={"id": "excluded-alias"})],
+        ),
+        "fixture:second": admitted_source(
+            tmp_path / "second", [source_task("b"), shared.model_copy(update={"id": "shared-alias"})]
+        ),
+    }
+    output = Path(run(task_selection_step(curated, settings))[0].path)
+    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == {"a", "b", "shared"}
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["training_rows"] == 3
+    assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
+    assert summary["source_counts"]["fixture:first"]["excluded"] == 2
+    assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
+
+
 def test_selection_imports_image_graders_from_admitted_components(tmp_path):
     rows = heldout_rows()
     environments = {
@@ -678,6 +707,12 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     ]
     assert len(selected) == 1
     assert selected[0].id.startswith("lowered-")
+
+
+def test_aaii_categories_cover_release_families():
+    # AAII_WEIGHTS aggregates by category; every family a release can carry must map into one.
+    for family in ("calibforge", "curriculum_easy", "math_tir", "reasoning_gym", "terminal_pivot"):
+        assert AAII_CATEGORIES[family] in {"scientific_reasoning", "coding", "general", "agents"}
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():

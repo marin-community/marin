@@ -19,7 +19,11 @@ from cloud.iris.export_hf_checkpoint import ExportJobSpec, checkpoint_export_lau
 from cloud.iris.launch_config import load_launch_config
 from cloud.iris.rl_config_translation import RL_CONFIG_PAYLOAD_ENV, RL_CONFIG_TASK_DIR
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
-from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, MARINSKYRL_TASK_ROOT
+from cloud.iris.runtime_environment import (
+    CHECKPOINT_EXPORT_ENTRYPOINT,
+    MARINSKYRL_TASK_ROOT,
+    local_sandbox_preflight_script,
+)
 from skyrl_train.hf_export_schema import HFExportRequest
 
 
@@ -165,9 +169,12 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     payload = base64.b64decode(request.environment.env_vars[RL_CONFIG_PAYLOAD_ENV])
     digest = hashlib.sha256(payload).hexdigest()[:16]
     expected_profile = "megatron-export" if entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT else "megatron"
-    assert request.environment.setup_scripts == [
-        f"bash {MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh {expected_profile}"
-    ]
+    expected_scripts = [f"bash {MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh {expected_profile}"]
+    if entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT and OmegaConf.select(
+        config, "skyrl.environment.task_sessions.local"
+    ) is not None:
+        expected_scripts.append(local_sandbox_preflight_script())
+    assert request.environment.setup_scripts == expected_scripts
     assert request.entrypoint.run_command.argv == [
         "bash",
         f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",

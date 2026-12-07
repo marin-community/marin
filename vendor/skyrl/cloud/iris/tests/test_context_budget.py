@@ -7,6 +7,7 @@ from omegaconf import OmegaConf
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -19,6 +20,7 @@ from cloud.iris.rl_config_translation import (  # noqa: E402
     compose_skyrl_config,
     parse_rl_config,
 )
+from skyrl_train.config.driver_validation import validate_prompt_and_response_fit  # noqa: E402
 
 
 @dataclass
@@ -128,3 +130,28 @@ def test_larger_serving_capacity_preserves_request_and_training_limits(tmp_path)
     assert cfg.generator.engine_init_kwargs.max_model_len == 73728
     assert cfg.generator.max_input_length == 32768
     assert cfg.trainer.max_prompt_length + cfg.generator.sampling_params.max_generate_length == 40960
+
+
+@pytest.mark.parametrize("longest_prompt,fits", [(64_116, True), (126_976, True), (126_977, False)])
+def test_near_window_response_cap_requires_only_the_authored_reserve(longest_prompt, fits):
+    parsed = parse_rl_config(
+        OmegaConf.create(
+            {
+                "context_budget": {
+                    "request_window_tokens": 131_072,
+                    "max_new_tokens_per_turn": 24_576,
+                    "max_turns": 128,
+                    "response_reserve_tokens": 4_096,
+                }
+            }
+        )
+    )
+    cfg = compose_skyrl_config(parsed, {"job_name": "response-reserve", "num_nodes": 4}, _HPCStub()).config
+    dataset = SimpleNamespace(longest_prompt_tokens=longest_prompt)
+
+    if fits:
+        # Near-window caps are per-request ceilings; the runtime clamps them to the remaining context.
+        validate_prompt_and_response_fit(cfg, dataset, None)
+    else:
+        with pytest.raises(ValueError):
+            validate_prompt_and_response_fit(cfg, dataset, None)

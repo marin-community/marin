@@ -91,6 +91,7 @@ class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
 
     _input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({})
+    _excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({})
 
     def _attach_input_rows(self, source: str, dataset: Dataset) -> Dataset:
         uri, identity = self._input_artifacts.get(source, (source, None))
@@ -109,7 +110,14 @@ class TaskDataset(PromptDataset):
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
             if self._prepare_source is not None:
                 dataset = self._prepare_source(source, dataset)
-            return self._attach_input_rows(source, dataset)
+            dataset = self._attach_input_rows(source, dataset)
+            excluded = self._excluded_families.get(source, ())
+            if excluded:
+                if FAMILY_COLUMN not in dataset.column_names:
+                    raise ValueError("Training family exclusions require a family column")
+                keep = pc.indices_nonzero(pc.invert(pc.is_in(dataset.data.column(FAMILY_COLUMN), value_set=pa.array(excluded))))
+                dataset = dataset.select(keep.to_numpy())
+            return dataset
 
         return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
 
@@ -268,6 +276,22 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
+    task_machine, verifier = canonical_machine_selections(task, config)
+    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def canonical_machine_selections(
+    task: TaskSpec, config: Mapping[str, Any]
+) -> tuple[MachineRuntimeSpec | None, MachineRuntimeSpec | None]:
+    """The task and verifier machines one canonical TaskSpec row binds, or ``(None, None)``.
+
+    Image and package environments select the existing deployment profile when no explicit route applies.
+    The rollout worker validates these selections against the configured task-machine
+    factories at generate time (``Unknown Shellbox factory``), so the launch preflight
+    runs the same selection here: a backend with no factory fails the plan before
+    engines start. ``config`` is the composed ``task_spec`` section of task sessions.
+    """
     required = task.environment_requirements.required_backend
     task_machine = None
     if task_machine_reason(task) is not None:
@@ -292,8 +316,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
                 if settings[field] is None:
                     settings[field] = size
         verifier = MachineRuntimeSpec.model_validate(settings)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    return task_machine, verifier
 
 
 def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
@@ -345,10 +368,14 @@ class SourceTaskDataset(TaskDataset):
         chat_template_kwargs: dict | None = None,
         prepared_cache: PreparedTaskCacheSource | None = None,
         input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({}),
+        excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({}),
     ):
         self.environment_configs = environment_configs
-        self.prepared_cache = prepared_cache
+        # The complete-selection cache preserves source-row offsets. A selected
+        # view filters after attaching those offsets and before lowering tasks.
+        self.prepared_cache = None if any(excluded_families.get(path) for path in datasets) else prepared_cache
         self._input_artifacts = input_artifacts
+        self._excluded_families = excluded_families
         identities: dict[str, TaskEvaluationIdentity | None] = {}
 
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
@@ -389,9 +416,12 @@ class SourceTaskDataset(TaskDataset):
         if prepared is None:
             return super()._read_files_and_tokenize()
         lengths = prepared.data.column(PROMPT_LENGTH_COLUMN)
+        length_values = lengths.to_pylist()
+        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
+        surviving_lengths = [value for value in length_values if value <= self.max_prompt_length]
+        self.longest_prompt_tokens = max(surviving_lengths) if surviving_lengths else 0
         prepared = prepared.remove_columns(PROMPT_LENGTH_COLUMN).with_transform(_restore_task_prompts)
         logger.info("Total dataset size: {}", len(prepared))
-        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
         self.prompts_dropped_too_long = len(prepared) - len(eligible)
         self.dataframe = prepared.select(eligible.to_numpy()) if self.prompts_dropped_too_long else prepared
         logger.info("Filtered dataset size: {}", len(self.dataframe))

@@ -1,0 +1,101 @@
+{
+ "id": "nemotron_ultra_rlvr1_ultra_sft_step3200_math_tir-05490c40921695d808d6fe575eebe8808c0b4144df7dcda2c0a3705a750a751e",
+ "context": {
+  "events": [
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Consider a sequence of complex numbers $\\left\\{z_{n}\\right\\}$ defined as \"interesting\" if $\\left|z_{1}\\right|=1$ and for every positive integer $n$, the following holds:\n$$\n4 z_{n+1}^{2}+2 z_{n} z_{n+1}+z_{n}^{2}=0.\n$$\n\nFind the largest constant $C$ such that for any \"interesting\" sequence $\\left\\{z_{n}\\right\\}$ and any positive integer $m$, the inequality below holds:\n$$\n\\left|z_{1}+z_{2}+\\cdots+z_{m}\\right| \\geqslant C.\n$$\n\nGive the answer in \\boxed{} format."
+   }
+  ]
+ },
+ "environment_requirements": {
+  "capabilities": [],
+  "required_backend": "local",
+  "command_semantics": "linux_process",
+  "docker_image": "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:fdf1637dd948d0aacda5c3c3d023273f3b5476cc6dbda24a80715597b66f1b67",
+  "docker_build": null,
+  "working_directory": "/workspace",
+  "setup_commands": [],
+  "environment_variables": {},
+  "tool_providers": {
+   "nemotron_agent": {
+    "action_interface": "nemotron-agent:ns_tools_simple_agent",
+    "initial_state": {}
+   }
+  },
+  "packages_lock": null,
+  "package_spec": null
+ },
+ "final_tools": [],
+ "interaction_tools": [
+  {
+   "name": "stateful_python_code_exec",
+   "parameters": {
+    "properties": {
+     "code": {
+      "description": "Code to execute",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "type": "object"
+   },
+   "description": "Call this function to execute Python code in a stateful Jupyter notebook environment. Python will respond with the output of the execution or time out after 10.0 seconds.",
+   "strict": true
+  }
+ ],
+ "tool_bindings": {},
+ "output_paths": [],
+ "answer_type": "text",
+ "answer_format": {
+  "kind": "boxed"
+ },
+ "grader": {
+  "kind": "verifyit",
+  "mode": "math",
+  "parameters": {
+   "allow_additive_constant": false,
+   "empty_output": "zero",
+   "expected": "\\frac{\\sqrt{3}}{3}",
+   "math_type": "scalar",
+   "output": "/app/answer.txt",
+   "positive_symbols": [],
+   "profile": "anchored"
+  },
+  "placement": null
+ },
+ "reasoning_markup": "grade",
+ "source": {
+  "dataset": "nvidia/Nemotron-RL-Ultra-Training-Blends",
+  "revision": "482392c14c6418e26804ea2e5d10359df9877df4",
+  "row": "rlvr1.jsonl:10588",
+  "importer_revision": "11"
+ },
+ "schema_version": "0.31",
+ "resources": {
+  "all": [],
+  "worker": [],
+  "oracle": [],
+  "verifier": [
+   {
+    "path": "config.json",
+    "source": {
+     "kind": "inline_file",
+     "content_base64": "eyJjb250cmFjdCI6IHsiYWdlbnRfcmVmIjogeyJuYW1lIjogIm5zX3Rvb2xzX3NpbXBsZV9hZ2VudCIsICJ0eXBlIjogInJlc3BvbnNlc19hcGlfYWdlbnRzIn0sICJkYXRhc2V0IjogInVsdHJhX3NmdF9zdGVwMzIwMF9tYXRoX3RpciIsICJleHBlY3RlZF9hbnN3ZXIiOiAiXFxmcmFje1xcc3FydHszfX17M30iLCAicGFzc19yYXRlIjogMC4zNzUsICJwYXNzX3JhdGVfcGFzc2VkIjogMywgInBhc3NfcmF0ZV90b3RhbCI6IDgsICJwbGFjZWhvbGRlcl9wcm92ZW5hbmNlIjogeyJkYXRhc2V0IjogIlNreXdvcmsvU2t5d29yay1PUjEtUkwtRGF0YSIsICJyZWNvcmRfc2hhMjU2IjogIjdmZWE2NGU4NzRiNjM4ZTAxNzUxMjM3YzdlNjc5M2U5YTA1OGQzYWExNjQzYWRmMDc2MWYxOTliZDVlMTUyZDUiLCAicmV2aXNpb24iOiAiMWNkZWRjNTJlMGUyZGI4NWZkZjI1MmY5YmU2ODJlNjNhNWEzOGMzMyIsICJyb3dfaW5kZXgiOiAxNjkyNCwgInNwbGl0IjogIm1hdGgifSwgInF1ZXN0aW9uIjogIkNvbnNpZGVyIGEgc2VxdWVuY2Ugb2YgY29tcGxleCBudW1iZXJzICRcXGxlZnRcXHt6X3tufVxccmlnaHRcXH0kIGRlZmluZWQgYXMgXCJpbnRlcmVzdGluZ1wiIGlmICRcXGxlZnR8el97MX1cXHJpZ2h0fD0xJCBhbmQgZm9yIGV2ZXJ5IHBvc2l0aXZlIGludGVnZXIgJG4kLCB0aGUgZm9sbG93aW5nIGhvbGRzOlxuJCRcbjQgel97bisxfV57Mn0rMiB6X3tufSB6X3tuKzF9K3pfe259XnsyfT0wLlxuJCRcblxuRmluZCB0aGUgbGFyZ2VzdCBjb25zdGFudCAkQyQgc3VjaCB0aGF0IGZvciBhbnkgXCJpbnRlcmVzdGluZ1wiIHNlcXVlbmNlICRcXGxlZnRcXHt6X3tufVxccmlnaHRcXH0kIGFuZCBhbnkgcG9zaXRpdmUgaW50ZWdlciAkbSQsIHRoZSBpbmVxdWFsaXR5IGJlbG93IGhvbGRzOlxuJCRcblxcbGVmdHx6X3sxfSt6X3syfStcXGNkb3RzK3pfe219XFxyaWdodHwgXFxnZXFzbGFudCBDLlxuJCRcblxuR2l2ZSB0aGUgYW5zd2VyIGluIFxcYm94ZWR7fSBmb3JtYXQuIiwgInJlZmVyZW5jZV9maWxlIjogInN1cGVyX3JsX2dvb2RfdHJ1ZV9vbHltcGlhZF9hbGxfYXZhaWxhYmxlX3BsdXNfZ3B0X2NsZWFuZWRfZml4ZWRfcHJvZmlsaW5nLWFsbC5qc29ubCIsICJyZXF1ZXN0X29wdGlvbnMiOiB7InRlbXBlcmF0dXJlIjogMS4wLCAidG9wX3AiOiAxLjB9LCAic291cmNlcyI6IFt7ImFnZW50X25hbWUiOiAibWF0aF93aXRoX2p1ZGdlX3NpbXBsZV9hZ2VudCIsICJsaW5lX251bWJlciI6IDU0NjYsICJzb3VyY2VfZmlsZSI6ICJtYXRoX2NvdC9za3l3b3Jrc19vdXQuanNvbmwifSwgeyJhZ2VudF9uYW1lIjogIm5zX3Rvb2xzX3NpbXBsZV9hZ2VudCIsICJkYXRhX3NvdXJjZSI6ICJza3l3b3JrX25vX29tbmkiLCAibGluZV9udW1iZXIiOiAxNDg4MiwgInNvdXJjZV9maWxlIjogIm1hdGhfdGlyL3N1cGVyX3JsX3dpdGhfcGFzc19yYXRlX3Rpcl9za3l3b3JrX25vX29tbmkuanNvbmwiLCAidmVyaWZpZXJfdHlwZSI6ICJtYXRoX3dpdGhfanVkZ2UifV0sICJ1dWlkIjogImM0N2E5MGE5LTZiZDQtNGYxNi1hOTJiLWI1MWVhOTk3YTBkNiIsICJ2ZXJpZmllcl90eXBlIjogIm1hdGhfd2l0aF9qdWRnZSJ9LCAiZXZhbHVhdG9yIjogIm5zX3Rvb2xzX3NpbXBsZV9hZ2VudCIsICJzb3VyY2VfcmV2aXNpb24iOiAiZDhiNmU4YzE2M2RlZjM2NjBlOWQzMDcyYzFjMTc0MjI2YTE3MDlmYSJ9"
+    },
+    "mode": null,
+    "mtime_ns": null
+   }
+  ]
+ },
+ "tags": [
+  "agentic"
+ ],
+ "labels": {
+  "subset_id": "ultra_sft_step3200_math_tir"
+ },
+ "integrity_contract": null
+}

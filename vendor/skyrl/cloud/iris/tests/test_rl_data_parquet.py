@@ -35,7 +35,8 @@ def test_structured_directory_source_resolves_to_materialized_parquet():
     resolved = resolve_rl_train_data_with_sources([source], kind="parquet", verbose=False)
 
     assert resolved.paths == ("/tmp/marinskyrl/data/gsm8k/train.parquet",)
-    assert resolved.sources == (source,)
+    # Directory sources carry the launch's family-exclusion list on the wire.
+    assert resolved.sources == ({**source, "excluded_families": ()},)
 
 
 def test_parquet_remote_uri_staged_to_local(tmp_path):

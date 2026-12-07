@@ -329,6 +329,11 @@ def _skyrl_config_sections(
     _reject_loop_judging_without_a_judge_session(generator, environment)
     if exp_args.get("trajectory_root"):
         generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
+    if exp_args.get("judge_trace_root"):
+        judge = dict(generator.get("loop_judge", {}))
+        if judge.get("enabled"):
+            judge["trace_root"] = exp_args["judge_trace_root"]
+            generator["loop_judge"] = judge
     if exp_args.get("resume_checkpoint_count") is not None:
         trainer["max_ckpts_to_keep"] = int(exp_args["resume_checkpoint_count"])
     if exp_args.get("seed") is not None:

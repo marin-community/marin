@@ -595,16 +595,17 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "model,outcome,pr_number",
+    "model,outcome,pr_number,follow_publication",
     [
-        ("snowball", "succeeded", 124),
-        ("snowball", "native-failure", 124),
-        ("snowball", "interrupted", None),
-        ("mochi", "succeeded", 124),
+        ("snowball", "succeeded", 124, True),
+        ("snowball", "native-failure", 124, True),
+        ("snowball", "interrupted", None, True),
+        ("mochi", "succeeded", 124, True),
+        ("snowball", "native-failure", 124, False),
     ],
 )
 def test_detached_ungated_launch_indexes_prepared_then_terminal_attempt(
-    preset_table, recorded_runs, monkeypatch, model, outcome, pr_number, tmp_path
+    preset_table, recorded_runs, monkeypatch, model, outcome, pr_number, follow_publication, tmp_path
 ):
     early_failure = outcome != "succeeded"
     real_archive = model == "snowball" and not early_failure
@@ -754,8 +755,15 @@ def test_detached_ungated_launch_indexes_prepared_then_terminal_attempt(
     client.submit.side_effect = native_prepared
     client.job.return_value.state_only.side_effect = state
     arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--run"]
+    if not follow_publication:
+        arguments.append("--no-follow-publication")
     result = CliRunner().invoke(snowball.command(table, argv=tuple(arguments), entry_module=entry_module), arguments)
     assert result.exit_code == 0, (result.output, result.exception)
+    if not follow_publication:
+        assert followers == []
+        assert running_observed == 0
+        assert read_attempt(str(source / "exports"), "native-indexed").result.state == "failed"
+        return
     grafana_link = next(
         line.strip().removeprefix("run: ") for line in reversed(result.output.splitlines()) if "grafana.oa.dev" in line
     )

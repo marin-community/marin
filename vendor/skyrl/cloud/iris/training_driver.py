@@ -33,7 +33,7 @@ from cloud.iris.rl_data import (
 from marinskyrl.environment_contract import skyrl_source_paths
 from marinskyrl.process_diagnostics import ProcessOutcomeKind, write_process_outcome
 from marinskyrl.resource_locator import is_cloud_uri, model_source_for_path
-from marinskyrl.task_sources import DataSourceKind, data_source
+from marinskyrl.task_sources import DirectoryDataSource, data_source
 from rigging.filesystem.storage_path import prefix_join
 from cloud.iris.launch_config import RunMode, load_launch_config
 from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
@@ -73,6 +73,7 @@ class LocalRLRunner:
         self._val_data_sources = list(config.val_data)
         self._evaluation_data = {}
         self._input_artifacts: dict[str, tuple[str, str | None]] = {}
+        self._input_excluded_families: dict[str, tuple[str, ...]] = {}
         self._processes: List[subprocess.Popen] = []
         self.rl_env_path: Path | None = None
 
@@ -175,7 +176,8 @@ class LocalRLRunner:
                     self._input_artifacts[local_path] = (uri, None)
                 case (str(local_path), Mapping() as fields):
                     directory = data_source(fields)
-                    if directory.kind is DataSourceKind.DIRECTORY:
+                    if isinstance(directory, DirectoryDataSource):
+                        self._input_excluded_families[local_path] = directory.excluded_families
                         self._input_artifacts[local_path] = (
                             prefix_join(directory.uri, directory.relative_path),
                             directory.identity,
@@ -203,7 +205,10 @@ class LocalRLRunner:
             ),
         )
         with open_dict(skyrl_config):
-            skyrl_config.runtime = {**skyrl_config.get("runtime", {}), "input_artifacts": self._input_artifacts}
+            skyrl_config.runtime = {
+                **skyrl_config.get("runtime", {}), "input_artifacts": self._input_artifacts,
+                "input_excluded_families": self._input_excluded_families,
+            }
         launch_config.skyrl = skyrl_config
         self._write_resolved_config(launch_config)
         return self._run_skyrl(launch_config)

@@ -48,4 +48,5 @@ def normalize_routed_experts(routes: str, prompt_ids: list[int], response_ids: l
         if not response_rows.size or response_rows.max() <= 255
         else np.min_scalar_type(int(response_rows.max()))
     )
-    return response_rows.astype(dtype, copy=False)
+    # A view would retain the full prompt capture for every model turn.
+    return response_rows.astype(dtype, copy=True)

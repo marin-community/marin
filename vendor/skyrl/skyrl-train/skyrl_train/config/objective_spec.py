@@ -19,6 +19,7 @@ from marinskyrl.distillation import (
 from skyrl_train.config.ftpo import validate_ftpo
 from skyrl_train.dynamic_sampling import DynamicSamplingType
 from skyrl_train.config.reasoning_span_penalty import charges_reasoning_span_tokens
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 from marinskyrl.runtime_options import AdvantageEstimator, PolicyLossType
 from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
@@ -333,7 +334,13 @@ def validate_objective(cfg: DictConfig, *, loss_spec: LossSpec | None = None) ->
     loop_credit = float(
         OmegaConf.select(cfg, "generator.trajectory_reward_shaping.loop.advantage_penalty_per_token", default=0)
     )
-    token_credit = loop_credit > 0 or charges_reasoning_span_tokens(cfg)
+    compiler = ClosureCompilerConfig.from_section(
+        OmegaConf.select(cfg, "generator.trajectory_reward_shaping.closure_compiler", default={})
+    )
+    compiler_credit = (
+        OmegaConf.select(cfg, "generator.trajectory_reward_shaping.enabled", default=False) and compiler.charges_tokens
+    )
+    token_credit = loop_credit > 0 or charges_reasoning_span_tokens(cfg) or compiler_credit
     if spec is not None and spec.sequence_level:
         if reduction is not LossReduction.SEQUENCE_MEAN:
             raise ValueError(f"{algorithm.policy_loss_type} requires trainer.algorithm.loss_reduction=sequence_mean")

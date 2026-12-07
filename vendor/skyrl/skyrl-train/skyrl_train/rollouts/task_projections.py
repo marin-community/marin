@@ -35,6 +35,7 @@ from skyrl_train.metric_names import (
     TASK_TIMING_KEYS,
     TIMEOUTS_METRIC,
 )
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
@@ -292,6 +293,7 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
+        rollouts = [with_timeout_failure(rollout, self.error_handling) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
@@ -312,7 +314,7 @@ class WholeTaskProjection:
             classes,
             metrics,
         )
-        _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
+        _attach_structural_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -329,6 +331,7 @@ class StepTaskProjection:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
+        rollouts = [with_timeout_failure(rollout, self.error_handling) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         samples = []
         decisions = []
@@ -362,7 +365,7 @@ class StepTaskProjection:
         batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
+        _attach_structural_violations(batch, samples, ends_attempt=final_steps)
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -588,18 +591,34 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     if not ends_attempt:
         return count
     earlier = rollout.conversations[:-1]
-    return count + sum(
-        step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps
+    return (
+        count
+        + rollout.earlier_reasoning_violations
+        + sum(step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps)
     )
 
 
-def _attach_reasoning_violations(
-    batch: TrajectoryBatch, rows: Sequence[TrainingRollout], ends_attempt: Sequence[bool]
+def _attach_structural_violations(
+    batch: TrajectoryBatch,
+    rows: Sequence[TrainingRollout],
+    ends_attempt: Sequence[bool],
 ) -> None:
     batch["reasoning_span_violations"] = [
         _reasoning_violation_count(row, last) for row, last in zip(rows, ends_attempt, strict=True)
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
+    if any(step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY) for row in rows for step in row.steps):
+        batch[CLOSURE_VIOLATIONS_KEY] = [
+            [
+                replace(
+                    StructuralViolation(**error),
+                    token_index=step.response_end + 1 - len(step.turn.response_token_ids) + error["token_index"],
+                )
+                for step in row.steps
+                for error in step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY, ())
+            ]
+            for row in rows
+        ]
 
 
 def _prompt_groups(

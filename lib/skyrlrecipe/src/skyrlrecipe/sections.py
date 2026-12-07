@@ -738,6 +738,16 @@ class ReasoningSpan(Section):
     each span goes wrong, or charges the reward when a violation has no such token."""
 
 
+class ClosureCompiler(Section):
+    enabled: bool = field(False)
+    "Failed-only token penalties; max_penalty=0 collects diagnostics without charging them."
+    markup_weight: int | float = field(0.25)
+    json_weight: int | float = field(0.25)
+    schema_weight: int | float = field(0.15)
+    stray_weight: int | float = field(0.1)
+    max_penalty: int | float = field(1.0)
+
+
 class TrajectoryRewardShaping(Section):
     schema_version: int = field(3)
     enabled: bool = field(False)
@@ -747,6 +757,7 @@ class TrajectoryRewardShaping(Section):
     overlong: Overlong = Field(default_factory=Overlong)
     successful_length: SuccessfulLength = Field(default_factory=SuccessfulLength)
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
+    closure_compiler: ClosureCompiler = Field(default_factory=ClosureCompiler)
 
 
 class TrajectoryRetention(Section):

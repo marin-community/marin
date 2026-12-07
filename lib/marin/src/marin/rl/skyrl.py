@@ -450,6 +450,7 @@ class ResolvedDirectoryDataSource:
     identity: str
     local_path: str
     relative_path: str
+    excluded_families: tuple[str, ...] = ()
     kind: Literal["directory"] = "directory"
 
 
@@ -590,6 +591,7 @@ class ArtifactDataSource:
 
     step: ArtifactStep[Artifact]
     relative_path: str = ""
+    excluded_families: tuple[str, ...] = ()
 
     def deps(self) -> tuple[ArtifactStep, ...]:
         return (self.step,)
@@ -601,6 +603,7 @@ class ArtifactDataSource:
             identity=artifact_identity(self.step),
             local_path=_artifact_local_path("data", self.step),
             relative_path=self.relative_path,
+            excluded_families=self.excluded_families,
         )
 
 

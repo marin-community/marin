@@ -92,3 +92,18 @@ async def test_chat_completion_retry_keeps_exact_ids_and_optional_routes(capture
             normalize_routed_experts(choice["routed_experts"], response["prompt_token_ids"], choice["token_ids"]),
             [[[2]], [[3]], [[4]]],
         )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_response_routes_release_the_full_prompt_allocation(dtype):
+    prompt = list(range(64000))
+    response = [64000, 64001, 64002]
+    captured = np.arange((len(prompt) + len(response) - 1) * 2, dtype=np.uint32).reshape(-1, 1, 2)
+    captured = (captured % 200).astype(dtype)
+    buffer = io.BytesIO()
+    np.save(buffer, captured, allow_pickle=False)
+    routes = normalize_routed_experts(base64.b64encode(buffer.getvalue()).decode(), prompt, response)
+    np.testing.assert_array_equal(routes, captured[len(prompt) - 1 :])
+    assert routes.flags.owndata
+    assert routes.base is None
+    assert routes.nbytes == len(response) * 2

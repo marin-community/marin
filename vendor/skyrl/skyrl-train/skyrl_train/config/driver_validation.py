@@ -182,6 +182,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         ("advantage batch normalization", algorithm.advantage_batch_normalize),
         ("loop advantage credit", shaping.enabled and shaping.loop.advantage_penalty_per_token > 0),
         ("marker-target reasoning penalties", shaping.enabled and shaping.reasoning_span.charges_tokens),
+        ("closure compiler penalties", shaping.enabled and shaping.closure_compiler.charges_tokens),
         ("ETP greater than one", moe_etp),
         ("dense batch dumping", cfg.trainer.dump_data_batch),
     ]
@@ -572,6 +573,29 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
         "DCP must not change rollout-GPU accounting (it reuses the TP GPUs); "
         f"num_rollout_gpus must equal num_inference_engines*tp*pp*dp regardless of dcp={dcp}"
     )
+
+
+def validate_prompt_and_response_fit(
+    cfg: DictConfig, train_dataset, eval_dataset
+) -> None:
+    """Reject prompts that leave less than the required response reserve.
+
+    The response cap is the whole point of a near-window single-turn budget: the runtime clamps
+    each request to the tokens left after its prompt, so the only hard failure left is a prompt so
+    long that even the reserve cannot hold it. Checking here, after dataset build and before the
+    inference engines start, turns that failure into a driver-start error naming the measured numbers.
+    """
+    limit = generation_context_limit(cfg.generator)
+    reserve = int(cfg.generator.response_reserve_tokens)
+    datasets = [("train", train_dataset), ("eval", eval_dataset)]
+    for name, dataset in datasets:
+        longest = getattr(dataset, "longest_prompt_tokens", 0)
+        if longest > 0 and longest + reserve > limit:
+            raise ValueError(
+                f"{name} prompts reach {longest} tokens and the response reserve is {reserve}, "
+                f"but the generation context limit is {limit}; "
+                "raise the serving window or lower the response reserve"
+            )
 
 
 def validate_driver_config(

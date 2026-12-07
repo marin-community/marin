@@ -429,6 +429,7 @@ class Preset:
     temporary_output: bool = False
     export: CheckpointPolicy = "none"
     batch_mix: BatchMix | None = None
+    excluded_training_families: tuple[str, ...] = ()
     held_out_tasks: str | None = None
     checkpoint_evaluation: tuple[CheckpointCohort, ...] = ()
     then: Callable[[ArtifactStep], ArtifactStep] | None = None
