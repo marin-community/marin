@@ -323,6 +323,8 @@ class SExpertData:
     midtrain_start_step: int
     probe_tokens_per_batch: int
     s_only_token_frac: float = 0.0
+    steer_until_step: int = 0
+    """Steering acts only before this step (0: every step)."""
     domain: str | None = None
     """A single-domain midtrain target (``sexpert_data.DOMAINS``): its midtrain and probe sets replace the full mix's."""
 
@@ -542,6 +544,7 @@ def build_h100_ladder_run(
         grad_accum_microbatches=grad_accum_microbatches,
         probe_tokens_per_batch=0 if sexpert is None else sexpert.probe_tokens_per_batch,
         s_only_token_frac=0.0 if sexpert is None else sexpert.s_only_token_frac,
+        sexpert_steer_until_step=0 if sexpert is None else sexpert.steer_until_step,
     )
     train_resources = ResourceConfig.with_gpu(
         "H100", count=rung.gpus_per_task, cpu=H100_CPU, ram=H100_RAM, disk=H100_DISK, replicas=rung.nodes
@@ -634,6 +637,11 @@ def build_h100_ladder_run(
                 layer_skip=layer_skip,
                 extra_mlp_start_frac=extra_mlp_start_frac,
                 completion_marker_path=prefix_join(ctx.output_path, "final_eval_done.json"),
+                probe_routing_dump_path=(
+                    prefix_join(ctx.output_path, "probe_routing.npz")
+                    if sexpert is not None and sexpert.probe_tokens_per_batch
+                    else None
+                ),
                 loader_buffer_batches=loader_buffer_batches,
                 xla_memory_report_path=prefix_join(ctx.output_path, "xla_memory") if xla_memory_report else None,
             ),
@@ -916,6 +924,13 @@ def _layer_skip_rule(
     help="S-expert study: fraction of all other tokens, drawn per step, routed like probe tokens (mask: S only).",
 )
 @click.option(
+    "--sexpert-steer-until",
+    type=click.IntRange(min=0),
+    default=0,
+    show_default=True,
+    help="S-expert study: steer probe (and s_only) tokens only before this step; 0: every step.",
+)
+@click.option(
     "--sexpert-domain",
     type=click.Choice(sexpert_data.DOMAINS),
     default=None,
@@ -1024,6 +1039,7 @@ def main(
     sexpert_midtrain_start: int | None,
     sexpert_probe_frac: float,
     sexpert_s_only_frac: float,
+    sexpert_steer_until: int,
     sexpert_domain: str | None,
     expert_keep_file: str | None,
     output_path: str | None,
@@ -1043,6 +1059,7 @@ def main(
             midtrain_start_step=sexpert_midtrain_start,
             probe_tokens_per_batch=tokens_per_batch,
             s_only_token_frac=sexpert_s_only_frac,
+            steer_until_step=sexpert_steer_until,
             domain=sexpert_domain,
         )
     elif sexpert_probe_frac:

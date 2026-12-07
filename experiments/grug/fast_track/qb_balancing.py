@@ -105,3 +105,24 @@ def qb_beta_hist(
     return shard_map(_fn, mesh=mesh, in_specs=(P(batch_axes, None), P(), P(batch_axes)), out_specs=(P(), P(), P()))(
         s_ma, share, weight
     )
+
+
+def weighted_expert_counts(
+    selected: jax.Array,
+    weight: jax.Array,
+    mesh: jax.sharding.AbstractMesh,
+    *,
+    num_experts: int,
+    batch_axes: tuple[str, ...],
+) -> jax.Array:
+    """``[E]`` selections per expert, each token's ``K`` selections weighted by its ``weight`` (``[T]``), summed
+    over every shard."""
+
+    def _fn(sel: jax.Array, w: jax.Array) -> jax.Array:
+        weights = jnp.broadcast_to(w.astype(jnp.float32)[:, None], sel.shape).reshape(-1)
+        local = jnp.bincount(sel.reshape(-1), weights=weights, length=num_experts)
+        return jax.lax.psum(local, axis_name=batch_axes)
+
+    return shard_map(_fn, mesh=mesh, in_specs=(P(batch_axes, None), P(batch_axes)), out_specs=P())(
+        reshard(selected, P(batch_axes, None)), reshard(weight, P(batch_axes))
+    )

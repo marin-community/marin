@@ -69,6 +69,7 @@ from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.fast_track.host_stall import HostStallSampler
 from experiments.grug.fast_track.model import (
     FINAL_NORM_INPUT_RMS_KEY,
+    SEXPERT_PROBE_COUNTS_KEY,
     DenseMLP,
     GradProbeSite,
     GrugModelConfig,
@@ -252,6 +253,12 @@ class GrugTrainerConfig:
     # S-expert study: this fraction of the other tokens, drawn fresh every step, joins the probe tokens' routing
     # (under sexpert_mode=mask: S experts only), so S also learns general text on its own. Needs probe tokens.
     s_only_token_frac: float = 0.0
+    # S-expert study: steering (sexpert_mode) acts only before this step; the probe tokens are still logged after.
+    # 0: every step.
+    sexpert_steer_until_step: int = 0
+    # S-expert study: write every step's per-layer probe-token selections per expert (``[steps, layers, experts]``)
+    # here, refreshed every ``PROBE_ROUTING_DUMP_EVERY`` steps and at the end. None: off.
+    probe_routing_dump_path: str | None = None
 
     # Grug builds its own compact (replica_dcn, data, expert, model) mesh instead of using
     # the Trainer's logical axis mapping; `data` absorbs whatever these two leave free.
@@ -342,6 +349,18 @@ def build_train_dataset(
     )
 
 
+def _write_probe_routing(path: str, rows: list[tuple[int, np.ndarray]]) -> None:
+    """Every logged step's probe-token selections per layer and expert, as ``steps`` + ``counts`` arrays."""
+    if jax.process_index() != 0:
+        return
+    buffer = io.BytesIO()
+    np.savez_compressed(
+        buffer, steps=np.asarray([s for s, _ in rows]), counts=np.stack([c for _, c in rows]).astype(np.float32)
+    )
+    with fsspec.open(path, "wb") as f:
+        f.write(buffer.getvalue())
+
+
 def _with_probe_tokens(
     train_dataset: MixtureDataset[GrugLmExample],
     data_config: LmDataConfig,
@@ -391,6 +410,7 @@ def _with_segment_ids(example: GrugLmExample) -> GrugLmExample:
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
 # Seed of the per-step draw of ``GrugTrainerConfig.s_only_token_frac``'s tokens.
 _S_ONLY_SEED = 9871
+PROBE_ROUTING_DUMP_EVERY = 200
 # On one GB200 tray, four-batch requests delivered the first data in 3.7s and sustained 3.4 batches/s.
 _TRAIN_LOADER_FETCH_BATCH_SIZE = 4
 
@@ -921,8 +941,10 @@ def _loss_and_grads(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     probe_mask: jax.Array | None = None,
+    s_only_mask: jax.Array | None = None,
+    steer: jax.Array | bool = True,
 ):
-    """``probe_mask`` (``[B, S]``) marks the S-expert study's probe tokens.
+    """``probe_mask`` / ``s_only_mask`` (``[B, S]``) / ``steer``: the S-expert study's inputs (``MoEMLP.__call__``).
     With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
     back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params."""
 
@@ -942,6 +964,8 @@ def _loss_and_grads(
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
             probe_mask=probe_mask,
+            s_only_mask=s_only_mask,
+            steer=steer,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -1005,6 +1029,7 @@ def _make_train_step(
     token_embed_stats: bool = False,
     probe_tokens_per_batch: int = 0,
     s_only_token_frac: float = 0.0,
+    sexpert_steer_until_step: int = 0,
 ):
     """``probe_tokens_per_batch``: the S-expert study's probe tokens at the end of every batch (``probe_injection``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
@@ -1040,13 +1065,14 @@ def _make_train_step(
                 grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
             )
         else:
-            probe_mask = None
+            probe_mask = s_only_mask = None
             if probe_tokens_per_batch:
                 probe_mask = jnp.asarray(probe_token_mask(*batch.tokens.shape, probe_tokens_per_batch))
                 if s_only_token_frac:
                     key = jax.random.fold_in(jax.random.PRNGKey(_S_ONLY_SEED), state.step)
                     draw = jax.random.uniform(key, batch.tokens.shape, out_sharding=jax.typeof(batch.tokens).sharding)
-                    probe_mask = probe_mask | (draw < s_only_token_frac)
+                    s_only_mask = (draw < s_only_token_frac) & ~probe_mask
+            steer = True if not sexpert_steer_until_step else state.step < sexpert_steer_until_step
             (loss, summarized_metrics), grads = _loss_and_grads(
                 qb_params,
                 batch,
@@ -1057,6 +1083,8 @@ def _make_train_step(
                 lm_head_grad_probe_site,
                 lm_head_grad_clip,
                 probe_mask,
+                s_only_mask,
+                steer,
             )
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
@@ -1392,6 +1420,8 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         # The train step's optimized HLO, set when the first step compiles it ahead of time.
         train_step_hlo: str | None = None
 
+        probe_routing: list[tuple[int, np.ndarray]] = []
+
         def finish_step(rec: "_PendingStep", step_state: GrugTrainState) -> None:
             """Wait for ``rec``'s step and do its host work; ``step_state`` is the state after the step."""
             nonlocal last_loss, last_step_duration, host_gap_start, hlo_written
@@ -1457,6 +1487,10 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     levanter.tracker.log(jax.device_get(drop_metrics), step=step)
                 if rec.watch_stats is not None:
                     levanter.tracker.log(jax.device_get(rec.watch_stats), step=step)
+                if SEXPERT_PROBE_COUNTS_KEY in metrics and config.trainer.probe_routing_dump_path is not None:
+                    probe_routing.append((step, np.asarray(jax.device_get(metrics[SEXPERT_PROBE_COUNTS_KEY]))))
+                    if len(probe_routing) % PROBE_ROUTING_DUMP_EVERY == 0 or step + 1 >= stop_step:
+                        _write_probe_routing(config.trainer.probe_routing_dump_path, probe_routing)
                 dump_dir = config.trainer.lm_head_grad_dump_dir
                 if dump_dir is not None and lm_head_grad_dump_due(step, config.model.lm_head_grad_dump_every):
                     _write_lm_head_grad_dump(dump_dir, step, metrics, rec.batch)
@@ -1676,6 +1710,7 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         token_embed_stats=config.model.token_embed_stats,
         probe_tokens_per_batch=config.trainer.probe_tokens_per_batch,
         s_only_token_frac=config.trainer.s_only_token_frac,
+        sexpert_steer_until_step=config.trainer.sexpert_steer_until_step,
     )
 
 
