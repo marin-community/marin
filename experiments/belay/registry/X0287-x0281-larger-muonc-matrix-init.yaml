@@ -121,6 +121,13 @@ trials:
   commit: adb8dcc332
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.3854
+  delta:
+  - -0.0088
+  steps: 39210
+  baseline: belay-X0281d1024-seed0 2.3942 (same commit, seed 0)
+  step_time_change: 0%
 - id: t006
   variant: X0281 + muonc_init_mult start
   rung: competitive-d1280
