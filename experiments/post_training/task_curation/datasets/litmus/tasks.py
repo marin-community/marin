@@ -5,6 +5,7 @@
 
 import json
 
+from finestore.rl.curation import DatasetRelease, IndependentQC, Verdict
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.nemotron_ultra import CONTRACT_FILENAME, contract_task, text_request
 from taskcompendium.models import TaskSpec
@@ -121,7 +122,35 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="qa-short-answer",
                 tags=("rlvr", "single-turn"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                notes="Converted from nvidia/Nemotron-RL-litmus-bench-v0.2 train.jsonl with pinned NeMo scorer.",
+                current_release=DatasetRelease(
+                    repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/nvidia-nemotron-rl-litmus-bench-v0.2-train",
+                    revision="sha256:f6f7c3dd5a9e620c1cd1927c4ec7e40e12ef4017d26abc28a809f6858ca8c5dd",
+                    url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                        "nvidia-nemotron-rl-litmus-bench-v0.2-train/"
+                        "7ec9f19a-9a5d-43da-a870-6d84de308141/tasks.parquet"
+                    ),
+                ),
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (31/47,118 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 89 good, "
+                        "7 some_issues, 2 bad, 2 unknown (issue_rate=0.090)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "nvidia-nemotron-rl-litmus-bench-v0.2-train/sample/"
+                        "e234d0e9-c402-4973-840a-599c26523c0c.parquet"
+                    ),
+                ),
+                notes=(
+                    "Converted from nvidia/Nemotron-RL-litmus-bench-v0.2 train.jsonl with pinned NeMo scorer. "
+                    "Repaired via Atlas v2 qc-drop across 2 passes: 31 defective tasks dropped from the "
+                    "47,118-task pool, leaving 47,087 tasks. Post-drop 100-task Sample QC improved from "
+                    "0.200 (Some issues) -> 0.110 -> 0.090 (Good)."
+                ),
             ),
             config=CurationRecipe(
                 name="nemotron-rl-litmus-bench-v0-2-train",
