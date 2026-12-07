@@ -1,6 +1,7 @@
 # okls_kernel: fast Online KL-Shampoo directions in JAX
 
-Status: work in progress (2026-12-06). Not released. License: TBD (placeholder; the authors will choose).
+Status: stage-1 target met on 8×H100 (2026-12-07; see "Recommended settings"). Not released. License: TBD (placeholder;
+the authors will choose).
 
 `okls_kernel` computes the update direction of **Online KL-Shampoo (OKLS)**, from the tilde-research
 `online-kl-shampoo-release`. It is written for many small matrices spread over several GPUs, for example the
@@ -131,7 +132,8 @@ Two benchmarks:
 | + bf16x3, roots every 4th update | 41.0 ms | 41.9 ms* |
 | + bf16x3, one cond per update | pending | 57.3 ms |
 | + bf16x3, CANS δ = 1e-4 (7 steps) | pending | 50.4 ms (49.8 in r14224) |
-| + TF32 factor/direction GEMMs, CANS δ = 1e-4 | pending | 45.9 ms |
+| + TF32 factor/direction GEMMs, CANS δ = 1e-4 | 47.5 ms (r14238) | 45.9 ms (47.65 in r14233) |
+| + TF32, CANS δ = 1e-4, roots every 2nd update (mean) | ≈41 ms (34.1 / 48.1) | ≈40.8 ms (34.5 / ~47) |
 
 \* measured before the masking passes were removed. H100: r14053; GB200: r14100, r14054, r14141, r14190, r14224.
 Each CANS step removed saves about 1.9 ms on GB200. TF32 CANS (no fp16 copies) was slower than fp16 CANS (48.3 vs
@@ -149,3 +151,26 @@ Where the bf16x3 kernel's time goes on GB200, from timing it with each part skip
 About 9.5k of the update's 10.5k kernels belong to the shared optimizer (the Muon cell has 9.7k).
 
 The target is OKLS's training step within 5% of the Muon default's: the update at most about 40 ms.
+
+## Recommended settings
+
+```python
+okls_directions(..., eps=0.0, eps_rel=0.03, warm_ridge=0.0,   # stability (see above)
+                mm="tf32", cans_delta=1e-4, refresh_every=3)  # speed
+```
+
+Full training runs (Belay speedrun: d512, 3030 steps, seed 408, 8×H100). Step time is the whole training step, against
+the Muon default's 0.1928 s. The same-recipe check is the difference from the bf16x3 kernel with the stable settings
+(every update's roots, 10-step CANS); a speed setting counts as exact enough if it is within 0.002 Paloma.
+
+| kernel settings (all with the stable options) | Paloma | vs bf16x3 stable | step time vs Muon default |
+|---|---|---|---|
+| bf16x3 | 3.0027 | — | ×1.131 |
+| TF32, CANS δ 1e-4 | 3.0058 | +0.0031 | ×1.097 |
+| TF32, CANS δ 1e-4, roots every 2nd update | 3.0035 | +0.0008 | ×1.058 |
+| TF32, CANS δ 1e-3, roots every 2nd update | 3.0035 | +0.0008 | ×1.050 |
+| **TF32, CANS δ 1e-4, roots every 3rd update** | **3.0034** | +0.0007 | **×1.037** |
+| Muon default (reference) | 3.0227 | | ×1 |
+
+At equal wall-clock time (2864 steps, roots every 2nd update), OKLS reaches Paloma 3.0120 against the Muon default's
+3.0227 (−0.0107). The single-seed run-to-run noise of these Paloma numbers is about ±0.003.
