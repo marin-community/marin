@@ -108,7 +108,8 @@ def final(c):
 
 def roll(x, w):
     x = np.asarray(x, float)
-    if len(x) < w:
+    w = max(1, min(w, len(x) // 3))  # a short curve (e.g. a restarted arm still running) gets a shorter window, never none
+    if w == 1:
         return x
     k = np.ones(w) / w
     y = np.convolve(x, k, mode="valid")
@@ -124,6 +125,14 @@ def gap(a, b, w=100):
     st = sorted(set(da) & set(db))
     if not st:
         return np.array([]), np.array([])
+    if a.get("filled") or b.get("filled"):
+        # an arm filled from its finishing attempt's 10-step means: compare 10-step blocks on both sides (aligned, so
+        # the same batches still cancel), smoothed over w/10 blocks
+        blocks = {}
+        for s in st:
+            blocks.setdefault(s // 10, []).append(da[s] - db[s])
+        ks = sorted(blocks)
+        return np.array([10 * k + 5 for k in ks]), roll([float(np.mean(blocks[k])) for k in ks], max(1, w // 10))
     return np.array(st), roll([da[s] - db[s] for s in st], w)
 
 
@@ -135,12 +144,26 @@ def frac_gap(a, b, n_bins=200):
     sb = np.array([s for s, _, _ in b["train"]]); lb = np.array([l for _, _, l in b["train"]])
     nb = b.get("steps") or sb.max() + 1
     na = a.get("steps") or nb
-    fa, fb = sa / na, sb / nb
     edges = np.linspace(0, 1, n_bins + 1)
     xs, ys = [], []
+    if na == nb:
+        # same length (same rung, same seed): difference at common steps first, so each bin compares the same batches
+        db = dict(zip(sb.tolist(), lb.tolist()))
+        common = [(s, l - db[s]) for s, l in zip(sa.tolist(), la.tolist()) if s in db]
+        if not common:
+            return np.array([]), np.array([])
+        fs = np.array([s for s, _ in common]) / nb; d = np.array([v for _, v in common])
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            m = (fs >= lo) & (fs < hi)
+            if m.sum() >= 5:
+                xs.append((lo + hi) / 2); ys.append(d[m].mean())
+            elif xs and not np.isnan(ys[-1]):
+                xs.append((lo + hi) / 2); ys.append(np.nan)  # a hole stays a hole
+        return np.array(xs), np.array(ys)
+    fa, fb = sa / na, sb / nb
     for lo, hi in zip(edges[:-1], edges[1:]):
         ma, mb = (fa >= lo) & (fa < hi), (fb >= lo) & (fb < hi)
-        if ma.sum() and mb.sum():
+        if ma.sum() >= 5 and mb.sum() >= 5:  # a bin with a few stray steps on one side is noise, not a gap
             xs.append((lo + hi) / 2); ys.append(la[ma].mean() - lb[mb].mean())
     return np.array(xs), np.array(ys)
 
@@ -215,7 +238,8 @@ def page_status(pdf):
              "      controls have finished. d1280 (one run) counts for both.",
              "  Outage restarts: arms restarted after the outages reopened their old W&B runs, which refused every step below",
              "      the old last step. Every figure reads such an arm from its finishing attempt only: the abandoned attempt's steps",
-             "      are left out, so its curve starts where the finishing attempt appears in W&B (dotted line for a control)."]
+             "      are replaced by the finishing attempt's own record (10-step means) once the arm has finished; a running one",
+             "      starts where the finishing attempt appears in W&B (dotted line for a control)."]
     fig.text(0.04, 0.475, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
     pdf.savefig(fig); fig.savefig(OUT / "1-status.png", dpi=150); plt.close(fig)
 
@@ -293,7 +317,9 @@ def page_okls(pdf):
 def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", total_steps=None, ladder="8 blocks"):
     """ladder: which ladder the pairs' controls are on ("8 blocks" = old, "2-layer blocks" = updated); never mixed."""
     title = f"{title} · {ladder}"
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.4))
+    # plots on top, both legends in their own space underneath (long labels never cover curves or leave the page)
+    fig = plt.figure(figsize=(14, 8.2))
+    a1 = fig.add_axes([0.065, 0.43, 0.42, 0.50]); a2 = fig.add_axes([0.565, 0.43, 0.42, 0.50])
     drawn = set()  # a control shared by several pairs is drawn once, in black, under one name
     shared = {p[1] for p in pairs if sum(q[1] == p[1] for q in pairs) > 1}
     # one smoothing window for every curve on the raw panel (a longer window on the control alone would bias it early)
@@ -327,13 +353,17 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
                 l = roll([t[2] for t in c["train"]], W)
                 ntot = (b["train"][-1][0] + 1) if (b and b["train"]) else (s.max() + 1)
                 xx = s / ntot if by_fraction else s
+                # missing steps (a restart's dropped range, a fenced stretch) stay a visible hole, not a straight line
+                cut = np.where(np.diff(s) > 50)[0] + 1
+                if len(cut):
+                    xx = np.insert(xx.astype(float), cut, np.nan); l = np.insert(l, cut, np.nan)
                 # controls: thick and faded (dashes vanish on dense noisy curves); candidates: thin and solid on top
                 a2.plot(xx, l, color=colr, lw=3.2 if is_ctrl else 1.3, alpha=0.35 if is_ctrl else 1.0,
                         zorder=1 if is_ctrl else 3, label=nm + (" (control)" if is_ctrl else ""))
     # Arms restarted into their old W&B run are read from the finishing attempt only (operator 19:45): the steps an
     # abandoned attempt left in W&B are dropped (wbread.spliced_ranges), and the control's restart point is marked.
     sw = sorted({(hi, (b["train"][-1][0] + 1) if b and b["train"] else None) for ctl in {p[1] for p in pairs}
-                 for b in [R(ctl)] for lo, hi in wb.wbread.spliced_ranges(ctl) if lo == 0})
+                 for b in [R(ctl)] if b and not b.get("filled") for lo, hi in wb.wbread.spliced_ranges(ctl) if lo == 0})
     for k, (x, ntot) in enumerate(sw):
         if by_fraction and not ntot:
             continue
@@ -349,7 +379,10 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
         a1.set_xlim(0, total_steps)  # the whole run, even when a control is read from a late finishing attempt
     xl = "fraction of training (each run's own steps)" if by_fraction else "step"
     a1.set_xlabel(xl); a1.set_ylabel("train-loss gap, candidate − control" + ("" if by_fraction else " (100-step mean)"))
-    a1.set_title(title, loc="left"); a1.legend(frameon=False, loc="upper right", fontsize=9); style(a1)
+    a1.set_title(title, loc="left"); style(a1)
+    h1, l1 = a1.get_legend_handles_labels()
+    fig.legend(h1, l1, loc="upper left", bbox_to_anchor=(0.065, 0.33), frameon=False, fontsize=9,
+               title="candidate − control", title_fontsize=9, alignment="left")
     a2.set_xlabel(xl); a2.set_ylabel(f"train loss ({W}-step mean)")
     a2.set_title("Raw curves (thin = candidate, thick faded = control)", loc="left")
     # the raw panel always spans the whole run (the person's request): x = all steps of the longest run
@@ -361,14 +394,15 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
         ys += [ln.get_ydata()[np.isfinite(ln.get_ydata())][-1] for ln in lines if np.isfinite(ln.get_ydata()).any()]
         if ys:
             a2.set_ylim(min(ys) - 0.03, max(ys) + 0.05)
-    # one legend entry per distinct name
+    # the raw panel's candidates have the left legend's colors; its own legend names only the controls
     h, l = a2.get_legend_handles_labels(); seen = {}
     for hh, ll in zip(h, l):
-        seen.setdefault(ll, hh)
-    a2.legend(seen.values(), seen.keys(), frameon=False, ncol=1 if len(seen) <= 4 else 2, fontsize=9); style(a2)
+        if ll.endswith("(control)"):
+            seen.setdefault(ll, hh)
+    fig.legend(seen.values(), seen.keys(), loc="upper left", bbox_to_anchor=(0.72, 0.33), frameon=False, fontsize=9,
+               title="controls (raw panel)", title_fontsize=9, alignment="left"); style(a2)
     if note:
-        fig.text(0.01, 0.005, note, fontsize=9, color=GRAY)
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+        fig.text(0.01, 0.01, note, fontsize=9, color=GRAY)
     pdf.savefig(fig); fig.savefig(OUT / fname, dpi=150); plt.close(fig)
 
 

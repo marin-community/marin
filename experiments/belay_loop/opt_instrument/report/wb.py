@@ -66,6 +66,27 @@ def _stitched_train(per_run):
     return [(s, merged[s][0], merged[s][1]) for s in sorted(merged)]
 
 
+CACHE_VERSION = 3  # 2: spliced arms read from their finishing attempt (a cache written before that is refetched)
+
+
+def finishing_every10(rid):
+    """{step k: mean train loss of steps k..k+9} of a finished arm's finishing attempt, from runs/<rid>/result.json
+    (train_loss_every10). A from-scratch restart rewrites every step of the arm's step records, so for an arm whose W&B
+    run was spliced (attempt 1's early steps + the rerun's later ones) this is the finishing attempt alone."""
+    path = Path(wbread.CAMPAIGN) / "runs" / rid / "result.json"
+    if "/" in rid or not path.exists() or wbread.ledger().get(rid, {}).get("status") != "done":
+        return {}
+    try:
+        subs = (json.loads(path.read_text()).get("runs") or {}).values()
+    except ValueError:
+        return {}
+    for sub in subs:
+        e = sub.get("train_loss_every10") or {}
+        if e:
+            return {int(k): float(v) for k, v in e.items()}
+    return {}
+
+
 _MEMO = {}
 
 
@@ -92,6 +113,21 @@ def prefetch(rids, workers=8):
             _MEMO[rid] = c
 
 
+def _finishing_train(rid, train, spliced):
+    """The train curve without an abandoned attempt's W&B steps; when the arm has finished, those steps are filled from
+    its finishing attempt's own 10-step means (each step k..k+9 gets the mean; wall time unknown), so a spliced control
+    still spans the whole run."""
+    if not spliced:
+        return train
+    e = finishing_every10(rid)
+    # whole 10-step blocks: a block that straddles the restart point is taken from the record entirely, so every block
+    # mean is exactly the finishing attempt's
+    blocks = {k for k in e if any(lo < k + 10 and k < hi for lo, hi in spliced)}
+    keep = [t for t in train if not any(lo <= t[0] < hi for lo, hi in spliced) and (t[0] // 10) * 10 not in blocks]
+    fill = [(s, None, e[k]) for k in sorted(blocks) for s in range(k, k + 10)]
+    return sorted(keep + fill)
+
+
 def _run(rid, wandb_id=None):
     path = CACHE / f"{rid.replace('/', '__')}.json"
     status = wbread.ledger().get(rid, {}).get("status") if "/" not in rid else None
@@ -103,7 +139,7 @@ def _run(rid, wandb_id=None):
         if c.get("state") == "none" and status in ("done", "failed", "cancelled"):
             return None  # an arm that never logged to W&B (e.g. a benchmark)
         final = c.get("state") == "finished" or (c.get("state") == "crashed" and status in ("failed", "cancelled"))
-        if final or time.time() - c.get("fetched", 0) < 240:
+        if c.get("v") == CACHE_VERSION and (final or time.time() - c.get("fetched", 0) < 240):
             return c
         old = c.get("per_run") or {}
     runs = wbread.wandb_runs(wandb_id or rid)
@@ -143,10 +179,10 @@ def _run(rid, wandb_id=None):
         summ.pop(PAL, None)
     summ["steps"] = m["steps"]
     c = dict(rid=rid, project="/".join(last.path[:2]), name=last.id, display=last.display_name, state=state,
-             summary=summ, train=[t for t in _stitched_train([x["train"] for x in rows])
-                                  if not any(lo <= t[0] < hi for lo, hi in spliced)], paloma=list(zip(pal_s, pal_v)),
-             steps=m["steps"], step_time_s=m["step_time_s"], anneal_start=m["anneal_start"], fetched=time.time(),
-             per_run=per)
+             summary=summ, train=_finishing_train(rid, _stitched_train([x["train"] for x in rows]), spliced),
+             paloma=list(zip(pal_s, pal_v)), steps=m["steps"], step_time_s=m["step_time_s"],
+             anneal_start=m["anneal_start"], fetched=time.time(), per_run=per, v=CACHE_VERSION)
+    c["filled"] = bool(spliced) and bool(finishing_every10(rid))
     path.write_text(json.dumps(c))
     return c
 
