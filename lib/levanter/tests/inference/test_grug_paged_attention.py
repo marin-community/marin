@@ -183,12 +183,30 @@ def test_grug_tpu_v3_paged_attention_matches_dense(width, window, offsets):
         num_seqs=jnp.array(2, jnp.int32),
     )
     scale = 128**-0.5
-    attention = jax.jit(partial(_attend_cached, sm_scale=scale, sliding_window=window, implementation="tpu_v3"))
-    actual, _ = attention(*args)
+    attend = partial(_attend_cached, sm_scale=scale, sliding_window=window)
+    actual, unchanged = jax.jit(attend)(*args)
+    if width == 32:
+        explicit, explicit_pages = jax.jit(partial(attend, implementation="tpu_rpa_v3"))(*args)
+        np.testing.assert_array_equal(actual, explicit)
+        np.testing.assert_array_equal(unchanged, explicit_pages)
     expected = _dense_reference(args, window, None, scale)
     assert actual.dtype == args.q.dtype
     np.testing.assert_allclose(np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=0.008, atol=2e-4)
     np.testing.assert_array_equal(actual[offsets[2] :], jnp.zeros_like(actual[offsets[2] :]))
+
+
+@pytest.mark.parametrize("page_size,head_dim", [(4, 32), (128, 128)])
+def test_grug_bf16_paged_attention_default_falls_back(page_size, head_dim):
+    if page_size == 128 and _tpu_v3_available():
+        pytest.skip("supported layout uses RPA v3 on this accelerator")
+    args = _mixed_case(jnp.bfloat16)
+    args = args._replace(
+        q=jnp.tile(args.q, (1, 1, 1, head_dim // 32)),
+        kv_pages=jnp.tile(args.kv_pages, (1, page_size // 4, 1, head_dim // 32)),
+    )
+    actual, _ = jax.jit(partial(_attend_cached, sm_scale=_SCALE, sliding_window=5))(*args)
+    expected = _dense_reference(args, 5, None, _SCALE)
+    np.testing.assert_array_equal(np.asarray(actual, np.float32), np.asarray(expected, np.float32))
 
 
 def _append_destinations(args, queries):
@@ -263,7 +281,7 @@ def test_grug_tpu_fused_append_updates_only_addressed_tokens(window, width, quer
             ragged_paged_attention_append,
             sm_scale=scale,
             sliding_window=window,
-            implementation="tpu_v3",
+            implementation="tpu_rpa_v3",
             max_fused_append_tokens=None,
         )
     )
@@ -291,7 +309,7 @@ def test_grug_tpu_append_falls_back_for_unsupported_fused_inputs(dtype, page_siz
             ragged_paged_attention_append,
             sm_scale=_SCALE,
             sliding_window=5,
-            implementation="tpu_v3",
+            implementation="tpu_rpa_v3",
             max_fused_append_tokens=None,
         )
     )
@@ -325,7 +343,7 @@ def test_grug_tpu_wide_fused_prefill_matches_separate_append(window):
     args = _PagedCase(q, pages, lengths, indices, offsets, num_seqs)
     destinations = _append_destinations(args, (valid,))
     batch_info = args.batch_info(destinations)
-    append = partial(ragged_paged_attention_append, sm_scale=scale, sliding_window=window, implementation="tpu_v3")
+    append = partial(ragged_paged_attention_append, sm_scale=scale, sliding_window=window, implementation="tpu_rpa_v3")
     with use_test_devices(2) as devices:
         mesh = Mesh(np.asarray(devices), ("model",), axis_types=(AxisType.Explicit,))
         with jax.set_mesh(mesh):

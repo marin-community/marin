@@ -21,7 +21,7 @@ from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_pag
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
 from levanter.layers.kv_cache import append_kv_pages
 
-PagedAttentionImplementation = Literal["reference", "tpu", "tpu_v3"]
+PagedAttentionImplementation = Literal["reference", "tpu", "tpu_rpa_v3"]
 _TPU_QUERIES_PER_BLOCK = 128
 _TPU_KV_PAGES_PER_BLOCK = 8
 _RPA_V3_VMEM_LIMIT_BYTES = MappingProxyType(
@@ -65,17 +65,19 @@ def ragged_paged_attention_append(
         sm_scale: Query/key logit multiplier.
         sliding_window: Visible tokens per query, including the query itself.
         soft_cap: Optional tanh logit cap applied before masking.
-        implementation: Reference, upstream TPU, or BF16 TPU v3 attention.
-            By default FP32 queries and cache use the upstream kernel on supported TPUs.
-        max_fused_append_tokens: Query width limit for fused TPU v3 writes, capped
-            by the device limit. Zero disables fusion. None uses the device limit. Enable fusion only if
-            each sequence writes a contiguous suffix of its page table into private
-            pages, matching its explicit write destinations. Prefix pages can be shared.
+        implementation: Reference, upstream TPU, or TPU RPA revision 3.
+            The default uses RPA v3 on compatible BF16 layouts on TPU v5p and v6e,
+            upstream TPU attention for FP32 on supported TPUs, and reference otherwise.
+        max_fused_append_tokens: Query width limit for fused RPA v3 writes, capped
+            by the device limit. Zero disables fusion. None uses the device limit.
+            Enable fusion only if each sequence writes a contiguous suffix of its
+            page table into private pages, matching its explicit write destinations.
+            Prefix pages can be shared.
 
     Query positions start at the cached length minus the query count. Padding
     queries produce zero. Only the KV-head axis may be sharded.
     """
-    if implementation not in (None, "tpu", "reference", "tpu_v3"):
+    if implementation not in (None, "tpu", "reference", "tpu_rpa_v3"):
         raise ValueError(f"Unknown paged attention implementation: {implementation}")
     if sliding_window is not None and sliding_window <= 0:
         raise ValueError("sliding_window must be positive")
@@ -95,18 +97,21 @@ def ragged_paged_attention_append(
         batch_info.cu_q_lens.array,
         batch_info.num_seqs,
     )
+    supports_v3_layout = (
+        q.dtype == kv_pages.dtype == jnp.bfloat16
+        and q.shape[-1] == kv_pages.shape[1] == _RPA_V3_ALIGNMENT
+        and isinstance(sm_scale, (float, int))
+    )
+    wants_v3 = implementation == "tpu_rpa_v3" or (implementation is None and supports_v3_layout)
+    use_v3 = wants_v3 and _tpu_v3_available()
+    if implementation == "tpu_rpa_v3" and not use_v3:
+        raise ValueError("tpu_rpa_v3 paged attention requires TPU v5p or v6e")
+
     backend = _reference_attention
-    if implementation == "tpu_v3":
-        if not _tpu_v3_available():
-            raise ValueError("tpu_v3 paged attention requires TPU v5p or v6e")
-        supports_v3 = (
-            q.dtype == kv_pages.dtype == jnp.bfloat16
-            and q.shape[-1] == kv_pages.shape[1] == _RPA_V3_ALIGNMENT
-            and isinstance(sm_scale, (float, int))
-        )
+    if use_v3:
         device_limit = _FUSED_KV_PREFILL_LIMITS[pltpu.get_tpu_info().chip_version]
         if (
-            supports_v3
+            supports_v3_layout
             and k is not None
             and v is not None
             and batch_info.page_size == kv_pages.shape[1]
@@ -116,7 +121,7 @@ def ragged_paged_attention_append(
             return _fused_append(
                 q, k, v, kv_pages, *metadata, sm_scale=sm_scale, sliding_window=sliding_window, soft_cap=soft_cap
             )
-        if supports_v3:
+        if supports_v3_layout:
             backend = _tpu_v3_attention
         else:
             backend = partial(_tpu_attention, compute_dtype=jnp.float32)
