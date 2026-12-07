@@ -10,17 +10,18 @@ from typing import Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 from jax.experimental.pallas import tpu as pltpu
-from jax.sharding import NamedSharding
+from jax.sharding import AxisType, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
 
+from levanter.grug.attention._fa4_cute_paged import gpu_paged_prefill
 from levanter.inference.page_table import PageBatchInfo
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_paged_attention_available
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
 from levanter.layers.kv_cache import append_kv_pages
 
-PagedAttentionImplementation = Literal["reference", "tpu", "tpu_v3"]
+PagedAttentionImplementation = Literal["reference", "tpu", "tpu_v3", "gpu_prefill"]
 _TPU_QUERIES_PER_BLOCK = 128
 _TPU_KV_PAGES_PER_BLOCK = 8
 _RPA_V3_VMEM_LIMIT_BYTES = MappingProxyType(
@@ -64,7 +65,7 @@ def ragged_paged_attention_append(
         sm_scale: Query/key logit multiplier.
         sliding_window: Visible tokens per query, including the query itself.
         soft_cap: Optional tanh logit cap applied before masking.
-        implementation: Reference, upstream TPU, or BF16 TPU v3 attention.
+        implementation: Reference, upstream TPU, BF16 TPU v3, or Hopper prefill attention.
             By default FP32 queries and cache use the upstream kernel on supported TPUs.
         max_fused_append_tokens: Maximum query width for fused TPU v3 writes.
             Zero disables fusion. None uses the device limit. Enable fusion only if
@@ -74,7 +75,7 @@ def ragged_paged_attention_append(
     Query positions start at the cached length minus the query count. Padding
     queries produce zero. Only the KV-head axis may be sharded.
     """
-    if implementation not in (None, "tpu", "reference", "tpu_v3"):
+    if implementation not in (None, "tpu", "reference", "tpu_v3", "gpu_prefill"):
         raise ValueError(f"Unknown paged attention implementation: {implementation}")
     if sliding_window is not None and sliding_window <= 0:
         raise ValueError("sliding_window must be positive")
@@ -95,7 +96,9 @@ def ragged_paged_attention_append(
         batch_info.num_seqs,
     )
     backend = _reference_attention
-    if implementation == "tpu_v3":
+    if implementation == "gpu_prefill":
+        backend = gpu_paged_prefill
+    elif implementation == "tpu_v3":
         if not _tpu_v3_available():
             raise ValueError("tpu_v3 paged attention requires TPU v5p or v6e")
         supports_v3 = (
@@ -140,6 +143,9 @@ def _tpu_v3_available() -> bool:
 def _attention_sharding(q: jax.Array) -> NamedSharding | None:
     q_sharding = named_sharding_of(q)
     if q_sharding is None or q_sharding.mesh.empty:
+        return None
+    if all(axis_type is AxisType.Manual for axis_type in q_sharding.mesh.axis_types):
+        # The caller has already distributed the queries and translated page IDs.
         return None
     q_spec = tuple(q_sharding.spec) + (None,) * (q.ndim - len(q_sharding.spec))
     if any(q_spec[axis] is not None for axis in (0, 2, 3)):

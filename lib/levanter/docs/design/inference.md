@@ -66,6 +66,11 @@ backend and specify a maximum fused query width or use the device limit. The new
 suffix in private writable pages for each sequence. For other supported calls,
 the operation writes to the explicit scheduler destinations before attention.
 
+Select `gpu_prefill` for Hopper prefill with BF16 or FP16 queries, 128-wide heads,
+and KV pages sized in whole key tiles. The operation appends K/V separately
+and the attention kernel reads interleaved pages in place. A rank-local caller
+can append to its own page pool and pass the populated cache with rank-local page IDs.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.

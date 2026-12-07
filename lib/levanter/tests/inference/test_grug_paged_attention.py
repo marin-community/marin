@@ -11,6 +11,9 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
+from levanter.cutlass_kernel_cache import gpu_compute_capability
+from levanter.grug.attention._fa4_cute_backend import segmented_flash_attention_forward
+from levanter.grug.attention._fa4_cute_config import flash4_cute_kernel_config
 from levanter.layers.paged_attention import _tpu_v3_available, ragged_paged_attention_append
 from levanter.inference.page_table import PageBatchInfo
 from levanter.testing.devices import use_test_devices
@@ -329,3 +332,93 @@ def test_grug_tpu_wide_fused_prefill_matches_separate_append(window):
             np.testing.assert_array_equal(actual, expected)
             assert actual_pages.sharding == pages.sharding
             assert actual.sharding == q.sharding
+
+
+@pytest.mark.parametrize("window", [None, 129])
+def test_hopper_prefill_matches_gathered_kv(window):
+    if jax.default_backend() != "gpu" or gpu_compute_capability() // 10 != 9:
+        pytest.skip("Hopper paged prefill requires an SM90 GPU")
+    pytest.importorskip("cutlass.jax")
+    rng = np.random.default_rng(42)
+    capacity, page_size, heads, groups, dim = 384, 128, 2, 4, 128
+    q = jnp.asarray(rng.normal(size=(capacity, heads, groups, dim)), jnp.bfloat16)
+    pages = jnp.asarray(rng.normal(size=(8, page_size, 2 * heads, dim)), jnp.bfloat16)
+    key = jnp.asarray(rng.normal(size=(capacity, heads, dim)), jnp.bfloat16)
+    value = jnp.asarray(rng.normal(size=key.shape), jnp.bfloat16)
+    page_indices = np.array([[4, 6, 3], [4, 1, 7], [-1, -1, -1]], np.int32)
+    offsets = np.array([0, 129, 288, 288], np.int32)
+    lengths = np.array([257, 287, 0], np.int32)
+    destinations = np.full(capacity, -1, np.int32)
+    for seq in range(2):
+        start, end = offsets[seq : seq + 2]
+        positions = np.arange(page_size, lengths[seq])
+        destinations[start:end] = page_indices[seq, positions // page_size] * page_size + positions % page_size
+    args = _PagedCase(q, pages, jnp.asarray(lengths), jnp.asarray(page_indices), jnp.asarray(offsets), jnp.int32(2))
+    batch = args.batch_info(jnp.asarray(destinations))
+    scale = dim**-0.5
+
+    expected_pages = np.array(pages).reshape(-1, 2 * heads, dim)
+    interleaved = np.stack((np.asarray(key), np.asarray(value)), axis=2).reshape(capacity, 2 * heads, dim)
+    expected_pages[destinations[: offsets[2]]] = interleaved[: offsets[2]]
+    expected_pages = expected_pages.reshape(pages.shape)
+
+    @jax.jit
+    def prefill(query, cache, metadata, keys, values):
+        return ragged_paged_attention_append(
+            query,
+            cache,
+            metadata,
+            k=keys,
+            v=values,
+            sm_scale=scale,
+            sliding_window=window,
+            implementation="gpu_prefill",
+        )
+
+    actual, updated = prefill(q, pages, batch, key, value)
+    np.testing.assert_array_equal(updated, expected_pages)
+
+    expected = np.zeros_like(q)
+    positions = jnp.arange(capacity)
+    for seq in range(2):
+        start, end = offsets[seq : seq + 2]
+        num_queries = end - start
+        query = jnp.pad(q[start:end], ((0, capacity - num_queries), (0, 0), (0, 0), (0, 0)))
+        keys_and_values = jnp.asarray(expected_pages[page_indices[seq]]).reshape(capacity, 2 * heads, dim)
+        keys_and_values = jnp.where(positions[:, None, None] < lengths[seq], keys_and_values, 0)
+        valid = positions < num_queries
+        lower = jnp.zeros_like(positions) if window is None else jnp.maximum(0, page_size + positions + 1 - window)
+        lower = jnp.where(valid, lower, capacity)
+        attended, _ = segmented_flash_attention_forward(
+            query.reshape(1, capacity, heads * groups, dim),
+            keys_and_values[None, :, 0::2],
+            keys_and_values[None, :, 1::2],
+            lower[None],
+            valid[None],
+            softmax_scale=scale,
+            kernel_config=flash4_cute_kernel_config(dim, arch=90),
+            q_offset=jnp.array([page_size], jnp.int32),
+            precise_values=True,
+        )
+        expected[start:end] = np.asarray(attended.reshape(q.shape)[:num_queries])
+    np.testing.assert_array_equal(actual, expected)
+
+    def attend_rank_local(query, cache, metadata):
+        return ragged_paged_attention_append(
+            query, cache, metadata, sm_scale=scale, sliding_window=window, implementation="gpu_prefill"
+        )
+
+    mesh = Mesh(np.array(jax.devices()[:1]), ("expert",), axis_types=(AxisType.Explicit,))
+    mapped = jax.shard_map(
+        attend_rank_local,
+        mesh=mesh,
+        in_specs=(P(), P("expert"), P()),
+        out_specs=(P(), P("expert")),
+        check_vma=False,
+    )
+    with jax.set_mesh(mesh):
+        queries = jax.device_put(q, NamedSharding(mesh, P()))
+        cache = jax.device_put(updated, NamedSharding(mesh, P("expert")))
+        rank_output, rank_cache = jax.jit(mapped)(queries, cache, batch)
+    np.testing.assert_array_equal(rank_output, expected)
+    np.testing.assert_array_equal(rank_cache, expected_pages)
