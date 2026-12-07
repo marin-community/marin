@@ -1,0 +1,13 @@
+experiment: X0308
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: per-head zero-init sink logit on MLA softmax
+    flags:
+    - --model-set
+    - mla_attn_sink=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
