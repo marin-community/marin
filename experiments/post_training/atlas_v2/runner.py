@@ -34,7 +34,11 @@ from experiments.post_training.atlas_v2.release.compat_probe import (
 from experiments.post_training.atlas_v2.release.flip_live import LIVE_BASE_HOST, run_flip_live
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.stages.archive import UpstreamFetcher, run_archive
-from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, run_build_env
+from experiments.post_training.atlas_v2.stages.build_env import (
+    BackendStartProber,
+    EnvBuilder,
+    run_build_env,
+)
 from experiments.post_training.atlas_v2.stages.commit_db import (
     GitAncestorFn,
     git_is_ancestor,
@@ -74,6 +78,7 @@ class PerSourceDeps:
     benchmark_corpus: BenchmarkCorpusPin
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
     row_converter: RowConverter | None = None
+    start_prober: BackendStartProber | None = None
     dedup_version: str = DEFAULT_DEDUP_VERSION
     push_ghcr: bool = False
     storage_root: str = DEFAULT_STORAGE_ROOT
@@ -248,6 +253,7 @@ def _run_one_stage(
             build_mode=source.modes.build_mode,
             push_ghcr=deps.push_ghcr,
             storage_root=ctx.storage_root,
+            start_prober=deps.start_prober,
         )
     if stage == StageName.RUNTIME_CHECK:
         return run_runtime_check(

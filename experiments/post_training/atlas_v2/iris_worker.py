@@ -17,6 +17,7 @@ from marin.inference.openai_chat import OpenAIChatClient
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaEnvBuilder,
     DaytonaSdkBuildBackend,
+    DaytonaSdkStartProber,
 )
 from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
 from experiments.post_training.atlas_v2.adapters.llm_judges import (
@@ -50,7 +51,14 @@ from experiments.post_training.atlas_v2.runner import (
     run_batch_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher, UpstreamFetcher
-from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, EnvBuildResult, UniqueEnvSpec
+from experiments.post_training.atlas_v2.stages.build_env import (
+    BackendStartProber,
+    BackendStartProbeResult,
+    BackendStartTarget,
+    EnvBuilder,
+    EnvBuildResult,
+    UniqueEnvSpec,
+)
 from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
@@ -169,6 +177,21 @@ class NoopEnvBuilder:
         )
 
 
+class NoopBackendStartProber:
+    """Dry-run Stage 5 BackendStartProber for clean-room and local worker runs."""
+
+    def probe_start(self, target: BackendStartTarget) -> BackendStartProbeResult:
+        return BackendStartProbeResult(
+            signature_digest=target.signature_digest,
+            image=target.image,
+            backend=target.backend,
+            machine_role=target.machine_role,
+            status="ready",
+            startup_seconds=1.0,
+            declared_startup_timeout=target.declared_startup_timeout,
+        )
+
+
 class NoopTriageJudge:
     """Dry-run Stage 6 FailureTriageJudge for clean-room and local worker runs."""
 
@@ -201,6 +224,16 @@ def _make_daytona_env_builder(daytona_api_key: str) -> DaytonaEnvBuilder:
         return AsyncDaytona(DaytonaConfig(api_key=daytona_api_key))
 
     return DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=_client_factory))
+
+
+def _make_daytona_start_prober(daytona_api_key: str) -> DaytonaSdkStartProber:
+    def _client_factory() -> Any:
+        # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
+        from daytona import AsyncDaytona, DaytonaConfig  # noqa: PLC0415  # type: ignore[import-not-found]
+
+        return AsyncDaytona(DaytonaConfig(api_key=daytona_api_key))
+
+    return DaytonaSdkStartProber(client_factory=_client_factory)
 
 
 @click.command(name="iris-worker")
@@ -244,10 +277,12 @@ def main(
     effective_daytona_key = daytona_api_key or os.environ.get("DAYTONA_API_KEY")
 
     env_builder: EnvBuilder
+    start_prober: BackendStartProber
     triage_judge: FailureTriageJudge
     qc_judge: QcJudgeClient
     if dry_run:
         env_builder = NoopEnvBuilder()
+        start_prober = NoopBackendStartProber()
         triage_judge = NoopTriageJudge()
         qc_judge = NoopQcJudge()
     else:
@@ -268,6 +303,7 @@ def main(
             transport=chat_client,
         )
         env_builder = _make_daytona_env_builder(effective_daytona_key)
+        start_prober = _make_daytona_start_prober(effective_daytona_key)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 
@@ -301,6 +337,7 @@ def main(
         license_fetcher=StaticLicenseFetcher(licenses_by_repo),
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
+        start_prober=start_prober,
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
         triage_judge=triage_judge,
         qc_judge=qc_judge,

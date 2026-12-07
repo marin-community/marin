@@ -14,7 +14,7 @@ Every source advances through one unified loop from its earliest missing valid s
 2. `archive` — Resolves mutable upstream refs to immutable 40-char SHAs and writes raw files + manifest with inline SHA-256 verification.
 3. `convert` — Converts archived raw files into schema-validated `TaskSpec` Parquet (reusing `origin/main` `CurationRecipe.convert` via `adapters/main_converter.py`).
 4. `dedup` — Performs within-source deduplication, 63-bit MinHash fingerprinting, and static Atlas metadata extraction.
-5. `build_env` — Runs static Dockerfile checks and Daytona build/startup-timeout validation (`permissive` or `strict`).
+5. `build_env` — Runs multi-platform (`amd64` + `arm64`) Shellbox admission and launch-readiness hygiene checks (network policies, execution-user aliases, `AgentMachine`/`GraderMachine` placement, image pinning, POSIX `sh` setup-command compatibility), Dockerfile static checks + Daytona build/startup-timeout validation, and live backend start + setup smoke probes (`BackendStartProber`, including Daytona's 5 GB snapshot size limit) (`permissive` or `strict`).
 6. `runtime_check` — Executes no-op and oracle controls concurrently (`MainTaskGraderBackend` / `ConcurrentRuntimeControlExecutor`) with LLM failure triage that holds infra failures `Pending` without revoking prior receipts.
 7. `qc_review` — Samples tasks for LLM quality review; never excludes a source.
 8. `decontaminate` — Scans retained tasks against pinned evaluation benchmarks (`permissive` remediates; `strict` excludes).

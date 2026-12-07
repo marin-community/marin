@@ -81,13 +81,14 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     "execution-requirement-missing": StageName.BUILD_ENV,
     "environment-build-failed": StageName.BUILD_ENV,
     "environment-timeout-undersized": StageName.BUILD_ENV,
+    "shellbox-admission-failed": StageName.BUILD_ENV,
+    "backend-start-failed": StageName.BUILD_ENV,
     # Stage 6: runtime_check (deterministic runtime & oracle controls)
     "grader-defect": StageName.RUNTIME_CHECK,
     "oracle-filtration-retained-zero": StageName.RUNTIME_CHECK,
     "measurement-receipts-incomplete": StageName.RUNTIME_CHECK,
     "grader-broken": StageName.RUNTIME_CHECK,
     "positive-control-failed": StageName.RUNTIME_CHECK,
-    "shellbox-admission-failed": StageName.RUNTIME_CHECK,
     # Stage 8: decontaminate (benchmark lexical contamination)
     "contamination-risk": StageName.DECONTAMINATE,
     "lexical-remediation-required": StageName.DECONTAMINATE,
