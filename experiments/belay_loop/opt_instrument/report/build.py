@@ -167,10 +167,12 @@ def frac_gap(a, b, n_bins=200):
     na = a.get("steps") or nb
     edges = np.linspace(0, 1, n_bins + 1)
     xs, ys = [], []
-    if abs(na / nb - 1) <= 0.1:
-        # same length, or equal time within 10% (same rung, same seed): step k is the same batch in both runs, so the
-        # difference is taken at common steps first and each bin compares the same batches; x is the candidate's
-        # fraction (the schedules differ by at most the length ratio)
+    if na == nb:
+        # same length (same rung, same seed): step k is the same batch and the same point of the schedule in both runs,
+        # so the difference is taken at common steps first and each bin compares the same batches. Runs of different
+        # length (equal time) are aligned on the fraction of training over the whole curve (below), never by step: at
+        # the same step the shorter run is further along its LR schedule, which flatters it (person 2026-12-07, after
+        # the d768 bundle curve led at common steps while its final Paloma lost by +0.0037)
         db = dict(zip(sb.tolist(), lb.tolist()))
         common = [(s, l - db[s]) for s, l in zip(sa.tolist(), la.tolist()) if s in db]
         if not common:
@@ -201,10 +203,14 @@ def frac_gap(a, b, n_bins=200):
                 xs.pop(); ys.pop()
             xs.pop(); ys.pop()
         return np.array(xs), np.array(ys)
-    # different lengths (equal time): the two sides see different batches at the same fraction, so each side is first
-    # smoothed over 1% of its run (centered; the half-window at a running run's end is dropped), then binned
+    # different lengths (equal time): the two sides see different batches at the same fraction, so the batch noise does
+    # not cancel. Each side is smoothed over 2% of its run (centered; the half-window at a running run's end is
+    # dropped), then binned in 2% bins (50 bins): at 1% smoothing and 200 bins the d768 bundle curve swung +-0.01
+    edges = np.linspace(0, 1, min(n_bins, 50) + 1)
+    n_bins = len(edges) - 1
+
     def smooth(s, l, n):
-        w = max(1, int(0.01 * n))
+        w = max(1, int(0.02 * n))
         if len(l) <= w:
             return s[:0], l[:0]
         k = np.convolve(l, np.ones(w) / w, mode="valid")
@@ -398,6 +404,10 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
         if by_fraction:
             x, g = frac_gap(a, b)
             x, g = x[x > 0.02], g[x > 0.02]
+        elif a and b and a.get("steps") and b.get("steps") and a["steps"] != b["steps"]:
+            # different lengths (equal time): fraction-aligned over the whole run, drawn on the control's step axis
+            x, g = frac_gap(a, b)
+            x = x * b["steps"]
         else:
             x, g = gap(a, b)
         fa, fb = final(a), final(b)
