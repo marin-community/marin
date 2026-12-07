@@ -63,11 +63,19 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
                 ("r14040", V1, "default v1 + ORCA", "default v1", "speedrun", "ORCA (γ 1, first 25%)")]
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
-CONTROLS = [("r14007", "speedrun, default v1, H100 (equal-time control)", 3030),
-            ("r13998", "speedrun, default v1, TPU (control for the TPU screens)", 3030),
-            ("r14006", "d512, default v1", 10767),
-            ("r13944", "d768, default v1", 30389), ("r13945", "d1024, default v1", None),
-            ("r13946", "d1280, default v1", None), ("r13947", "d1536, default v1", 35568)]
+# Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
+# AttnRes with two layers per block, the updated ladder. Pairs never mix ladders; the switch happens when all five new
+# controls have finished. d1280 r13946 counts for both.
+CONTROLS = [("r14007", "speedrun, default v1, H100 (equal-time control) · 8 blocks", 3030),
+            ("r13998", "speedrun, default v1, TPU (control for the TPU screens) · 8 blocks", 3030),
+            ("r14006", "d512, default v1 · 8 blocks", 10767),
+            ("r13944", "d768, default v1 · 8 blocks", 30389), ("r13945", "d1024, default v1 · 8 blocks", 39210),
+            ("r13946", "d1280, default v1 · both ladders", 20023), ("r13947", "d1536, default v1 · 8 blocks", 35568),
+            ("r14063", "speedrun, default v1, H100 · 2-layer blocks", 3030),
+            ("r14064", "d512, default v1 · 2-layer blocks", 10767),
+            ("r14065", "d768, default v1 · 2-layer blocks", 30389),
+            ("r14067", "d1024, default v1 · 2-layer blocks", 39210),
+            ("r14071", "d1536, default v1 · 2-layer blocks", 35568)]
 STREAM_FILES = {"directions": "no runs yet (agent started 2026-12-06)"}
 # candidates that reach the ladder: {plain name: {rung: run id}}
 LADDER_CANDIDATES: dict = {}
@@ -147,7 +155,7 @@ def window_gap(a, b):
 # ---- pages --------------------------------------------------------------------------------------------------------
 def page_status(pdf):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    fig = plt.figure(figsize=(11, 8.5))
+    fig = plt.figure(figsize=(11, 10.5))
     fig.text(0.04, 0.95, "Better optimizer for the Belay ladder: report", fontsize=17, weight="bold")
     fig.text(0.04, 0.92, f"Built {now} from W&B. Plan: marin-community/marin#11785 (preregistered 2026-12-06, amendment 1).",
              fontsize=9.5, color=GRAY)
@@ -164,11 +172,11 @@ def page_status(pdf):
         else:
             prog = "not started"
         rows.append([what, c["state"] if c else "queued", prog, f"{f:.4f}" if f else "—", rid])
-    ax = fig.add_axes([0.04, 0.53, 0.92, 0.265]); ax.axis("off")
+    ax = fig.add_axes([0.04, 0.50, 0.92, 0.33]); ax.axis("off")
     ax.set_title("Default v1 controls", loc="left", fontsize=12.5)
     t = ax.table(cellText=rows, colLabels=["control run", "W&B state", "steps logged", "final Paloma", "run id"], loc="upper left",
                  colWidths=[0.53, 0.11, 0.14, 0.12, 0.08], cellLoc="left")
-    t.auto_set_font_size(False); t.set_fontsize(9.5); t.scale(1, 1.45)
+    t.auto_set_font_size(False); t.set_fontsize(9); t.scale(1, 1.3)
     for (r, _), cell in t.get_celld().items():
         cell.set_edgecolor("#DDDDDD")
         if r == 0:
@@ -196,8 +204,11 @@ def page_status(pdf):
              "  default v1 + embed LR ×4 = default v1 with the embedding Adam LR ×4 (X0281 alignment kept).",
              "  + OKLS / + Sparrow / + pre-norm / + Polar Express / + NorMuon / + ORCA = default v1 with that change to the",
              "      matrix direction only.   X0250, X0281, X0287v2 = earlier Belay ladder recipes (reference lines).",
-             "  Paired gap last 20% = mean train-loss gap over the last 20% of training (amendment 1), next to every Paloma Δ."]
-    fig.text(0.04, 0.505, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
+             "  Paired gap last 20% = mean train-loss gap over the last 20% of training (amendment 1), next to every Paloma Δ.",
+             "  8 blocks = the ladder so far; 2-layer blocks = updated ladder (Block AttnRes, two layers per block; person's",
+             "      change of 2026-12-06). Every pair uses a control on its own ladder; the switch happens when all five new",
+             "      controls have finished. d1280 (one run) counts for both."]
+    fig.text(0.04, 0.475, "\n".join(lines), fontsize=9.5, va="top", linespacing=1.45)
     pdf.savefig(fig); fig.savefig(OUT / "1-status.png", dpi=150); plt.close(fig)
 
 
@@ -271,7 +282,9 @@ def page_okls(pdf):
     pdf.savefig(fig); fig.savefig(OUT / "2-okls-tuning.png", dpi=150); plt.close(fig)
 
 
-def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", total_steps=None):
+def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", total_steps=None, ladder="8 blocks"):
+    """ladder: which ladder the pairs' controls are on ("8 blocks" = old, "2-layer blocks" = updated); never mixed."""
+    title = f"{title} · {ladder}"
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.4))
     drawn = set()  # a control shared by several pairs is drawn once, in black, under one name
     shared = {p[1] for p in pairs if sum(q[1] == p[1] for q in pairs) > 1}
@@ -340,30 +353,45 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
     pdf.savefig(fig); fig.savefig(OUT / fname, dpi=150); plt.close(fig)
 
 
+def default_v1_ladders():
+    """(current, faded): default v1 per rung on each ladder. The 2-layer-block ladder becomes current only when every one
+    of its controls has finished (DECISIONS 16:35); until then the 8-block ladder is current and the new one is shown
+    faded as "in progress". Returns ((name, {rung: paloma}), (name, {rung: paloma}))."""
+    old = {r: f for r, rid in LADDER_REFS["default_v1_runs"].items() if (f := final(R(rid)))}
+    new_runs = LADDER_REFS["default_v1_runs_2layer"]
+    new = {r: f for r, rid in new_runs.items() if (f := final(R(rid)))}
+    if len(new) == len(new_runs):
+        return ("default v1 (2-layer blocks)", new), ("default v1 (8 blocks, old ladder)", old)
+    return ("default v1 (8 blocks)", old), ("default v1 (2-layer blocks, in progress)", new)
+
+
 def page_ladder_paloma(pdf):
     """Final Paloma vs training compute for the reference recipes and default v1 (left), and each recipe minus default v1
     at the same rung (right). Candidates are added here when they reach the ladder (LADDER_CANDIDATES)."""
     comp = LADDER_REFS["compute"]
     rungs = [r for r in ("d512", "d768", "d1024", "d1280", "d1536")]
     series = {k: dict(v) for k, v in LADDER_REFS["paloma"].items()}
-    v1 = {}
-    for rung, rid in LADDER_REFS["default_v1_runs"].items():
-        f = final(R(rid))
-        if f:
-            v1[rung] = f
-    series = {"default v1": v1, **series}
+    (v1name, v1), (fadename, fade) = default_v1_ladders()
+    series = {v1name: v1, **series}
     for name, runs in LADDER_CANDIDATES.items():
         series[name] = {rung: f for rung, rid in runs.items() if (f := final(R(rid)))}
-    cols = {"default v1": "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
+    cols = {v1name: "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.6))
+    fr = [r for r in rungs if r in fade]
+    if fr:
+        a1.plot([comp[r] for r in fr], [fade[r] for r in fr], "o--", color="black", alpha=0.3, lw=1.6, ms=4, label=fadename)
+        frr = [r for r in fr if r in v1]
+        if frr:
+            a2.plot([comp[r] for r in frr], [fade[r] - v1[r] for r in frr], "o--", color="black", alpha=0.3, lw=1.6, ms=4,
+                    label=fadename)
     for i, (name, d) in enumerate(series.items()):
         rs = [r for r in rungs if r in d]
         if not rs:
             continue
         c = cols.get(name, CAT[(i + 3) % len(CAT)])
-        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=2.4 if name == "default v1" else 1.6,
+        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=2.4 if name == v1name else 1.6,
                 ms=5, label=name)
-        if name != "default v1":
+        if name != v1name:
             rr = [r for r in rs if r in v1]
             if rr:
                 a2.plot([comp[r] for r in rr], [d[r] - v1[r] for r in rr], "o-", color=c, lw=1.6, ms=5, label=name)
@@ -375,10 +403,10 @@ def page_ladder_paloma(pdf):
         a1.annotate(r, (comp[r], max(d.get(r, 0) for d in series.values())), textcoords="offset points", xytext=(0, 8),
                     ha="center", fontsize=8.5, color=GRAY)
     a1.legend(frameon=False); style(a1)
-    a2.axhline(0, color="black", lw=2.0, label="default v1")
+    a2.axhline(0, color="black", lw=2.0, label=v1name)
     a2.axhspan(-0.003, 0.003, color=ORANGE, alpha=0.12, lw=0, label="±0.003 (decision bar)")
     a2.set_xlabel("training compute (FLOPs)")
-    a2.set_ylabel("final Paloma − default v1 at the same rung (below 0 = better)")
+    a2.set_ylabel(f"final Paloma − {v1name} at the same rung (below 0 = better)")
     a2.set_title("Ladder · difference to default v1", loc="left")
     a2.legend(frameon=False, fontsize=9); style(a2)
     miss = [r for r in rungs if r not in v1]
@@ -399,11 +427,12 @@ def page_ladder_ce(pdf):
     if d1536:
         base.append((comp["d1536"], d1536))
     rungs = ["speedrun", "d512", "d768", "d1024", "d1280", "d1536"]
-    series = {"default v1": {r: f for r, rid in LADDER_REFS["default_v1_runs"].items() if (f := final(R(rid)))}}
+    (v1name, v1), (fadename, fade) = default_v1_ladders()
+    series = {v1name: v1, fadename: fade}
     series.update({k: dict(v) for k, v in LADDER_REFS["paloma"].items()})
     for name, runs in LADDER_CANDIDATES.items():
         series[name] = {r: f for r, rid in runs.items() if (f := final(R(rid)))}
-    cols = {"default v1": "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
+    cols = {v1name: "black", fadename: "black", "X0250": CAT[0], "X0281": CAT[1], "X0287v2": CAT[2]}
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5.6))
     bc = sorted(base)
     a1.plot([c for c, _ in bc], [l for _, l in bc], "o-", color=GRAY, lw=2.0, ms=5, label="Belay MuonH baseline (runs)")
@@ -415,11 +444,12 @@ def page_ladder_ce(pdf):
         if not rs:
             continue
         c = cols.get(name, CAT[(i + 3) % len(CAT)])
-        lw = 2.6 if name == "default v1" else 1.6
-        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=lw, ms=5, label=name)
+        lw = 2.6 if name == v1name else 1.6
+        kw = dict(alpha=0.3, ls="--") if name == fadename else {}
+        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=lw, ms=5, label=name, **kw)
         ys = [ce_of(d[r], comp[r], base, f) for r in rs]
-        a2.plot([comp[r] for r in rs], ys, "o-", color=c, lw=lw, ms=5, label=name)
-        if name == "default v1":
+        a2.plot([comp[r] for r in rs], ys, "o-", color=c, lw=lw, ms=5, label=name, **kw)
+        if name == v1name:
             for r, y in zip(rs, ys):
                 a2.annotate(f"{y:.2f}×", (comp[r], y), textcoords="offset points", xytext=(0, 7), ha="center",
                             fontsize=8.5, color="black", weight="bold")

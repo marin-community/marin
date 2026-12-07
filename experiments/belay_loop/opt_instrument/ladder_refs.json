@@ -55,5 +55,14 @@
    "A": 37.163,
    "alpha": 0.0704
   }
- }
+ },
+ "default_v1_runs_2layer": {
+  "speedrun": "r14063",
+  "d512": "r14064",
+  "d768": "r14065",
+  "d1024": "r14067",
+  "d1280": "r13946",
+  "d1536": "r14071"
+ },
+ "_ladders": "default_v1_runs = 8-block ladder (old); default_v1_runs_2layer = 2-layer AttnRes blocks (updated, DECISIONS 16:29/16:35); d1280 r13946 counts for both."
 }
