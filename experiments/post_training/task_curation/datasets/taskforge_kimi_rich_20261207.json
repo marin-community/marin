@@ -1,0 +1,54 @@
+{
+  "source_id": "Marin:taskforge-kimi-rich-20261207",
+  "atlas_base_revision": "71f91c2cd0a184350d1686f5ef4efd130ad60a5f",
+  "snapshot_cutoff_utc": "2026-12-07T14:31:22.198485+00:00",
+  "accepted": 1025,
+  "atlas_taskspec_valid": 836,
+  "atlas_taskspec_unsupported_decision_model": 189,
+  "grader_counts": {
+    "script": 833,
+    "decision_model": 189,
+    "verifyit": 3
+  },
+  "actors": {
+    "no_machine": 348,
+    "shell_simulator": 155,
+    "linux_process": 522
+  },
+  "inventory": {
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-inputs/accepted.jsonl",
+    "sha256": "94c453411573e3d5ef24fd836c07ba300d468f973fe55e49e412af4db6be7bf7"
+  },
+  "input_refs": {
+    "intake_ledger": {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-inputs/ledger.json",
+      "sha256": "18d7f5627411a0233b4216c0fee02d9e31ff1423e07b87957e4e0b7c18156fbd"
+    },
+    "campaign_scope_screen": {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-inputs/admitted.txt",
+      "sha256": "1454392cfc6f49a483c13687145a0b4c4e571ffa90a341d8f88826e642698808"
+    }
+  },
+  "authored_task_parts": [
+    {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-candidate/authored-tasks-00.parquet",
+      "sha256": "cb8ad4bcab772efc56236309075383f5c72f3674cff75881c13a9cdaab218996",
+      "rows": 257
+    },
+    {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-candidate/authored-tasks-01.parquet",
+      "sha256": "c3f1114057000c857d2682ee86f9a4d1a89b1492d3e90ba2d8df9d25e231dc45",
+      "rows": 256
+    },
+    {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-candidate/authored-tasks-02.parquet",
+      "sha256": "7dbc45edd464bb89d770caa3388c4a5a7f3cf07b720fd2ce10d47fa9611b0178",
+      "rows": 256
+    },
+    {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/draft-intake/taskforge-20261207-v1/rich-candidate/authored-tasks-03.parquet",
+      "sha256": "1a7a15f5a00372365d16d2922a36ef633d38ac8a224987c7aadfa1dc145561c9",
+      "rows": 256
+    }
+  ]
+}
