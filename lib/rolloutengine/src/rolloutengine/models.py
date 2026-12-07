@@ -3,6 +3,7 @@
 
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -154,6 +155,14 @@ class ModelTurn:
 
 Model = Callable[[ModelRequest], Awaitable[ModelTurn]]
 """The policy under rollout: it serves one model request and returns the exact turn."""
+
+
+class ModelTurnCancelled(asyncio.CancelledError):
+    """Carry exact generation evidence when cancellation interrupts a model request."""
+
+    def __init__(self, turn: ModelTurn):
+        self.turn = turn
+        super().__init__()
 
 
 class ContextWindowExceeded(RuntimeError):

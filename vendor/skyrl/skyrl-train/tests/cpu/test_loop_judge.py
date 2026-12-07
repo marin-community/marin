@@ -7,20 +7,34 @@ import threading
 
 import pytest
 from omegaconf import DictConfig, OmegaConf
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rolloutengine.harness.external import AgentHarness
+from rolloutengine.harness.step import StepHarness
+from rolloutengine.models import GradedRolloutInterrupted, Prompt, Transition
+from rolloutengine.test_support import arithmetic_task, engine, rollout_spec
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import METRIC_PREFIX, LoopJudgeCallback, LoopJudgeConfig, judge_context
-from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
+from skyrl_train.rollouts.task_projections import WholeTaskProjection
+from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec, _failed_rollout, _model_turn
+from skyrl_train.rollouts.training_record import training_rollout
+from skyrl_train.task_error_handling import ErrorHandlingConfig
+from skyrl_train.trajectory_runners.model_clients import RetainedModelClient
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchMetadata,
     PreferenceRequestBatch,
+    TaskRequestBatch,
     TrajectoryID,
 )
+from taskcompendium.grading_result import Outcome
 from verifyit.modes.grade_judge import JudgeReply
+
+from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 
 class Tokenizer:
@@ -274,7 +288,10 @@ async def test_judge_faults_and_off_policy_only_flags_leave_rewards_unchanged(tm
         cause = "parse" if fault in ("parse", "string_flag") else "transport"
         assert trace["result"]["error"]["cause"] == cause
         assert output["rollout_metrics"][METRIC_PREFIX + f"fail_closed_{cause}"] == 1
-        assert output["rollout_metrics"][METRIC_PREFIX + f"fail_closed_{('transport' if cause == 'parse' else 'parse')}"] == 0
+        assert (
+            output["rollout_metrics"][METRIC_PREFIX + f"fail_closed_{('transport' if cause == 'parse' else 'parse')}"]
+            == 0
+        )
 
 
 @pytest.mark.asyncio
@@ -398,3 +415,197 @@ def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch
     spec = TaskRolloutWorkerSpec(config(False), [])
     with pytest.raises(ValueError, match="remote_judge"):
         spec.build(Tokenizer(), None)
+
+
+class TimeoutTokenizer:
+    eos_token_id = 9
+
+    def decode(self, tokens, skip_special_tokens=False):
+        return "".join({1: "task", 2: "12", 3: "recheck ", 4: "observation", 9: "<eos>"}[token] for token in tokens)
+
+    def encode(self, text, add_special_tokens=False):
+        return [9] if text == "<eos>" else [1, 1]
+
+
+class TimeoutStream:
+    """Inference boundary that samples evidence, then stalls until its caller cancels."""
+
+    model_name = "policy"
+    tokenizer = TimeoutTokenizer()
+
+    def __init__(self, completed_turns, partial_tokens, logprobs=True):
+        self.completed_turns = completed_turns
+        self.partial_tokens = partial_tokens
+        self.logprobs = logprobs
+        self.closed = False
+
+    async def tokenize(self, request):
+        return {
+            "tokens": [
+                {"user": 1, "assistant": 2, "tool": 4}[message["role"]] for message in request["json"]["messages"]
+            ]
+        }
+
+    async def chat_completion_stream(self, request):
+        complete = self.completed_turns > 0
+        self.completed_turns -= int(complete)
+        tokens = [2] if complete else [3] * self.partial_tokens
+        try:
+            for token in tokens:
+                choice = {
+                    "index": 0,
+                    "token_ids": [token],
+                    "delta": {"content": self.tokenizer.decode([token])},
+                    "finish_reason": None,
+                    "policy_steps": [7],
+                }
+                if self.logprobs:
+                    choice["logprobs"] = {"content": [{"logprob": -0.25}]}
+                yield "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+            if complete:
+                yield 'data: {"choices": [{"index": 0, "token_ids": [], "delta": {}, "finish_reason": "stop"}]}\n\n'
+                return
+            await asyncio.Future()
+        finally:
+            self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness_kind", ["step", "agent"])
+@pytest.mark.parametrize("prompt_mode", ["chat", "pinned"])
+@pytest.mark.parametrize(
+    "completed_turns,deadline,verdict_kind,partial_tokens,has_logprobs",
+    [
+        (0, "model", "flag", 2, True),
+        (0, "model", "clean", 2, True),
+        (0, "model", "transport", 2, True),
+        (1, "model", "flag", 2, True),
+        (0, "total", "flag", 2, True),
+        (0, "model", "flag", 0, True),
+        (0, "model", "flag", 2, False),
+    ],
+)
+async def test_streamed_timeout_is_judged_and_only_usable_flagged_tokens_train(
+    tmp_path,
+    monkeypatch,
+    completed_turns,
+    deadline,
+    verdict_kind,
+    partial_tokens,
+    has_logprobs,
+    harness_kind,
+    prompt_mode,
+):
+    def reply(*args):
+        if verdict_kind == "transport":
+            raise RuntimeError("judge unavailable")
+        return JudgeReply(json.dumps(verdict(looping=verdict_kind == "flag")), {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", reply)
+    stream = TimeoutStream(completed_turns, partial_tokens, has_logprobs)
+    inference = InferenceEngineClient(
+        [stream],
+        stream.tokenizer,
+        OmegaConf.create(
+            {
+                "trainer": {"policy": {"model": {"path": "policy"}}},
+                "generator": {
+                    "backend": "vllm",
+                    "enable_http_endpoint": False,
+                    "http_endpoint_host": "127.0.0.1",
+                    "http_endpoint_port": 0,
+                    "weight_sync_pause_timeout_seconds": 30.0,
+                },
+            }
+        ),
+    )
+    client = RetainedModelClient(inference)
+
+    class Episode:
+        async def prepare(self):
+            return Prompt(
+                ({"role": "user", "content": "task"},), {}, token_ids=(1,) if prompt_mode == "pinned" else None
+            )
+
+        async def advance(self, turn):
+            return Transition(
+                False,
+                ({"role": "tool", "content": "observation"},),
+                token_ids=(1, 2, 4) if prompt_mode == "pinned" else None,
+            )
+
+        async def close(self):
+            pass
+
+    class Model:
+        async def complete(self, request):
+            return await _model_turn(
+                client,
+                request,
+                sampling_params={"logprobs": 0},
+                max_context_length=1024,
+                max_prompt_length=None,
+                chat_template_kwargs={},
+                session_id="timeout",
+            )
+
+    async def agent(context, complete):
+        prompt = await Episode().prepare()
+        turn = await complete(prompt)
+        transition = await Episode().advance(turn)
+        await complete(
+            Prompt((*prompt.messages, turn.message, *transition.observations), {}, token_ids=transition.token_ids)
+        )
+
+    harness = StepHarness(lambda _: Episode()) if harness_kind == "step" else AgentHarness(agent)
+    spec = rollout_spec(
+        arithmetic_task(),
+        harness="fixture",
+        **{"model_turn_timeout" if deadline == "model" else "total_turn_timeout": 0.02},
+    )
+    try:
+        graded = await engine(Model(), harnesses={"fixture": harness}).run_task(spec)
+        rollout = training_rollout(graded, spec)
+    except GradedRolloutInterrupted as interrupted:
+        rollout = _failed_rollout(interrupted, spec, training_rollout(interrupted, spec))
+    if completed_turns == 0:
+        assert rollout.grade.status is Outcome.UNAVAILABLE
+    config = OmegaConf.create(
+        {
+            "sampling_params": {"logprobs": 0},
+            "apply_overlong_filtering": False,
+            "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
+        }
+    )
+    handling = ErrorHandlingConfig(enable_error_classification=True, mask_exceptions=frozenset({AGENT_TIMEOUT_ERROR}))
+    identity = TrajectoryID("timeout", 0)
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(text_task())),),
+        trajectory_ids=(identity,),
+        batch_metadata=BatchMetadata(global_step=7, training_phase="train"),
+    )
+    output = WholeTaskProjection(config, stream.tokenizer, handling).project([rollout], request)
+    output["trajectory_ids"] = [identity]
+    assert output["exclude_from_baseline"] == [True]
+    await LoopJudgeCallback(
+        LoopJudgeConfig(enabled=True, penalty=0.7, trace_root=str(tmp_path), judge_masked_timeouts=True),
+        stream.tokenizer,
+    ).apply(request, output)
+    (trace,) = traces(tmp_path)
+    assert stream.closed
+    assert output["rollout_metrics"][METRIC_PREFIX + "timeouts_judged"] == 1
+    if partial_tokens:
+        assert "recheck recheck " in trace["messages"][0]["content"]
+        expected = [2, 4, 3, 3] if completed_turns else [3, 3]
+        assert output["response_ids"] == [expected]
+        if has_logprobs:
+            assert output["rollout_logprobs"][0].tolist() == (
+                [-0.25, 0.0, -0.25, -0.25] if completed_turns else [-0.25, -0.25]
+            )
+    trainable = verdict_kind == "flag" and partial_tokens > 0 and has_logprobs
+    assert output["rewards"] == [-0.7 if trainable else 0.0]
+    assert output["exclude_from_baseline"] == [not trainable]
+    if trainable:
+        assert output["loss_masks"] == ([[1, 0, 1, 1]] if completed_turns else [[1, 1]])
+    else:
+        assert not any(output["loss_masks"][0])

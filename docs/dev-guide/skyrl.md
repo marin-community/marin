@@ -594,18 +594,21 @@ set the job's `environment.task_sessions.remote_judge` session (`base_url` and
 translation. The launch also derives the trace root as
 `<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-**Which rows are judged:** the judge checks verified failures with nonpositive
+**Which rows are judged:** by default, the judge checks verified failures with nonpositive
 raw outcomes and trainable tokens that count toward the group baseline. This
 includes failures in mixed pass/fail groups. During evaluation, the judge
 records verdicts and preserves the existing rewards.
 
-**Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
-enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
-rows with trainable transcripts and any required behavior logprobs. This requires
+**Masked timeouts:** Set `judge_masked_timeouts` explicitly when enabling the
+judge. Setting it to `true` judges every masked `AgentTimeoutError`, including
+model-turn deadlines and first turns with no verifier result. This requires
 `AgentTimeoutError` in `error_handling.mask_exceptions` and whole-trajectory
-projection. A flagged training verdict restores the loss mask, returns the row
-to the group baseline, and applies the loop penalty to its zero task reward.
-Clean verdicts, failed calls, and evaluation preserve the mask.
+projection. Streaming retains the interrupted turn's exact tokens and behavior
+logprobs; the judge sees its partial text within the usual context limits. A
+flagged training verdict restores the loss mask, returns the row to the group
+baseline, and applies the loop penalty to its zero task reward. Rows without
+trainable token evidence or required behavior logprobs stay masked even when
+flagged. Clean verdicts, failed calls, and evaluation preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the

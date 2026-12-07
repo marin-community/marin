@@ -86,6 +86,7 @@ from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
     logprobs_requested,
+    masked_timeout_judging_enabled,
     with_timeout_failure,
 )
 from skyrl_train.rollouts.training_record import (
@@ -111,6 +112,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     GenerationBudgetExceededError,
     ModelClient,
     ModelServerError,
+    RetainedModelClient,
 )
 from skyrl_train.trajectory_runners.types import (
     RESPONSE_POLICY_STEPS_KEY,
@@ -671,7 +673,14 @@ class TaskRolloutWorker:
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [
+                    with_timeout_failure(
+                        task.result(),
+                        self.error_handling,
+                        judge_masked_timeouts=masked_timeout_judging_enabled(self.trajectory_runner_cfg),
+                    )
+                    for task in pending
+                ],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -829,7 +838,11 @@ class TaskRolloutWorkerSpec:
             )
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
-        client = DirectModelClient(inference)
+        client = (
+            RetainedModelClient(inference)
+            if masked_timeout_judging_enabled(runner_config)
+            else DirectModelClient(inference)
+        )
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(

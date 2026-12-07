@@ -149,8 +149,8 @@ class TrajectoryBatch(TypedDict):
     evidence_messages: List[Optional[list[dict[str, Any]]]]
     verifier_tests: Optional[List[Optional[VerifierTestCollection]]]
     loss_masks: List[List[int]]
-    # Per row, the trainable mask a loop verdict may restore on a masked wall-clock
-    # timeout; every other row is None.
+    # Per row, a masked AgentTimeoutError's restore mask. Empty masks are judged
+    # but cannot train; None excludes other rows from timeout judging.
     judge_timeout_loss_masks: NotRequired[List[List[int] | None]]
     stop_reasons: Optional[List[str]]
     error_identities: NotRequired[list[ErrorIdentity | None]]

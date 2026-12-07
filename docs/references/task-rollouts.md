@@ -223,9 +223,9 @@ The session applies these rules:
 
 - One request can be open at a time. A second one raises `RuntimeError`.
 - The record holds the assistant message that the model returns. A harness can parse it, but must not change it.
-- A request changes the record only when the model answers or fails. A request that is cancelled while the
-  model generates changes nothing, so the harness can send it again. If the attempt ends first, the record
-  keeps the request without an answer, unless the harness records final observations after it.
+- A request changes the record when the model answers or fails. Cancellation normally keeps only the
+  unanswered request. A transport that raises `ModelTurnCancelled` also retains its partial token evidence
+  under the [exact-token contract](#exact-token-contract). The harness can send a cancelled request again.
 - After a limit ends the attempt, the next `start` or `reply` raises `LimitReached` with the stop reason. A
   failed model request, or a turn that breaks the token contract, raises `RolloutEnded` with the error as its
   cause. The harness lets both propagate. For a token-contract violation, the engine then raises
@@ -235,8 +235,9 @@ The session applies these rules:
   step of the last turn until the record is final, for example to attach a final reward. If no turn exists,
   `record` raises the refusal again, so the refusal stays the outcome of the attempt.
 - The record is final when `run` returns or raises, or when a turn or attempt deadline expires. The session
-  then cancels a model call that is still open, for example in an agent's HTTP handler, and ignores its result.
-  Thus the grader and the returned rollout see the same record.
+  then cancels a model call that is still open, for example in an agent's HTTP handler. Cleanup retains any
+  partial evidence carried by `ModelTurnCancelled` before grading; a completed result arriving after the
+  harness ended is ignored.
 
 ### Cleanup
 
@@ -322,8 +323,8 @@ engine = RolloutEngine(machine_factories, {"agent": AgentHarness(run_agent)})
   a prompt that extends such a turn does: `LengthStopPolicy.END`, the default, ends the attempt with stop reason
   `length`; `LengthStopPolicy.NEW_CONVERSATION` starts a new conversation with the prompt's full history.
 - The last prompt again, for example after the HTTP client lost the response, gets the same turn without a new
-  generation. A call that is cancelled while the model generates loses that generation, and a retry generates
-  again.
+  generation. A retry of a cancelled call generates again; transports that support `ModelTurnCancelled`
+  retain the interrupted generation as evidence.
 - When the attempt ends, each call waits until the cleanup, which runs before grading. The cleanup cancels the
   agent, so that it sends no further commands while the task machine is graded. Processes it left running on
   the machine keep running until the machines close. Waiting calls in tasks that the agent does not await,
@@ -851,6 +852,12 @@ prompt tokens. Under `TraceMode.EXACT_TOKENS`, the pinned tokens of a `reply` mu
 tokens. If they do not, the session sends no request, and the engine raises `RolloutContractError`.
 `ModelTurn.prompt_token_ids` contains the exact prompt sent to inference. `response_token_ids` contains the sampled response.
 Optional log probabilities align with response tokens.
+
+On cancellation, a transport may raise `ModelTurnCancelled(turn)` carrying the sampled prefix with its
+exact prompt tokens and aligned log probabilities. The engine retains that partial turn in the conversation
+without delivering it to the harness or counting it as a completed model turn. A first turn interrupted
+this way remains ungraded. With no sampled tokens, only the prompt and unanswered request are retained.
+
 A continuation prompt preserves the full served prefix, including earlier response tokens.
 The engine rejects changed prefixes, empty response evidence, and misaligned log probabilities.
 

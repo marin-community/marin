@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import json
 
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
@@ -13,7 +14,7 @@ from rolloutengine.models import ModelRequest
 from skyrl_train.rollouts.agent_backend import AgentInferenceBackend, TRIAL_HEADER
 from skyrl_train.rollouts.task_worker import _model_turn
 from skyrl_train.inference_engines.base import InferenceEngineInput
-from skyrl_train.trajectory_runners.model_clients import DirectModelClient
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient, RetainedModelClient
 
 PLAN, CALL, END_OF_TURN, TOOL_CALL_END, END_OF_TEXT = 3, 4, 5, 6, 9
 THINK_START, THINK_END = 1, 2
@@ -248,3 +249,44 @@ def test_completion_reply_excludes_the_terminator_of_an_ended_turn(finish_reason
 
     assert output["responses"] == [expected]
     assert output["response_ids"] == [response_ids]
+
+
+@pytest.mark.asyncio
+async def test_retained_stream_preserves_tool_calls_and_control_token_logprobs():
+    class Client(_InferenceClient):
+        async def chat_completion_stream(self, request):
+            choices = [
+                {"delta": {"role": "assistant"}},
+                {
+                    "token_ids": [PLAN],
+                    "delta": {
+                        "content": "plan",
+                        "tool_calls": [
+                            {"index": 0, "id": "lookup", "function": {"name": "look", "arguments": '{"key":'}}
+                        ],
+                    },
+                    "logprobs": {"content": [{"logprob": -0.1}]},
+                },
+                {
+                    "token_ids": [CALL],
+                    "delta": {"tool_calls": [{"index": 0, "function": {"name": "up", "arguments": '"a"}'}}]},
+                    "logprobs": {"content": [{"logprob": -0.2}]},
+                },
+                {"token_ids": [END_OF_TURN], "delta": {}, "logprobs": {"content": [{"logprob": -0.3}]}},
+                {"delta": {}, "finish_reason": "tool_calls"},
+            ]
+            for choice in choices:
+                yield "data: " + json.dumps({"choices": [{"index": 0, **choice}]}) + "\n\n"
+            yield "data: [DONE]\n\n"
+
+    output = await RetainedModelClient(Client([], "stop")).generate(
+        InferenceEngineInput(
+            prompts=[[{"role": "user", "content": "go"}]], chat_completion_params=[{}], sampling_params={"logprobs": 0}
+        )
+    )
+    assert output["response_ids"] == [[PLAN, CALL, END_OF_TURN]]
+    assert output["response_logprobs"] == [[-0.1, -0.2, -0.3]]
+    assert output["stop_reasons"] == ["tool_calls"]
+    assert output["assistant_messages"][0]["tool_calls"] == [
+        {"id": "lookup", "type": "function", "function": {"name": "lookup", "arguments": '{"key":"a"}'}}
+    ]

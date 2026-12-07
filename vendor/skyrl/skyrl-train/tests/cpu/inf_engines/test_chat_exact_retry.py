@@ -7,6 +7,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
 from skyrl_train.trajectory_runners.routed_experts import normalize_routed_experts
 
 
@@ -107,3 +108,15 @@ def test_response_routes_release_the_full_prompt_allocation(dtype):
     assert routes.flags.owndata
     assert routes.base is None
     assert routes.nbytes == len(response) * 2
+
+
+def test_streamed_policy_stamps_keep_sampling_steps_across_weight_updates():
+    stamps = PolicyStepStamps()
+    stamps.install(7, installed_at=1.0)
+    stamps.observe("stream", 3, sampled_at=2.0)
+    first_chunk = stamps.take("stream", 2)
+    stamps.install(8, installed_at=3.0)
+    stamps.observe("stream", 2, sampled_at=4.0)
+    second_chunk = stamps.take("stream", 2)
+    last_chunk = stamps.finish("stream", 1)
+    assert first_chunk + second_chunk + last_chunk == [7, 7, 7, 8, 8]

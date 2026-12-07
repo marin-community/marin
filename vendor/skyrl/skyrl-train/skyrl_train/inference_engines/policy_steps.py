@@ -2,7 +2,6 @@ import bisect
 from collections.abc import Collection
 from dataclasses import dataclass
 
-import numpy as np
 
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 
@@ -41,13 +40,25 @@ class PolicyStepStamps:
 
     def finish(self, request_id: str, response_length: int) -> list[int]:
         """Pop the stamps of the request's first ``response_length`` returned tokens."""
-        runs = self._runs.pop(request_id, [])
-        steps = np.fromiter((run.step for run in runs), dtype=np.int32, count=len(runs))
-        stamps = np.repeat(steps, [run.count for run in runs])
-        assert len(stamps) >= response_length, (
-            f"request {request_id} returned more tokens than its engine steps sampled"
-        )
-        return stamps[:response_length].tolist()
+        result = self.take(request_id, response_length)
+        self._runs.pop(request_id, None)
+        return result
+
+    def take(self, request_id: str, response_length: int) -> list[int]:
+        """Consume stamps for the next returned tokens of a streaming request."""
+        runs = self._runs.get(request_id, [])
+        remaining = response_length
+        stamps = []
+        while remaining and runs:
+            run = runs[0]
+            count = min(remaining, run.count)
+            stamps.extend([run.step] * count)
+            run.count -= count
+            remaining -= count
+            if run.count == 0:
+                del runs[0]
+        assert remaining == 0, f"request {request_id} returned more tokens than its engine steps sampled"
+        return stamps
 
     def forget_unclaimed(self, live_request_ids: Collection[str]) -> None:
         """Forget requests that had already left the engine at the previous call and were not claimed since."""

@@ -37,6 +37,7 @@ from rolloutengine.models import (
     ModelRequest,
     ModelRequestError,
     ModelTurn,
+    ModelTurnCancelled,
     ModelTurnCompleted,
     Prompt,
     RenderedRequestFailure,
@@ -230,9 +231,8 @@ class _Recorder:
 
     @property
     def has_response(self) -> bool:
-        """Whether a conversation has a model turn. The engine grades only then."""
-        conversation = self.conversation
-        return (conversation is not None and conversation.has_turn) or any(record.steps for record in self.earlier)
+        """Whether a model turn completed. The engine grades only then."""
+        return self.turns > 0
 
     def graded_conversation(self) -> ConversationRecord | None:
         """The last conversation that has a model turn, or ``None``."""
@@ -390,10 +390,16 @@ class _Recorder:
         assert task is not None
         cancelling = task.cancelling()
         call = self.model_call = asyncio.timeout(self.limits.model_turn_timeout)
+        partial_turn = None
         try:
             try:
                 async with call:
-                    outcome: ModelTurn | Exception = await self.model(model_request)
+                    try:
+                        outcome: ModelTurn | Exception = await self.model(model_request)
+                    except ModelTurnCancelled as error:
+                        partial_turn = error.turn
+                        # asyncio.timeout translates only the exact CancelledError type.
+                        raise asyncio.CancelledError from error
             except Exception as error:
                 outcome = error
             if task.cancelling() > cancelling:
@@ -406,6 +412,16 @@ class _Recorder:
             raise
         finally:
             self.model_call = None
+            if partial_turn is not None:
+                if self.request is not None:
+                    self._record_request(request)
+                conversation = self.conversation
+                assert conversation is not None
+                conversation.unanswered_request = model_request
+                if partial_turn.response_token_ids:
+                    conversation.add_turn(partial_turn, model_request.options)
+                elif not conversation.has_turn:
+                    conversation.unserved_prompt = partial_turn.prompt_token_ids
         if call.expired():
             # Also when the transport caught the deadline's cancellation and answered or failed in another way.
             outcome = TimeoutError("The model turn deadline expired")
@@ -428,7 +444,8 @@ class _Recorder:
                 self._set_tool_deadline(self.limits.tool_turn_timeout)
                 raise ContextWindowExceeded(str(outcome)) from outcome.error
             outcome = outcome.error
-        self._record_request(request)
+        if partial_turn is None:
+            self._record_request(request)
         conversation = self.conversation
         assert conversation is not None
         if isinstance(outcome, GenerationLimitReached):

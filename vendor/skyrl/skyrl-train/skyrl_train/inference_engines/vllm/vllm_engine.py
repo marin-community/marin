@@ -1750,7 +1750,16 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             async for chunk in result:
                 if isinstance(chunk, bytes):
                     chunk = chunk.decode("utf-8")
-                yield ensure_token_ids_in_sse_chunk(chunk)
+                chunk = ensure_token_ids_in_sse_chunk(chunk)
+                if body.get("n", 1) == 1 and chunk.startswith("data: ") and chunk[6:].strip() != "[DONE]":
+                    data = json.loads(chunk[6:])
+                    for choice in data.get("choices", []):
+                        ids = choice.get("token_ids") or []
+                        choice[CHOICE_POLICY_STEPS_KEY] = self._policy_steps.take(data["id"], len(ids))
+                        if choice.get("finish_reason") is not None:
+                            self._policy_steps.finish(data["id"], 0)
+                    chunk = f"data: {json.dumps(data)}\n\n"
+                yield chunk
 
         except Exception as e:
             is_input_overflow = False

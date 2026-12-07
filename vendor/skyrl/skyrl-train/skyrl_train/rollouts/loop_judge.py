@@ -80,24 +80,23 @@ def _eligible_groups(
     excluded: list[bool],
     timeout_masks: list[list[int] | None] | None,
 ) -> list[list[int]]:
-    """Return the groups whose final row is a verified failure this run may judge."""
+    """Return verified failures and opted-in masked timeouts, including ungraded ones."""
     verifications = output["verification_results"]
     eligible = []
     for group in shaping_groups(output.get("is_last_step"), len(raw)):
         last = group[-1]
-        result = verifications[last]
-        if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
-            continue
-        if raw[last] > 0:
-            continue
         timeout_mask = None if timeout_masks is None else timeout_masks[last]
         if timeout_mask is not None and excluded[last]:
             # A masked wall-clock timeout is judged through the transcript the
             # verdict may restore; the rest of its group must stay eligible.
-            if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
+            if any(excluded[index] for index in group if index != last):
                 continue
-        elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
-            continue
+        else:
+            result = verifications[last]
+            if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
+                continue
+            if raw[last] > 0 or any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
+                continue
         eligible.append(group)
     return eligible
 
@@ -309,7 +308,7 @@ async def call_loop_judge(
     try:
         try:
             reply = await asyncio.to_thread(judge_reply, spec, messages, connection)
-        except InvalidTask as exception:
+        except InvalidTask:
             # A misconfigured endpoint is a deployment error, not a per-call failure to
             # swallow; fail loudly so the run stops instead of silently not judging.
             raise
@@ -396,10 +395,7 @@ class LoopJudgeCallback:
         output["rollout_metrics"] = metrics
         metrics.update({METRIC_PREFIX + name: 0.0 for name in _CALL_METRICS})
         await asyncio.gather(
-            *(
-                self._judge(request, output, group)
-                for group in _eligible_groups(output, raw, excluded, timeout_masks)
-            )
+            *(self._judge(request, output, group) for group in _eligible_groups(output, raw, excluded, timeout_masks))
         )
         if output.get("reward_shaping_components") is not None:
             refresh_trajectory_reward_shaping_metrics(output)
@@ -415,15 +411,14 @@ class LoopJudgeCallback:
         """Judge one group and apply its verdict: build context, call, persist, charge."""
         last = group[-1]
         trace, messages = self._trajectory_trace(request, output, group)
-        path = join_resource_path(
-            self.config.trace_root, trace.phase, str(trace.global_step), f"{uuid4().hex}.json"
-        )
+        path = join_resource_path(self.config.trace_root, trace.phase, str(trace.global_step), f"{uuid4().hex}.json")
         await asyncio.to_thread(write_judge_trace, path, trace)
         result = await call_loop_judge(self.spec, messages, self.judge_connection)
         flagged = result.verdict is not None and result.verdict.flagged
-        penalty = -self.config.penalty if flagged and trace.phase == "train" else 0.0
-        await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
         timeout_mask = self._timeout_mask(output, last)
+        trainable = timeout_mask is None or any(timeout_mask)
+        penalty = -self.config.penalty if flagged and trace.phase == "train" and trainable else 0.0
+        await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
         unmasked = timeout_mask is not None and penalty < 0
         self._record_call_metrics(output, result, flagged, penalty, timeout_mask, unmasked)
         if unmasked:
@@ -457,19 +452,20 @@ class LoopJudgeCallback:
         """Build the judge prompt and its pre-call trace record for one group."""
         last = group[-1]
         verification = output["verification_results"][last]
-        assert verification is not None
         identities = output.get("trajectory_ids")
         assert identities is not None
         identity = identities[last]
         batch = request.batch_metadata
         assert batch is not None
         turn_texts = self._turn_texts(output, last)
+        spans = output.get("response_turn_spans")
+        response = "" if spans is not None and not spans[last] else self.tokenizer.decode(output["response_ids"][last])
         context = judge_context(
             self.tokenizer.decode(output["prompt_token_ids"][group[0]]),
             (output.get("evidence_messages") or [None] * len(output["rewards"]))[last] or [],
-            self.tokenizer.decode(output["response_ids"][last]),
+            response,
             (output.get("stop_reasons") or [""] * len(output["rewards"]))[last],
-            verification.reason or "",
+            "" if verification is None else verification.reason or "",
             turn_texts,
         )
         messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": f"{self.prompt}\n\n{context}\nJSON:"}]
@@ -484,8 +480,8 @@ class LoopJudgeCallback:
             global_step=batch.global_step,
             phase=batch.training_phase,
             messages=messages,
-            verifier_score=verification.score,
-            verifier_passed=verification.passed,
+            verifier_score=None if verification is None else verification.score,
+            verifier_passed=None if verification is None else verification.passed,
             unshaped_reward=outcomes[last],
         )
         return trace, messages

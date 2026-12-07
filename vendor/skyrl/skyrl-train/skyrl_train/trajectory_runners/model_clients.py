@@ -1,9 +1,12 @@
 """Model transports used by trajectory runners."""
 
 import asyncio
+import json
 import re
+from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from functools import partial
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, NotRequired, Protocol
 from uuid import uuid4
@@ -11,7 +14,13 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
+from rolloutengine.models import (
+    ModelRequestError,
+    ModelTurn,
+    ModelTurnCancelled,
+    RenderedRequestFailure,
+    RolloutContractError,
+)
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
@@ -22,7 +31,12 @@ from verifyit.reasoning_markup import (
     reasoning_span_violation,
     reasoning_closer_from_prompt,
 )
-from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation, compile_structure, localize_sampled_tokens
+from verifyit.closure_compiler import (
+    CLOSURE_VIOLATIONS_KEY,
+    StructuralViolation,
+    compile_structure,
+    localize_sampled_tokens,
+)
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 from skyrl_train.inference_engines.base import (
@@ -209,9 +223,7 @@ def _assemble_chat_results(results: list[_ChatResult]) -> ModelClientOutput:
         output[REASONING_VIOLATIONS_KEY] = [result.reasoning_violation for result in results]
         output[REASONING_VIOLATION_TOKENS_KEY] = [result.reasoning_violation_token for result in results]
     if any(result.closure_violations for result in results):
-        output[CLOSURE_VIOLATIONS_KEY] = [
-            [asdict(error) for error in result.closure_violations] for result in results
-        ]
+        output[CLOSURE_VIOLATIONS_KEY] = [[asdict(error) for error in result.closure_violations] for result in results]
     if all(rows is not None for rows in selected_indices):
         output["student_topk_indices"] = selected_indices
         output["behavior_topk_logprobs"] = selected_scores
@@ -334,10 +346,177 @@ def _chat_closure_violations(
 ) -> tuple[StructuralViolation, ...]:
     prompt_text = tokenizer.decode(prompt_ids, skip_special_tokens=False)
     errors = compile_structure(
-        decoded, stop_reason, tools=tools, submission_schema=submission_schema,
+        decoded,
+        stop_reason,
+        tools=tools,
+        submission_schema=submission_schema,
         prompt_reasoning_closer=reasoning_closer_from_prompt(prompt_text),
     )
     return localize_sampled_tokens(errors, response_ids, tokenizer)
+
+
+async def _retained_chat_completion(client: InferenceEngineClient, payload: dict[str, Any]) -> dict[str, Any]:
+    """Assemble streamed chat deltas and retain sampled evidence on cancellation."""
+    body = {**payload["json"], "stream": True}
+    prompt_ids = body[EXACT_PROMPT_TOKEN_IDS_KEY]
+    token_ids: list[int] = []
+    logprobs: list[dict[str, Any]] = []
+    policy_steps: list[int] = []
+    message: dict[str, Any] = {"role": "assistant", "content": ""}
+    tools: dict[int, dict[str, Any]] = {}
+    finish_reason = None
+    stop_reason = None
+    try:
+        async with aclosing(client.chat_completion_stream({**payload, "json": body})) as stream:
+            async for chunk in stream:
+                for line in chunk.splitlines():
+                    if not line.startswith("data: ") or line[6:].strip() == "[DONE]":
+                        continue
+                    data = json.loads(line[6:])
+                    if "error" in data or data.get("object") == "error":
+                        error = data.get("error", data)
+                        raise ModelServerError(
+                            data.get("error_category", "server_error"),
+                            data.get("request_id"),
+                            error.get("code"),
+                            prompt_token_ids=tuple(prompt_ids),
+                        )
+                    for choice in data.get("choices", []):
+                        if choice["index"] != 0:
+                            raise RolloutContractError("Retained chat requires one completion per request")
+                        delta = choice.get("delta") or {}
+                        ids = choice.get("token_ids", (delta.get("provider_specific_fields") or {}).get("token_ids"))
+                        if ids is None:
+                            if any(
+                                delta.get(key)
+                                for key in ("content", "reasoning", "reasoning_content", "tool_calls", "refusal")
+                            ):
+                                raise RolloutContractError("Streamed chat did not return exact token IDs")
+                            ids = []
+                        if not isinstance(ids, list) or not all(isinstance(token, int) for token in ids):
+                            raise RolloutContractError("Streamed token IDs must be integers")
+                        token_ids.extend(ids)
+                        logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
+                        policy_steps.extend(choice.get(CHOICE_POLICY_STEPS_KEY) or [])
+                        for key in ("content", "reasoning_content", "reasoning", "refusal"):
+                            if delta.get(key) is not None:
+                                message[key] = (message.get(key) or "") + delta[key]
+                        for tool in delta.get("tool_calls") or []:
+                            current = tools.setdefault(
+                                tool["index"], {"type": "function", "function": {"name": "", "arguments": ""}}
+                            )
+                            if tool.get("id"):
+                                current["id"] = tool["id"]
+                            for key in ("name", "arguments"):
+                                current["function"][key] += (tool.get("function") or {}).get(key) or ""
+                        if choice.get("finish_reason") is not None:
+                            finish_reason = choice["finish_reason"]
+                            stop_reason = choice.get("stop_reason")
+    except asyncio.CancelledError as error:
+        tokenizer = client.tokenizer
+        text = tokenizer.decode(token_ids, skip_special_tokens=False)
+        metadata: dict[str, Any] = {}
+        if policy_steps:
+            if len(policy_steps) != len(token_ids):
+                raise RolloutContractError("Streamed policy steps must align with sampled tokens") from error
+            metadata["response_policy_steps"] = policy_steps
+        if body.get("top_logprobs") and len(logprobs) == len(token_ids):
+            selected = [
+                select_chat_response_topk(item.get("top_logprobs") or [], body["top_logprobs"] - 1) for item in logprobs
+            ]
+            metadata["student_topk_indices"] = [ids for ids, _ in selected]
+            metadata["behavior_topk_logprobs"] = [values for _, values in selected]
+        raise ModelTurnCancelled(
+            ModelTurn(
+                message={"role": "assistant", "content": text},
+                prompt_token_ids=tuple(prompt_ids),
+                response_token_ids=tuple(token_ids),
+                logprobs=tuple(float(item["logprob"]) for item in logprobs)
+                if body.get("logprobs") and len(logprobs) == len(token_ids)
+                else None,
+                stop_reason="cancelled",
+                text=text,
+                metadata=metadata,
+            )
+        ) from error
+    if finish_reason is None:
+        raise ModelServerError(
+            "incomplete_stream",
+            payload.get("headers", {}).get("x-request-id"),
+            None,
+            prompt_token_ids=tuple(prompt_ids),
+        )
+    if tools:
+        message["tool_calls"] = [tools[index] for index in sorted(tools)]
+    choice = {
+        "index": 0,
+        "message": message,
+        "token_ids": token_ids,
+        "finish_reason": finish_reason,
+        "stop_reason": stop_reason,
+        "logprobs": {"content": logprobs} if body.get("logprobs") else None,
+    }
+    if policy_steps:
+        choice[CHOICE_POLICY_STEPS_KEY] = policy_steps
+    return {"choices": [choice]}
+
+
+class RetainedModelClient:
+    """Use exact-token chat streaming for rollouts whose timeouts need judging."""
+
+    def __init__(self, client: InferenceEngineClient):
+        self.inference = client
+        self.chat_completion = partial(_retained_chat_completion, client)
+        self.client = DirectModelClient(client, chat_completion=self.chat_completion, generate=self._generate_tokens)
+
+    async def generate(self, request: InferenceEngineInput) -> ModelClientOutput:
+        return await self.client.generate(request)
+
+    async def _generate_tokens(self, request: InferenceEngineInput) -> InferenceEngineOutput:
+        prompts = request["prompt_token_ids"]
+        if prompts is None or len(prompts) != 1:
+            raise ValueError("Retained token generation requires one exact prompt per request")
+        sampling = dict(request.get("sampling_params") or {})
+        sampling.pop("max_generate_length", None)
+        logprobs = sampling.pop("logprobs", None)
+        session_id = (request.get("session_ids") or [None])[0]
+        headers = {} if session_id is None else {SESSION_ID_HEADER: str(session_id)}
+        body = {
+            "model": self.inference.model_name,
+            "messages": [{"role": "user", "content": ""}],
+            **sampling,
+            EXACT_PROMPT_TOKEN_IDS_KEY: prompts[0],
+            "logprobs": logprobs is not None,
+            "include_stop_str_in_output": True,
+        }
+        if isinstance(logprobs, int) and logprobs > 0:
+            body.update(top_logprobs=logprobs + 1, return_tokens_as_token_ids=True)
+        response = await self.chat_completion({"json": body, "headers": headers})
+        choice = response["choices"][0]
+        ids = choice["token_ids"]
+        text = self.inference.tokenizer.decode(ids, skip_special_tokens=False)
+        items = (choice.get("logprobs") or {}).get("content")
+        selected = (
+            None
+            if not logprobs or items is None
+            else [select_chat_response_topk(item.get("top_logprobs") or [], logprobs) for item in items]
+        )
+        return _assemble_chat_results(
+            [
+                _ChatResult(
+                    prompts[0],
+                    ids,
+                    None if items is None else [float(item["logprob"]) for item in items],
+                    None if selected is None else [row[0] for row in selected],
+                    None if selected is None else [row[1] for row in selected],
+                    text,
+                    choice["finish_reason"],
+                    {"role": "assistant", "content": text},
+                    sampling.get("max_tokens"),
+                    policy_steps=choice.get(CHOICE_POLICY_STEPS_KEY),
+                )
+            ]
+        )
 
 
 class DirectModelClient:
@@ -347,23 +526,29 @@ class DirectModelClient:
         self,
         inference_engine_client: InferenceEngineClient,
         compiler: ClosureCompilerConfig = ClosureCompilerConfig(),
+        *,
+        chat_completion: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        generate: Callable[[InferenceEngineInput], Awaitable[InferenceEngineOutput]] | None = None,
     ):
         self._client = inference_engine_client
         self._compiler = compiler
+        self._chat_completion = chat_completion
+        self._generate = generate
 
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput:
         if request.get("chat_completion_params") is not None:
             return await self._generate_chat(request)
         if self._compiler.enabled:
             raise ValueError("Closure compilation requires the normal chat transport")
-        output = await self._client.generate(request)
+        generate = self._generate or self._client.generate
+        output = await generate(request)
         responses = [
             _visible_text(self._client.tokenizer, response_ids, stop_reason, text)
             for response_ids, stop_reason, text in zip(
                 output["response_ids"], output["stop_reasons"], output["responses"], strict=True
             )
         ]
-        return ModelClientOutput(**{**output, "responses": responses}, token_provenance=TokenProvenance.ENGINE)
+        return ModelClientOutput(**{**output, "responses": responses, "token_provenance": TokenProvenance.ENGINE})
 
     async def _generate_assistant_prefix(
         self, request: InferenceEngineInput, messages: list[dict[str, Any]], options: dict[str, Any], session_id: str
@@ -376,7 +561,8 @@ class DirectModelClient:
         sampling.pop("max_generate_length", None)
         sampling.update(skip_special_tokens=False, include_stop_str_in_output=True)
         # Raw completions retain delimiters and bypass chat tool/reasoning parsers.
-        output = await self._client.generate(
+        generate = self._generate or self._client.generate
+        output = await generate(
             {
                 "prompts": None,
                 "prompt_token_ids": [prompt_ids],
@@ -426,16 +612,12 @@ class DirectModelClient:
             raise ValueError("chat_continuations and prompts must have the same batch size")
         submission_schemas = request.get("submission_schemas") or [None] * len(prompts)
         if len(submission_schemas) != len(prompts):
-            raise ValueError(
-                "submission schemas and prompts must have the same batch size"
-            )
+            raise ValueError("submission schemas and prompts must have the same batch size")
         sampling_params = dict(request.get("sampling_params") or {})
         requested_top_k = sampling_params.get("logprobs")
         requested_top_k = requested_top_k if isinstance(requested_top_k, int) and requested_top_k > 0 else None
 
-        async def generate_one(
-            messages, row_options, session_id, continuation, submission_schema
-        ):
+        async def generate_one(messages, row_options, session_id, continuation, submission_schema):
             if row_options.get("extra_body", {}).get("continue_final_message") is True:
                 if self._compiler.enabled:
                     raise ValueError("Closure compilation requires the normal chat transport")
@@ -492,7 +674,8 @@ class DirectModelClient:
             if session_id is not None:
                 headers[SESSION_ID_HEADER] = str(session_id)
             try:
-                response = await self._client.chat_completion({"json": body, "headers": headers})
+                chat_completion = self._chat_completion or self._client.chat_completion
+                response = await chat_completion({"json": body, "headers": headers})
             except ModelRequestError as error:
                 error.prompt_token_ids = tuple(prompt_ids)
                 raise
@@ -564,8 +747,13 @@ class DirectModelClient:
             closure_violations = ()
             if self._compiler.enabled:
                 closure_violations = _chat_closure_violations(
-                    tokenizer, response_ids, decoded, stop_reason, prompt_ids,
-                    chat_options.get("tools") or (), submission_schema,
+                    tokenizer,
+                    response_ids,
+                    decoded,
+                    stop_reason,
+                    prompt_ids,
+                    chat_options.get("tools") or (),
+                    submission_schema,
                 )
             return _ChatResult(
                 prompt_ids,

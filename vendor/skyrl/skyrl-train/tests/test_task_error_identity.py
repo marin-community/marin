@@ -406,10 +406,9 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     # A preserved behavior logprob per response token is part of the opt-in.
     preserved = replace(_timeout_rollout("total_turn_timeout", 0.0), logprobs=(-0.1, -0.2))
     assert masks(preserved, runner_config=logprobs_required) == [[1, 1]]
-    # Every condition that leaves the row without a usable masked transcript keeps
-    # it out of the judge's reach.
-    assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [None]
-    assert masks(replace(_timeout_rollout("total_turn_timeout", 0.0), loss_mask=(0, 0))) == [None]
+    # Missing trainable evidence still reaches the judge, with no mask to restore.
+    assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [[]]
+    assert masks(replace(_timeout_rollout("total_turn_timeout", 0.0), loss_mask=(0, 0))) == [[]]
     assert masks(_timeout_rollout("repeat_stall", 0.0)) == [None]
     assert masks(_timeout_rollout("total_turn_timeout", 1.0)) == [None]
     masked_tool_error = ErrorHandlingConfig(

@@ -125,23 +125,23 @@ def judge_unmaskable_timeout_mask(
     *,
     logprobs_required: bool,
 ) -> list[int] | None:
-    """Return the trainable mask a loop verdict may restore on a masked wall-clock timeout.
+    """Return a masked timeout's restore mask, empty when its evidence cannot train.
 
-    Only a failed wall-clock timeout that the run masks and whose record still
-    carries a trainable transcript with the behavior logprobs the run requests
-    qualifies; every other record returns ``None`` and stays exactly as masked
-    as before.
+    ``None`` excludes other failures from timeout judging. Every masked
+    AgentTimeoutError is judged, even with no grade or no sampled tokens.
     """
     failure = rollout.failure
     if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
         return None
-    if rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON:
-        return None
-    if logprobs_required and rollout.logprobs is None:
-        return None
     treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
-    if treatment is not ErrorTreatment.MASK or not carries_evidence:
+    if treatment is not ErrorTreatment.MASK:
         return None
+    if (
+        not carries_evidence
+        or not error_handling.preserve_logprobs_on_timeout
+        or (logprobs_required and rollout.logprobs is None)
+    ):
+        return []
     return list(rollout.loss_mask)
 
 
@@ -151,7 +151,7 @@ def _judge_timeout_loss_masks(
     *,
     logprobs_required: bool,
 ) -> list[list[int] | None]:
-    """Return one restore mask per row for the masked timeouts a loop verdict may un-mask."""
+    """Return timeout judging eligibility and the mask each flagged row may restore."""
     return [
         judge_unmaskable_timeout_mask(rollout, error_handling, logprobs_required=logprobs_required)
         for rollout in rollouts
@@ -250,7 +250,9 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
     )
 
 
-def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandlingConfig) -> TrainingRollout:
+def with_timeout_failure(
+    rollout: TrainingRollout, error_handling: ErrorHandlingConfig, *, judge_masked_timeouts: bool = False
+) -> TrainingRollout:
     """Attach the synthetic timeout identity to the record, when the run opts in.
 
     A run opts in by listing AgentTimeoutError in ``mask_exceptions`` or
@@ -260,7 +262,8 @@ def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandling
     splits or filters the record, so eligibility checks, the step split,
     failure channels and rollout-failure metrics all see the same record
     shape. The identity reflects the record's episode grade: a group
-    grader that later rewrites the grade does not reclassify it.
+    grader that later rewrites the grade does not reclassify it. When masked
+    timeout judging is enabled, ungraded deadlines receive the same identity.
     """
     # The rolloutengine deadline ends a rollout as a normal record with
     # stop_reason=total_turn_timeout and failure=None, so this function
@@ -274,7 +277,11 @@ def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandling
     # A timeout that still passes final-state grading keeps its reward and
     # stays unclassified: agentic tasks can pass at the deadline.
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
-    if not graded or (rollout.grade.reward is None) or rollout.grade.reward > 0:
+    if graded and rollout.grade.reward is not None and rollout.grade.reward > 0:
+        return rollout
+    if not graded and not judge_masked_timeouts:
+        return rollout
+    if graded and rollout.grade.reward is None:
         return rollout
     return replace(
         rollout,
@@ -350,7 +357,12 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
-        rollouts = [with_timeout_failure(rollout, self.error_handling) for rollout in rollouts]
+        rollouts = [
+            with_timeout_failure(
+                rollout, self.error_handling, judge_masked_timeouts=masked_timeout_judging_enabled(self.runner_config)
+            )
+            for rollout in rollouts
+        ]
         required = logprobs_requested(request, self.runner_config)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
