@@ -3,10 +3,8 @@
 
 """Convert Big-Math's verified closed-form problems with verifyit's in-process math comparator."""
 
-import re
-
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import math_answer_task, source_defect, unsupported
+from taskcompendium.convert.answers import demands_proof, math_answer_task, source_defect, unsupported
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -26,14 +24,12 @@ REVISION = "c75d2f117cddfecb6bd08756e61e508e59732b21"
 SOURCE_ID = "SynthLabs:Big-Math-RL-Verified"
 NATIVE_FIELDS = frozenset({"problem", "answer", "source", "domain", "llama8b_solve_rate"})
 CARD_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/README.md"
-PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
-QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\bqed\b", re.IGNORECASE)
 
 CONTROLS = Controls(golden=reference_reply)
 
 
 def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Grade the verified closed-form answer in process, dropping rows no comparator can carry."""
+    """Build the comparator task for the row, dropping rows no comparator can carry."""
     native = dict(row.data)
     if (
         set(native) != NATIVE_FIELDS
@@ -50,7 +46,7 @@ def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask 
             "incomplete_big_math_contract", "Expected the five original fields with a nonempty problem and answer"
         )
     problem, answer = native["problem"].strip(), native["answer"].strip()
-    if PROOF_DEMAND.search(problem) or QED_MARKER.search(answer):
+    if demands_proof(problem, answer):
         return unsupported(
             "unsupported_proof_contract", "A proof response cannot be compared with one closed-form reference answer"
         )

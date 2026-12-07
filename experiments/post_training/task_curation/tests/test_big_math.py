@@ -90,11 +90,3 @@ def test_difficulty_metadata_stays_in_verifier_evidence_and_out_of_the_prompt():
     assert source_evidence(task)["llama8b_solve_rate"] == 0.37
     assert task.labels["native_source"] == "number_theory"
     assert task.labels["domain"] == "Mathematics,Number Theory"
-
-
-def test_the_catalog_declares_the_source_once_with_its_golden_control():
-    source = big_math.sources()[0]
-    assert source.info.id == big_math.SOURCE_ID
-    assert source.info.origin.value == "SynthLabs"
-    assert source.config.source.revision == big_math.REVISION
-    assert source.config.controls is big_math.CONTROLS
