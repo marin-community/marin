@@ -4,7 +4,7 @@ name: AttnRes one block per two layers
 category: Depth connections
 summary: 'Track: Ladder'
 source: intake
-status: running
+status: done
 track: competitive-d512
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7467978859
@@ -27,6 +27,13 @@ trials:
   commit: 08170fed38
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.8489
+  delta:
+  - -0.0016
+  steps: 10767
+  baseline: belay-X0281d512-seed0 2.8505 (same commit, seed 0)
+  step_time_change: -1%
 - id: t002
   variant: AttnRes blocks of 2 layers (3/4/6/8 blocks)
   rung: competitive-d768
