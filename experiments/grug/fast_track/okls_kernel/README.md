@@ -51,9 +51,30 @@ non-finite roots. Here each matrix warm-starts on its first nonzero gradient and
     with TF32 GEMMs instead of scaled fp16 copies.
 - **Variant.** `post="ns"` applies Muon's Newton–Schulz to each OKLS direction (coefficients passed in).
 
-`balance=True` (off by default) is a stability option, not a speed one. D and the factor updates are exactly
-invariant under S_a → S_a / c, S_b → c S_b, and nothing pins that ratio, so one side can drift onto the absolute ε
-floor. `balance` rescales each pair to equal mean eigenvalues after every update. At ε = 0 it changes no direction.
+## Stability options (all off by default: the release)
+
+These options exist because of a failure mode found in the speedrun (d512, 800-step diagnostics on GB200).
+
+**The failure.** Under the KL rule the factors scale like |G| (S_a ~ G S_b⁻¹ Gᵀ / n). The gradient shrinks 20–100× in
+the first few hundred steps. So any isotropic term fixed in absolute units ends up as most of each factor: the absolute
+ε (which accumulates to ε/(1−β2)), or the warm start's ridge at a slow β2. The preconditioner then goes to a multiple of
+I, and OKLS becomes normalized momentum.
+
+| setting | ε/(1−β2) share of the mean eigenvalue | median condition number | train loss, mean over steps 600–799 |
+|---|---|---|---|
+| release defaults (ε 1e-9) | 0.025 | 10^3.3 | 2.547 |
+| ε 1e-7 | 0.97 | ~1 | 2.722 |
+| ε 1e-5 | 1.00 | ~1 | 3.638 |
+| β2 .98 | 0.71 | 10^0.6 | 2.868 |
+| `eps=0, eps_rel=0.03` | — | 10^2.6 | 2.544 |
+| `eps=0, eps_rel=0.03`, β2 .98 | — | 10^2.3 | 2.762 |
+
+The options:
+- `eps_rel` takes every inverse root of S + eps_rel·(tr S / d)·I, a ridge relative to the factor's own mean eigenvalue.
+  - With `eps=0` the directions are invariant to the gradient scale, and every damped factor's condition number is at most 1 + (λmax/mean)/eps_rel.
+  - It turns `balance` on: without an absolute ε nothing pins the S_a/S_b gauge. At β2 .98 the pair drifted 1.5 decades apart per 200 steps.
+- `balance=True` rescales each pair to equal mean eigenvalues after every update. D and the factor updates are exactly invariant under S_a → S_a/c, S_b → c·S_b, so at ε = 0 (or with `eps_rel`) it changes no direction.
+- `warm_ridge` scales the warm start's isotropic term warm_ridge·|S_0|_F/√d·I. It defaults to 1 (the release); 0 requires `eps_rel`.
 
 ## API
 
@@ -61,6 +82,8 @@ floor. `balance` rescales each pair to equal mean eigenvalues after every update
 from okls_kernel import okls_directions
 tx = okls_directions(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere",   # or "matrix": |D|_F = sqrt(n)
                      root="cans", mm="highest", refresh_every=1, balance=False,
+                     cans_delta=None, cans_gemm="fp16", post="none",       # speed knobs and the post="ns" variant
+                     eps_rel=0.0, warm_ridge=1.0,                          # stability options (above)
                      expert_axis="expert", exclude_axes=("replica_dcn",))
 directions, state = tx.update(grads, tx.init(params))   # inside jax.set_mesh(mesh), or with no mesh
 ```
