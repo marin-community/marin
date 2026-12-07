@@ -27,6 +27,11 @@ Head
     AdamH head with the learned logit temperature s(t)^2 (tl-d) and the head logit multiplier c from the closed-form
     head law (``hlw_law.training_c``, the ``-hlw-`` in the variant name).
 
+Ladder (2026-12-06 update): Block AttnRes uses two layers per block at every rung (``belay_s7.ATTN_RES_LAYERS_PER_BLOCK``;
+d512 3 blocks, d768 4, d1024 6, d1280 8, d1536 10) instead of a fixed 8 blocks. Commands from this branch build the
+updated ladder. The control runs listed in ``RUNGS`` predate the update (8 blocks) except d1280, whose 16 layers already
+formed 8 blocks of two; new default-v1 controls on the updated ladder replace them as they finish.
+
 Logging-only settings (no effect on the update): ``PSN_SLICE_NORMS``, ``KEEP_TRAIN_LOSS``,
 ``LOOP_HIDDEN_NORM_EVERY``, ``LOOP_ANGLE_EVERY``. ``LOOP_CHIPS`` is the GPU count of the host gang.
 
