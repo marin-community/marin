@@ -226,3 +226,16 @@ def test_block_means_drops_incomplete_blocks():
     c, m = block_means(range(0, 100, 10), [1.0] * 10)  # logged every 10 steps: one point per block, all kept
     assert len(c) == 10
     assert block_means([], []) == ([], [])
+
+
+def test_offset_adjusted_marks_tpu_vs_h100_passes_marginal():
+    """Lead DECISIONS 04:40: a TPU candidate against an H100 control prints delta + 0.005, MARGINAL if > -0.003."""
+    from calc import device_class, offset_adjusted
+
+    assert device_class("v4-8") == "tpu" and device_class("h100") == "gpu" and device_class(None) is None
+    o = offset_adjusted(-0.0116, "v4-8", "h100")
+    assert abs(o["adjusted"] + 0.0066) < 1e-12 and not o["marginal"]
+    assert offset_adjusted(-0.0041, "v4-32", "h100")["marginal"]  # -0.0041 + 0.005 = +0.0009
+    assert offset_adjusted(-0.0130, "h100", "h100") is None       # same hardware
+    assert offset_adjusted(-0.0130, "h100", "v4-8") is None       # H100 candidate on a TPU control: rule not defined
+    assert offset_adjusted(None, "v4-8", "h100") is None

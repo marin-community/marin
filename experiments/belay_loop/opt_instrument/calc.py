@@ -219,3 +219,25 @@ def ratio_at_fraction(f_run, v_run, f_ref, v_ref, fracs) -> list:
         b = v_ref[np.abs(f_ref - q) <= 0.01]
         out.append(float(np.median(a) / np.median(b)) if a.size and b.size and np.median(b) > 0 else None)
     return out
+
+
+TPU_H100_PALOMA_OFFSET = 0.005  # default v1 speedrun: TPU r13998 3.0174 vs H100 r14007 3.0227 (lead DECISIONS 04:40)
+MARGINAL_ABOVE = -0.003         # a pass whose offset-adjusted delta is above this is MARGINAL (same rule)
+
+
+def device_class(device: str | None) -> str | None:
+    """'tpu' for TPU device names (v4-..., v5p-..., v6e-...), 'gpu' for the rest, None if unknown."""
+    if not device:
+        return None
+    return "tpu" if device.lower().startswith("v") else "gpu"
+
+
+def offset_adjusted(delta, cand_device, ctrl_device) -> dict | None:
+    """Offset-adjusted Paloma delta for a TPU candidate against an H100 control (lead DECISIONS 2026-12-07 04:40): the
+    verdict still uses the raw delta; the row also prints delta + 0.005 (TPU ends ~0.005 lower at the speedrun) and is
+    MARGINAL if that is above -0.003. None for same-hardware pairs, unknown hardware, or no delta."""
+    if delta is None or device_class(cand_device) != "tpu" or device_class(ctrl_device) != "gpu":
+        return None
+    adj = float(delta) + TPU_H100_PALOMA_OFFSET
+    return {"adjusted": adj, "marginal": adj > MARGINAL_ABOVE}
+

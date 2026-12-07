@@ -20,7 +20,7 @@ import time  # noqa: E402
 
 import json  # noqa: E402
 
-from calc import block_means, paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
+from calc import block_means, offset_adjusted, paired_gap  # noqa: E402  (../calc.py, on sys.path via wb)
 from ce import ce as ce_of  # noqa: E402  (../ce.py: CE vs the Belay MuonH baseline ladder)
 
 HERE = Path(__file__).resolve().parent
@@ -112,6 +112,11 @@ def R(rid):
     except Exception as e:  # keep the report going when one lookup fails
         print("W&B lookup failed", rid, e)
         return None
+
+
+def device_of(rid):
+    """The arm's device from the campaign ledger ("h100", "v4-8", ...), None for a W&B path or an unknown arm."""
+    return (wb.wbread.ledger().get(rid) or {}).get("device")
 
 
 def final(c):
@@ -398,7 +403,10 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
         wg = window_gap(a, b)
         wtxt = (f", paired gap last 20% {wg['gap']:+.4f}" + (f" ±{wg['se']:.4f}" if wg.get("se") is not None else "")
                 if wg is not None else "")
-        tail = (f" (Paloma Δ {fa - fb:+.4f}{wtxt})"
+        oa = offset_adjusted(fa - fb if fa and fb else None, *(device_of(r) for r in (cand, ctrl)))
+        otxt = (f"; TPU vs H100: Δ+0.005 = {oa['adjusted']:+.4f}" + (" MARGINAL" if oa["marginal"] else "")
+                if oa else "")
+        tail = (f" (Paloma Δ {fa - fb:+.4f}{otxt}{wtxt})"
                 if fa and fb else (" (running)" if len(x) else " (not started)"))
         lab = f"{short}{tail}"
         if len(x):
