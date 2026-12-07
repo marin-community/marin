@@ -1,0 +1,12 @@
+id: X0308
+slug: mla-attention-sink-inkling-2
+name: MLA attention sink (Inkling 2)
+category: Attention variants
+summary: This idea was drafted by a research harness; its reasoning and sources are below.
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7472943524
+  author: XiaoyuanWang111
+  approved_by: ClassicLarry
