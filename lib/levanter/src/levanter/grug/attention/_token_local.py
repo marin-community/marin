@@ -4,13 +4,18 @@
 """Prefill and decode with KV pages on the expert rank that owns each sequence."""
 
 from collections.abc import Callable
+from dataclasses import replace
 
+import haliax as hax
 import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
+from levanter.cutlass_kernel_cache import gpu_compute_capability
 from levanter.grug.attention._paged_gpu import _gpu_paged_prefill_sequence, gpu_paged_attention
+from levanter.inference.page_table import PageBatchInfo
 from levanter.layers.kv_cache import interleave_kv
+from levanter.layers.paged_attention import ragged_paged_attention_append
 
 
 def _append(pages, keys, values, writes, valid):
@@ -25,11 +30,7 @@ def token_local_paged_prefill(
     k,
     v,
     kv_pages,
-    indices,
-    lengths,
-    query_offsets,
-    count,
-    destinations,
+    batch: PageBatchInfo,
     *,
     scale: float,
     sliding_window: int | None,
@@ -37,7 +38,19 @@ def token_local_paged_prefill(
 ):
     """Prefill from compact input rows, writing only to the GPU that owns the sequence."""
 
-    def local(queries, keys, values, pages, page_ids, kv_lens, offsets, num_seqs, writes):
+    use_direct = (
+        jax.default_backend() == "gpu"
+        and gpu_compute_capability() // 10 == 9
+        and q.dtype == kv_pages.dtype == jnp.bfloat16
+        and q.shape[-1] == kv_pages.shape[1] == 128
+    )
+
+    def local(queries, keys, values, pages, local_batch):
+        page_ids = local_batch.page_indices.array
+        kv_lens = local_batch.seq_lens.array
+        offsets = local_batch.cu_q_lens.array
+        num_seqs = local_batch.num_seqs
+        writes = local_batch.new_token_dests.array
         first_page = jax.lax.axis_index("expert") * pages.shape[0]
         page_count = pages.shape[0]
         page_size = pages.shape[1]
@@ -45,6 +58,26 @@ def token_local_paged_prefill(
         valid = (jnp.arange(writes.size) < offsets[num_seqs]) & (local_writes >= 0)
         valid &= local_writes < page_count * page_size
         pages = _append(pages, keys, values, local_writes, valid)
+        if use_direct:
+            rank_indices = page_ids - first_page
+            rank_indices = jnp.where((rank_indices >= 0) & (rank_indices < page_count), rank_indices, -1)
+            owned = valid.at[offsets[:-1]].get(mode="fill", fill_value=False, wrap_negative_indices=False)
+            lengths = jnp.where(owned, kv_lens, 0)
+            local_batch = replace(
+                local_batch,
+                page_indices=hax.named(rank_indices, local_batch.page_indices.axes),
+                seq_lens=hax.named(lengths, local_batch.seq_lens.axes),
+                new_token_dests=hax.named(jnp.where(valid, local_writes, -1), local_batch.new_token_dests.axes),
+            )
+            result, pages = ragged_paged_attention_append(
+                queries,
+                pages,
+                local_batch,
+                sm_scale=scale,
+                sliding_window=sliding_window,
+                implementation="gpu_prefill",
+            )
+            return jax.lax.psum_scatter(result, "expert", scatter_dimension=0, tiled=True), pages
         capacity = min(queries.shape[0], page_ids.shape[1] * page_size)
         row_offsets = jnp.arange(capacity)
 
@@ -72,11 +105,11 @@ def token_local_paged_prefill(
     rank_pages = P("expert")
     mapped = jax.shard_map(
         local,
-        in_specs=(P(), P(), P(), rank_pages, P(), P(), P(), P(), P()),
+        in_specs=(P(), P(), P(), rank_pages, P()),
         out_specs=(P(row_axes), rank_pages),
         check_vma=False,
     )
-    return mapped(q, k, v, kv_pages, indices, lengths, query_offsets, count, destinations)
+    return mapped(q, k, v, kv_pages, batch)
 
 
 def token_local_paged_decode(
