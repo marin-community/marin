@@ -20,7 +20,8 @@ trials:
   batch: X0307
   date: '2026-12-07'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0307
-  wandb: []
+  wandb:
+  - belay-X0307-seed0
   settings:
     attn_res_normalize_values: 'true'
   commit: 431f905d81
