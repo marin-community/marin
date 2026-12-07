@@ -47,11 +47,16 @@ CONVERTERS: tuple[tuple[Callable[[RawRow, ConversionContext], TaskSpec], dict[st
 )
 
 
-@pytest.mark.parametrize("convert,data", CONVERTERS, ids=("facts-grounding", "frontierscience-research", "olympiad-judged"))
+@pytest.mark.parametrize(
+    "convert,data",
+    CONVERTERS,
+    ids=("facts-grounding", "frontierscience-research", "olympiad-judged"),
+)
 def test_a_judged_script_grader_matches_the_local_backend(
     convert: Callable[[RawRow, ConversionContext], TaskSpec], data: dict[str, Any]
 ) -> None:
-    task = convert(RawRow("fixture-0", SOURCE, data), ConversionContext(inputs={}, grader_environment=GRADER_ENVIRONMENT))
+    context = ConversionContext(inputs={}, grader_environment=GRADER_ENVIRONMENT)
+    task = convert(RawRow("fixture-0", SOURCE, data), context)
     environment = grader_environment(task.grader)
     assert environment is not None
     spec = machine_spec(
