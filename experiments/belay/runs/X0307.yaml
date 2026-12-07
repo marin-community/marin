@@ -1,0 +1,13 @@
+experiment: X0307
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: AttnRes gates mix RMS-normalized sources
+    flags:
+    - --model-set
+    - attn_res_normalize_values=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
