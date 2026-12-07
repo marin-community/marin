@@ -1,0 +1,13 @@
+experiment: X0306
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: weightless per-head RMSNorm on MLA values
+    flags:
+    - --model-set
+    - mla_v_norm=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
