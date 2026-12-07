@@ -62,7 +62,6 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
 )
-from taskcompendium.runtime.environment import setup_command
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 
@@ -582,16 +581,17 @@ async def test_command_failure_classification_by_phase(
     expected,
 ):
     original_run = VerifyitImageMachine.run
-    preparation = setup_command("prepare-tests", timeout=None, user=None).argv
+    preparation = "prepare-tests"
     candidate = ("candidate-tests",)
     collecting = phase.startswith("collect")
 
     async def run(machine, command):
-        if command.argv == (candidate if phase == "candidate" or collecting else preparation):
+        is_preparation = command.argv[-1] == preparation
+        if is_preparation and phase != "preparation":
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+        if is_preparation or command.argv == candidate:
             reason = ExitReason.TIMED_OUT if exit_code is None and phase != "collect-unknown" else ExitReason.EXITED
             return Result(exit_code, b"command output", b"command failure", False, False, reason)
-        if command.argv == preparation:
-            return Result(0, b"", b"", False, False, ExitReason.EXITED)
         return await original_run(machine, command)
 
     monkeypatch.setattr(VerifyitImageMachine, "run", run)
@@ -599,7 +599,7 @@ async def test_command_failure_classification_by_phase(
         argv=candidate,
         reward=reward,
         placement=GraderMachine(
-            environment=GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("prepare-tests",)}),
+            environment=GRADER_ENVIRONMENT.model_copy(update={"setup_commands": (preparation,)}),
             collect=(VerifierCommand(argv=candidate),) if collecting else (),
         ),
     )
