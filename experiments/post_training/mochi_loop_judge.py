@@ -179,11 +179,7 @@ _SHARED_PROTOCOL = RecipePatch(
     ),
 )
 
-# LoopJudge is mounted on the Generator section; the launch derives the
-# durable trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
-# The control arm differs ONLY here — enabled=False. judge_masked_timeouts
-# stays explicit and off: the arms keep masked timeouts unjudged, as the
-# matched comparison in the design record requires.
+# The launch derives the trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
 _JUDGE_PATCH = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(
@@ -201,12 +197,8 @@ _JUDGE_PATCH = RecipePatch(
 # and 27% of POLARIS episodes ending on total_turn_timeout with 20-60k
 # unclosed-think tokens acting as negatives in mixed groups. A passing timeout
 # keeps its reward. This is a deliberate deviation from the audited runs,
-# which had no timeout masking. Consequence: masked rows carry zero loss mask
-# and leave the baseline, and the judge skips groups with excluded rows or
-# empty loss masks, so the judge arm judges only non-timeout failures; the two
-# arms still mask identically, so their comparison stays matched. Judging
-# masked timeouts is a separate lever (`loop_judge.judge_masked_timeouts`)
-# that both arms leave off here.
+# which had no timeout masking. Both arms exclude masked timeouts from the
+# baseline and keep them unjudged to preserve the matched comparison.
 _TIMEOUT_MASK = RecipePatch(
     generator=sections.Generator(
         error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),

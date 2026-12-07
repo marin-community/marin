@@ -594,21 +594,18 @@ set the job's `environment.task_sessions.remote_judge` session (`base_url` and
 translation. The launch also derives the trace root as
 `<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-**Which rows are judged:** each verified failure with a nonpositive raw outcome
-and an eligible loss mask, individually — including failures inside mixed
-pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
-judged (eval rows record verdicts without changing rewards).
+**Which rows are judged:** the judge checks verified failures with nonpositive
+raw outcomes and trainable tokens that count toward the group baseline. This
+includes failures in mixed pass/fail groups. During evaluation, the judge
+records verdicts and preserves the existing rewards.
 
-**Masked wall-clock timeouts:** `judge_masked_timeouts` (must be explicit
-whenever judging is enabled; off leaves the rows unjudged) also judges a
-failed `total_turn_timeout` that the run masks, when its record still carries a
-trainable transcript and the behavior logprobs the run requests. A flag
-un-masks that row: it restores the withheld loss mask, rejoins the group
-baseline like any eligible sample, and trains on the loop penalty applied to a
-zero task reward. An unflagged verdict, a fail-closed call, or an eval row
-leaves it exactly as masked as before. It requires `AgentTimeoutError` in
-`error_handling.mask_exceptions` and whole-trajectory projection; the driver
-rejects the other combinations.
+**Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
+enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
+rows with trainable transcripts and any required behavior logprobs. This requires
+`AgentTimeoutError` in `error_handling.mask_exceptions` and whole-trajectory
+projection. A flagged training verdict restores the loss mask, returns the row
+to the group baseline, and applies the loop penalty to its zero task reward.
+Clean verdicts, failed calls, and evaluation preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the

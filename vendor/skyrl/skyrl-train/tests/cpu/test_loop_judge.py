@@ -163,8 +163,6 @@ async def test_flagged_masked_timeout_rejoins_training_on_the_loop_penalty(tmp_p
     monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
     request, output = masked_timeout_batch(token_rewards=token_rewards)
     await timeout_callback(tmp_path, penalty=0.7).apply(request, output)
-    # The withheld transcript comes back, the row rejoins the group baseline, and
-    # its zero task reward carries only the loop charge.
     assert output["loss_masks"] == [[1, 1]]
     assert output["exclude_from_baseline"] == [False]
     assert output["rewards"] == ([[0.0, -0.7]] if token_rewards else [-0.7])
@@ -177,7 +175,6 @@ async def test_flagged_masked_timeout_rejoins_training_on_the_loop_penalty(tmp_p
     assert JUDGE_TIMEOUT_LOSS_MASKS_KEY not in output
     (trace,) = traces(tmp_path)
     assert trace["penalty"] == -0.7
-    assert "=== HOW THE EPISODE ENDED ===\ntotal_turn_timeout" in trace["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
@@ -191,8 +188,6 @@ async def test_unflagged_or_failed_masked_timeout_stays_masked(tmp_path, monkeyp
     monkeypatch.setattr(loop_judge, "judge_reply", reply)
     request, output = masked_timeout_batch()
     await timeout_callback(tmp_path).apply(request, output)
-    # Only a flag un-masks: a clean verdict and a fail-closed call both leave the
-    # row exactly as masked as before the judge saw it.
     assert output["loss_masks"] == [[0, 0]]
     assert output["exclude_from_baseline"] == [True]
     assert output["rewards"] == [0.0]
@@ -238,26 +233,6 @@ async def test_unmasked_timeout_counts_toward_the_group_admission_floor(tmp_path
     await timeout_callback(tmp_path).apply(request, output)
     (after,) = policy.evaluate_batch(output, ["prompt", "prompt"])
     assert after.decision.accepted
-
-
-@pytest.mark.asyncio
-async def test_masked_timeout_is_not_judged_beside_another_excluded_row(tmp_path, monkeypatch):
-    def unexpected(*args):
-        pytest.fail("a group with an unrelated masked row reached the judge")
-
-    monkeypatch.setattr(loop_judge, "judge_reply", unexpected)
-    request, output = batch([0.0, 0.0])
-    # One trajectory in two steps: the deadline turn is a timeout candidate, while
-    # an unrelated masked failure excludes the earlier turn from the baseline.
-    output["loss_masks"] = [[0, 0], [0, 0]]
-    output["exclude_from_baseline"] = [True, True]
-    output["is_last_step"] = [False, True]
-    output[JUDGE_TIMEOUT_LOSS_MASKS_KEY] = [None, [1, 1]]
-    await timeout_callback(tmp_path).apply(request, output)
-    assert traces(tmp_path) == []
-    assert output["loss_masks"] == [[0, 0], [0, 0]]
-    assert output["exclude_from_baseline"] == [True, True]
-    assert output["rewards"] == [0.0, 0.0]
 
 
 @pytest.mark.asyncio

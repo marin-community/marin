@@ -439,7 +439,7 @@ class LoopJudgeCallback:
     def _unmask_timeout(self, output: TrajectoryBatch, last: int, mask: list[int]) -> None:
         """Restore a judged timeout's trainable transcript and rejoin the group baseline.
 
-        The row keeps zero task credit, so it trains on the loop penalty alone.
+        Projection already zeroed the task reward, so the row trains on the loop penalty alone.
         """
         if any(output["loss_masks"][last]):
             raise ValueError("a masked timeout already carries trainable tokens")
@@ -450,8 +450,6 @@ class LoopJudgeCallback:
             raise ValueError("un-masking a judged timeout requires baseline exclusions")
         output["loss_masks"][last] = list(mask)
         excluded[last] = False
-        reward = NormalizedReward.from_output(output["rewards"][last])
-        output["rewards"][last] = replace(reward, values=(0.0,) * len(reward.values)).to_output()
 
     def _trajectory_trace(
         self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]
