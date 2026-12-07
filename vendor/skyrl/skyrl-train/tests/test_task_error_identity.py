@@ -327,33 +327,40 @@ def test_failed_wall_clock_timeout_masks_through_existing_config():
 
 def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     handling = _opted_in_error_handling(masked=True)
-    logprobs_required = OmegaConf.create({"sampling_params": {"logprobs": 0}, "apply_overlong_filtering": False})
+    judgment = {"enabled": True, "judge_masked_timeouts": True}
+    logprobs_required = OmegaConf.create(
+        {
+            "sampling_params": {"logprobs": 0},
+            "apply_overlong_filtering": False,
+            "loop_judge": judgment,
+        }
+    )
+    config = OmegaConf.create(
+        {"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False, "loop_judge": judgment}
+    )
 
-    def project(rollout, *, config=None, error_handling=handling):
-        projection = WholeTaskProjection(
-            config or _projection_config(),
-            EvidenceTokenizer(),
-            error_handling=error_handling,
-            judge_masked_timeouts=True,
-        )
+    def project(rollout, *, runner_config=config, error_handling=handling):
+        projection = WholeTaskProjection(runner_config, EvidenceTokenizer(), error_handling=error_handling)
         request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
         return _attached_project(projection, [rollout], request)
 
-    def masks(rollout, *, config=None, error_handling=handling):
-        return project(rollout, config=config, error_handling=error_handling)[JUDGE_TIMEOUT_LOSS_MASKS_KEY]
+    def masks(rollout, *, runner_config=config, error_handling=handling):
+        return project(rollout, runner_config=runner_config, error_handling=error_handling)[
+            JUDGE_TIMEOUT_LOSS_MASKS_KEY
+        ]
 
     batch = project(_timeout_rollout("total_turn_timeout", 0.0))
     # The transcript stays withheld until a verdict restores it, and the row
-    # still leaves the baseline exactly as today.
+    # still leaves the baseline.
     assert batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] == [[1, 1]]
     assert batch["loss_masks"] == [[0, 0]]
     assert batch["exclude_from_baseline"] == [True]
     # A preserved behavior logprob per response token is part of the opt-in.
     preserved = replace(_timeout_rollout("total_turn_timeout", 0.0), logprobs=(-0.1, -0.2))
-    assert masks(preserved, config=logprobs_required) == [[1, 1]]
+    assert masks(preserved, runner_config=logprobs_required) == [[1, 1]]
     # Every condition that leaves the row without a usable masked transcript keeps
     # it out of the judge's reach.
-    assert masks(_timeout_rollout("total_turn_timeout", 0.0), config=logprobs_required) == [None]
+    assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [None]
     assert masks(replace(_timeout_rollout("total_turn_timeout", 0.0), loss_mask=(0, 0))) == [None]
     assert masks(_timeout_rollout("repeat_stall", 0.0)) == [None]
     assert masks(_timeout_rollout("total_turn_timeout", 1.0)) == [None]

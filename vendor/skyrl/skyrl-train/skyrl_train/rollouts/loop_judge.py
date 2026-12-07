@@ -74,6 +74,34 @@ class LoopJudgeConfig:
         return config
 
 
+def _eligible_groups(
+    output: TrajectoryBatch,
+    raw: list[float],
+    excluded: list[bool],
+    timeout_masks: list[list[int] | None] | None,
+) -> list[list[int]]:
+    """Return the groups whose final row is a verified failure this run may judge."""
+    verifications = output["verification_results"]
+    eligible = []
+    for group in shaping_groups(output.get("is_last_step"), len(raw)):
+        last = group[-1]
+        result = verifications[last]
+        if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
+            continue
+        if raw[last] > 0:
+            continue
+        timeout_mask = None if timeout_masks is None else timeout_masks[last]
+        if timeout_mask is not None and excluded[last]:
+            # A masked wall-clock timeout is judged through the transcript the
+            # verdict may restore; the rest of its group must stay eligible.
+            if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
+                continue
+        elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
+            continue
+        eligible.append(group)
+    return eligible
+
+
 def judge_context(
     task: str,
     messages: list[dict[str, Any]],
@@ -235,6 +263,23 @@ class _JudgeFailure(Exception):
 FAIL_CLOSED_TRANSPORT = "transport"
 FAIL_CLOSED_PARSE = "parse"
 
+_CALL_METRICS = (
+    "calls",
+    "flags",
+    "fail_closed",
+    "fail_closed_transport",
+    "fail_closed_parse",
+    "latency_total",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "penalty_total",
+    FLOOR_CLIPPED_DELTA,
+    "timeouts_judged",
+    "timeouts_flagged",
+    "timeouts_unmasked",
+)
+
 
 def _judge_failure_cause(exception: Exception) -> str:
     """Classify a judge_reply failure as delivery (transport) or reply (parse).
@@ -347,44 +392,15 @@ class LoopJudgeCallback:
         timeout_masks = output.get(JUDGE_TIMEOUT_LOSS_MASKS_KEY)
         if timeout_masks is not None and len(timeout_masks) != size:
             raise ValueError("judge timeout masks must have one entry per generated row")
-        verifications = output["verification_results"]
-        eligible = []
-        for group in shaping_groups(output.get("is_last_step"), size):
-            last = group[-1]
-            result = verifications[last]
-            if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
-                continue
-            if raw[last] > 0:
-                continue
-            timeout_mask = None if timeout_masks is None else timeout_masks[last]
-            if timeout_mask is not None and excluded[last]:
-                # A masked wall-clock timeout is judged through the transcript the
-                # verdict may restore; the rest of its group must stay eligible.
-                if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
-                    continue
-            elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
-                continue
-            eligible.append(group)
         metrics = output.get("rollout_metrics") or {}
         output["rollout_metrics"] = metrics
-        for name in (
-            "calls",
-            "flags",
-            "fail_closed",
-            "fail_closed_transport",
-            "fail_closed_parse",
-            "latency_total",
-            "prompt_tokens",
-            "completion_tokens",
-            "total_tokens",
-            "penalty_total",
-            FLOOR_CLIPPED_DELTA,
-            "timeouts_judged",
-            "timeouts_flagged",
-            "timeouts_unmasked",
-        ):
-            metrics[METRIC_PREFIX + name] = 0.0
-        await asyncio.gather(*(self._judge(request, output, group) for group in eligible))
+        metrics.update({METRIC_PREFIX + name: 0.0 for name in _CALL_METRICS})
+        await asyncio.gather(
+            *(
+                self._judge(request, output, group)
+                for group in _eligible_groups(output, raw, excluded, timeout_masks)
+            )
+        )
         if output.get("reward_shaping_components") is not None:
             refresh_trajectory_reward_shaping_metrics(output)
         if timeout_masks is not None:
@@ -421,11 +437,9 @@ class LoopJudgeCallback:
         return None if masks is None else masks[last]
 
     def _unmask_timeout(self, output: TrajectoryBatch, last: int, mask: list[int]) -> None:
-        """Return a judged timeout to training: restore its tokens and rejoin the baseline.
+        """Restore a judged timeout's trainable transcript and rejoin the group baseline.
 
-        The projection withholds the transcript's loss mask so an unjudged timeout
-        stays exactly as masked as before; the verdict restores it. Task credit
-        stays zero, so the row trains on the loop penalty alone.
+        The row keeps zero task credit, so it trains on the loop penalty alone.
         """
         if any(output["loss_masks"][last]):
             raise ValueError("a masked timeout already carries trainable tokens")

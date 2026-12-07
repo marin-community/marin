@@ -157,6 +157,12 @@ def _judge_timeout_loss_masks(
     ]
 
 
+def masked_timeout_judging_enabled(runner_config: DictConfig) -> bool:
+    """Return whether the run judges masked wall-clock timeouts."""
+    judge = runner_config.get("loop_judge") or {}
+    return bool(judge.get("enabled", False)) and bool(judge.get("judge_masked_timeouts", False))
+
+
 def _failure_policy(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
@@ -341,8 +347,6 @@ class WholeTaskProjection:
     runner_config: DictConfig
     tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
-    judge_masked_timeouts: bool = False
-    "Emit the restore mask of each masked wall-clock timeout the loop judge may un-mask."
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
         required = logprobs_requested(request, self.runner_config)
@@ -351,7 +355,7 @@ class WholeTaskProjection:
         ]
         judge_masks = (
             _judge_timeout_loss_masks(rollouts, self.error_handling, logprobs_required=required)
-            if self.judge_masked_timeouts
+            if masked_timeout_judging_enabled(self.runner_config)
             else None
         )
         classes = [row.metadata.metric_class for row in request.rows]
@@ -383,8 +387,6 @@ class StepTaskProjection:
     runner_config: DictConfig
     tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
-    judge_masked_timeouts: bool = False
-    "Emit the restore mask of each masked wall-clock timeout the loop judge may un-mask."
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
         trajectory_ids = request.trajectory_ids
@@ -420,21 +422,7 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        judge_masks = (
-            _judge_timeout_loss_masks(samples, self.error_handling, logprobs_required=required)
-            if self.judge_masked_timeouts
-            else None
-        )
-        batch = _training_batch(
-            samples,
-            decisions,
-            required,
-            self.runner_config,
-            self.tokenizer,
-            classes,
-            metrics,
-            judge_timeout_loss_masks=judge_masks,
-        )
+        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
         _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
