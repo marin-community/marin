@@ -127,10 +127,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "Converted from nvidia/Nemotron-RL-litmus-bench-v0.2 train.jsonl with pinned NeMo scorer. "
-                    "An Atlas v2 qc-drop of the upstream pool dropped 31 defective tasks from 47,118, and its "
-                    "post-drop 100-task Sample QC panel recorded a Good verdict (0.09 issue rate). "
-                    "This source still converts the pinned upstream train.jsonl, so the repaired 47,087-task "
-                    "parquet is not its training input and carries no QC verdict for this source."
+                    "The source reads the 47,118-task upstream pool; the Atlas v2 qc-dropped 47,087-task "
+                    "release is a separate cohort and is not its input."
                 ),
             ),
             config=CurationRecipe(
