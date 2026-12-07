@@ -127,9 +127,13 @@ def scale_with_okls(
     if impl == "kernel":
         from experiments.grug.fast_track.okls_kernel import okls_directions
 
+        import os
+
+        # okls_bench only (wrong results): OKLS_KERNEL_ABLATE=root,warm skips those parts to time them
+        ablate = tuple(a for a in os.environ.get("OKLS_KERNEL_ABLATE", "").split(",") if a)
         return okls_directions(beta1=beta1, beta2=beta2, eps=eps, norm=norm, root="exact" if exact_root else "cans",
                                mm=mm, refresh_every=refresh_every, expert_axis="expert",
-                               exclude_axes=("replica_dcn",))
+                               exclude_axes=("replica_dcn",), ablate=ablate)
     if mm != "highest" or refresh_every != 1:
         raise ValueError("mm and refresh_every need impl=kernel")
     root = _exact_inv_sqrt if exact_root else scaled_cans_coupled_ns

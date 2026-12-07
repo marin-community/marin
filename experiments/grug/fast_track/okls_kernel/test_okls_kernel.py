@@ -250,3 +250,30 @@ def test_bench_modes_agree():
     for mode in ("per_leaf", "bucketed"):
         r = bench(shapes, mode, 2, **kw, mm="highest", refresh_every=1)
         assert r["finite"] and r["ms_median"] > 0 and r["matrices"] == 2 + 2 + 3
+
+
+def test_waiting_rows_need_no_mask():
+    """A waiting matrix (zero gradient so far) and a padding row keep S = 0 and D = 0 with finite roots, and the
+    live rows are unaffected (no masking pass in the update)."""
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    rows, m, n = 3, 6, 10
+    f = Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    mom = jnp.zeros((rows, m, n))
+    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=cans_inv_sqrt)
+    assert np.all(np.isfinite(np.asarray(cans_inv_sqrt(jnp.zeros((2, 5, 5))))))
+    for count in range(1, 4):
+        g = jax.random.normal(jax.random.key(count), (rows, m, n)).at[1].set(0.0)
+        d, mom, f = jax.jit(lambda c, gg, mm, ff: okls_update(c, gg, mm, ff, **kw))(jnp.int32(count), g, mom, f)
+        assert np.all(np.isfinite(np.asarray(d))) and all(np.all(np.isfinite(np.asarray(x))) for x in f)
+        assert np.all(np.asarray(d[1]) == 0) and np.all(np.asarray(f.s_a[1]) == 0) and np.all(np.asarray(f.s_b[1]) == 0)
+        assert np.all(np.asarray(mom[1]) == 0) and np.linalg.norm(np.asarray(d[0])) > 0
+
+
+def test_ablate_validates():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, ablate=("nope",)).update(_tree(jax.random.key(0)),
+                                                                                okls_directions(beta1=B1, beta2=B2, eps=EPS).init(_tree(jax.random.key(0))))

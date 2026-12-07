@@ -79,9 +79,21 @@ def _refresh(count, s_a, s_b, p_a, p_b, root, k: int):
     return jax.lax.cond(count % k == 0, lambda: (root(s_a), root(s_b)), lambda: (p_a, p_b))
 
 
+ABLATIONS = ("warm", "ema", "root", "dir")
+
+
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
-                refresh_every: int = 1):
-    """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32."""
+                refresh_every: int = 1, ablate: tuple = ()):
+    """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32.
+
+    A matrix still waiting for its first nonzero gradient (and a padding row) keeps S = 0 without any masking pass:
+    its eps term is dropped (``live``), its G P_b terms are 0, its roots are finite (``cans_inv_sqrt`` floors the
+    scale), and its D = P_a 0 P_b = 0.
+
+    ``ablate`` (benchmarks only; wrong results): skip a part to time it: ``warm`` the warm-start branch, ``ema`` the
+    factor update, ``root`` the roots, ``dir`` the direction GEMMs."""
+    if any(a not in ABLATIONS for a in ablate):
+        raise ValueError(f"ablate must be in {ABLATIONS}, got {ablate}")
     if g.ndim != 3:
         raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
     dot = matmul_fn(mm)
@@ -95,27 +107,32 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
         fresh = warm_start(g, eps, root, dot)
         return Factors(*(jnp.where(start, a, b) for a, b in zip(fresh, f, strict=True)))
 
-    with jax.named_scope("okls_warm"):
-        f = jax.lax.cond(jnp.any(start), warm, lambda: f)
+    if "warm" not in ablate:
+        with jax.named_scope("okls_warm"):
+            f = jax.lax.cond(jnp.any(start), warm, lambda: f)
+    live = (~(unset & ~start)).astype(jnp.float32)  # 0 while still waiting: S stays exactly 0
     mom = beta1 * mom.astype(jnp.float32) + (1.0 - beta1) * g
     nest = (1.0 - beta1) * g + beta1 * mom
     with jax.named_scope("okls_ema"):
-        gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
-        s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
-        s_a = add_diag(0.5 * (s_a + t(s_a)), eps)
-        s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
-        s_b = add_diag(0.5 * (s_b + t(s_b)), eps)
+        if "ema" in ablate:
+            s_a, s_b = f.s_a, f.s_b
+        else:
+            gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
+            s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
+            s_a = add_diag(0.5 * (s_a + t(s_a)), eps * live[..., 0, 0])
+            s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
+            s_b = add_diag(0.5 * (s_b + t(s_b)), eps * live[..., 0, 0])
     with jax.named_scope("okls_root"):
-        if refresh_every == 1:
+        if "root" in ablate:
+            p_a, p_b = f.p_a, f.p_b
+        elif refresh_every == 1:
             p_a, p_b = root(s_a), root(s_b)
         else:
             # a matrix that warm-started this step keeps its warm-start roots (of S_0) until the next refresh
             p_a, p_b = _refresh(count, s_a, s_b, f.p_a, f.p_b, root, refresh_every)
     with jax.named_scope("okls_dir"):
-        d = dot(dot(p_a, nest), p_b)
-    wait = unset & ~start  # no nonzero gradient yet: keep the factors unset
-    zero = lambda x: jnp.where(wait, jnp.zeros_like(x), x)  # noqa: E731
-    return zero(d), mom, Factors(zero(s_a), zero(s_b), zero(p_a), zero(p_b))
+        d = nest if "dir" in ablate else dot(dot(p_a, nest), p_b)
+    return d, mom, Factors(s_a, s_b, p_a, p_b)
 
 
-__all__ = ["MM_MODES", "Factors", "add_diag", "matmul_fn", "okls_update", "warm_start"]
+__all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "matmul_fn", "okls_update", "warm_start"]

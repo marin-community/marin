@@ -98,7 +98,9 @@ def _estimate_max_eigenvalue(a):
 def cans_inv_sqrt(s):
     """S^-1/2 of SPD ``s`` (batched): the release's 10-step coupled Newton-Schulz with CANS polynomials."""
     s = s.astype(jnp.float32)
-    lmax = _estimate_max_eigenvalue(s) * 1.01
+    # floored: an all-zero factor (a matrix still waiting for its first nonzero gradient, a padding row) then gives
+    # finite roots (eigenvalue 0 is inside the iteration's scaled range) instead of 0/0
+    lmax = jnp.maximum(_estimate_max_eigenvalue(s) * 1.01, 1e-30)
     y = s * (_S_Y[0] / lmax)[..., None, None]
     z = _add_diag(y * _Z_SCALE_0, _Z_DIAG_ADD_0)
     yh = y.astype(jnp.float16)

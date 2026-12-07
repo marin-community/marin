@@ -63,7 +63,7 @@ def cell_extras(cell: str) -> tuple[str, tuple[str, ...]]:
 def build(cell: str, rung: str, steps: int):
     from experiments.belay_loop.speedrun_arm import build_config, detect_hardware, fit_hardware
 
-    name, extra = cell_extras(cell)
+    name, extra = cell_extras(cell.partition("!")[0])
     config, _ = build_config(RUNG_VARIANT[rung], 408, steps, f"oklsbench-{re.sub(r'[^a-z0-9]+', '-', name)}",
                              f"/tmp/okls-bench/{name}", rung, extra)
     kind, _ = detect_hardware()
@@ -113,6 +113,7 @@ def summarize_trace(trace_dir: str, calls: int) -> dict:
             by_scope[scope] += dur
         lines[line.name] = {
             "events": n,
+            "events_per_call": n / calls,
             "busy_ms_per_call": busy / 1e6 / calls,
             "by_scope_ms_per_call": {k: v / 1e6 / calls for k, v in by_scope.most_common()},
             "top_ops_ms_per_call": [(k, round(v / 1e6 / calls, 3)) for k, v in by_op.most_common(25)],
@@ -131,7 +132,14 @@ def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
 
     config, kind = build(cell, rung, steps)
     trainer = config.trainer.trainer
-    optimizer = config.optimizer.build(steps)
+    # ``cell!root,warm``: the kernel skips those parts (OKLS_KERNEL_ABLATE, read when the optimizer is built), to time
+    # each part by difference; such cells give wrong directions.
+    ablate = cell.partition("!")[2]
+    os.environ["OKLS_KERNEL_ABLATE"] = ablate
+    try:
+        optimizer = config.optimizer.build(steps)
+    finally:
+        os.environ.pop("OKLS_KERNEL_ABLATE", None)
     mesh = compact_grug_mesh(expert_axis_size=config.trainer.expert_axis_size,
                              replica_axis_size=config.trainer.replica_axis_size)
     out = {"cell": cell, "hardware": kind, "mesh": {k: int(v) for k, v in mesh.shape.items()}}
@@ -173,6 +181,7 @@ def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
         finite = jax.tree.map(lambda u: jnp.all(jnp.isfinite(u)) if jnp.issubdtype(u.dtype, jnp.floating) else True,
                               upd)
         out["update_finite"] = bool(all(bool(x) for x in jax.tree.leaves(finite)))
+        out["ablate"] = ablate
         if profile:
             trace_dir = str(run_dir() / f"trace-{re.sub(r'[^a-z0-9]+', '-', cell)}")
             jax.profiler.start_trace(trace_dir)
