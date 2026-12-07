@@ -10,14 +10,14 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.cutlass_kernel_cache import gpu_compute_capability
+from levanter.grug.attention._fa4_cute_paged import hopper_paged_prefill_available
 from levanter.grug.attention._token_local import token_local_paged_prefill
 from levanter.inference.page_table import PageBatchInfo
 
 
 @pytest.mark.parametrize("window", [None, 2])
 def test_hopper_prefill_reads_and_appends_on_the_owning_rank(window):
-    if jax.default_backend() != "gpu" or len(jax.devices()) < 2 or gpu_compute_capability() // 10 != 9:
+    if not hopper_paged_prefill_available() or len(jax.devices()) < 2:
         pytest.skip("The rank-local page translation test requires two Hopper GPUs")
     pytest.importorskip("cutlass.jax")
 

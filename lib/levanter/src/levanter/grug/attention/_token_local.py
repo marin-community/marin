@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
-from levanter.cutlass_kernel_cache import gpu_compute_capability
+from levanter.grug.attention._fa4_cute_paged import hopper_paged_prefill_available
 from levanter.grug.attention._paged_gpu import _gpu_paged_prefill_sequence, gpu_paged_attention
 from levanter.inference.page_table import PageBatchInfo
 from levanter.layers.kv_cache import interleave_kv
@@ -39,8 +39,7 @@ def token_local_paged_prefill(
     """Prefill from compact input rows, writing only to the GPU that owns the sequence."""
 
     use_direct = (
-        jax.default_backend() == "gpu"
-        and gpu_compute_capability() // 10 == 9
+        hopper_paged_prefill_available()
         and q.dtype == kv_pages.dtype == jnp.bfloat16
         and q.shape[-1] == kv_pages.shape[1] == 128
     )
