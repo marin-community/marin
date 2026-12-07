@@ -983,13 +983,18 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
+                version="2026.12.07.1",
+                repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-taco-built-image",
+                revision="sha256:c64e9580bfc7a3bf9dea7e7263769035c8bb40e0586751704114cb14794e8d66",
+                expected_rows=5092,
+                url=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "tasktrove-tasktrove-taco-built-image/"
+                    "a6f06675-9bf4-4307-81fd-9ba1818eb40f/tasks.parquet"
+                ),
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1002,6 +1007,20 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (24/5,116 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-tasktrove-taco-built-image/sample/"
+                        "8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet"
+                    ),
+                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
                     "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
@@ -1011,8 +1030,9 @@ def sources() -> list[RlDataSource]:
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
+                    "Repaired via Atlas v2 qc-drop across 2 passes: 24 defective tasks dropped from the "
+                    "5,116-task built-image pool, leaving 5,092 tasks. Post-drop 100-task Sample QC "
+                    "improved from 0.130 (Some issues) -> 0.110 -> 0.080 (Good, 92/100 good)."
                 ),
             ),
         ),
