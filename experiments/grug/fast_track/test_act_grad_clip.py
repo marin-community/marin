@@ -241,7 +241,8 @@ def test_stats_find_the_planted_token():
 
     norms = {"blk00": jnp.ones((4, 6)), "final": jnp.ones((4, 6)).at[2, 3].set(40.0).at[0, 1].set(5.0)}
     tokens = jnp.arange(24, dtype=jnp.int32).reshape(4, 6)
-    stats = _act_grad_clip_stats(norms, 2.0, tokens)
+    with jax.set_mesh(_mesh()):  # the train step always runs under its mesh
+        stats = _act_grad_clip_stats(norms, 2.0, tokens)
     assert float(stats["blk00/frac_clipped"]) == 0.0 and float(stats["blk00/clipped_scale"]) == 1.0
     tau = 2.0 * math.sqrt((22 + 40**2 + 25) / 24)
     assert float(stats["final/frac_clipped"]) == pytest.approx(1 / 24)
@@ -259,9 +260,11 @@ def test_microbatch_merge_offsets_rows_and_takes_maxima():
     from experiments.grug.fast_track.train import _act_grad_clip_merge, _act_grad_clip_stats
 
     tokens = jnp.arange(12, dtype=jnp.int32).reshape(2, 6)
-    first = _act_grad_clip_stats({"final": jnp.ones((2, 6)).at[1, 2].set(9.0)}, 2.0, tokens)
-    second = _act_grad_clip_stats({"final": jnp.ones((2, 6)).at[0, 4].set(30.0)}, 2.0, tokens + 100)
-    merged = _act_grad_clip_merge(jax.tree.map(lambda a, b: jnp.stack([a, b]), first, second), rows_per_microbatch=2)
+    with jax.set_mesh(_mesh()):
+        first = _act_grad_clip_stats({"final": jnp.ones((2, 6)).at[1, 2].set(9.0)}, 2.0, tokens)
+        second = _act_grad_clip_stats({"final": jnp.ones((2, 6)).at[0, 4].set(30.0)}, 2.0, tokens + 100)
+        stacked = jax.tree.map(lambda a, b: jnp.stack([a, b]), first, second)
+        merged = _act_grad_clip_merge(stacked, rows_per_microbatch=2)
     assert float(merged["final/max_ratio"]) == pytest.approx(float(second["final/max_ratio"]))
     assert float(merged["final/frac_clipped"]) == pytest.approx(
         (float(first["final/frac_clipped"]) + float(second["final/frac_clipped"])) / 2

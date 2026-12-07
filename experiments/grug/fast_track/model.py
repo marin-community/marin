@@ -2414,8 +2414,8 @@ def act_grad_clip(h: Float[Array, "B S D"], probe: Float[Array, "B S"], k: float
 
 
 def _act_grad_clip_fwd(h, probe, k):
-    del probe, k
-    return h, None
+    del k
+    return h, probe  # a [B, S] zeros probe: its sharding is the one the norms must come back in
 
 
 def act_grad_clip_scale(norm: jax.Array, k: float) -> jax.Array:
@@ -2425,10 +2425,14 @@ def act_grad_clip_scale(norm: jax.Array, k: float) -> jax.Array:
     return jnp.where(norm > tau, tau / jnp.where(norm > 0, norm, 1.0), 1.0)
 
 
-def _act_grad_clip_bwd(k, _, g):
+def _act_grad_clip_bwd(k, probe, g):
     g32 = g.astype(jnp.float32)
     norm = jnp.sqrt(jnp.sum(jnp.square(g32), axis=-1))
     scale = act_grad_clip_scale(norm, k)
+    # The probe's cotangent must have the probe's type, sharding included; the norms follow g's batch sharding.
+    spec = _partition_spec_of(probe)
+    if spec is not None and not get_abstract_mesh().empty:
+        norm = reshard(norm, spec)
     return (g32 * scale[..., None]).astype(g.dtype), norm
 
 
