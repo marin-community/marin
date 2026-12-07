@@ -4,7 +4,7 @@ name: AttnRes one block per two layers
 category: Depth connections
 summary: 'Track: Ladder'
 source: intake
-status: approved
+status: running
 track: competitive-d512
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7467978859
@@ -12,3 +12,17 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - d4517abbdaab2fd4824a2563678fbb59e815e016
+trials:
+- id: t001
+  variant: AttnRes blocks of 2 layers (3/4/6/8 blocks)
+  rung: competitive-d512
+  protocol: equal_steps
+  batch: X0304
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0304
+  wandb: []
+  settings:
+    attn_res_two_layer_blocks: 'true'
+  commit: 08170fed38
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
