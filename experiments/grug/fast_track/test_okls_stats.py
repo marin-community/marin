@@ -54,6 +54,13 @@ def test_matrix_stats_match_numpy():
             np.testing.assert_allclose(np.ravel(st["srank"])[i], _srank_np(p_a @ mom @ p_b), rtol=5e-2)
             np.testing.assert_allclose(np.ravel(st["srank_mom"])[i], _srank_np(mom), rtol=5e-2)
             assert np.ravel(st["unset"])[i] == 0
+            w = np.linalg.eigvalsh(s_a)
+            # power iterations approach lambda_max from below
+            cond, true = np.ravel(st["cond_a"])[i], w.max() / w.min()
+            assert 0.8 * true <= cond <= 1.01 * true, (cond, true)
+            fm, true = np.ravel(st["floor_min_a"])[i], eps / (1 - beta2) / w.min()
+            assert 0.8 * true <= fm <= 1.01 * true, (fm, true)
+            assert np.ravel(st["over_a"])[i] >= 0.999
 
 
 def test_cans_residual_and_orthogonal_srank():
@@ -75,7 +82,8 @@ def test_summarize_and_names():
     assert path_name(".blocks[3].attn.w_o") == "blocks.3.attn.w_o"
     assert path_name("bucket_256x512_3") == "bucket_256x512_3"
     one = {k: np.array([1.0, 3.0]) for k in ("scale_a", "scale_b", "floor_a", "floor_b", "top_a", "top_b",
-                                             "resid_a", "resid_b", "srank", "srank_mom")}
+                                             "resid_a", "resid_b", "srank", "srank_mom", "cond_a", "cond_b", "over_a", "over_b",
+                                             "floor_min_a", "floor_min_b")}
     one["unset"] = np.array([0.0, 0.0])
     other = {k: np.array([5.0]) for k in one}
     other["unset"] = np.array([1.0])  # skipped in every stat but unset_frac

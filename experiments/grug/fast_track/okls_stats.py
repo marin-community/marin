@@ -11,6 +11,9 @@ roots are the CANS roots of the stored factors, both from the last update):
 - ``floor``: the accumulated diagonal term eps/(1 - beta2) as a fraction of tr(S)/d. Near 1 or above, S is mostly
   eps*I: OKLS no longer whitens and its direction is the raw momentum's;
 - ``top``: the max-eigenvalue bound CANS scales by, over tr(S)/d (a spread proxy; d at most);
+- ``cond``: lambda_max(S) * lambda_max(P)^2 = lambda_max / lambda_min (power iterations; exact for an exact root), the
+  spectrum the root iteration must cover (W&B: log10, median / p95 / max); ``over``: the CANS bound / lambda_max;
+  ``floor_min``: eps/(1 - beta2) over lambda_min (above 1: eps sets the smallest eigenvalues);
 - ``resid``: the CANS residual |P S P - I|_F / sqrt(d) (0 for an exact root);
 - ``srank``: stable rank |D|_F^2 / (sigma_1(D)^2 min(m, n)) of D = P_a M P_b (1 for an orthogonal matrix such as
   Muon's direction), and ``srank_mom`` the same for M itself: the whitening OKLS adds is srank / srank_mom.
@@ -61,7 +64,12 @@ def matrix_stats(f: OKLSFactors, eps: float, beta2: float) -> dict:
         safe = jnp.maximum(mean, 1e-38)
         out[f"scale_{side}"] = mean
         out[f"floor_{side}"] = (eps / (1.0 - beta2)) / safe
-        out[f"top_{side}"] = _estimate_max_eigenvalue(s) / safe
+        bound = _estimate_max_eigenvalue(s)
+        out[f"top_{side}"] = bound / safe
+        lmax, pmax = _sigma1(s), _sigma1(p)  # lambda_max(S); lambda_max(P) = lambda_min(S)^-1/2 for an exact root
+        out[f"cond_{side}"] = lmax * jnp.square(pmax)  # lambda_max / lambda_min: what the root iteration must cover
+        out[f"over_{side}"] = bound / jnp.maximum(lmax, 1e-38)  # how far the CANS scale bound overshoots lambda_max
+        out[f"floor_min_{side}"] = (eps / (1.0 - beta2)) * jnp.square(pmax)  # eps term / lambda_min
         r = _mm(_mm(p, s), p) - jnp.eye(d, dtype=jnp.float32)
         out[f"resid_{side}"] = jnp.sqrt(jnp.sum(jnp.square(r), axis=(-2, -1)) / d)
     mom = f.momentum.astype(jnp.float32)
@@ -95,6 +103,13 @@ def summarize(names: list[str], stats: list[dict]) -> dict:
             out[prefix + f"floor_{side}"] = float(np.mean(acc[f"floor_{side}"]))
             out[prefix + f"floor_{side}_max"] = float(np.max(acc[f"floor_{side}"]))
             out[prefix + f"top_{side}"] = float(np.median(acc[f"top_{side}"]))
+            cond = np.log10(np.maximum(np.asarray(acc[f"cond_{side}"]), 1.0))
+            out[prefix + f"log10_cond_{side}"] = float(np.median(cond))
+            out[prefix + f"log10_cond_{side}_p95"] = float(np.percentile(cond, 95))
+            out[prefix + f"log10_cond_{side}_max"] = float(np.max(cond))
+            out[prefix + f"over_{side}"] = float(np.median(acc[f"over_{side}"]))
+            out[prefix + f"floor_min_{side}"] = float(np.median(acc[f"floor_min_{side}"]))
+            out[prefix + f"floor_min_{side}_max"] = float(np.max(acc[f"floor_min_{side}"]))
             out[prefix + f"resid_{side}"] = float(np.mean(acc[f"resid_{side}"]))
             out[prefix + f"resid_{side}_max"] = float(np.max(acc[f"resid_{side}"]))
         out[prefix + "srank"] = float(np.mean(acc["srank"]))
@@ -145,6 +160,7 @@ def _local_stats(f: OKLSFactors, eps: float, beta2: float) -> dict:
     full = tuple(specs.s_a) + (None,) * (f.s_a.ndim - len(tuple(specs.s_a)))
     batch = PartitionSpec(*full[:-2])
     keys = ("scale_a", "floor_a", "top_a", "resid_a", "scale_b", "floor_b", "top_b", "resid_b", "srank", "srank_mom",
+            "cond_a", "over_a", "floor_min_a", "cond_b", "over_b", "floor_min_b",
             "unset")
     run = shard_map(lambda ff: matrix_stats(ff, eps, beta2), mesh=mesh, in_specs=(specs,),
                     out_specs={k: batch for k in keys}, check_vma=False)
