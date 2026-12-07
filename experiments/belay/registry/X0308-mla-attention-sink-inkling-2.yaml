@@ -4,7 +4,7 @@ name: MLA attention sink (Inkling 2)
 category: Attention variants
 summary: This idea was drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7472943524
@@ -12,3 +12,16 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - 1988250e8ee519f27ef6a239c3af1d9b26bff0a5
+trials:
+- id: t001
+  variant: per-head zero-init sink logit on MLA softmax
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0308
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0308
+  wandb: []
+  settings:
+    mla_attn_sink: 'true'
+  commit: 29959ea5bb
+  priority: interactive
