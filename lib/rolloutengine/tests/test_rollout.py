@@ -54,6 +54,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.script_judge_service import SCRIPT_JUDGE_BASE_URL
 from taskcompendium.runtime.shell import ShellToolConfig
 from verifyit.grade import grade as verifyit_grade
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -250,6 +251,56 @@ class RecordingShellSimFactory(DockerMachineFactory):
         machine = await FixtureImageFactory().create(spec)
         self.machines.append(machine)
         return machine
+
+
+class IdleHttpProcess:
+    """A relay transport with a ready listener and no incoming judge requests."""
+
+    def __init__(self):
+        self.ready = b'{"type":"ready","port":8765}\n'
+        self.closed = asyncio.Event()
+
+    async def read(self, max_bytes):
+        if self.ready:
+            data, self.ready = self.ready[:max_bytes], self.ready[max_bytes:]
+            return data
+        await self.closed.wait()
+        return b""
+
+    async def write(self, data):
+        raise AssertionError("This grader checks connection binding without making judge requests")
+
+    async def wait_result(self):
+        await self.closed.wait()
+        return Result(0, b"", b"", False, False, ExitReason.EXITED)
+
+    async def close(self):
+        self.closed.set()
+
+
+@dataclass
+class RelayMachine:
+    machine: Machine
+
+    async def run(self, command):
+        return await self.machine.run(command)
+
+    async def upload(self, source, target):
+        await self.machine.upload(source, target)
+
+    async def download(self, source, target):
+        await self.machine.download(source, target)
+
+    async def open_process(self, command):
+        return IdleHttpProcess()
+
+    async def close(self):
+        await self.machine.close()
+
+
+class RecordingRelayFactory(RecordingShellSimFactory):
+    async def create(self, spec):
+        return RelayMachine(await super().create(spec))
 
 
 def workspace_grader(**fields) -> ScriptGrader:
@@ -3088,10 +3139,10 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         model=source_model,
     )
     script = (
-        b'test "$VERIFYIT_JUDGE_API_KEY" = runtime-private-key || exit 1\n'
+        b'test "$VERIFYIT_JUDGE_API_KEY" = machine-local-judge-relay || exit 1\n'
         b'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_BASE_URL" = http://judge.invalid/v1 || exit 1\n'
-        b"test -f /tests/judge.toml || exit 1\n"
+        + f'test "$VERIFYIT_JUDGE_BASE_URL" = {SCRIPT_JUDGE_BASE_URL} || exit 1\n'.encode()
+        + b"test -f /tests/judge.toml || exit 1\n"
         b'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
     )
     task = source_task.model_copy(
@@ -3107,7 +3158,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
             "resources": ResourceGroups(verifier=(inline_resource("grade.sh", script),)),
         }
     )
-    factory = RecordingShellSimFactory()
+    factory = RecordingRelayFactory()
     spec = rollout_spec(
         task,
         verifier_machine=machine_runtime(),

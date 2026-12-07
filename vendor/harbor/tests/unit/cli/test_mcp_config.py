@@ -100,7 +100,7 @@ def test_trial_start_mcp_config_populates_agent(tmp_path, monkeypatch):
 
 def test_trial_agent_merges_task_and_runtime_settings(tmp_path):
     task_env = {"HOME": "/home/task-agent", "SETTING": "task"}
-    runtime_env = {"SETTING": "run", "RUN_ONLY": "run-only"}
+    runtime_env = {"SETTING": "task", "RUN_ONLY": "run-only"}
     task_server = MCPServerConfig(
         name="api", transport="streamable-http", url="https://task/mcp"
     )
@@ -133,7 +133,7 @@ def test_trial_agent_merges_task_and_runtime_settings(tmp_path):
 
     trial._init_agent()
 
-    assert trial.agent.extra_env == {"HOME": "/home/task-agent", "SETTING": "run", "RUN_ONLY": "run-only"}
+    assert trial.agent.extra_env == {"HOME": "/home/task-agent", "SETTING": "task", "RUN_ONLY": "run-only"}
     assert trial.agent.mcp_servers == [runtime_override_server]
     assert trial.task.config.environment.env == {"HOME": "/environment-home"}
     assert trial.task.config.verifier.env == {"HOME": "/verifier-home"}

@@ -2384,6 +2384,7 @@ provides-extras = ["qemu", "shellsim", "gvisor", "daytona", "iris"]
 
 [package.metadata.requires-dev]
 test = [
+    { name = "marin-shellbox", extras = ["daytona", "iris", "qemu", "shellsim"], editable = "../../lib/shellbox" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio" },
     { name = "pytest-timeout" },

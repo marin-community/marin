@@ -79,6 +79,7 @@ test = [
     # collecting them need both packages.
     "marin-shellbox[daytona]",
     "marin-marina",
+    "marin-taskforge",
     # for scaling law plotting tests
     "plotly",
     # SOTOPIA length-control regression tests fit a logistic model.
