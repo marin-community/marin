@@ -671,28 +671,26 @@ def _relay_script_judge(
     )
 
 
-async def grade_in_agent_machine(
+def _empty_attempt_and_submissions(task: TaskSpec, grading: _SandboxGrading) -> tuple[GradingAttempt, list[StagedFile]]:
+    """An empty assistant reply and, when the grader reads an answer file, an empty staged file."""
+    if isinstance(grading.grader, ScriptGrader):
+        answer_file = grading.grader.answer_path
+    else:
+        assert grading.spec is not None
+        answer_file = verifyit_answer_file(grading.spec)
+    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
+    submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
+    return attempt, submissions
+
+
+async def _grade_agent_machine_staged(
     task: TaskSpec,
     attempt: GradingAttempt,
+    grading: _SandboxGrading,
+    answers: list[StagedFile],
     task_machine: Machine,
-    *,
-    timeout: float | None = None,
-    judge_connection: JudgeConnection | None = None,
+    judge_connection: JudgeConnection | None,
 ) -> GradeResult:
-    """Grade with an ``AgentMachine`` placement in the agent's machine, after its harness has returned.
-
-    Verifier resources, the verifyit specification, the conversation and the extracted answer are
-    staged as root and ``/logs/verifier`` is emptied; then the grading command runs with the
-    machine's default user and reads the agent's files where the agent left them. Each staging
-    command and the grading command run under the grader's execution limit. Machine failures
-    propagate.
-    """
-    grading = _sandbox_grading(task, timeout)
-    if not isinstance(grading.placement, AgentMachine):
-        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
-    answers = _answer_files(task, attempt, grading)
-    if isinstance(answers, GradeResult):
-        return answers
     env = _grading_env(grading, attempt, judge_connection)
     try:
         with TemporaryDirectory(prefix="taskcompendium-grading-") as directory:
@@ -721,6 +719,50 @@ async def grade_in_agent_machine(
         return failure.result
 
 
+async def grade_in_agent_machine(
+    task: TaskSpec,
+    attempt: GradingAttempt,
+    task_machine: Machine,
+    *,
+    timeout: float | None = None,
+    judge_connection: JudgeConnection | None = None,
+) -> GradeResult:
+    """Grade with an ``AgentMachine`` placement in the agent's machine, after its harness has returned.
+
+    Verifier resources, the verifyit specification, the conversation and the extracted answer are
+    staged as root and ``/logs/verifier`` is emptied; then the grading command runs with the
+    machine's default user and reads the agent's files where the agent left them. Each staging
+    command and the grading command run under the grader's execution limit. Machine failures
+    propagate.
+    """
+    grading = _sandbox_grading(task, timeout)
+    if not isinstance(grading.placement, AgentMachine):
+        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
+    answers = _answer_files(task, attempt, grading)
+    if isinstance(answers, GradeResult):
+        return answers
+    return await _grade_agent_machine_staged(task, attempt, grading, answers, task_machine, judge_connection)
+
+
+async def grade_empty_in_agent_machine(
+    task: TaskSpec,
+    task_machine: Machine,
+    *,
+    timeout: float | None = None,
+    judge_connection: JudgeConnection | None = None,
+) -> GradeResult:
+    """Grade an empty submission in a clean ``AgentMachine`` regardless of the empty-submission policy.
+
+    Stages verifier resources, an empty assistant reply, and an empty answer file if the grader
+    reads one. Machine failures propagate.
+    """
+    grading = _sandbox_grading(task, timeout)
+    if not isinstance(grading.placement, AgentMachine):
+        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
+    attempt, answers = _empty_attempt_and_submissions(task, grading)
+    return await _grade_agent_machine_staged(task, attempt, grading, answers, task_machine, judge_connection)
+
+
 async def grade_empty_in_sandbox(
     task: TaskSpec,
     machines: ShellboxContext,
@@ -738,13 +780,7 @@ async def grade_empty_in_sandbox(
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
     request = _verifier_request(task, placement.environment, request)
-    if isinstance(grading.grader, ScriptGrader):
-        answer_file = grading.grader.answer_path
-    else:
-        assert grading.spec is not None
-        answer_file = verifyit_answer_file(grading.spec)
-    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
-    submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
+    attempt, submissions = _empty_attempt_and_submissions(task, grading)
     return await _grade_staged(
         task, attempt, grading, submissions, machines, request, task_machine, dict(os.environ), judge_connection, None
     )
