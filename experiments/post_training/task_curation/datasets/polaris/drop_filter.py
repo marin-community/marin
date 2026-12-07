@@ -27,6 +27,9 @@ AUDIT_FILENAME = "drop_locators_v1.parquet"
 AUDITED_DROPS_URI = "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/polaris-audit/drop_locators_v1.parquet"
 AUDITED_DROPS_SHA256 = "b22a0befb5fcb9e49fa656f45836f8ea6a319ffdc19c618c2f1904a67d1ef98f"
 MULTIPART_REASON = "multipart_prompt_single_reference"
+LOCATOR_COLUMN = "locator"
+LABEL_COLUMN = "label"
+RATIONALE_COLUMN = "rationale"
 
 
 class AuditLabel(StrEnum):
@@ -42,15 +45,15 @@ class AuditedDrop:
 
 @lru_cache(maxsize=1)
 def audited_drops(path: StoragePath) -> Mapping[str, AuditedDrop]:
-    """Read one immutable audit map per staged input path, once per worker."""
+    """Read an immutable audit map, caching the most recently used staged path."""
     with path.open("rb") as stream:
-        rows = pq.read_table(stream, columns=["locator", "label", "rationale"]).to_pylist()
+        rows = pq.read_table(stream, columns=[LOCATOR_COLUMN, LABEL_COLUMN, RATIONALE_COLUMN]).to_pylist()
     drops = {}
     for row in rows:
-        locator = row["locator"]
+        locator = row[LOCATOR_COLUMN]
         if not isinstance(locator, str) or not locator.strip() or locator in drops:
             raise ValueError(f"Invalid or duplicate POLARIS audit locator: {locator!r}")
-        drops[locator] = AuditedDrop(AuditLabel(row["label"]), row["rationale"] or "")
+        drops[locator] = AuditedDrop(AuditLabel(row[LABEL_COLUMN]), row[RATIONALE_COLUMN] or "")
     return MappingProxyType(drops)
 
 

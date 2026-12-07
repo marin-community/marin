@@ -38,7 +38,7 @@ def audit_inputs(tmp_path):
         pa.table({name: pa.array([], type=pa.string()) for name in ("locator", "label", "rationale")}),
         tmp_path / AUDIT_FILENAME,
     )
-    return {AUDIT_INPUT: StoragePath(tmp_path)}
+    return {AUDIT_INPUT: StoragePath(str(tmp_path))}
 
 
 def convert(row: dict, *, inputs) -> object:
