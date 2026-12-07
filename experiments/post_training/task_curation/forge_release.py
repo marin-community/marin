@@ -38,6 +38,7 @@ import gzip
 import hashlib
 import json
 import posixpath
+import shlex
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -356,19 +357,20 @@ def golden_control(record: Mapping) -> Mapping:
 
 
 def _script_write(path: str, content: bytes) -> str:
-    """A POSIX shell command writing ``content`` to ``path`` byte-exactly.
+    """POSIX shell commands writing ``content`` to ``path`` in a fresh workspace.
 
     Decodable text uses a keyed heredoc; anything else round-trips through
     ``base64``, which the Linux image provides.
     """
+    prepare = f"mkdir -p {shlex.quote(posixpath.dirname(path))} || exit 1\n"
     try:
         text = content.decode()
     except UnicodeDecodeError:
-        return f"printf '%s' '{base64.b64encode(content).decode()}' | base64 -d > '{path}'\n"
+        return prepare + f"printf '%s' '{base64.b64encode(content).decode()}' | base64 -d > '{path}'\n"
     delimiter = f"FORGE_GOLDEN_{hashlib.sha256(content).hexdigest()[:12]}"
     if any(line.strip() == delimiter for line in text.splitlines()):
-        return f"printf '%s' '{base64.b64encode(content).decode()}' | base64 -d > '{path}'\n"
-    return f"cat > '{path}' <<'{delimiter}'\n{text}\n{delimiter}\n"
+        return prepare + f"printf '%s' '{base64.b64encode(content).decode()}' | base64 -d > '{path}'\n"
+    return prepare + f"cat > '{path}' <<'{delimiter}'\n{text}\n{delimiter}\n"
 
 
 def golden_oracle_resources(record: Mapping) -> tuple[list[dict], int]:
