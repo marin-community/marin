@@ -87,6 +87,7 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     "measurement-receipts-incomplete": StageName.RUNTIME_CHECK,
     "grader-broken": StageName.RUNTIME_CHECK,
     "positive-control-failed": StageName.RUNTIME_CHECK,
+    "shellbox-admission-failed": StageName.RUNTIME_CHECK,
     # Stage 8: decontaminate (benchmark lexical contamination)
     "contamination-risk": StageName.DECONTAMINATE,
     "lexical-remediation-required": StageName.DECONTAMINATE,

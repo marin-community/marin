@@ -23,6 +23,7 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     SourceStatus,
     StageName,
+    StageReceipt,
     TaskSpec,
 )
 from experiments.post_training.atlas_v2.projection import project_api_sources
@@ -32,6 +33,13 @@ from experiments.post_training.atlas_v2.runner import run_batch_pipeline
 from experiments.post_training.atlas_v2.stages.dedup import (
     compute_grading_environment_evidence,
     dedup_fingerprint_and_tag,
+)
+from experiments.post_training.atlas_v2.stages.runtime_check import (
+    TASKCOMPENDIUM_SPEC_KEY,
+    ControlRunResult,
+    TriageSummary,
+    check_shellbox_admission,
+    run_runtime_check,
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
@@ -330,3 +338,195 @@ def test_playwright_smoke_fails_on_pending_grader_or_not_measured_grading_chips(
     assert report.ok is False
     assert any(".grader-cell" in b and "Pending" in b for b in report.error_banners)
     assert any(".grading-chips" in b and "NOT MEASURED" in b for b in report.error_banners)
+
+
+_MATH_TIR_IMAGE = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:" + ("f" * 64)
+
+
+def _math_tir_task(*, task_id: str, required_backend: str | None, network: str | None = "deny") -> TaskSpec:
+    env: dict[str, object] = {
+        "command_semantics": "linux_process",
+        "docker_image": _MATH_TIR_IMAGE,
+        "working_directory": "/workspace",
+    }
+    if required_backend is not None:
+        env["required_backend"] = required_backend
+    if network is not None:
+        env["network"] = network
+    return TaskSpec(
+        task_id=task_id,
+        prompt="Compute 2 + 2.",
+        grader_type=GraderType.RULE_BASED,
+        grader_config={
+            TASKCOMPENDIUM_SPEC_KEY: {
+                "id": task_id,
+                "environment_requirements": env,
+                "grader": {"kind": "verifyit", "mode": "math", "placement": None},
+            }
+        },
+    )
+
+
+class _RecordingControlRunner:
+    def __init__(self) -> None:
+        self.called = False
+
+    def run_controls(self, *, tasks, env_output, backend, control_mode, max_concurrency) -> ControlRunResult:
+        del env_output, backend, control_mode, max_concurrency
+        self.called = True
+        return ControlRunResult(
+            controls_tested=len(tasks),
+            noop_false_positives=0,
+            oracle_tested=0,
+            oracle_pass_rate=None,
+            failures=[],
+        )
+
+
+class _NoopTriageJudge:
+    @property
+    def model_pin(self) -> str:
+        return "test/triage@v1"
+
+    def judge(self, *, failures, backend) -> TriageSummary:
+        del failures, backend
+        return TriageSummary()
+
+
+def _seed_stage6_prereqs(
+    *,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+    source_id: str,
+    tasks: list[TaskSpec],
+) -> None:
+    tasks_uri, tasks_sha = object_store.write_parquet_immutable(
+        f"s3://bucket/{source_id}/tasks.parquet",
+        [t.to_row() for t in tasks],
+    )
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(source_id=source_id, status=SourceStatus.PENDING)
+        tx.insert_stage_receipt(
+            source_id=source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha="1" * 40,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "tasks_uri": tasks_uri,
+                "tasks_sha256": tasks_sha,
+                "has_oracle": False,
+                "assigned_backend": "daytona",
+            },
+        )
+        tx.insert_stage_receipt(
+            source_id=source_id,
+            stage=StageName.BUILD_ENV,
+            stage_commit_sha="1" * 40,
+            input_pin={},
+            output_ref={"disposition": "pass", "dropped_task_ids": []},
+        )
+
+
+def test_shellbox_admission_rejects_local_registry_image_on_arm64_and_admits_daytona() -> None:
+    local_pinned = _math_tir_task(task_id="math_tir_local", required_backend="local", network="deny")
+    daytona_admissible = _math_tir_task(task_id="math_tir_daytona", required_backend=None, network="deny")
+
+    rejected = check_shellbox_admission([local_pinned])
+    assert rejected.passed is False
+    assert rejected.platforms_checked == ("amd64", "arm64")
+    assert len(rejected.failures) == 1
+    assert rejected.failures[0].task_id == "math_tir_local"
+    assert rejected.failures[0].platform == "arm64"
+    assert rejected.failures[0].machine_role == "task_machine"
+    assert rejected.failures[0].required_backend == "local"
+
+    admitted = check_shellbox_admission([daytona_admissible])
+    assert admitted.passed is True
+    assert admitted.failures == []
+
+
+def test_shellbox_admission_rejects_local_registry_image_grader_machine_on_arm64() -> None:
+    task = TaskSpec(
+        task_id="separate_grader_local",
+        prompt="Prove theorem.",
+        grader_type=GraderType.UNIT_TEST,
+        grader_config={
+            TASKCOMPENDIUM_SPEC_KEY: {
+                "id": "separate_grader_local",
+                "environment_requirements": {},
+                "grader": {
+                    "kind": "script",
+                    "placement": {
+                        "kind": "grader_machine",
+                        "environment": {
+                            "command_semantics": "linux_process",
+                            "docker_image": _MATH_TIR_IMAGE,
+                            "required_backend": "local",
+                            "network": "deny",
+                        },
+                    },
+                },
+            }
+        },
+    )
+    result = check_shellbox_admission([task])
+    assert result.passed is False
+    assert len(result.failures) == 1
+    assert result.failures[0].platform == "arm64"
+    assert result.failures[0].machine_role == "grader_machine"
+
+
+def test_stage6_runtime_check_excludes_arm64_unadmissible_release_and_passes_repaired(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    bad_source = make_source(source_id="nemotron/math-tir-local", repo="nemotron/math-tir-local")
+    _seed_stage6_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=bad_source.source_id,
+        tasks=[_math_tir_task(task_id="math_tir_bad", required_backend="local", network="deny")],
+    )
+    bad_runner = _RecordingControlRunner()
+    bad_outcome = run_runtime_check(
+        db=atlas_db,
+        store=object_store,
+        runner=bad_runner,
+        triage_judge=_NoopTriageJudge(),
+        source=bad_source,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+    )
+    assert bad_runner.called is False
+    assert isinstance(bad_outcome, StageReceipt)
+    assert bad_outcome.output_ref["disposition"] == "failed"
+    assert bad_outcome.output_ref["admission"]["failure_count"] == 1
+    bad_row = atlas_db.get_registry_row(bad_source.source_id)
+    assert bad_row is not None
+    assert bad_row.status == SourceStatus.EXCLUDED
+    assert bad_row.exclusion_reason == "shellbox-admission-failed"
+
+    good_source = make_source(source_id="nemotron/math-tir-arm64", repo="nemotron/math-tir-arm64")
+    _seed_stage6_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=good_source.source_id,
+        tasks=[_math_tir_task(task_id="math_tir_good", required_backend=None, network=None)],
+    )
+    good_runner = _RecordingControlRunner()
+    good_outcome = run_runtime_check(
+        db=atlas_db,
+        store=object_store,
+        runner=good_runner,
+        triage_judge=_NoopTriageJudge(),
+        source=good_source,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+    )
+    assert good_runner.called is True
+    assert isinstance(good_outcome, StageReceipt)
+    assert good_outcome.output_ref["disposition"] == "pass"
+    assert good_outcome.output_ref["admission_platforms"] == ["amd64", "arm64"]
