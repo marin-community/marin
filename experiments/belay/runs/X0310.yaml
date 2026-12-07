@@ -1,0 +1,16 @@
+experiment: X0310
+track: speedrun
+runs:
+  seed0:
+    seed: 0
+    variant: mla_v_norm + mla_attn_sink together
+    flags:
+    - --model-set
+    - mla_v_norm=true
+    - --model-set
+    - mla_attn_sink=true
+  control:
+    seed: 0
+    variant: speedrun control
+    control: true
+    shared: belay-X0309-control
