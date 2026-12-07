@@ -4,19 +4,14 @@
 """Apply positive and negative controls to task graders."""
 
 import json
-import re
 from collections.abc import Iterable, Iterator
-from typing import NamedTuple
 
-from verifyit.grade import negative_candidate, positive_candidate
-from verifyit.modes.extract import collapse_whitespace, extract_boxed, strip_math_delimiters
-from verifyit.modes.grade_math import math_reference_choice
+from verifyit.grade import ControlCandidate, math_control_candidates, negative_candidate, positive_candidate
+from verifyit.modes.extract import extract_boxed
 from verifyit.spec import (
     ExactSpec,
     JsonSchemaSpec,
-    MathProfile,
     MathSpec,
-    MathType,
     McqSpec,
     NumericSpec,
     PredictedActionSpec,
@@ -48,18 +43,6 @@ MALFORMED_JSON = "[}"
 
 DIAGNOSTIC_TAIL_CHARS = 1500
 """Characters of grader stdout and stderr kept in a failed control's detail."""
-
-PLAIN_DECIMAL = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
-COEFFICIENT_RADICAL = re.compile(rf"({PLAIN_DECIMAL})\s*\\sqrt\{{(?:[2-9]|[1-9][0-9]+)\}}")
-LATEX_FRACTION = re.compile(r"\\frac(?![A-Za-z])")
-
-
-class AnswerControl(NamedTuple):
-    """An answer submission and the reward it should earn."""
-
-    name: str
-    answer: str
-    expected_reward: float
 
 
 def control_result(grade: GradeResult, name: str, expected_reward: float) -> CheckResult:
@@ -183,45 +166,13 @@ def answer_checks(task: TaskSpec, controls: Iterable[tuple[str, str, float]]) ->
     return results
 
 
-def math_answer_controls(task: TaskSpec, verifier: MathSpec) -> Iterator[AnswerControl]:
+def math_answer_controls(task: TaskSpec, verifier: MathSpec) -> Iterator[ControlCandidate]:
     """Build math replies and their expected rewards from the reference and last user message."""
-    reference = positive_candidate(verifier)
-    assert reference is not None
-    yield AnswerControl(name="empty", answer="", expected_reward=0.0)
-    yield AnswerControl(name="reference", answer=reference, expected_reward=1.0)
-
-    expected = strip_math_delimiters(verifier.expected)
-    respelled = LATEX_FRACTION.sub(lambda _: r"\dfrac", expected)
-    if verifier.profile is MathProfile.ANCHORED:
-        choice = math_reference_choice(respelled)
-        value = choice[1] if choice is not None else respelled
-        yield AnswerControl(
-            name="reference_variant", answer=f"The answer is {collapse_whitespace(value)}.", expected_reward=1.0
-        )
-    elif respelled != expected:
-        yield AnswerControl(name="reference_variant", answer=rf"\boxed{{{respelled}}}", expected_reward=1.0)
-
-    perturbed = _math_perturbation(verifier, expected)
-    if perturbed is not None:
-        yield AnswerControl(name="perturbed", answer=rf"\boxed{{{perturbed}}}", expected_reward=0.0)
-        if verifier.profile is MathProfile.ANCHORED:
-            yield AnswerControl(name="unboxed_perturbed", answer=f"The answer is {perturbed}.", expected_reward=0.0)
-
+    yield from math_control_candidates(verifier)
     for event in reversed(task.context.events):
         if isinstance(event, TextMessage) and event.role == "user":
-            yield AnswerControl(name="prompt_echo", answer=event.content, expected_reward=0.0)
+            yield ControlCandidate(name="prompt_echo", answer=event.content, expected_reward=0.0)
             break
-
-
-def _math_perturbation(verifier: MathSpec, expected: str) -> str | None:
-    if verifier.math_type is not MathType.SCALAR or verifier.allow_additive_constant:
-        return None
-    if re.fullmatch(PLAIN_DECIMAL, expected) and expected.strip("+-0."):
-        return rf"{expected}\sqrt{{3}}"
-    # A nonzero coefficient times a square root greater than one differs from the coefficient.
-    if (radical := COEFFICIENT_RADICAL.fullmatch(expected)) and radical[1].strip("+-0."):
-        return radical[1]
-    return None
 
 
 def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckResult]:

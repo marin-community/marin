@@ -16,7 +16,7 @@ from fractions import Fraction
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 
 from verifyit.compat import StrEnum
 from verifyit.file_ops.read import read_text
@@ -260,6 +260,14 @@ def read_output(spec: Spec, workspace: Path) -> str | None:
     return text if text.strip() or policy is EmptyOutputPolicy.GRADE else None
 
 
+class ControlCandidate(NamedTuple):
+    """A control candidate and the reward it should earn."""
+
+    name: str
+    answer: str
+    expected_reward: float
+
+
 def positive_candidate(spec: Spec) -> str | None:
     """Return a candidate that must score one, when the mode has a safe probe."""
     if isinstance(spec, McqSpec):
@@ -295,6 +303,11 @@ def negative_candidate(spec: Spec) -> str | None:
     if isinstance(spec, ExactSpec) and len(spec.expected) > 1 and spec.ordered:
         return "\n".join(reversed(spec.expected))
     return None
+
+
+def math_control_candidates(spec: MathSpec) -> tuple[ControlCandidate, ...]:
+    """Return spec-derived control candidates and expected rewards for a math grader."""
+    return mode_module(Mode.MATH).math_control_candidates(spec)
 
 
 # Each mode module takes its own spec type; the dispatch key guarantees the match.

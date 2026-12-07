@@ -15,7 +15,7 @@ import sympy
 from math_verify.errors import TimeoutException
 from verifyit.candidate import grade_candidate
 from verifyit.execution.worker import call_bounded
-from verifyit.grade import GradingInfraError, InvalidTask, Status, run, write_reward
+from verifyit.grade import GradingInfraError, InvalidTask, Status, math_control_candidates, run, write_reward
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_math
 from verifyit.modes.grade_exact import grade_exact_candidate
@@ -837,3 +837,40 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
     huge = "8" * 70_000
     result = grade_math.grade_math_text_candidate(MathSpec("12", profile=profile), rf"\boxed{{{huge}}}")
     assert result.reward == 0
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected_names"),
+    [
+        (MathSpec("7"), ("empty", "reference", "reference_variant", "perturbed", "unboxed_perturbed")),
+        (MathSpec(r"2\sqrt{3}"), ("empty", "reference", "reference_variant", "perturbed", "unboxed_perturbed")),
+        (MathSpec(r"\textbf{(D)}\ 7"), ("empty", "reference", "reference_variant")),
+        (MathSpec(r"\frac{1}{2}"), ("empty", "reference", "reference_variant")),
+        (MathSpec(r"\frac{1}{2}", profile=MathProfile.BOXED), ("empty", "reference", "reference_variant")),
+        (MathSpec("7", profile=MathProfile.BOXED), ("empty", "reference", "perturbed")),
+        (MathSpec("0"), ("empty", "reference", "reference_variant")),
+        (MathSpec("7", allow_additive_constant=True), ("empty", "reference", "reference_variant")),
+        (MathSpec("1, 2", math_type=MathType.LIST), ("empty", "reference", "reference_variant")),
+    ],
+    ids=[
+        "anchored_decimal",
+        "anchored_radical",
+        "anchored_choice",
+        "anchored_fraction",
+        "boxed_fraction",
+        "boxed_decimal",
+        "zero_not_perturbed",
+        "additive_constant_not_perturbed",
+        "list_not_perturbed",
+    ],
+)
+def test_math_control_candidates_achieve_their_expected_rewards(spec, expected_names):
+    candidates = math_control_candidates(spec)
+    assert tuple(candidate.name for candidate in candidates) == expected_names
+    for candidate in candidates:
+        result = grade_math.grade_math_text_candidate(spec, candidate.answer)
+        assert (candidate.name, result.status, result.reward) == (
+            candidate.name,
+            Status.SCORED,
+            candidate.expected_reward,
+        )

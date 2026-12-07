@@ -30,17 +30,20 @@ from typing import Any
 
 from verifyit.compat import StrEnum
 from verifyit.grade import (
+    ControlCandidate,
     GradingInfraError,
     InvalidTask,
     Reward,
     empty_output_policy,
     numeric_tolerance,
+    positive_candidate,
     read_output,
     scored,
 )
 from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
+    collapse_whitespace,
     extract_boxed,
     final_math_claim,
     last_line,
@@ -110,6 +113,10 @@ _CHOICE_LIST_SEPARATOR = re.compile(rf"(?:,(?:{_CHOICE_GAP}*{_CHOICE_CONNECTOR})
 _CHOICE_VARIABLE = re.compile(rf"{_CHOICE_LETTER}|\(\s*{_CHOICE_LETTER}\s*\)")
 _INFIX_OPERATOR = re.compile(rf"[+-](?={_CHOICE_GAP}|$)|[*/^=<>]|\\(?:cdot|times|div|leq?|geq?|neq?)\b")
 
+PLAIN_DECIMAL = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+COEFFICIENT_RADICAL = re.compile(rf"({PLAIN_DECIMAL})\s*\\sqrt\{{(?:[2-9]|[1-9][0-9]+)\}}")
+LATEX_FRACTION = re.compile(r"\\frac(?![A-Za-z])")
+
 
 def _split_choice(text: str, label_pattern: re.Pattern[str]) -> tuple[str, str] | None:
     match = label_pattern.match(text)
@@ -143,6 +150,51 @@ def math_reference_choice(text: str) -> tuple[str, str] | None:
         if pattern.match(value, separator.end()):
             return None
     return label, _unwrap_choice_text(value)
+
+
+def _math_perturbation(spec: MathSpec, expected: str) -> str | None:
+    if spec.math_type is not MathType.SCALAR or spec.allow_additive_constant:
+        return None
+    if re.fullmatch(PLAIN_DECIMAL, expected) and expected.strip("+-0."):
+        return rf"{expected}\sqrt{{3}}"
+    # A nonzero coefficient times a square root greater than one differs from the coefficient.
+    if (radical := COEFFICIENT_RADICAL.fullmatch(expected)) and radical[1].strip("+-0."):
+        return radical[1]
+    return None
+
+
+def math_control_candidates(spec: MathSpec) -> tuple[ControlCandidate, ...]:
+    """Build spec-derived math control replies and their expected rewards."""
+    reference = positive_candidate(spec)
+    assert reference is not None
+    controls = [
+        ControlCandidate(name="empty", answer="", expected_reward=0.0),
+        ControlCandidate(name="reference", answer=reference, expected_reward=1.0),
+    ]
+
+    expected = strip_math_delimiters(spec.expected)
+    respelled = LATEX_FRACTION.sub(lambda _: r"\dfrac", expected)
+    if spec.profile is MathProfile.ANCHORED:
+        choice = math_reference_choice(respelled)
+        value = choice[1] if choice is not None else respelled
+        controls.append(
+            ControlCandidate(
+                name="reference_variant", answer=f"The answer is {collapse_whitespace(value)}.", expected_reward=1.0
+            )
+        )
+    elif respelled != expected:
+        controls.append(
+            ControlCandidate(name="reference_variant", answer=rf"\boxed{{{respelled}}}", expected_reward=1.0)
+        )
+
+    perturbed = _math_perturbation(spec, expected)
+    if perturbed is not None:
+        controls.append(ControlCandidate(name="perturbed", answer=rf"\boxed{{{perturbed}}}", expected_reward=0.0))
+        if spec.profile is MathProfile.ANCHORED:
+            controls.append(
+                ControlCandidate(name="unboxed_perturbed", answer=f"The answer is {perturbed}.", expected_reward=0.0)
+            )
+    return tuple(controls)
 
 
 def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = None, **kwargs: Any) -> list:
