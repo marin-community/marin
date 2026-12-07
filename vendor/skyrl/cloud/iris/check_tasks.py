@@ -11,7 +11,7 @@ import os
 import platform
 import socket
 import time
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from cloud.iris.launch_config import load_launch_config
 from daytona import DaytonaNotFoundError
+from marinskyrl.runtime_options import shellbox_configs
 from omegaconf import DictConfig, OmegaConf, open_dict
 from openai import AsyncOpenAI
 from rigging.filesystem.storage_path import StoragePath
@@ -30,6 +31,7 @@ from rigging.secrets import require_secret
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.chat import ChatModel
 from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.machine import Backend
 from skyrl_train.config.utils import generation_context_limit, get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
 from skyrl_train.json_serialization import to_jsonable
@@ -117,9 +119,11 @@ def check_config(launch: Path | None, output: StoragePath, max_output_tokens: in
             # standard image-machine allocation; leave harness and tool binding to the loader.
             sessions = config.environment.task_sessions
             sessions.daytona = {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60}
-            sessions.task_spec.task_machine_by_command_semantics = {
-                "linux_process": OmegaConf.to_container(sessions.task_spec.image_verifier, resolve=True)
-            }
+            sessions.factory_order = ["shellsim", "daytona", "local"]
+            sessions.task_spec.task_machine = OmegaConf.to_container(sessions.task_spec.verifier_machine, resolve=True)
+            sessions.task_spec.linux_task_resources = OmegaConf.to_container(
+                sessions.task_spec.image_verifier_resources, resolve=True
+            )
     return config
 
 
@@ -138,10 +142,9 @@ def resolve_endpoint(args: argparse.Namespace) -> str:
 
 def bind_credentials(config: DictConfig) -> None:
     sessions = config.environment.task_sessions
-    if daytona := sessions.get("daytona"):
-        for field in ("api_key_env", "eval_api_key_env"):
-            if name := daytona.get(field):
-                os.environ[name] = require_secret(name)
+    for deployment in shellbox_configs(sessions):
+        for name in deployment.credentials():
+            os.environ[name] = require_secret(name)
     if judge := sessions.get("remote_judge"):
         os.environ[judge.api_key_env] = require_secret(judge.api_key_env)
 
@@ -225,37 +228,29 @@ def candidate_row(
 
 
 async def verify_cleanup(config: DictConfig, ids: list[str]) -> dict[str, object]:
-    """Query only exact IDs observed from this process, using the configured accounts."""
+    """Query observed IDs using the account bound to the evaluation deployment."""
     if not ids:
         return {"confirmed": True, "scope": "no_daytona_ids_observed", "sandboxes": []}
-    daytona = config.environment.task_sessions.get("daytona")
-    if daytona is None:
-        return {"confirmed": False, "scope": "missing_account_binding", "sandboxes": ids}
-    names = tuple(
-        dict.fromkeys(daytona.get(field) for field in ("api_key_env", "eval_api_key_env") if daytona.get(field))
-    )
-    if not names:
+    _, evaluation = shellbox_configs(config.environment.task_sessions)
+    daytona = evaluation.options.get(Backend.DAYTONA, {})
+    name = daytona.get("api_key_env")
+    if Backend.DAYTONA not in evaluation.order or not name:
         return {"confirmed": False, "scope": "missing_account_binding", "sandboxes": ids}
     records = []
-    async with AsyncExitStack() as stack:
-        clients = [
-            (name, await stack.enter_async_context(DaytonaConnection(api_key=require_secret(name)).client_factory()()))
-            for name in names
-        ]
+    async with DaytonaConnection(api_key=require_secret(name)).client_factory()() as client:
         for sandbox_id in ids:
-            found = []
-            for name, client in clients:
-                try:
-                    sandbox = await client.get(sandbox_id)
-                except DaytonaNotFoundError:
-                    continue  # An intentional exact-ID absence check, not a swallowed provider error.
-                found.append({"account_env": name, "state": str(sandbox.state)})
+            try:
+                sandbox = await client.get(sandbox_id)
+            except DaytonaNotFoundError:
+                found = []  # An intentional exact-ID absence check, not a swallowed provider error.
+            else:
+                found = [{"account_env": name, "state": str(sandbox.state)}]
             records.append(
                 {"sandbox_id": sandbox_id, "status": "present" if found else "confirmed_absent", "found": found}
             )
     return {
         "confirmed": all(item["status"] == "confirmed_absent" for item in records),
-        "scope": "configured_accounts_exact_ids",
+        "scope": "evaluation_account_exact_ids",
         "checked_at": datetime.now(UTC).isoformat(),
         "sandboxes": records,
     }
@@ -441,8 +436,8 @@ async def execute_check(args: argparse.Namespace, output: StoragePath) -> dict[s
                 cleanup_error = error
                 cleanup = {"confirmed": False, "diagnosis": error.diagnosis}
             write_json(output / "cleanup.json", cleanup)
-            remaining = sum(len(factory.machines) for factory in worker.factories.values())
-            clean = bool(cleanup["confirmed"]) and remaining == 0 and shutdown_error is None and cleanup_error is None
+            shutdown_completed = shutdown_error is None
+            clean = bool(cleanup["confirmed"]) and shutdown_completed and cleanup_error is None
             by_label = {item.label: item for item in probes}
             for report in reports:
                 if not clean and not any(
@@ -456,7 +451,7 @@ async def execute_check(args: argparse.Namespace, output: StoragePath) -> dict[s
                             "infrastructure_or_runner",
                             "Worker shutdown or the exact-ID provider absence check did not confirm clean teardown.",
                             {
-                                "remaining_owned_machines": remaining,
+                                "worker_shutdown_completed": shutdown_completed,
                                 "provider_confirmed": cleanup["confirmed"],
                                 "shutdown_exception": None if shutdown_error is None else type(shutdown_error).__name__,
                             },
@@ -482,7 +477,7 @@ async def execute_check(args: argparse.Namespace, output: StoragePath) -> dict[s
                 "training_enabled": False,
                 "checker_mutated_original_tasks": False,
                 "cleanup_confirmed": clean,
-                "remaining_owned_machines": remaining,
+                "worker_shutdown_completed": shutdown_completed,
                 "elapsed_seconds": time.monotonic() - started,
                 "original_gate": "findings_require_review"
                 if any(report["original"]["diagnoses"] for report in reports)

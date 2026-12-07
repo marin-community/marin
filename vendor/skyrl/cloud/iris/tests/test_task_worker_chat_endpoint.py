@@ -4,34 +4,32 @@ import json
 from pathlib import Path
 
 import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from cloud.iris.check_tasks import check_config
 from finestore.rl.rollouts import read_rollout
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from omegaconf import OmegaConf, open_dict
 from openai import AsyncOpenAI
-import pyarrow as pa
-import pyarrow.parquet as pq
-import pytest
+from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat import ChatModel
-from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
 from taskcompendium.grader import verifyit_package
+from tests.cpu.task_specs import text_task
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 from verifyit.spec import NumericSpec
 
-from tests.cpu.task_specs import text_task
-
 
 @pytest.fixture
 def message_check(tmp_path: Path):
-    config = get_default_config()
+    config = check_config(None, StoragePath(str(tmp_path / "records")), None)
     with open_dict(config):
         config.runtime = {"attempt_id": "endpoint-check", "run_id": "endpoint-check"}
-        config.trainer.export_path = str(tmp_path / "records")
-        config.environment.task_sessions.task_spec.session.trace = "messages"
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
         unk_token="[UNK]",
@@ -54,14 +52,22 @@ async def test_hosted_policy_preserves_native_grading_and_eval_archive(message_c
 
     def endpoint(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
-        return httpx.Response(200, json={
-            "id": "chatcmpl-check", "object": "chat.completion", "created": 0, "model": "hosted-policy",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-check",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "hosted-policy",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5},
+            },
+        )
 
     async with AsyncOpenAI(
-        base_url="https://policy.example/v1", api_key="fixture", max_retries=0,
+        base_url="https://policy.example/v1",
+        api_key="fixture",
+        max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)),
     ) as client:
         worker = TaskRolloutWorkerSpec.from_config(config, []).build(
@@ -95,7 +101,9 @@ async def test_message_only_worker_refuses_training_before_model_io(message_chec
         pytest.fail("A non-trainable task check must fail before requesting model work")
 
     async with AsyncOpenAI(
-        base_url="https://policy.example/v1", api_key="fixture", max_retries=0,
+        base_url="https://policy.example/v1",
+        api_key="fixture",
+        max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)),
     ) as client:
         worker = TaskRolloutWorkerSpec.from_config(config, []).build(

@@ -43,7 +43,7 @@ def workspace_spec(harness: str = "shellbox"):
             "grader": ScriptGrader(argv=("true",), placement=AgentMachine(), answer_path=None),
         }
     )
-    return lowered_task(task, harness, backend="daytona")
+    return lowered_task(task, harness, machine=True)
 
 
 def observation(reward: float = 0.0, *, successful_action: bool = False) -> TrainingRollout:
@@ -73,7 +73,7 @@ def observation(reward: float = 0.0, *, successful_action: bool = False) -> Trai
                 ({"role": "tool", "tool_call_id": "action-1", "content": '{"exit_code":0,"stdout":"","stderr":""}'},),
             ),
             -1,
-            (),
+            0,
         )
         conversations = (ConversationRecord((), (), (), (), None, (step,)),)
     return TrainingRollout(
@@ -205,9 +205,7 @@ def test_candidate_reload_reports_a_budget_block_instead_of_widening_the_limit(t
     proposal = propose_remediation(spec)
     config = get_default_config()
     config.trainer.max_prompt_length = 1
-    config.environment.task_sessions.task_spec.task_machine_by_dataset = {
-        "fixture": spec.task_machine.model_dump(mode="json")
-    }
+    config.environment.task_sessions.task_spec.task_machine = spec.task_machine.model_dump(mode="json")
     backend = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tokenizer = PreTrainedTokenizerFast(

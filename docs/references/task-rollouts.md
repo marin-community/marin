@@ -921,8 +921,9 @@ configuration; its counts are not evidence of the hosted model's served tokens.
 
 Pass `--launch-config resolved-launch.yaml` to preserve a particular deployment's
 agent and machine settings. Without a launch document, the checker uses SkyRL's
-configuration defaults, binds Linux task machines to its standard image-machine
-allocation profile, and selects the dedicated RL Daytona account. This default
+configuration defaults, enables ShellSim, Daytona and local factories in that
+order, fills Linux task allocations from the standard image-verifier resource
+budget, and selects the dedicated RL Daytona account. This default
 check is not a reproduction of every production preset. `resolved_config.json`
 and `inputs.json` record the settings, selected harness, task image and grader.
 The checker does not add shell capability, select Pi by inference, repair an
@@ -939,7 +940,9 @@ are forwarded to the endpoint; rejected options remain failures rather than
 triggering a different model or harness.
 
 Outputs include native FineStore rollout records, raw results, timing CSV,
-resolved settings and exact owned Daytona IDs. The timing CSV records completed
+resolved settings and exact owned Daytona IDs. Cleanup checks use the evaluation
+deployment's account, including `evaluation_backend_options` overrides, and the
+worker's context shutdown must complete successfully. The timing CSV records completed
 HTTP model-call wall-time, not server GPU time; unknown serving metadata stays
 null. A graded zero is not proof that the verifier ran correctly or that the task
 is usable. Inspect the conversation, execution failures and grader evidence, and

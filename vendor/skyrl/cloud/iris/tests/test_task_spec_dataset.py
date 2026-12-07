@@ -11,6 +11,7 @@ from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
 from shellbox.context import ShellboxContext
+from shellbox.image import DockerBuildContext
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import matches_local_environment
@@ -25,7 +26,6 @@ from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
     GraderMachine,
     ConversationInput,
-    DockerBuildContext,
     EnvironmentRequirements,
     ResourceGroups,
     ScriptGrader,
