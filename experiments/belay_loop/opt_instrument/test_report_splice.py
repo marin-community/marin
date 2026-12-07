@@ -30,3 +30,25 @@ def test_unspliced_arm_unchanged(monkeypatch):
     train = [(s, float(s), 1.0) for s in range(40)]
     monkeypatch.setattr(wb, "finishing_every10", lambda rid: (_ for _ in ()).throw(AssertionError("not read")))
     assert wb._finishing_train("rX", train, []) is train
+
+
+def test_frac_gap_against_a_filled_arm_compares_whole_blocks():
+    """r14063 vs r14007 (speedrun, equal steps): r14007's first 2252 steps are filled with 10-step means. Fraction bins
+    of ~15 steps cut blocks, pairing a block mean with single steps (+-0.02 noise). frac_gap now differences whole
+    10-step blocks first, so a constant per-step gap of 0.01 under heavy per-step noise reads as 0.01 in every bin."""
+    import numpy as np
+
+    import build
+
+    rng = np.random.default_rng(0)
+    noise = rng.normal(0, 0.1, 3030)  # the same batches on both sides: per-step noise shared
+    ctl = [(s, None, 2.0 + noise[s]) for s in range(3030)]
+    blocks = {k: float(np.mean([2.0 + noise[s] for s in range(k, min(k + 10, 3030))])) for k in range(0, 3030, 10)}
+    # the report fills whole blocks that touch the dropped range [0, 2252) (wb._finishing_train), so through step 2259
+    ctl_filled = [(s, None, blocks[(s // 10) * 10]) if s < 2260 else t for s, t in zip(range(3030), ctl)]
+    cand = [(s, None, 2.01 + noise[s]) for s in range(3030)]
+    a = dict(train=cand, steps=3030)
+    b = dict(train=ctl_filled, steps=3030, filled=True)
+    x, g = build.frac_gap(a, b)
+    g = g[~np.isnan(g)]
+    assert len(g) > 150 and np.allclose(g, 0.01, atol=1e-9)

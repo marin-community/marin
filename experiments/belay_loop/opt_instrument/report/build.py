@@ -50,6 +50,14 @@ AAE_PAIRS = [("r13959", "r13944", "default v1 + embed LR ×4", "default v1", "d7
              ("r13960", "r13945", "default v1 + embed LR ×4", "default v1", "d1024", "d1024"),
              ("r13961", "r13946", "default v1 + embed LR ×4", "default v1", "d1280", "d1280")]
 V1 = "r14007"   # speedrun, default v1, H100: the equal-time control for every speedrun candidate
+
+
+def ladder_update_pairs():
+    """default v1 on the 2-layer-block ladder vs on the 8-block ladder, per rung (same recipe, seed and steps;
+    ladder_refs.json). d1280 is skipped: 8 blocks of 2 layers is the same model there (one run serves both)."""
+    old, new = LADDER_REFS["default_v1_runs"], LADDER_REFS["default_v1_runs_2layer"]
+    return [(new[r], old[r], "default v1, 2-layer blocks", "default v1, 8 blocks", r, r)
+            for r in ("speedrun", "d512", "d768", "d1024", "d1536") if r in new and r in old and new[r] != old[r]]
 OKLS_V1_PAIRS = [("r14019", V1, "default v1 + OKLS (release defaults)", "default v1", "speedrun", "OKLS, release defaults"),
                  ("r14026", V1, "default v1 + OKLS (β2 .9)", "default v1", "speedrun", "OKLS, β2 .9"),
                  ("r14027", V1, "default v1 + OKLS (LR ×0.7)", "default v1", "speedrun", "OKLS, LR ×0.7")]
@@ -153,9 +161,19 @@ def frac_gap(a, b, n_bins=200):
         if not common:
             return np.array([]), np.array([])
         fs = np.array([s for s, _ in common]) / nb; d = np.array([v for _, v in common])
+        need = 5
+        if a.get("filled") or b.get("filled"):
+            # a side filled from 10-step means (gap() above): difference whole 10-step blocks before binning, or a bin
+            # edge inside a block pairs a block mean with single steps (+-0.02 noise on the r14063 vs r14007 speedrun)
+            blocks = {}
+            for s, v in common:
+                blocks.setdefault(s // 10, []).append(v)
+            ks = sorted(blocks)
+            fs = np.array([(10 * k + 5) / nb for k in ks]); d = np.array([float(np.mean(blocks[k])) for k in ks])
+            need = 1
         for lo, hi in zip(edges[:-1], edges[1:]):
             m = (fs >= lo) & (fs < hi)
-            if m.sum() >= 5:
+            if m.sum() >= need:
                 xs.append((lo + hi) / 2); ys.append(d[m].mean())
             elif xs and not np.isnan(ys[-1]):
                 xs.append((lo + hi) / 2); ys.append(np.nan)  # a hole stays a hole
@@ -215,7 +233,8 @@ def page_status(pdf):
              "  Sparrow: default v1 + Sparrow − default v1 (H100); TPU screens",
              "  Cheap directions: pre-norm, Polar Express, NorMuon, ORCA − default v1; then the lead's speedrun checks and",
              "        promotions to d512 and up (new runs appear on these pages by themselves)",
-             "  Ladder: default v1 + embed LR ×4 at d768/d1024/d1280; d1536 reference runs; final Paloma by rung;",
+             "  Ladder: default v1 + embed LR ×4 at d768/d1024/d1280; d1536 reference runs; 2-layer vs 8-block default v1;",
+             "        final Paloma by rung;",
              "        CE vs the Belay baseline ladder (then the issue's own CE figure); verdicts table",
              "",
              "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
@@ -646,6 +665,10 @@ def main():
         page_pairs(pdf, D1536_PAIRS, "Ladder checks 2/2 · d1536 reference runs − default v1", "8-d1536.png",
                    ylim=None, total_steps=35568,
                    note="These fill the d1536 point of the CE plot (no extrapolation). About 50 h each on 32 H100.")  # 8
+        page_pairs(pdf, ladder_update_pairs(), "Ladder update · 2-layer blocks − 8 blocks", "8u-ladder-update.png",
+                   by_fraction=True, ylim=(-0.03, 0.03), ladder="default v1",
+                   note="Same recipe, seed and steps; only the AttnRes block size changes (d1280 is the same model on both "
+                        "ladders). The ladder pages switch to 2-layer blocks once all of these have finished.")  # 8u
         page_ladder_paloma(pdf)                                                                # 9  Ladder 1/2
         page_ladder_ce(pdf)                                                                    # 10 Ladder 2/2 (CE)
         page_ladder(pdf)                                                                       # 10b issue-11785 CE figure
