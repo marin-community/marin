@@ -4,9 +4,23 @@ name: MLA value norm + attention sink together
 category: Attention variants
 summary: This idea was drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7480535103
   author: XiaoyuanWang111
   approved_by: ClassicLarry
+trials:
+- id: t001
+  variant: mla_v_norm + mla_attn_sink together
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0310
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0310
+  wandb: []
+  settings:
+    mla_v_norm: 'true'
+    mla_attn_sink: 'true'
+  commit: a43d7a1508
+  priority: interactive
