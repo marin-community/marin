@@ -1,0 +1,127 @@
+"""Pure numerics for the instrument tools (numpy only; unit-tested in test_calc.py)."""
+
+from __future__ import annotations
+
+import numpy as np
+
+
+def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f0: float, f1: float = 1.0) -> dict:
+    """Mean train-loss gap (run - control) over training fraction [f0, f1].
+
+    Equal step counts: pair on identical logged steps. Different step counts (equal-time runs): put both on the
+    fraction of training (step / total) and interpolate the run onto the control's logged fractions.
+    Returns gap, the number of paired points, the alignment used and the realized fraction span.
+    """
+    rs, rl = np.asarray(run_steps, float), np.asarray(run_loss, float)
+    cs, cl = np.asarray(ctl_steps, float), np.asarray(ctl_loss, float)
+    if run_total == ctl_total:
+        common, ri, ci = np.intersect1d(rs, cs, return_indices=True)
+        frac = common / ctl_total
+        keep = (frac >= f0) & (frac <= f1)
+        d = rl[ri][keep] - cl[ci][keep]
+        align, span = "step", frac[keep]
+    else:
+        rf, cf = rs / run_total, cs / ctl_total
+        keep = (cf >= f0) & (cf <= f1) & (cf >= rf.min()) & (cf <= rf.max())
+        d = np.interp(cf[keep], rf, rl) - cl[keep]
+        align, span = "fraction", cf[keep]
+    if d.size == 0:
+        return {"gap": None, "n": 0, "align": align, "span": None}
+    return {"gap": float(d.mean()), "n": int(d.size), "align": align, "span": (float(span.min()), float(span.max())),
+            "sd": float(d.std())}
+
+
+def window_mean(steps, vals, lo, hi) -> np.ndarray:
+    """Mean of vals over steps in (lo, hi] for each pair; vectorized via cumulative sums on sorted steps."""
+    steps, vals = np.asarray(steps, float), np.asarray(vals, float)
+    cs = np.concatenate([[0.0], np.cumsum(vals)])
+    a = np.searchsorted(steps, lo, side="right")
+    b = np.searchsorted(steps, hi, side="right")
+    n = np.maximum(b - a, 1)
+    return (cs[b] - cs[a]) / n
+
+
+def trailing_median(steps, vals, window: float) -> np.ndarray:
+    """Median of vals over steps in [s - window, s) for each logged step s (NaN when empty)."""
+    steps, vals = np.asarray(steps, float), np.asarray(vals, float)
+    out = np.full(steps.shape, np.nan)
+    a = np.searchsorted(steps, steps - window, side="left")
+    for i in range(len(steps)):
+        if i > a[i]:
+            out[i] = np.median(vals[a[i]:i])
+    return out
+
+
+def flag_jumps(steps, loss, gsteps, gnorm, loss_excess=0.02, grad_ratio=10.0, window=300.0, mean_over=10.0,
+               skip=300.0, merge=50.0) -> dict:
+    """Amendment-1 item-3 jump flags.
+
+    A logged step s is flagged when the mean train loss over (s - mean_over, s] is more than `loss_excess` above its
+    trailing `window`-step median (of that same mean) AND the grad norm at s is more than `grad_ratio` x its trailing
+    `window`-step median. Flagged steps within `merge` steps are one event. Steps before `skip` are ignored (the
+    trailing median is not defined yet). Also returns loss-only and grad-only exceedances so a threshold can be read
+    against the data, and the largest of each.
+    """
+    steps, loss = np.asarray(steps, float), np.asarray(loss, float)
+    gsteps, gnorm = np.asarray(gsteps, float), np.asarray(gnorm, float)
+    l10 = window_mean(steps, loss, steps - mean_over, steps)
+    lmed = trailing_median(steps, l10, window)
+    gmed_at_g = trailing_median(gsteps, gnorm, window)
+    # grad norm and its trailing median at each loss step (nearest logged grad step at or before s)
+    gi = np.clip(np.searchsorted(gsteps, steps, side="right") - 1, 0, len(gsteps) - 1)
+    g, gmed = gnorm[gi], gmed_at_g[gi]
+    ok = (steps >= skip) & np.isfinite(lmed) & np.isfinite(gmed) & (np.abs(gsteps[gi] - steps) <= mean_over)
+    exc = l10 - lmed
+    ratio = g / np.where(gmed > 0, gmed, np.nan)
+    lflag = ok & (exc > loss_excess)
+    gflag = ok & (ratio > grad_ratio)
+    both = lflag & gflag
+
+    def events(mask):
+        ev = []
+        for i in np.flatnonzero(mask):
+            if ev and steps[i] - ev[-1]["end"] <= merge:
+                e = ev[-1]
+                e["end"] = steps[i]
+                if exc[i] > e["loss_excess"]:
+                    e.update(step=int(steps[i]), loss_excess=float(exc[i]))
+                e["grad_ratio"] = max(e["grad_ratio"], float(ratio[i]))
+                e["grad"] = max(e["grad"], float(g[i]))
+            else:
+                ev.append({"start": steps[i], "end": steps[i], "step": int(steps[i]), "loss_excess": float(exc[i]),
+                           "grad_ratio": float(ratio[i]), "grad": float(g[i]), "grad_median": float(gmed[i])})
+        return ev
+
+    out = {"flagged": events(both), "loss_only": events(lflag & ~gflag), "grad_only": events(gflag & ~lflag)}
+    finite = ok & np.isfinite(exc)
+    out["max_loss_excess"] = (float(exc[finite].max()), int(steps[finite][np.argmax(exc[finite])])) if finite.any() else None
+    fin_r = ok & np.isfinite(ratio)
+    out["max_grad_ratio"] = (float(ratio[fin_r].max()), int(steps[fin_r][np.argmax(ratio[fin_r])])) if fin_r.any() else None
+    return out
+
+
+def growth_rates(fracs, norms, edges=(0.0, 0.25, 0.5, 0.75, 1.0)) -> list:
+    """d log|W| / d(fraction of training) in each window [edges[i], edges[i+1]] (endpoint log-ratio / width)."""
+    f, n = np.asarray(fracs, float), np.asarray(norms, float)
+    out = []
+    for a, b in zip(edges[:-1], edges[1:]):
+        sel = (f >= a) & (f <= b) & (n > 0)
+        if sel.sum() < 2:
+            out.append(None)
+            continue
+        fs, ns = f[sel], n[sel]
+        out.append(float(np.log(ns[-1] / ns[0]) / max(fs[-1] - fs[0], 1e-9)))
+    return out
+
+
+def ratio_at_fraction(f_run, v_run, f_ref, v_ref, fracs) -> list:
+    """v_run / v_ref at the given training fractions, each side interpolated on its own fraction axis
+    (median over a +-1% fraction window to tame per-step noise)."""
+    f_run, v_run = np.asarray(f_run, float), np.asarray(v_run, float)
+    f_ref, v_ref = np.asarray(f_ref, float), np.asarray(v_ref, float)
+    out = []
+    for q in fracs:
+        a = v_run[np.abs(f_run - q) <= 0.01]
+        b = v_ref[np.abs(f_ref - q) <= 0.01]
+        out.append(float(np.median(a) / np.median(b)) if a.size and b.size and np.median(b) > 0 else None)
+    return out

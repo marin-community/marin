@@ -1,0 +1,107 @@
+"""Unit tests for the instrument numerics (numpy only, no W&B, no training)."""
+
+import numpy as np
+
+from experiments.belay_loop.opt_instrument.calc import (
+    flag_jumps,
+    growth_rates,
+    paired_gap,
+    ratio_at_fraction,
+    trailing_median,
+    window_mean,
+)
+
+
+def test_paired_gap_equal_steps_pairs_identical_steps():
+    s = np.arange(0, 1000)
+    ctl = 3.0 - s / 1000
+    run = ctl - 0.01
+    r = paired_gap(s, run, 1000, s, ctl, 1000, 0.8)
+    assert r["align"] == "step"
+    assert abs(r["gap"] + 0.01) < 1e-12
+    assert r["n"] == 200
+    assert r["span"][0] >= 0.8
+
+
+def test_paired_gap_equal_steps_ignores_unpaired_steps():
+    s = np.arange(0, 1000)
+    ctl = np.full(1000, 2.0)
+    run_s = s[::2]
+    run = np.full(run_s.size, 2.5)
+    r = paired_gap(run_s, run, 1000, s, ctl, 1000, 0.8)
+    assert r["n"] == 100 and abs(r["gap"] - 0.5) < 1e-12
+
+
+def test_paired_gap_equal_time_aligns_on_fraction():
+    # control 1000 steps; run 800 steps with the same loss-vs-fraction curve minus 0.02
+    cs = np.arange(1000)
+    rs = np.arange(800)
+    ctl = 3.0 - cs / 1000
+    run = 3.0 - rs / 800 - 0.02
+    r = paired_gap(rs, run, 800, cs, ctl, 1000, 0.8)
+    assert r["align"] == "fraction"
+    assert abs(r["gap"] + 0.02) < 1e-9
+    # comparing by step index instead would be badly wrong; make sure we did not
+    assert r["span"][1] <= 799 / 800 + 1e-12
+
+
+def test_paired_gap_window_empty():
+    s = np.arange(100)
+    r = paired_gap(s, s * 0.0, 1000, s, s * 0.0, 1000, 0.8)
+    assert r["gap"] is None and r["n"] == 0
+
+
+def test_window_mean_and_trailing_median():
+    s = np.arange(20, dtype=float)
+    v = np.arange(20, dtype=float)
+    m = window_mean(s, v, s - 10, s)
+    assert m[15] == np.mean(np.arange(6, 16))
+    t = trailing_median(s, v, 5)
+    assert np.isnan(t[0]) and t[10] == np.median([5, 6, 7, 8, 9])
+
+
+def _synthetic(spike_steps, loss_jump, grad_jump, n=3000, grad_every=1):
+    s = np.arange(n)
+    loss = 2.0 + 0.002 * np.sin(s)
+    grad = 0.15 + 0.01 * np.cos(s)
+    for k in spike_steps:
+        loss[k:k + 10] += loss_jump
+        grad[k:k + 3] *= grad_jump
+    gs = s[::grad_every]
+    return s, loss, gs, grad[::grad_every]
+
+
+def test_flag_jumps_both_conditions():
+    s, loss, gs, g = _synthetic([1000, 2000], 0.08, 30.0)
+    out = flag_jumps(s, loss, gs, g)
+    assert len(out["flagged"]) == 2
+    assert {e["step"] // 100 for e in out["flagged"]} == {10, 20}
+    assert all(e["loss_excess"] > 0.02 and e["grad_ratio"] > 10 for e in out["flagged"])
+
+
+def test_flag_jumps_loss_only_and_grad_only_are_not_flagged():
+    s, loss, gs, g = _synthetic([1000], 0.08, 2.0)
+    out = flag_jumps(s, loss, gs, g)
+    assert out["flagged"] == [] and len(out["loss_only"]) == 1
+    s, loss, gs, g = _synthetic([1000], 0.005, 30.0)
+    out = flag_jumps(s, loss, gs, g)
+    assert out["flagged"] == [] and len(out["grad_only"]) == 1
+
+
+def test_flag_jumps_skips_warmup_region():
+    s, loss, gs, g = _synthetic([100], 0.08, 30.0)
+    assert flag_jumps(s, loss, gs, g)["flagged"] == []
+
+
+def test_growth_rates_and_acceleration_shape():
+    f = np.linspace(0, 1, 101)
+    n = np.exp(np.where(f < 0.75, 0.1 * f, 0.075 + 1.0 * (f - 0.75)))
+    r = growth_rates(f, n)
+    assert abs(r[0] - 0.1) < 1e-6 and abs(r[3] - 1.0) < 1e-6
+
+
+def test_ratio_at_fraction():
+    f1 = np.linspace(0, 1, 1001)
+    f2 = np.linspace(0, 1, 501)
+    r = ratio_at_fraction(f1, np.full_like(f1, 0.3), f2, np.full_like(f2, 0.15), [0.5, 0.9])
+    assert r == [2.0, 2.0]

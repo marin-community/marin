@@ -1,0 +1,163 @@
+"""Light W&B / ledger reads for the operator-optimizer instrument tools (tiger6-safe: no JAX, no training).
+
+Run ids are rloop arm ids (r14007). A rid's W&B runs are found from, in order: the ledger row's tracking_url, the
+tracking_url lines in runs/<rid>/progress.jsonl, and a search for W&B ids ``^bs-<rid>-`` / display names ``-<rid>-``
+in both campaign projects. A resumed arm can span several W&B runs; histories are stitched by step (later runs win),
+and the ledger's ``checkpoints_of`` predecessor chain is followed so early steps are not lost.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+
+CAMPAIGN = os.environ.get("RLOOP_ROOT", "/scr/kaiyue/research-loop-test/rc-probe/settings-runs/belay-wn")
+PROJECTS = ("marin-community/belay-wn", "understanding-sam/research-loop-belay-wn")
+_LEDGER = None
+_API = None
+
+
+def api():
+    global _API
+    if _API is None:
+        import wandb
+
+        _API = wandb.Api(timeout=90)
+    return _API
+
+
+def ledger() -> dict:
+    """Last ledger row per arm id."""
+    global _LEDGER
+    if _LEDGER is None:
+        _LEDGER = {}
+        with open(os.path.join(CAMPAIGN, "ledger.jsonl")) as fh:
+            for line in fh:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("id"):
+                    _LEDGER[d["id"]] = d
+    return _LEDGER
+
+
+def progress_rows(rid: str) -> list[dict]:
+    path = os.path.join(CAMPAIGN, "runs", rid, "progress.jsonl")
+    out = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            for line in fh:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+
+def _url_path(url: str) -> str | None:
+    m = re.search(r"wandb\.ai/([^/]+)/([^/]+)/runs/([^/?#\s]+)", url or "")
+    return f"{m.group(1)}/{m.group(2)}/{m.group(3)}" if m else None
+
+
+def wandb_runs(rid: str, follow_predecessors: bool = True) -> list:
+    """All W&B runs that hold steps of arm `rid` (and its checkpoints_of predecessors), oldest first."""
+    paths: list[str] = []
+    row = ledger().get(rid, {})
+    for url in [row.get("tracking_url")] + [(p.get("metrics") or {}).get("tracking_url") for p in progress_rows(rid)]:
+        p = _url_path(url or "")
+        if p and p not in paths:
+            paths.append(p)
+    runs = {}
+    for p in paths:
+        try:
+            r = api().run(p)
+            runs[r.path and "/".join(r.path)] = r
+        except Exception:  # noqa: BLE001  (a stale URL is not fatal; the search below may still find it)
+            pass
+    for proj in PROJECTS:
+        try:
+            found = api().runs(proj, filters={"$or": [{"name": {"$regex": f"^bs-{rid}-"}},
+                                                      {"display_name": {"$regex": f"(^|-){rid}-"}}]}, per_page=50)
+            for r in found:
+                runs["/".join(r.path)] = r
+        except Exception:  # noqa: BLE001
+            pass
+    out = sorted(runs.values(), key=lambda r: r.created_at or "")
+    pred = row.get("checkpoints_of")
+    if follow_predecessors and pred and pred != rid:
+        out = wandb_runs(pred, True) + out
+    return out
+
+
+def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:
+    """step -> {key: value} over every W&B run of `rid`, full resolution (scan_history), later runs override."""
+    runs = wandb_runs(rid) if runs is None else runs
+    merged: dict[int, dict] = {}
+    for r in runs:
+        for row in r.scan_history(keys=["_step"] + list(keys), page_size=10000):
+            s = int(row["_step"])
+            merged.setdefault(s, {}).update({k: row[k] for k in keys if row.get(k) is not None})
+    return merged
+
+
+def series(rid: str, key: str, runs=None) -> tuple[list[int], list[float]]:
+    h = history(rid, [key], runs)
+    steps = sorted(s for s, v in h.items() if key in v)
+    return steps, [float(h[s][key]) for s in steps]
+
+
+def sampled(rid: str, keys: list[str], samples: int = 400, runs=None) -> dict[int, dict]:
+    """Down-sampled history for many keys at once (norm logs), stitched like history()."""
+    runs = wandb_runs(rid) if runs is None else runs
+    merged: dict[int, dict] = {}
+    for r in runs:
+        for row in r.history(keys=list(keys), samples=samples, pandas=False):
+            s = int(row["_step"])
+            merged.setdefault(s, {}).update({k: row[k] for k in keys if row.get(k) is not None})
+    return merged
+
+
+def _num_steps_from_command(cmd: str) -> int | None:
+    m = re.search(r"--num-steps\s+(\d+)", cmd or "")
+    return int(m.group(1)) if m else None
+
+
+def meta(rid: str, runs=None) -> dict:
+    """Status, total steps, progress, step time, anneal start and final Paloma for arm `rid`."""
+    row = ledger().get(rid, {})
+    m = row.get("metrics") or {}
+    out = {"rid": rid, "status": row.get("status"), "command": row.get("command", ""), "metrics": m}
+    total = m.get("steps")
+    if total is None:
+        runs = wandb_runs(rid) if runs is None else runs
+        for r in reversed(runs):
+            try:
+                total = r.config.get("trainer", {}).get("trainer", {}).get("num_train_steps")
+            except Exception:  # noqa: BLE001
+                total = None
+            if total:
+                break
+    if total is None:
+        total = _num_steps_from_command(out["command"])
+    if total is None:
+        prog = [p for p in progress_rows(rid) if (p.get("fraction") or 0) > 0.05]
+        if prog:
+            total = round(prog[-1]["metrics"]["step"] / prog[-1]["fraction"])
+    out["steps"] = int(total) if total else None
+    out["step_time_s"] = m.get("step_time_s")
+    out["anneal_start"] = m.get("matrix_anneal_start")
+    out["paloma"] = m.get("paloma_macro_loss")
+    out["progress"] = row.get("progress")
+    return out
+
+
+def final_paloma(rid: str, runs=None) -> float | None:
+    m = meta(rid, runs)
+    if m["paloma"] is not None:
+        return float(m["paloma"])
+    steps, vals = series(rid, "eval/paloma/macro_loss", runs)
+    if steps and m["steps"] and steps[-1] >= m["steps"] - 2:
+        return vals[-1]
+    return None
