@@ -2,7 +2,7 @@
   "source_id": "Marin:taskforge-kimi-rich-20261207",
   "upstream": {
     "repository": "open-athena/taskforge-kimi-rich-candidate-20261207",
-    "revision": "803dd5b032a9f680c5f80ba18972e7698747b6f9",
+    "revision": "9cb77048bbada95b72441191648956315815f940",
     "path": "tasks.parquet"
   },
   "intended_use": [
