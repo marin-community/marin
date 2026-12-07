@@ -26,9 +26,9 @@ See [Serving Numerical Parity](../references/serving-parity.md) for SkyRL,
 Megatron, and vLLM numerical-parity knobs (router replay, batch invariance, and
 FP32 LM heads).
 
-The Marin CLI uses SkyRL's `cpu` extra. Set `environment.task_sessions.local: {}`
-to enable the local task backend, which probes Linux bubblewrap before task
-admission. Omitting this key or setting it to `null` disables the backend.
+The Marin CLI uses SkyRL's `cpu` extra. Include `local` in
+`environment.task_sessions.factory_order` to enable the local task backend.
+The backend probes Linux bubblewrap during sandbox startup.
 The launcher forwards `iris.container_profile` to the coordinator and trainer;
 local execution requires a successful sandbox capability check.
 
@@ -130,6 +130,36 @@ disposition but do not restart the task.
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
 See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
+
+Native task workers commit completed train and evaluation rollouts under
+`<export_path>/run-records` before buffer admission. Evaluation answers link
+to `rollout_attempts` by rollout ID. A retry has its own rollout ID and
+records the same group and repetition with a higher retry index.
+
+`rollout_conversations` stores one transcript per row. Read it with
+`finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
+URI and the attempt ID, rollout ID and conversation index. Each transcript
+holds ordered messages with plain text in `content` and structured content in
+`content_json`. Generations keep the exact request options and token IDs, with
+sampled log probabilities and per-token policy steps when the engine supplies
+them. Grades for a specific response sit with that response. Attempt rows
+hold the input artifact and pre-filter row index, the worker's outcome, and the
+attempt-level grader results with captured process streams and truncation flags.
+FineStore commits both tables with the captured file blobs.
+The attempt's `policy_step` identifies the training lease. For an evaluation,
+`evaluation_step` identifies its checkpoint in the evaluation table.
+The archive keeps the grader's captured streams as emitted by the capture layer.
+
+`finestore.rl.run_records.read_attempt(export_path, attempt_id)` returns shared
+metadata in `rollout_metadata`. The tokenizer source, revision, and vocabulary
+fingerprint identify the vocabulary for decoding token IDs. The record also
+identifies the inference backend. Use the input row to recover each task's
+grader configuration and the resolved launch config for run-wide settings.
+
+Pass the catalog's FineStore URI, attempt ID, and group ID to
+`finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
+including masked and rejected rollouts. SkyRL keeps optimizer rows in its
+runtime buffer. Static preference pairs use the sampled trajectory sink.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
@@ -341,7 +371,7 @@ generator:
     enable_return_routed_experts: true
     compilation_config:
       mode: 3
-      cudagraph_mode: PIECEWISE
+      cudagraph_mode: FULL_AND_PIECEWISE
       splitting_ops:
         - vllm::unified_attention_with_output
         - vllm::unified_kv_cache_update
@@ -522,7 +552,7 @@ recipe = SkyRLRecipe(
 Serialize `recipe.to_skyrl()` to YAML for `SkyRLSpec.config_yaml`. Supply the seed and checkpoint
 retention through the launch envelope. Closed sections reject unknown and launcher-owned fields;
 open mappings also check owned paths. `merge` and `with_settings` apply explicit overrides.
-An explicit empty mapping is retained, including `environment.task_sessions.local: {}`.
+Set the enabled task backends with `environment.task_sessions.factory_order`.
 
 After changing SkyRL YAML or group options, regenerate the author classes from the nested environment:
 
@@ -557,41 +587,30 @@ warning, omits the step's reference metrics and JSONL, and continues training.
 
 ## Outcome-gated loop judge
 
-`generator.loop_judge.enabled=true` enables the frozen R9+G1 loop judge in
-TaskCompendium rollout workers. Set `trace_root` to a durable object-store prefix.
-The worker calls VerifyIt's `judge_reply` with GLM-5.3-Flash, endpoint-default
-sampling, and low reasoning effort. Configure `VERIFYIT_JUDGE_API_KEY` and
-`VERIFYIT_JUDGE_BASE_URL` through the job's secrets and environment.
+`generator.loop_judge.enabled=true` (default off) enables the frozen-rubric LLM
+loop judge in TaskCompendium rollout workers. Judging needs a judge endpoint:
+set the job's `environment.task_sessions.remote_judge` session (`base_url` and
+`api_key_env`) — a launch with judging enabled and no session fails at launch
+translation. The launch also derives the trace root as
+`<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-The callback judges verified failures with a nonpositive raw outcome and an
-eligible loss mask. It skips passes, baseline-excluded trajectories, and missing
-verdicts. It restores the final response's reasoning tokens in the conversation
-using the same serialization and head/tail truncation as the validated replay.
-Only `looping` or `rambling` flags apply `-penalty` to the terminal reward;
-`off_policy` is diagnostic. Raw verifier rewards remain in `unshaped_rewards`.
-The judge penalty adds to existing reward shaping. Evaluation records verdicts
-without changing evaluation rewards.
+**Which rows are judged:** each verified failure with a nonpositive raw outcome
+and an eligible loss mask, individually — including failures inside mixed
+pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
+judged (eval rows record verdicts without changing rewards).
 
-`max_concurrent` bounds calls per worker across concurrent batches. Calls run in
-threads so other rollout work can continue; a group's admission waits for its
-verdict. Transport or parse failures apply no penalty and increment
-`generate/loop_judge/fail_closed`, split into `fail_closed_transport` and
-`fail_closed_parse` so provider outages are not conflated with strict-schema
-rejections; the trace's `error.cause` records the same classification. Every
-attempted call writes a JSON trace with
-its input, verdict, reply, provider reasoning, token usage, latency, and error
-before applying a penalty. Storage errors propagate to prevent learning from
-unrecorded verdicts. The trace prefix must be private and retained for archival;
-it is independent of the sampled trajectory-retention byte limits.
+**Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
+terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
+charge is recorded under the row's `reward_shaping_components.loop_judge`, on
+top of existing shaping. Raw verifier rewards remain in `unshaped_rewards`.
 
-`reward_floor` (default −2.0, `0` disables) clamps the terminal reward of a
-judged failed row after the judge penalty is applied, so the combined shaping
-stack cannot push a charged failure below the floor. When the floor binds,
-`generate/loop_judge/floor_clipped_delta` accumulates the clamped distance
-(negative) and the delta is added back to the reward; the per-row
-`reward_shaping_components.loop_judge` still records the full unclamped judge
-penalty. It never applies to passes, unjudged rows, or eval rows.
+**Failure behavior:** judge transport or parse failures apply no penalty and
+count under `generate/loop_judge/fail_closed_transport` / `fail_closed_parse`.
+Trace-storage errors fail the run rather than train on an unrecorded verdict.
+Every attempted call writes a JSON trace (input, verdict, reply, usage,
+latency, error) to the trace root before any penalty applies.
 
-Per-step `generate/loop_judge/` counters sum calls, flags, failures, token counts,
-latency, and penalties across consumed groups. Divide `latency_total` by `calls`
-for mean call latency. The callback is disabled by default.
+**Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
+failures, token counts, latency, and penalties; `latency_total / calls` is the
+mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
+worker; a group's admission waits for its verdicts.

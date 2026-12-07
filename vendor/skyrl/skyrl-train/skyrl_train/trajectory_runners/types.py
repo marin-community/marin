@@ -49,6 +49,8 @@ class TrajectoryID:
 class BatchMetadata:
     global_step: int | None
     training_phase: TrainingPhase
+    evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,8 +150,10 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
-    # Per row, the canonical loop-detector identity of each assistant turn (rollout projection).
-    action_identities: NotRequired[List[List[str]]]
+    # Per row, the [start, end) response-token span of each model turn's own sampled
+    # tokens, aligned with that row's trailing assistant messages. Observation tokens
+    # between turns sit outside every span.
+    response_turn_spans: NotRequired[List[List[tuple[int, int]]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
@@ -170,6 +174,7 @@ class TrajectoryBatch(TypedDict):
     pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
+    rollout_ids: NotRequired[list[str | None]]
 
 
 @dataclass(frozen=True)

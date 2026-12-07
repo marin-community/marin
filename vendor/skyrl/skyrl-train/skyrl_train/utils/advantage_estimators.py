@@ -49,6 +49,11 @@ def batch_advantages(
     data: TrainingInputBatch, algorithm: DictConfig, *, invariant: GroupAdvantageInvariant
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute batch credit through the configured full-width token estimator."""
+    # The all-fail clamp reads the grader's outcomes recorded on the batch metadata;
+    # absent metadata means shaping was not enabled for this run.
+    unshaped_outcomes = data.metadata.get("unshaped_outcomes") if bool(
+        getattr(algorithm, "rloo_clamp_all_fail_positive_advantage", False)
+    ) else None
     return compute_advantages_and_returns(
         token_level_rewards=data["rewards"],
         response_mask=data["response_mask"],
@@ -60,6 +65,7 @@ def batch_advantages(
         exclude_from_baseline=data.metadata.get("exclude_from_baseline"),
         token_level_shaping=data.get("token_level_shaping"),
         group_advantage_invariant=invariant,
+        unshaped_outcomes=unshaped_outcomes,
     )
 
 
@@ -186,7 +192,6 @@ def compute_rloo_n_outcome_advantage(
     group_advantage_invariant: GroupAdvantageInvariant | None = None,
     config=None,
     unshaped_outcomes: Optional[Sequence[float]] = None,
-    clamp_all_fail_positive: bool = False,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -310,16 +315,13 @@ def compute_rloo_n_outcome_advantage(
                 factor = n_included / (n_included - 1)
                 scores[i] = (scores[i] - id2mean[group_id]) * factor
 
-        if clamp_all_fail_positive:
-            if unshaped_outcomes is None:
-                raise ValueError("clamp_all_fail_positive requires unshaped_outcomes for every row")
+        if unshaped_outcomes is not None:
             if len(unshaped_outcomes) != bsz:
                 raise ValueError(
                     f"unshaped_outcomes must have one entry per row: got {len(unshaped_outcomes)} for {bsz} rows"
-                )            # In an all-fail group that unfiltered only because shaping differentiated its
-            # rows, zero-sum RLOO hands every clean wrong answer a positive advantage.
-            # Clamp those to 0; the charged rows keep their negative advantage. Groups with
-            # unshaped variance (natural partial credit) and mixed groups are untouched.
+                )
+            # Shaping can create within-group variance among equally graded failures.
+            # The clamp prevents RLOO from reinforcing the unpenalized failures.
             n_clamped = 0
             for group_id in set(index):
                 included = id2included_indices[group_id]
@@ -368,7 +370,6 @@ def compute_rloo_n_pbs_advantage(
     config=None,
     token_level_shaping: Optional[torch.Tensor] = None,
     unshaped_outcomes: Optional[Sequence[float]] = None,
-    clamp_all_fail_positive: bool = False,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Combine RLOO-N outcome advantage with potential-based token shaping.
@@ -404,7 +405,6 @@ def compute_rloo_n_pbs_advantage(
         group_advantage_invariant=group_advantage_invariant,
         config=config,
         unshaped_outcomes=unshaped_outcomes,
-        clamp_all_fail_positive=clamp_all_fail_positive,
         **kwargs,
     )
 

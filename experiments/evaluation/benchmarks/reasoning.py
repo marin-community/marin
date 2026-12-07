@@ -158,7 +158,7 @@ def choice_dataset(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.02",
+                version="2026.11.02" if benchmark == "MMLUPro" else "2026.11.24",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -180,16 +180,21 @@ def choice_dataset(
     )
 
 
+def gpqa_diamond_source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
+    return choice_dataset(
+        name="gpqa-diamond",
+        benchmark="GPQADiamond",
+        source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
+        converter=convert_gpqa,
+        trials=trials,
+        inputs={},
+    )
+
+
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
-        choice_dataset(
-            name="gpqa-diamond",
-            benchmark="GPQADiamond",
-            source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
-            converter=convert_gpqa,
-            trials=3,
-            inputs={},
-        ),
+        gpqa_diamond_source(trials=3),
+        gpqa_diamond_source(trials=1),
         choice_dataset(
             name="mmlu-pro",
             benchmark="MMLUPro",

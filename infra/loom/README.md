@@ -308,11 +308,14 @@ to bind the new service account, then enable Loom alerts and redeploy Grafana.
 declares which GitHub pull request events start Loom runs. A rollout reconciles
 these rules with the launch profiles and federations. Each rule lists its
 repository ID, actions, optional label filters, bot allowlist, and launch
-templates. A new rule can target a Loom profile directly. Loom checks that
-the current PR is open and from the same repository. Both review rules set
-`include_drafts: true` so they can review draft PRs. Human authors need write
-access. The two review rules reuse the identities of the retired workflows so
-earlier runs and the holistic review conversation remain addressable.
+templates. A new rule can target a Loom profile directly. Both review rules
+set `include_drafts: true`. Same-repository PRs require a human author with
+write access or a bot listed on the rule. The holistic rule also accepts a
+fork if its owner has write access or a GitHub user ID listed in
+`forks.allowed_owner_ids`. If the author differs from the fork owner, the
+author also needs write access. A fork review starts from the base commit and
+reads the verified fork head through Git. The rules retain the retired workflows'
+IDs to preserve earlier runs and the holistic review conversation.
 
 The GitHub App must subscribe to **Pull request** events. After a
 [rollout](#deploy), check the App's recent deliveries for an eligible event
@@ -323,6 +326,10 @@ lint label can request lint at a head that has no existing lint run.
 Review profiles expose the Loom channel MCP group for reporting results.
 `github.pull_request_token_profiles` limits their GitHub App tokens to
 repository contents read and pull request write permissions in Marin.
+`pr-holistic-review` uses that write permission only to maintain its overview
+comment, optional follow-up comment, and its own `REQUEST_CHANGES` review (and
+subsequent dismissal once resolved, never `APPROVE`) when a PR's verdict
+crosses the rework bar.
 
 When retiring an automation profile, stop its launchers and let active
 sessions finish before rolling out the removal. Update any consuming stack

@@ -26,8 +26,9 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     validate_trajectory_batch,
 )
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryBatch
+from marinskyrl.runtime_options import AdvantageEstimator
 from skyrl_train.utils.advantage_estimators import batch_advantages, compute_advantages_and_returns
-from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS, AdvantageEstimator
+from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 
@@ -268,6 +269,11 @@ def assemble_slice(
         training_input.metadata["exclude_from_baseline"] = np.concatenate(
             [facts.exclude_from_baseline for facts in plan.facts]
         )
+    if "unshaped_rewards" in plan.fields.present:
+        # One entry per row, in plan order: the grader's outcome before shaping.
+        training_input.metadata["unshaped_outcomes"] = [
+            outcome for facts in plan.facts for outcome in facts.rewards.outcome
+        ]
     return training_input
 
 
@@ -322,18 +328,11 @@ def install_plan_advantages(
     scores[rows.start : rows.stop] = batch["rewards"].sum(-1)
     scores = reduction.combine(scores, "sum").cpu()
     invariant = GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage)
-    clamp_all_fail_positive = bool(getattr(algorithm, "rloo_clamp_all_fail_positive_advantage", False))
-    clamp_kwargs: dict = {}
-    if clamp_all_fail_positive:
-        if algorithm.advantage_estimator != AdvantageEstimator.RLOO_N:
-            raise ValueError("rloo_clamp_all_fail_positive_advantage requires the rloo_n advantage estimator")
-        unshaped = [value for facts in plan.facts for value in (facts.unshaped_outcomes or ())]
-        if len(unshaped) != len(plan.uids):
-            raise ValueError(
-                "rloo_clamp_all_fail_positive_advantage requires unshaped_rewards for every row: "
-                f"got {len(unshaped)} for {len(plan.uids)} rows"
-            )
-        clamp_kwargs = {"unshaped_outcomes": unshaped, "clamp_all_fail_positive": True}
+    if bool(algorithm.rloo_clamp_all_fail_positive_advantage):
+        # One entry per plan row, in plan order: the grader's outcome before shaping.
+        unshaped_outcomes = [outcome for facts in plan.facts for outcome in facts.rewards.outcome]
+    else:
+        unshaped_outcomes = None
     if algorithm.advantage_estimator in OUTCOME_ADVANTAGE_ESTIMATORS:
         advantages, _ = compute_advantages_and_returns(
             token_level_rewards=scores.clone()[:, None],
@@ -345,7 +344,7 @@ def install_plan_advantages(
             grpo_norm_by_std=algorithm.grpo_norm_by_std,
             exclude_from_baseline=np.concatenate([facts.exclude_from_baseline for facts in plan.facts]),
             group_advantage_invariant=invariant,
-            **clamp_kwargs,
+            unshaped_outcomes=unshaped_outcomes,
         )
         batch["advantages"] = advantages[rows.start : rows.stop] * batch["response_mask"]
     else:
