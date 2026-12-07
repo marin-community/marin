@@ -1,0 +1,12 @@
+id: X0309
+slug: sparse-bigrams-host-picked-update-step
+name: Sparse bigrams, host-picked update step
+category: Embeddings and inputs
+summary: 'Track: speedrun'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7476797003
+  author: daniel-monroe
+  approved_by: ClassicLarry
