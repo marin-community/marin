@@ -37,12 +37,17 @@ The private OpenMDW 1.1 candidate preserves the original review-note and
 missing-evidence flags as `forge.review_notes` and `forge.missing_evidence`.
 There are 464 tasks with review notes and 147 with missing evidence, with 608
 distinct flagged tasks. The historical ledger covers the full staged cohort and
-links to the original workpieces. [Licensed GLM candidate and historical ledger](https://huggingface.co/datasets/open-athena/forge-main-remainder-candidate-20261207/tree/8b004a331386e2f2060ca169602dffe48babbb75)
+links to the original workpieces. [Licensed GLM candidate and historical ledger](https://huggingface.co/datasets/open-athena/forge-main-remainder-candidate-20261207/tree/b2d85dbc6994d7500ee3386189b687f72e4fdcc3)
 
 The initial Atlas conversion retained 6,922 tasks, including 409 with at least
 one historical flag. It recorded 775 missing environment declarations and one
 grader environment mismatch. Within-source deduplication removed zero rows.
 One sampled golden replay failed because its output directory was missing. The
 repaired candidate creates that directory in the oracle replay. A canary
-reproduced the golden reward of 1 and the no-op reward of 0. Atlas admission
-requires the full qualification run.
+reproduced the golden reward of 1 and the no-op reward of 0.
+
+The repaired grader for `d20.exposure.event/11` creates a result file owned by
+its unprivileged subprocess and removes the file after each trial. The
+targeted retest scored the recorded reference 1.0 and the no-op 0.0. The
+candidate manifest binds the repaired grader and the control receipt.
+Atlas admission requires the full qualification run. [Grader retest receipt](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Frl-data%2Fatlas%2Ftaskforge-intake%2F2026.12.07.1%2Fglm%2Fgrade-permissions-repair%2Fcontrols.json)
