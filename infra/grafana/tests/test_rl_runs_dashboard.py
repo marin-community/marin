@@ -904,22 +904,10 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
             ("mixed-run", 0, 0, 0, 2, "async"),
             ("early-stamp-run", 0, 5, 0, 6, "async"),
             ("end-boundary-run", 0, home_minutes - 0.5, max(0, home_minutes - 60), home_minutes, "sync"),
-        ]
-    ]
-    if home_minutes > 120:
-        expected.append(
-            {
-                "section": "recent",
-                "run": "long-run",
-                "cluster": CLUSTER,
-                "step": 2,
-                "attempts": 1,
-                "window_from_ms": _WINDOW_START_MS + (home_minutes - 60) * 60000,
-                "window_to_ms": _WINDOW_START_MS + home_minutes * 60000,
-                "last seen": _WINDOW_START_MS + (home_minutes - 0.5) * 60000,
-                "type": "sync",
-            }
+        ] + (
+            [("long-run", 2, home_minutes - 0.5, home_minutes - 60, home_minutes, "sync")] if home_minutes > 120 else []
         )
+    ]
     actual = _request_rows(store, "/v1/rl/recent", {"from": _WINDOW_START_MS, "to": home_end_ms, "view": "recent"})
     assert sorted(actual, key=lambda row: row["run"]) == sorted(expected, key=lambda row: row["run"])
     (links,) = [

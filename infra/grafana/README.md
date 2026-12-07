@@ -399,8 +399,7 @@ telemetry export at `docs/grafana-rl-runs.md`.
 
 Run, Job and Execution pickers use only canonical trainer producer rows
 (`lifecycle`, `policy_step`, `rollout_call`), sharing the policy with recent-run discovery.
-Engine counter growth sums nonnegative consecutive-sample differences within each
-cluster, process, resource and attribute identity before aggregation, including resets.
+Engine rates preserve counter growth across resets and keep distinct producers separate.
 
 The RL board defaults to one hour. Recent-run links clamp to each run's last hour,
 and header links open the board at its own default. Large-run engine queries can
