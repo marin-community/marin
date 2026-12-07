@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.cutlass_kernel_cache import gpu_compute_capability
 from levanter.grug.attention._fa4_cute_backend import segmented_flash_attention_forward
 from levanter.grug.attention._fa4_cute_config import flash4_cute_kernel_config
-from levanter.layers.paged_attention import _tpu_v3_available, ragged_paged_attention_append
+from levanter.grug.attention._fa4_cute_paged import hopper_paged_prefill_available
 from levanter.inference.page_table import PageBatchInfo
+from levanter.layers.paged_attention import _tpu_v3_available, ragged_paged_attention_append
 from levanter.testing.devices import use_test_devices
 
 
@@ -336,7 +336,7 @@ def test_grug_tpu_wide_fused_prefill_matches_separate_append(window):
 
 @pytest.mark.parametrize("window", [None, 129])
 def test_hopper_prefill_matches_gathered_kv(window):
-    if jax.default_backend() != "gpu" or gpu_compute_capability() // 10 != 9:
+    if not hopper_paged_prefill_available():
         pytest.skip("Hopper paged prefill requires an SM90 GPU")
     pytest.importorskip("cutlass.jax")
     rng = np.random.default_rng(42)

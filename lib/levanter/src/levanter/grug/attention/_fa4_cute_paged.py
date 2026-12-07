@@ -11,6 +11,14 @@ from levanter.grug.attention._fa4_cute_backend import segmented_paged_attention_
 from levanter.grug.attention._fa4_cute_config import flash4_cute_kernel_config
 
 
+_HOPPER_ARCH = 90
+
+
+def hopper_paged_prefill_available() -> bool:
+    """Return whether the active backend supports Hopper paged prefill."""
+    return jax.default_backend() == "gpu" and gpu_compute_capability() // 10 == _HOPPER_ARCH // 10
+
+
 def gpu_paged_prefill(
     q: jax.Array,
     pages: jax.Array,
@@ -23,13 +31,13 @@ def gpu_paged_prefill(
     sliding_window: int | None,
     soft_cap: float | None,
 ) -> jax.Array:
-    """Read physical pages inside the existing segmented attention kernel."""
-    if jax.default_backend() != "gpu" or gpu_compute_capability() // 10 != 9:
+    """Return causal attention for packed 16-bit queries on Hopper. Padded rows produce zero."""
+    if not hopper_paged_prefill_available():
         raise ValueError("gpu_prefill paged attention requires Hopper GPUs")
     if not isinstance(sm_scale, (int, float)) or soft_cap is not None:
         raise ValueError("gpu_prefill requires a constant scale and no logit cap")
     head_dim = q.shape[-1]
-    config = flash4_cute_kernel_config(head_dim, arch=90)
+    config = flash4_cute_kernel_config(head_dim, arch=_HOPPER_ARCH)
     capacity = min(q.shape[0], page_indices.shape[1] * pages.shape[1])
     positions = jnp.arange(capacity)
     max_keys = page_indices.shape[1] * pages.shape[1]

@@ -14,7 +14,6 @@ from jax.sharding import AxisType, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
 
-from levanter.grug.attention._fa4_cute_paged import gpu_paged_prefill
 from levanter.inference.page_table import PageBatchInfo
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_paged_attention_available
@@ -97,6 +96,9 @@ def ragged_paged_attention_append(
     )
     backend = _reference_attention
     if implementation == "gpu_prefill":
+        # Grug attention also imports the generic attention layers.
+        from levanter.grug.attention._fa4_cute_paged import gpu_paged_prefill  # noqa: PLC0415
+
         backend = gpu_paged_prefill
     elif implementation == "tpu_v3":
         if not _tpu_v3_available():
