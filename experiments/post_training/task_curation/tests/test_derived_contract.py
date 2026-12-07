@@ -3,11 +3,11 @@
 
 """The late-stage derived contract census binds population-wide shape and grader types."""
 
-import pytest
 from finestore.rl.curation import ActorCensusInput
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import summary_shape_tags
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grader_type import GraderType
 from taskcompendium.models import (
@@ -22,6 +22,9 @@ from taskcompendium.models import (
 )
 from verifyit.spec import RUBRIC_CHECKLIST, ExactSpec, JudgeSpec, PytestSpec
 
+from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.nemotron_ultra import components
+from experiments.post_training.task_curation.datasets.tasktrove import code, math, nl2bash, python_tests
 from experiments.post_training.task_curation.derived_contract_census import (
     DerivedContractCensusInput,
     census_source,
@@ -106,7 +109,7 @@ def source_with(dataset: SourceReference, **info_updates) -> RlDataSource:
     )
 
 
-def test_reply_only_judged_population_binds_and_contradiction_fails(tmp_path):
+def test_reply_only_judged_population_binds_and_derives_tags(tmp_path):
     receipt = census_source(population_fixture(tmp_path, (reply_task("task-1", JUDGE),)), str(tmp_path / "census"))
     assert receipt.source_id == "TaskTrove:fixture"
     assert receipt.summary.grader_type_counts == {"llm-judge": 1}
@@ -116,8 +119,7 @@ def test_reply_only_judged_population_binds_and_contradiction_fails(tmp_path):
     assert receipt.summary.workspace_graded_count == 0
     assert receipt.summary.judge_rubric_counts == {"checklist": 1}
     assert receipt.summary.judge_no_reference_count == 1
-    assert receipt.contradictions(frozenset()) == ()
-    assert receipt.contradictions(frozenset({"agentic", "multi-turn"})) == ("agentic", "multi-turn")
+    assert summary_shape_tags(receipt.contract_summary()) == frozenset({"single-turn", "reply-only"})
 
 
 def test_mixed_population_yields_mixed_breakdown(tmp_path):
@@ -144,17 +146,43 @@ def test_agentic_workspace_population_counts(tmp_path):
     assert receipt.summary.grader_type_counts == {"unit-tests": 1}
 
 
-def test_binder_binds_the_measured_population(tmp_path):
+def test_binder_assigns_tags_from_the_measured_population(tmp_path):
     receipt = census_source(population_fixture(tmp_path, (reply_task("task-1", JUDGE),)), str(tmp_path / "census"))
-    bound = bind_derived_contract_tags(source_with(SourceReference("open-athena/fixture", "pin", "url")), receipt)
+    bound = bind_derived_contract_tags(
+        source_with(SourceReference("open-athena/fixture", "pin", "url"), tags=("agentic", "single-turn")), receipt
+    )
     assert bound.info.derived_contract is not None
     assert bound.info.derived_contract.grader_type is GraderType.LLM_JUDGE
+    assert "single-turn" in bound.info.tags and "reply-only" in bound.info.tags
+    # the measured population carries no agentic task: the stale declared tag is dropped
+    assert "agentic" not in bound.info.tags
+
+
+def test_binder_measured_agentic_population_assigns_the_tag(tmp_path):
+    workspace = TaskSpec(
+        id="task-1",
+        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        environment_requirements=GRADER_ENVIRONMENT,
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=TESTS,
+        source=Source(dataset="open-athena/fixture", revision="pin", row="0", importer_revision="1"),
+    )
+    receipt = census_source(population_fixture(tmp_path, (workspace,)), str(tmp_path / "census"))
+    bound = bind_derived_contract_tags(source_with(SourceReference("open-athena/fixture", "pin", "url")), receipt)
+    assert "agentic" in bound.info.tags
+    assert "single-turn" in bound.info.tags
+    assert "reply-only" not in bound.info.tags
 
 
 def test_binder_stale_binding_stays_pending(tmp_path):
     receipt = census_source(population_fixture(tmp_path, (reply_task("task-1", JUDGE),)), str(tmp_path / "census"))
-    bound = bind_derived_contract_tags(source_with(SourceReference("open-athena/fixture", "other-pin", "url")), receipt)
+    bound = bind_derived_contract_tags(
+        source_with(SourceReference("open-athena/fixture", "other-pin", "url"), tags=("agentic", "single-turn")), receipt
+    )
     assert bound.info.derived_contract is None
+    # a stale population carries no shape tags: the stored copies are ignored
+    assert not ({"agentic", "single-turn"} & set(bound.info.tags))
 
 
 def test_unchanged_shape_still_emits_a_receipt_for_a_changed_population(tmp_path):
@@ -172,10 +200,40 @@ def test_unchanged_shape_still_emits_a_receipt_for_a_changed_population(tmp_path
     assert receipt.input == new.input and receipt.input != prior.input
 
 
-def test_binder_declared_contradiction_fails(tmp_path):
+def test_binder_drops_declared_shape_tags_that_the_measurement_contradicts(tmp_path):
     receipt = census_source(population_fixture(tmp_path, (reply_task("task-1", JUDGE),)), str(tmp_path / "census"))
-    with pytest.raises(ValueError, match="contradict its derived contract"):
-        bind_derived_contract_tags(
-            source_with(SourceReference("open-athena/fixture", "pin", "url"), tags=("agentic", "multi-turn")),
-            receipt,
+    bound = bind_derived_contract_tags(
+        source_with(SourceReference("open-athena/fixture", "pin", "url"), tags=("agentic", "multi-turn")), receipt
+    )
+    # a declared tag the measured population contradicts is replaced by the
+    # measured shape, never refused: the measurement is the truth
+    assert bound.info.derived_contract is not None
+    assert not ({"agentic", "multi-turn"} & set(bound.info.tags))
+    assert {"single-turn", "reply-only"} <= set(bound.info.tags)
+
+
+def test_source_tables_never_declare_single_character_tags():
+    """A one-element tuple typo char-spreads through pydantic into meaningless tags.
+
+    The shape-tag strips left ``tags=("deprecated")`` — a plain string — at
+    fourteen sites; the catalog then read ``('d', 'e', 'p', …)`` and the
+    ``"deprecated" in tags`` status test silently failed, flipping a Deprecated
+    source to Available and into the drift gate (2026-12-03, ea4707cf66). Every
+    tag in every static source table must be a real multi-character label, and
+    every table must build without registry reads so this test stays offline.
+    """
+    tables = {
+        module.__name__: module.sources()
+        for module in (
+            arc,
+            code,
+            math,
+            nl2bash,
+            python_tests,
+            components,
         )
+    }
+    for module_name, sources in tables.items():
+        for source in sources:
+            for tag in source.info.tags:
+                assert len(tag) > 1, f"{module_name}: single-character tag {tag!r} on {source.info.id}"

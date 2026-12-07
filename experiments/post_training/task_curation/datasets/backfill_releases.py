@@ -65,7 +65,7 @@ def _backfill_cohort(
             origin=SourceOrigin.TASKTROVE,
             upstream_url=TASKTROVE_UPSTREAM_URL,
             family="unit-test-gen",
-            tags=("agentic", "language:python", "backfill-release", "converted"),
+            tags=("language:python", "backfill-release", "converted"),
             count=expected_rows,
             task_format=TaskFormat.TASKSPEC,
             notes=notes,

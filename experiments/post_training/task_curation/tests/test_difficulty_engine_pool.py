@@ -40,6 +40,7 @@ def test_restarted_pool_replaces_legacy_endpoint_and_retains_all_ready_receipts(
     assert all(receipt in history for receipt in (original, replacement, retried))
 
 
+@pytest.mark.usefixtures("serving_model_config")
 def test_pool_publishes_real_engine_config_after_warmup(tmp_path, monkeypatch):
     def stop_after_ready():
         raise RuntimeError("stop after ready")

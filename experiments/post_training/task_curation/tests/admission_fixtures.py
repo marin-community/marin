@@ -8,7 +8,6 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-import huggingface_hub
 import pytest
 from finestore.rl.curation import (
     ActorCensusInput,
@@ -146,11 +145,6 @@ def isolated_admission_census(tmp_path_factory, monkeypatch, request):
     def download(**kwargs):
         if kwargs.get("repo_id") == workplace_pointer["repo"] and kwargs.get("filename") == workplace_pointer["path"]:
             return str(workplace_document)
-        if kwargs["repo_id"] == "open-athena/marin-rl-data-atlas-registry":
-            # The pending sources' pinned qualification documents are deterministic
-            # registry data; serve them from the pinned revision rather than asking
-            # every pending module's test to stage a synthetic copy.
-            return huggingface_hub.hf_hub_download(**kwargs)
         if kwargs["repo_id"] != "fixture/admission-registry" or kwargs["filename"] != "retirements.json":
             raise AssertionError("Unit tests must inject local registry documents at the download boundary")
         return str(ledger_document)

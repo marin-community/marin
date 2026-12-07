@@ -167,6 +167,7 @@ def test_main_sync_sources_stay_out_of_the_served_catalog():
         assert source_id not in configured, source_id
 
 
+@pytest.mark.data_integration
 @pytest.mark.parametrize("source_id", sorted(source_catalog.MAIN_SYNC_STAGED_IDS))
 def test_main_sync_sources_stage_for_r41_intake_outside_the_served_catalog(source_id):
     """Main-sync sources stage for R41 intake; they never enter the served catalog.
@@ -217,6 +218,7 @@ def test_excluded_visible_sources_serve_with_their_reasons(source_id):
     assert declaration.task_count is not None and declaration.task_count > 0
 
 
+@pytest.mark.data_integration
 @pytest.mark.parametrize("source_id", sorted(source_catalog.MAIN_SYNC_BANNED_IDS))
 def test_kto_components_are_license_banned_and_stage_nowhere(source_id, monkeypatch):
     """The KTO components are banned at their pin (doubt-means-ban ruling, #11497).

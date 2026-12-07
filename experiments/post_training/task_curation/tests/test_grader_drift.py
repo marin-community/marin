@@ -66,7 +66,7 @@ def recipe_repo(tmp_path: Path) -> RecipeRepo:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
 
-    _git(repo, "init", "-q")
+    _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "fixture@example.org")
     _git(repo, "config", "user.name", "fixture")
     write(RECIPE, "SEALED\n")
@@ -200,6 +200,38 @@ def test_stage_fails_closed_on_a_reference_that_does_not_bind(recipe_repo: Recip
     drifted_pin = reference.sources[STALE].model_copy(update={"converter_revision": "f" * 40})
     reference = reference.model_copy(update={"sources": {**reference.sources, STALE: drifted_pin}})
     with pytest.raises(ValueError, match="measures converter revision"):
+        drift_stage.run_main_grader_drift(_inputs(tmp_path, recipe_repo, declared, reference), dry_run=True)
+
+
+def test_payload_paths_stay_declared_but_unmeasured(recipe_repo: RecipeRepo, tmp_path: Path):
+    """A retained-release payload path has no marin blob and never a drift verdict.
+
+    Production declarations carry pipeline files inside the publication's own
+    dataset repository (``tasks.parquet``) beside the marin recipe files; the
+    measurement drops the payload paths (no blob to read), and the bind check
+    must accept a declaration that declares more than the pin measured. The
+    atlas-2026.12.01 release failed exactly this shape: every pin carried
+    ``files: {}`` while every declaration declared ``['tasks.parquet']``.
+    """
+    declared = _declared(recipe_repo)
+    declared[STALE]["pipeline"]["files"] = [RECIPE, VERIFIER, "tasks.parquet"]
+    inputs = _inputs(tmp_path, recipe_repo, declared, _reference(recipe_repo))
+    proof = drift_stage.run_main_grader_drift(inputs, dry_run=True)
+    assert proof["stale_sources"] == 1 and proof["clean_sources"] == 1
+    finding = proof["grader_drift"][0]
+    # only the measured recipe files ride the finding; the payload path has no verdict
+    assert sorted(row["path"] for row in finding["changed_files"]) == [RECIPE, VERIFIER]
+
+
+def test_stage_fails_closed_on_a_pin_measuring_undeclared_files(recipe_repo: RecipeRepo, tmp_path: Path):
+    """A pin measuring a file the declaration does not declare still refuses the stage."""
+    declared = _declared(recipe_repo)
+    reference = _reference(recipe_repo)
+    foreign_pin = reference.sources[STALE].model_copy(
+        update={"files": {**reference.sources[STALE].files, "datasets/recipe/foreign.py": "0" * 40}}
+    )
+    reference = reference.model_copy(update={"sources": {**reference.sources, STALE: foreign_pin}})
+    with pytest.raises(ValueError, match="does not declare"):
         drift_stage.run_main_grader_drift(_inputs(tmp_path, recipe_repo, declared, reference), dry_run=True)
 
 

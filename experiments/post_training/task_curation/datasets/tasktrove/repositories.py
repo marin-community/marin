@@ -140,8 +140,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
                 tags=(
-                    "agentic",
-                    "single-turn",
                     "language:python",
                     "language:go",
                     "language:rust",
@@ -190,7 +188,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
-                tags=("agentic", "single-turn", "language:python", "deprecated"),
+                tags=("language:python", "deprecated"),
                 count=12927,
                 replacement_source_id=SUPERSEDED_REPLACEMENTS["TaskTrove:laion__swesmith-oracle-filtered-v2"],
                 notes=(

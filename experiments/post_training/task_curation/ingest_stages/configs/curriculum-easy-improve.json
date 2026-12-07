@@ -1,0 +1,17 @@
+{
+  "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy",
+  "upstream": {
+    "repository": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-improved-20261204-v1",
+    "revision": "85d7c72b3f0843ac5c44843a1a3c7fe13fc5654e",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.curriculum_easy_improve",
+  "cluster": "cw-us-east-02a",
+  "mode": "improve",
+  "improvement": {
+    "changes": ["environment-rebuild", "ruled-row-exclusion"],
+    "evidence": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-improved-20261204-v1@85d7c72b3f0843ac5c44843a1a3c7fe13fc5654e/improvement-lineage.json",
+    "build_context_root": "s3://marin-us-east-08a/marin/images/env-cad0c4de9d894756/2026.10.08/"
+  }
+}

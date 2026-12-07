@@ -1,14 +1,14 @@
 {
   "cluster": "cw-us-east-02a",
   "drift_evidence": {
-    "sha256": "81f1b4c0e5ecb72b37d2b8d005d5d99b06c1e31756d05cd08067caf72ec5298e",
-    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/build-evidence/atlas-2026.12.01/663e1e415c6edf66c43d990a474e277b6d9f0d8a/census-cache-v7seed.json"
+    "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/build-evidence/atlas-2026.12.01/8ac0c8e02e8fe94613ba2999497c6caf2e8405de/census-cache-v8seed.json",
+    "sha256": "fe0646a3a5cf0f598f45d638003a5018b8dfa4df3b2ee9756487274c1b5f980c"
   },
   "executed_admission_routes": {
     "sha256": "0fbc738db7cc4c2c84320749dd949a866abc7ac7eb7cb0b8d2bd1cc329dd4ec1",
     "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/route-correction/20261203-structured-outputs-v3/routes-manifest.json"
   },
-  "freeze_source_revision": "cb664340ddecb2c4da69f077f4c12ef7ac9fe3ce",
+  "freeze_source_revision": "8ac0c8e02e8fe94613ba2999497c6caf2e8405de",
   "kind": "atlas-release-config",
   "migrations": [],
   "preview_base_version": 47,

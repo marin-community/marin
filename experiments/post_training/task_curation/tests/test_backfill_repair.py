@@ -67,6 +67,7 @@ def test_bindings_declare_the_parent_recipe_shape():
     )
 
 
+@pytest.mark.data_integration
 def test_backfill_declares_requirements_and_records_the_change(archived_row):
     result = PYMETHODS_CONVERTER.convert(archived_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -81,6 +82,7 @@ def test_backfill_declares_requirements_and_records_the_change(archived_row):
     assert all("harbor-v2-r3" in change.reason for change in result.changes)
 
 
+@pytest.mark.data_integration
 def test_backfill_keeps_the_parent_oracle_contract(archived_row):
     result = PYMETHODS_CONVERTER.convert(archived_row, parent_context())
     assert not isinstance(result, ImportRejection)

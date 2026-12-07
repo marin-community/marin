@@ -3,6 +3,7 @@
 
 """LAMBADA continuation-likelihood evaluation."""
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -31,6 +32,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 def benchmarks() -> list[EvaluationBenchmark]:
     source = RlDataSource(
         info=SourceInfo(
+            task_format=TaskFormat.TASKSPEC,
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="lambada_openai",
             upstream_name="lambada_openai",

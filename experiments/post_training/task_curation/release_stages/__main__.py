@@ -98,6 +98,10 @@ from experiments.post_training.task_curation.release_stages.build_gate import (
     build_gate,
 )
 from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
+from experiments.post_training.task_curation.release_stages.fingerprint_index import (
+    FROZEN_REGISTRY_INDEX_BUNDLE_NAME,
+    REGISTRY_INDEX_RELPATH,
+)
 from experiments.post_training.task_curation.release_stages.frozen_build import BuildExecutionScope
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
@@ -349,7 +353,11 @@ def mode_release(args) -> int:
         # bundle bundles at the newest landed tip containing the freeze, and the
         # root job auto-resumes at the same version.
         submission = SimpleNamespace(
-            version=derived.release_id, plan=plan_ref["uri"], cluster=config.cluster, stage=[], job_name=None
+            version=derived.release_id,
+            plan=plan_ref["uri"],
+            cluster=config.cluster,
+            stage=[],
+            job_name=args.job_name,
         )
         return _submit_root(submission)
     plan = ReleasePlan.model_validate(derived.plan_document)
@@ -472,7 +480,6 @@ def _submit_census_route_correction(args, execution, reference) -> int:
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"route-correction-inputs.ref.json": reference},
             command=(
@@ -584,7 +591,6 @@ def mode_identity_overlap_refresh(args) -> int:
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="64GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"identity-overlap-inputs.ref.json": reference},
             command=(
@@ -658,7 +664,6 @@ def _submit_exact_identity(args, inputs: exact_identity.ExactIdentityInputs, ref
         WorkerSubmission(
             name=args.job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-            timeout=Duration.from_hours(2),
             secrets=(),
             references={"exact-identity-inputs.ref.json": reference},
             command=(
@@ -879,7 +884,6 @@ def _cpu_worker_spec(
         resources=ResourceSpec(
             cpu=64 if action == "run-shard" else 8, memory="256GiB" if action == "run-shard" else "32GiB", disk="200GiB"
         ),
-        timeout=Duration.from_hours(6 if action == "run-shard" else 2),
         command=command,
         references={"cpu-embedding.ref.json": reference},
         secrets=(),
@@ -1015,7 +1019,6 @@ def mode_embedding_execution(args) -> int:
     specification = WorkerSubmission(
         name=args.job_name,
         resources=resources,
-        timeout=Duration.from_hours(1 if parity else 2),
         secrets=(),
         extras=("gpu",) if parity else (),
         references=references,
@@ -1142,7 +1145,6 @@ _ROOT_JOB_MAX_RETRIES_PREEMPTION = 8
 # The cumulative failed-attempt cap: interruption retries (preemption, node loss, a
 # killed hung root) burn it before the root fails with the node's error.
 _ROOT_JOB_MAX_TASK_FAILURES = 6
-_ROOT_JOB_TIMEOUT_HOURS = 24
 
 
 def _plan_argument(plan_path: Path | str) -> str:
@@ -1302,6 +1304,31 @@ def _bundled_landing_log(landing_log: Path, bundle_revision: str) -> bytes:
     return (entries.rstrip("\n") + "\n" + json.dumps(entry, sort_keys=True) + "\n").encode()
 
 
+def _bundled_frozen_registry_index(bundle_revision: str) -> bytes | None:
+    """The freeze revision's exact registry-index bytes, or None when the bundle
+    already carries them as its in-repo file.
+
+    The plan pins the index file's digest at the freeze; a continuation submits
+    from a newer checkout whose landing history may have re-pinned the in-repo
+    file. The in-region bundle has no git, so the reader's revision fallback
+    cannot run there — the staged copy at the bundle root is the only
+    digest-verifiable source of the frozen bytes. ``_verify_freeze`` has already
+    landed the freeze, so ``git show`` is exact."""
+    frozen = subprocess.run(
+        ["git", "show", f"{bundle_revision}:{REGISTRY_INDEX_RELPATH.as_posix()}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if frozen.returncode != 0:
+        return None
+    payload = frozen.stdout if isinstance(frozen.stdout, bytes) else str(frozen.stdout).encode()
+    current = (REPO_ROOT / REGISTRY_INDEX_RELPATH).read_bytes()
+    if current == payload:
+        return None
+    return payload
+
+
 def _submit_root(args) -> int:
     """Submit the in-region root job that runs (or resumes) the plan's graph."""
     configure_coreweave_s3()
@@ -1348,6 +1375,11 @@ def _submit_root(args) -> int:
     subprocess.run(["git", "worktree", "add", "--detach", str(snapshot), revision], cwd=REPO_ROOT, check=True)
     try:
         (snapshot / "atlas-landing-log.jsonl").write_bytes(_bundled_landing_log(landing_log, revision))
+        bundle_includes = ["atlas-landing-log.jsonl"]
+        frozen_index = _bundled_frozen_registry_index(plan.source_revision)
+        if frozen_index is not None:
+            (snapshot / FROZEN_REGISTRY_INDEX_BUNDLE_NAME).write_bytes(frozen_index)
+            bundle_includes.append(FROZEN_REGISTRY_INDEX_BUNDLE_NAME)
         command = _root_command(plan, relative, revision, stages)
         name = args.job_name or f"atlas-release-{plan.release_id}-{plan.artifact_version}-{uuid.uuid4().hex[:8]}"
         with connect_controller(cluster_name=args.cluster) as endpoint:
@@ -1355,7 +1387,7 @@ def _submit_root(args) -> int:
                 endpoint.url,
                 credentials=endpoint.credentials,
                 workspace=snapshot,
-                extra_bundle_includes=["atlas-landing-log.jsonl"],
+                extra_bundle_includes=bundle_includes,
             ) as client:
                 job = client.submit(
                     entrypoint=Entrypoint.from_command(*command),
@@ -1375,11 +1407,6 @@ def _submit_root(args) -> int:
                     ),
                     priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                     scheduling_timeout=Duration.from_hours(1),
-                    timeout=(
-                        Duration.from_seconds(gpu_embedding_sizing().timeout_s)
-                        if stages == ("embed",)
-                        else Duration.from_hours(_ROOT_JOB_TIMEOUT_HOURS)
-                    ),
                     max_retries_failure=_ROOT_JOB_MAX_RETRIES_FAILURE,
                     max_retries_preemption=_ROOT_JOB_MAX_RETRIES_PREEMPTION,
                     max_task_failures=_ROOT_JOB_MAX_TASK_FAILURES,
@@ -1583,6 +1610,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         help="The release config document (default: plans/<release>.json in this package)",
+    )
+    release_parser.add_argument(
+        "--job-name", help="Preallocated root job name for registration before the write-mode seal"
     )
     release_parser.add_argument("--dry-run", action="store_true", help="Derive and print; write nothing")
     release_parser.add_argument("--source", help="The census/corpus slice source for the preflight sweep")

@@ -22,6 +22,7 @@ from finestore.rl.curation import (
 from huggingface_hub import HfApi, hf_hub_download
 from pydantic import BaseModel, ConfigDict, TypeAdapter, model_validator
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import task_spec_sha256
 from taskcompendium.models import TaskSpec
@@ -33,6 +34,7 @@ from experiments.post_training.task_curation.harbor_inspection import native_tas
 from experiments.post_training.task_curation.oracle_filter import row_runtime, row_runtime_hash, row_task
 from experiments.post_training.task_curation.publication_gate import require_no_restriction_downgrade
 from experiments.post_training.task_curation.receipt_shards import write_receipt_shards
+from experiments.post_training.task_curation.remediation_binding import stripped_shape_tags
 from experiments.post_training.task_curation.retained_release import (
     RETAINED_IMPORT_VERSION,
     RetainedCohort,
@@ -308,7 +310,7 @@ def bind_oracle_filtered_release(
         intended_use=source.config.intended_use,
         evidence_url=evidence.validation.uri,
     )
-    tags = source.info.tags
+    tags = tuple(tag for tag in source.info.tags if tag not in SHAPE_TAGS)
     if evidence.admitted_count == 0:
         tags = tuple(tag for tag in tags if tag != "deprecated")
         if "excluded" not in tags:
@@ -374,7 +376,7 @@ def main() -> None:
         receipt = OracleFilteredReleaseReceipt(
             source_id=item.source_id,
             original_pipeline=source.pipeline_reference,
-            original_info=source.info,
+            original_info=stripped_shape_tags(source.info),
             filtration=item.filtration,
             output_dedup=item.output_dedup,
         )

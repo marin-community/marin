@@ -449,6 +449,7 @@ class Trial(ABC):
                 timeout_sec=self.task.config.environment.setup.timeout_sec,
                 timeout_error=EnvironmentStartTimeoutError("Public fixture initialization timed out"),
             )
+        await self._emit(TrialEvent.ENVIRONMENT_READY)
         with self.agent_environment.with_default_user(self.task.config.agent.user):
             await self._setup_agent()
         self.result.agent_info = self.agent.to_agent_info()

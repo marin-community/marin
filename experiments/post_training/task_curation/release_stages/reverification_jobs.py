@@ -70,7 +70,6 @@ def require_clean_landed_checkout() -> str:
 class WorkerSubmission:
     name: str
     resources: ResourceSpec
-    timeout: Duration
     command: tuple[str, ...]
     references: dict[str, ArtifactRef]
     secrets: tuple[str, ...]
@@ -145,7 +144,6 @@ def submit_workers(plan: RegionalWorkerTarget, specifications: tuple[WorkerSubmi
                         ),
                         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
                         scheduling_timeout=Duration.from_hours(1),
-                        timeout=specification.timeout,
                         max_retries_failure=0,
                         max_retries_preemption=specification.max_retries_preemption,
                         max_task_failures=0,
@@ -172,7 +170,6 @@ def submit_prepare(plan: ReverificationPlan, plan_ref: ArtifactRef) -> str:
         WorkerSubmission(
             name=plan.prepare_job,
             resources=ResourceSpec(cpu=16, memory="64GiB", disk="200GiB"),
-            timeout=Duration.from_hours(12),
             secrets=(),
             references={"reverification-plan-ref.json": plan_ref},
             command=(
@@ -310,7 +307,6 @@ def submit_controls(
         WorkerSubmission(
             name=job_name,
             resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-            timeout=Duration.from_hours(24),
             secrets=(endpoint.account.credential_name,),
             references={
                 "reverification-plan-ref.json": plan_ref,

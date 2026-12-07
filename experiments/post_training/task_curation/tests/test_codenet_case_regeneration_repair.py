@@ -87,6 +87,7 @@ def test_binding_declares_the_campaign_controls_and_the_under_floor_census():
     assert INGEST_CONVERTER.expected_rejections == UNDER_FLOOR_CENSUS
 
 
+@pytest.mark.data_integration
 def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_row, sealed_record, monkeypatch):
     monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
     monkeypatch.setattr(binding, "resolve_base_digest", lambda base: f"{base}@sha256:{'a' * 64}", raising=False)
@@ -111,6 +112,7 @@ def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_ro
     assert fields <= {"id", "source", "environment_requirements.docker_build"}
 
 
+@pytest.mark.data_integration
 def test_convert_pins_the_declared_contexts_floating_base(first_row, sealed_record, monkeypatch):
     """The actor Dockerfile's floating FROM lands digest-pinned (the environment build's gate)."""
     monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
@@ -129,6 +131,7 @@ def test_convert_pins_the_declared_contexts_floating_base(first_row, sealed_reco
     assert "python:3.12-slim" in pin_change.original
 
 
+@pytest.mark.data_integration
 def test_convert_rejects_an_under_floor_row_as_a_reviewed_defection(first_row, sealed_record, monkeypatch):
     under_floor = {**sealed_record, "cases": sealed_record["cases"][:3], "shortfall": 17}
     monkeypatch.setattr(binding, "_RECORDS", {under_floor["path"]: under_floor})
@@ -149,12 +152,14 @@ def test_convert_rejects_an_under_floor_row_as_a_reviewed_defection(first_row, s
     assert "3 cases below the 20-case floor" in result.detail
 
 
+@pytest.mark.data_integration
 def test_convert_fails_closed_on_a_missing_record(first_row, sealed_record, monkeypatch):
     monkeypatch.setattr(binding, "_RECORDS", {"some-other-row": sealed_record})
     with pytest.raises(ValueError, match="absent from the sealed generation artifact"):
         convert(first_row, parent_context())
 
 
+@pytest.mark.data_integration
 def test_convert_fails_closed_on_a_hash_mismatch(sealed_record, monkeypatch):
     monkeypatch.setattr(binding, "_RECORDS", {sealed_record["path"]: sealed_record})
     row = RawRow(

@@ -1828,6 +1828,26 @@ quality score does not establish execution qualification. The
 are stored at
 `s3://marin-rno2a/marin/rl-data/atlas/ingest-a/2026.11.15.1/pivot-weak-grader-v1/evidence.json`.
 
+Terminal-Pivot's recorded observations carry two measured facts. Template
+multiplicity: the 2026-12-02 pinned release (28,828 rows) holds 2,132 distinct
+task instructions; 28,803 rows (99.9%) share an instruction with another row
+(median multiplicity 10, max 134). In the 2026-12-04 #105 control sample, 213
+of 396 task descriptions (94 duplicate groups) are byte-identical to another
+task's, while every group's members differ in both pivot terminal history and
+teacher reference (median reference similarity 0.23) and carry distinct
+`native_uid`s — regenerated instances of shared templates, not copies; the
+release keeps 28,828 distinct deduplication keys. Frozen-terminal
+observations are a recording-harness defect, measured on the same release: the
+Terminus-2 incremental pane capture re-emits the stale last pane line as
+"New Terminal Output" whenever the pane is unchanged, so 731 of 28,828 rows
+(2.54%, 65 templates) end in a byte-identical observation pair and 1,210 of
+31,111 upstream rows end frozen; of 137 wedged stretches upstream, 97 later
+show the program's real output (slow commands) and 40 stay frozen (genuine
+hangs). The upstream release carries no raw pane buffers, so the true output
+in those stretches is not recoverable from the released data; the capture path
+is repaired for future recordings by the vendored-Harbor row-position
+incremental capture (port of marin-community/harbor PR #278, 2026-12-04).
+
 Multi-SWE's image-resident private grading files must be captured before its
 converter runs. Freeze an exact `CaptureInput` image index (the wire models are in
 `datasets/prime_intellect/capture_models.py`) with immutable image digests and
@@ -2157,20 +2177,14 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-### Committed data files and the large-data guard
+### Committed data files
 
-Curation data belongs in pinned object storage and private `open-athena`
-datasets, not in the checkout. Pre-commit fails any committed data file over
-100 KB and any directory whose committed data files together exceed 250 KB
-(`infra/pre-commit.py` counts every data file — JSON, Parquet, archives, or any
-binary — against its own limit, so sharding or compressing no longer evades
-it). Existing files over the limit are grandfathered in the shrink-only
-allowlist `infra/large-data-allowlist.json`: a recorded size may only shrink,
-and a new entry must reference data `origin/main` already has, so a fresh dump
-cannot be allowlisted in the same change that adds it. New data goes to a
-private `open-athena` Hugging Face dataset, and the commit carries a reference
-`{"repo": ..., "revision": ..., "path": ..., "sha256": ...}` that readers
-resolve through the existing HF and regional helpers.
+Curation datasets, run outputs and result dumps belong in pinned object storage
+or private Hugging Face datasets. Commit a reference that readers resolve
+through the existing HF and regional helpers. Follow the shared
+[large-data policy](../dev-guide/large-data.md): advisory lint flags committed
+data, small test fixtures and configuration are allowed, and pre-commit retains
+the 500 KB per-file backstop.
 
 Measurement runs that production path rather than reimplementing it
 (`experiments/post_training/task_curation/daytona_identity.py`): each pinned
@@ -5501,11 +5515,13 @@ population and actor bindings the grading census measured, and for every task de
   `unknown` value.
 
 A population with more than one grader type derives the source-level value `mixed` and
-carries a per-value task-count breakdown. Declared shape tags (`agentic`, `single-turn`,
-`multi-turn`, `reply-only`) may remain only where they agree with the derived shape; the
-binder fails the source when a declared shape tag contradicts it, so hand-written shape
-tags drift instead of silently disagreeing. Declared tags keep only what the contract
-cannot tell: license, family and upstream provenance.
+carries a per-value task-count breakdown. Shape tags (`agentic`, `single-turn`,
+`multi-turn`, `reply-only`) are assigned by the build from this measured summary; no
+declaration carries them, and stored copies (archived admissions, registry objects) are
+ignored and never re-stored. A current population binding receives exactly the tags its
+measurement supports; an unmeasured or stale population carries no shape tags at all and
+stays pending. Tags keep only what the contract cannot tell: license, family and upstream
+provenance.
 
 Run the census in each data region exactly like the grading census, reusing its frozen
 bindings, then stage the per-region `receipts.json` indexes into
@@ -5524,8 +5540,9 @@ uv run iris --cluster marin job run --target-cluster cw-us-east-02a \
   --upload-hf derived-contract-census/staging/east-NEW_VERSION.json
 ```
 
-`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it exposes the
-derived summary only while the measured population binding matches the configured pin, and
+`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it assigns the
+shape tags and exposes the derived summary only while the measured population binding
+matches the configured pin, and
 projects the typed fields (`derived_agentic`, `derived_turns`, `derived_reply_only`,
 `derived_workspace_graded`, `grader_type`, `grader_type_counts`, judge rubric and reference
 counts) onto the catalog declaration the Atlas serves.

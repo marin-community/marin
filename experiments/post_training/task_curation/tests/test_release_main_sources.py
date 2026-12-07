@@ -6,10 +6,12 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation import sources
 from experiments.post_training.task_curation.release_stages import main_sources
 from experiments.post_training.task_curation.release_stages.graph import (
     release_graph,
@@ -87,6 +89,11 @@ def _inputs(tmp_path: Path, queue: Path | None) -> main_sources.MainSourceSyncIn
 def sync_env(monkeypatch, tmp_path):
     """Offline decision records and a fixture extraction boundary."""
     monkeypatch.setattr(main_sources, "extract_main_sources", lambda _root, _rev: _extract_rows())
+    monkeypatch.setattr(
+        sources,
+        "pending_measurement_sources",
+        lambda: [SimpleNamespace(info=SimpleNamespace(id="TaskTrove:laion__nemotron-gym-structured-outputs-v4"))],
+    )
     # The autouse evaluation fixture blanks the ban registry; the diff pins the real
     # registry's decisions, so restore it (and its cache) for the run.
     monkeypatch.setattr(licensing, "LICENSE_BANS", license_registry.LICENSE_BANS)

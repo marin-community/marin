@@ -47,7 +47,7 @@ def choice_dataset(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="generated-choice",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "reasoning", "benchmark:" + benchmark),
+            tags=("eval", "source:evalchemy", "benchmark", "reasoning", "benchmark:"),
             count=rows,
             task_format=TaskFormat.TASKSPEC,
         ),

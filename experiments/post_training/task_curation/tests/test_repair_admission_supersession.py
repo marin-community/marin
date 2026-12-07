@@ -6,10 +6,13 @@
 
 """A registered repair admission supersedes the original-admission receipt chains."""
 
+import pytest
+
 from experiments.post_training.task_curation.ingest_registration import repair_admission_source_ids
 from experiments.post_training.task_curation.sources import oracle_admitted_release_receipts
 
 
+@pytest.mark.data_integration
 def test_registered_repair_admissions_are_the_superseded_set():
     """The accessor reads the registered REPAIR admissions' source ids: the qualified
     retained binding is the live population, so the legacy oracle-admission binding
@@ -23,6 +26,7 @@ def test_registered_repair_admissions_are_the_superseded_set():
     assert "TaskTrove:tasktrove-e2egit-v2-rebuilt" in superseded
 
 
+@pytest.mark.data_integration
 def test_the_supersession_skip_applies_to_a_receipt_holder():
     """A repaired source that also holds an original-admission receipt is exactly
     the supersession case: the pymethods2test ruled drop family legitimately moves

@@ -280,6 +280,7 @@ overrides = [
     { name = "gradio", specifier = ">=6.16.0" },
     { name = "jupyter-server", specifier = ">=2.18.2" },
     { name = "jupyterlab", specifier = ">=4.6.4" },
+    { name = "latex2sympy2-extended", git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=8178050ae0122dbe8ef711c8e7ee1b724b8e98c4" },
     { name = "lxml", specifier = ">=6.1.0" },
     { name = "mistune", specifier = ">=3.3.3" },
     { name = "multipart", specifier = ">=1.3.1" },
@@ -1745,6 +1746,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/81/e1/56027a71e31b02ddc53c7d65b01e68edf64dea2932122fe7746a516f75d5/dill-0.4.1.tar.gz", hash = "sha256:423092df4182177d4d8ba8290c8a5b640c66ab35ec7da59ccfa00f6fa3eea5fa", size = 187315, upload-time = "2026-01-19T02:36:56.85Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/77/dc8c558f7593132cf8fefec57c4f60c83b16941c574ac5f619abb3ae7933/dill-0.4.1-py3-none-any.whl", hash = "sha256:1e1ce33e978ae97fcfcff5638477032b801c46c7c65cf717f95fbc2248f79a9d", size = 120019, upload-time = "2026-01-19T02:36:55.663Z" },
+]
+
+[[package]]
+name = "dirhash"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "scantree" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1d/70/49f93897f3a4f7ab5f20a854ebc91aad47854e9fb2cd169e3a4452fa3f5e/dirhash-0.5.0.tar.gz", hash = "sha256:e60760f0ab2e935d8cb088923ea2c6492398dca42cec785df778985fd4cd5386", size = 21377, upload-time = "2024-08-03T22:14:13.322Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5e/1f/c8bf92552b7f0a13b9f12b85e3de8df6d9814240e0f8ce8f37433df028b3/dirhash-0.5.0-py3-none-any.whl", hash = "sha256:523dfd6b058c64f45b31604376926c6e2bd2ea301d0df23095d4055674e38b09", size = 13119, upload-time = "2024-08-03T22:14:11.688Z" },
 ]
 
 [[package]]
@@ -4342,14 +4355,10 @@ wheels = [
 [[package]]
 name = "latex2sympy2-extended"
 version = "1.11.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=8178050ae0122dbe8ef711c8e7ee1b724b8e98c4#8178050ae0122dbe8ef711c8e7ee1b724b8e98c4" }
 dependencies = [
     { name = "antlr4-python3-runtime" },
     { name = "sympy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/30/75/456da2da05f6380ea96e6ea804ab2c03e41fc3ed80052307fe8efe6ea20e/latex2sympy2_extended-1.11.0.tar.gz", hash = "sha256:9695657c81b50abba2636638638618db59f4663ed2a4a12d62cef74a40e28fec", size = 207023, upload-time = "2026-01-10T01:43:21.319Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e9/61/f75cd1fa54d8434276126034aed54dd120747de9a8fa013cdd79545ccbeb/latex2sympy2_extended-1.11.0-py3-none-any.whl", hash = "sha256:aebb77d52ce269e25028e4bea89ddb14d242ba36bcf7b636496fb5fd9728d234", size = 209050, upload-time = "2026-01-10T01:43:19.458Z" },
 ]
 
 [[package]]
@@ -4685,8 +4694,11 @@ vizier = [
 dev = [
     { name = "click" },
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "dirhash" },
     { name = "marin-marina" },
+    { name = "marin-rigging", extra = ["secrets"] },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "mkdocs" },
     { name = "mkdocs-git-authors-plugin" },
@@ -4708,9 +4720,11 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
+    { name = "xmltodict" },
 ]
 docs = [
     { name = "mkdocs" },
@@ -4733,8 +4747,11 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "dirhash" },
     { name = "marin-marina" },
+    { name = "marin-rigging", extra = ["secrets"] },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "openapi-schema-validator" },
     { name = "plotly" },
@@ -4744,7 +4761,9 @@ test = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "universal-pathlib" },
+    { name = "xmltodict" },
 ]
 
 [package.metadata]
@@ -4833,8 +4852,11 @@ provides-extras = ["gpu", "tpu", "cpu", "rocm", "vizier", "dedup", "datakit"]
 dev = [
     { name = "click", specifier = ">=8.0" },
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
+    { name = "marin-rigging", extras = ["secrets"], editable = "lib/rigging" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "mkdocs", specifier = ">=1.5.0" },
     { name = "mkdocs-git-authors-plugin", specifier = ">=0.9.0" },
@@ -4856,9 +4878,11 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = "==0.14.3" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "types-pyyaml" },
     { name = "types-requests" },
     { name = "universal-pathlib" },
+    { name = "xmltodict", specifier = "==0.14.2" },
 ]
 docs = [
     { name = "mkdocs", specifier = ">=1.5.0" },
@@ -4881,8 +4905,11 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "dirhash", specifier = ">=0.5.0" },
     { name = "marin-marina", editable = "infra/marina" },
+    { name = "marin-rigging", extras = ["secrets"], editable = "lib/rigging" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "openapi-schema-validator", specifier = "==0.6.3" },
     { name = "plotly" },
@@ -4892,7 +4919,9 @@ test = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
+    { name = "shortuuid" },
     { name = "universal-pathlib" },
+    { name = "xmltodict", specifier = "==0.14.2" },
 ]
 
 [[package]]
@@ -6055,6 +6084,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "daytona" },
+    { name = "dirhash" },
     { name = "marin-core" },
     { name = "marin-deploy" },
     { name = "marin-ducky" },
@@ -6098,6 +6128,7 @@ pipeline = [
 requires-dist = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "daytona", specifier = ">=0.200.2" },
+    { name = "dirhash", specifier = ">=0.5.0" },
     { name = "flash-attn-4", extras = ["cu13"], marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = ">=4.0.0b28,<4.1" },
     { name = "jax", extras = ["cuda13"], marker = "extra == 'pipeline'", specifier = "==0.11.0" },
     { name = "jax-triton", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==0.3.1" },
@@ -10146,6 +10177,19 @@ wheels = [
 [package.optional-dependencies]
 numpy = [
     { name = "numpy" },
+]
+
+[[package]]
+name = "scantree"
+version = "0.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "pathspec" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b3/e4/40998faefc72ba1ddeb640a44fba92935353525dba110488806da8339c0b/scantree-0.0.4.tar.gz", hash = "sha256:15bd5cb24483b04db2c70653604e8ea3522e98087db7e38ab8482f053984c0ac", size = 24643, upload-time = "2024-08-03T20:08:59.413Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/ce/828467ddfa0d2fe473673026442d2032d552a168e42cfbf25fd0e5264e0c/scantree-0.0.4-py3-none-any.whl", hash = "sha256:7616ab65aa6b7f16fcf8e6fa1d9afaa99a27ab72bba05c61b691853b96763174", size = 20690, upload-time = "2024-08-03T20:08:58.137Z" },
 ]
 
 [[package]]

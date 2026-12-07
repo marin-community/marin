@@ -53,7 +53,7 @@ def test_bake_first_grader_bakes_the_first_retained_row(tmp_path, monkeypatch):
     monkeypatch.setattr(bake_verify, "first_row", lambda _config: row)
     seen = {}
 
-    def fake_bake(task, *, grader, controller_url, credential):
+    def fake_bake(task, *, grader, controller_url, credential, pull_config):
         seen["grader"] = grader
         seen["controller_url"] = controller_url
         seen["credential"] = credential

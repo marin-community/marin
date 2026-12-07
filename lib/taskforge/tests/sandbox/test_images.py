@@ -30,6 +30,7 @@ def resource(path: str, content: bytes, mode: str | None = None) -> TaskResource
 def write_context(root: Path) -> None:
     (root / "bin").mkdir(parents=True)
     (root / "Dockerfile").write_text("FROM busybox\nCOPY bin /opt/bin\n")
+    (root / "Dockerfile").chmod(0o644)
     (root / "bin" / "run.sh").write_text("#!/bin/sh\necho ok\n")
     (root / "bin" / "run.sh").chmod(0o755)
 

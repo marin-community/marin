@@ -1767,6 +1767,7 @@ def test_release_load_keeps_unpopulated_excluded_inventory_without_fingerprint(
         dry_run=False,
         query=catalog_query,
         query_factory=lambda: catalog_query,
+        compatibility_probe_query_factory=lambda: catalog_query,
         retain=lambda *args: {},
         coverage_publisher=lambda *args: {},
         compatibility_probe_factory=lambda query, **_: (lambda load_id, snapshot_id: {"served_sources": 2}),
@@ -2991,7 +2992,7 @@ def test_frozen_backend_survey_digest_survives_canonical_source_projection(tmp_p
 
 
 @pytest.mark.parametrize("stale_input", [False, True])
-def test_preview_packages_producer_oracle_inventory_and_rejects_mixed_pins(tmp_path, stale_input):
+def test_preview_packages_producer_oracle_inventory_and_rejects_mixed_pins(tmp_path, stale_input, local_status_assets):
     binding = actor_census_input("openai/gsm8k", "a" * 40, "1", 3)
     inventory = SampleInventory(
         source_id="MarinSkyRL:gsm8k",
@@ -3053,7 +3054,7 @@ def test_preview_packages_producer_oracle_inventory_and_rejects_mixed_pins(tmp_p
 
 @pytest.mark.parametrize("actorless_exempt", [False, True])
 def test_preview_bundles_current_count_evidence_into_the_served_api(
-    catalog_database, catalog_query, tmp_path, actorless_exempt
+    catalog_database, catalog_query, tmp_path, actorless_exempt, local_status_assets
 ):
     root = str(tmp_path / "catalog")
     publish_sample(root, "counted", source_id="Marin:counted", duplicates=1)
@@ -3118,7 +3119,7 @@ def test_preview_bundles_current_count_evidence_into_the_served_api(
 
 
 @pytest.mark.parametrize("preview", [False, True])
-def test_atlas_packages_resolve_aliases_without_repository_imports(tmp_path, monkeypatch, preview):
+def test_atlas_packages_resolve_aliases_without_repository_imports(tmp_path, monkeypatch, preview, local_status_assets):
     checkout = Path(__file__).resolve().parents[3]
     output = checkout / "infra/marina/apps/rl_data_catalog"
     if preview:

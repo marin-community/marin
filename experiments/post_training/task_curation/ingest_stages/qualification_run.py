@@ -164,7 +164,8 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
         return saved["revision"]
     revision = already_landed(execution, report, checkout)
     target = checkout.parent / f"atlas-ingest-landing-{execution.policy.digest()[:16]}"
-    branch = f"benfeuer/atlas-ingest-landing-{execution.policy.digest()[:16]}"
+    branch_prefix = execution.policy.landing_branch_prefix or "benfeuer"
+    branch = f"{branch_prefix}/atlas-ingest-landing-{execution.policy.digest()[:16]}"
     held = read_landing_hold(execution)
     if held is not None and revision is not None:
         # The main push landed but the freeze held the corrective claim-retirement

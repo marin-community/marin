@@ -4,9 +4,9 @@
 """Derive a task's contract shape from its final TaskSpec, independently of declared tags.
 
 The derived shape — agentic, turn count, reply-only delivery, workspace grading and grader
-type — is computed late in ingestion from the finished contract. Declared tags may keep only
-what the contract cannot tell (license, family, upstream provenance); a declared shape tag
-that contradicts the derived shape fails ingestion instead of silently disagreeing.
+type — is computed late in ingestion from the finished contract. Shape tags are assigned
+from this measurement and never declared: stored copies are ignored, and tags keep only
+what the contract cannot tell (license, family, upstream provenance).
 """
 
 from collections import Counter
@@ -32,7 +32,7 @@ REPLY_ANSWER_TYPES = frozenset({AnswerType.TEXT, AnswerType.NUMBER, AnswerType.J
 """Answer types delivered as text in the assistant reply, not in a workspace file or state."""
 
 SHAPE_TAGS = frozenset({"agentic", "single-turn", "multi-turn", "reply-only"})
-"""Tags ingestion derives from the contract; declaring one is only allowed to agree."""
+"""Tags the build derives from the measured contract; no declaration carries them."""
 
 
 @dataclass(frozen=True)
@@ -81,20 +81,6 @@ def derive_contract(task: TaskSpec) -> DerivedContract:
     )
 
 
-def shape_contradictions(declared_tags: frozenset[str] | set[str], derived: DerivedContract) -> tuple[str, ...]:
-    """Declared shape tags that disagree with one task's derived shape."""
-    contradictions = []
-    if "agentic" in declared_tags and not derived.agentic:
-        contradictions.append("agentic")
-    if "single-turn" in declared_tags and not derived.single_turn:
-        contradictions.append("single-turn")
-    if "multi-turn" in declared_tags and derived.single_turn:
-        contradictions.append("multi-turn")
-    if "reply-only" in declared_tags and not derived.reply_only:
-        contradictions.append("reply-only")
-    return tuple(contradictions)
-
-
 @dataclass(frozen=True)
 class DerivedContractSummary:
     """A population's derived contract shape, with per-value grader-type counts."""
@@ -136,6 +122,29 @@ class DerivedContractSummary:
         )
 
 
+def summary_shape_tags(summary: DerivedContractSummary) -> frozenset[str]:
+    """The population-wide shape tags the measured contract assigns.
+
+    ``agentic`` holds when any task is agentic. ``single-turn``, ``multi-turn``
+    and ``reply-only`` are population-wide claims: ``single-turn`` only when
+    every task is single-turn, ``multi-turn`` only when none is, and
+    ``reply-only`` only when every task is. A population mixed across turn
+    counts claims neither turns tag, and an empty population claims nothing.
+    """
+    if summary.task_count == 0:
+        return frozenset()
+    tags = set()
+    if summary.agentic_count > 0:
+        tags.add("agentic")
+    if summary.single_turn_count == summary.task_count:
+        tags.add("single-turn")
+    elif summary.single_turn_count == 0:
+        tags.add("multi-turn")
+    if summary.reply_only_count == summary.task_count:
+        tags.add("reply-only")
+    return frozenset(tags)
+
+
 def summarize_contracts(
     derived: tuple[DerivedContract, ...], judges: tuple[JudgeSpec, ...] = ()
 ) -> DerivedContractSummary:
@@ -157,24 +166,6 @@ def summarize_contracts(
         judge_reference_count=sum(bool(judge.references) or bool(judge.exact_gate_answers) for judge in judges),
         judge_no_reference_count=sum(not (bool(judge.references) or bool(judge.exact_gate_answers)) for judge in judges),
     )
-
-
-def summary_contradictions(declared_tags: frozenset[str] | set[str], summary: DerivedContractSummary) -> tuple[str, ...]:
-    """Declared shape tags that disagree with the population's derived shape.
-
-    Declared shape tags are population-wide claims: every task must agree with the tag, so a
-    single contradicting task fails ingestion.
-    """
-    contradictions = []
-    if "agentic" in declared_tags and summary.agentic_count == 0:
-        contradictions.append("agentic")
-    if "single-turn" in declared_tags and summary.single_turn_count != summary.task_count:
-        contradictions.append("single-turn")
-    if "multi-turn" in declared_tags and summary.single_turn_count > 0:
-        contradictions.append("multi-turn")
-    if "reply-only" in declared_tags and summary.reply_only_count != summary.task_count:
-        contradictions.append("reply-only")
-    return tuple(contradictions)
 
 
 def task_contracts(tasks: tuple[TaskSpec, ...]) -> DerivedContractSummary:

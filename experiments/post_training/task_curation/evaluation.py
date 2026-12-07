@@ -169,7 +169,7 @@ def _publish(dataset: EvalDataset, options: PipelineOptions, identity: dict, run
 def curate(source: RlDataSource[EvalDataset], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Publish the complete evaluation population without RL admission or model review."""
     source = licensed_source(source)
-    options = replace(options, license_receipt=source.info.license_receipt)
+    options = replace(options, license_receipt=source.info.license_receipt, declared_task_format=source.info.task_format)
     dataset = source.config
     assert dataset is not None
     downloaded, auxiliary = source_downloads(dataset.recipe, options)

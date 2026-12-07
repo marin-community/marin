@@ -2,6 +2,8 @@ import json
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 from harbor.cli.main import app
 from harbor.host_capabilities import HostCapabilities
 from harbor.models.job.config import JobConfig
@@ -98,9 +100,10 @@ def test_trial_start_mcp_config_populates_agent(tmp_path, monkeypatch):
     assert captured[0].agent.mcp_servers[0].transport == "streamable-http"
 
 
-def test_trial_agent_merges_task_and_runtime_settings(tmp_path):
+@pytest.mark.parametrize("runtime_setting", ["task", "conflicting"])
+def test_trial_agent_merges_task_and_runtime_settings(tmp_path, runtime_setting):
     task_env = {"HOME": "/home/task-agent", "SETTING": "task"}
-    runtime_env = {"SETTING": "run", "RUN_ONLY": "run-only"}
+    runtime_env = {"SETTING": runtime_setting, "RUN_ONLY": "run-only"}
     task_server = MCPServerConfig(
         name="api", transport="streamable-http", url="https://task/mcp"
     )
@@ -131,9 +134,14 @@ def test_trial_agent_merges_task_and_runtime_settings(tmp_path):
     trial.host_capabilities = HostCapabilities()
     trial._effective_skills_dir = None
 
+    if runtime_setting != "task":
+        with pytest.raises(ValueError, match="Agent environment contradicts task.toml: SETTING"):
+            trial._init_agent()
+        return
+
     trial._init_agent()
 
-    assert trial.agent.extra_env == {"HOME": "/home/task-agent", "SETTING": "run", "RUN_ONLY": "run-only"}
+    assert trial.agent.extra_env == {"HOME": "/home/task-agent", "SETTING": "task", "RUN_ONLY": "run-only"}
     assert trial.agent.mcp_servers == [runtime_override_server]
     assert trial.task.config.environment.env == {"HOME": "/environment-home"}
     assert trial.task.config.verifier.env == {"HOME": "/verifier-home"}

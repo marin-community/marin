@@ -22,6 +22,7 @@ from finestore.rl.curation import (
     WithinSourceDedupEvidence,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from taskcompendium.derived_contract import SHAPE_TAGS
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.census_binding import ActorCensusReceipt, bind_actor_census
@@ -298,6 +299,16 @@ def release_lexical_evidence(publication: PublicationReceipt) -> LexicalContamin
     )
 
 
+def stripped_shape_tags(info: SourceInfo) -> SourceInfo:
+    """Drop stored shape tags from an archived ``SourceInfo`` copy.
+
+    Shape tags are build-time derived from the measured contract; archived
+    ``original_info`` copies keep whatever they froze, and this strip keeps
+    those stale copies from re-entering the live catalog as declarations.
+    """
+    return replace(info, tags=tuple(tag for tag in info.tags if tag not in SHAPE_TAGS))
+
+
 def retained_lineage(receipt: RetainedReleaseReceipt) -> RetainedLineageProof | None:
     """The byte-preserving subset proof for a zero-drop retained release, else None.
 
@@ -447,7 +458,7 @@ def bind_archived_retained_release(binding: ArchivedRetainedBinding) -> RlDataSo
         f"https://huggingface.co/datasets/{pipeline.source}/tree/{pipeline.revision}",
     )
     return _retained_population(
-        record.original_info,
+        stripped_shape_tags(record.original_info),
         record,
         name=pipeline.name,
         dataset=dataset,
@@ -532,7 +543,7 @@ def main() -> None:
                 actor=ActorCensusReceipt.model_validate(measured["actor"]),
                 grading=grading[publication.source_id],
                 original_pipeline=source.pipeline_reference,
-                original_info=source.info,
+                original_info=stripped_shape_tags(source.info),
                 retained_dedup=WithinSourceDedupEvidence.model_validate(measured["dedup"]),
                 static_retention=static_retention.get(publication.source_id),
             )

@@ -236,3 +236,63 @@ def test_invalid_current_generation_refuses_without_guessing():
     document.pop("exclusion_claims", None)
     with pytest.raises(ValueError, match="refusing to guess a conversion"):
         normalize_snapshot_declaration(document)
+
+
+def test_pre_evidence_check_output_backs_from_the_rows_own_census():
+    """The evidence-invariant era: releases sealed hours before the invariant
+    still serve structurally current rows whose check-output evidence names no
+    receipt. The conversion backs each claim from the census the row itself
+    pins — the same backing the current writer emits — never a guessed receipt."""
+    document = _qualified_document("Marin:fixture", status="Excluded")
+    census_receipt = "s3://fixture/grading-census/receipt.json"
+    document["grading_environment"] = {
+        "assessed_tasks": 2,
+        "required_counts": {},
+        "declared_counts": {},
+        "status_counts": {},
+        "reason_counts": {},
+        "evidence_url": census_receipt,
+    }
+    document["exclusion_claims"] = [
+        {
+            "reason": "environment-artifact-missing",
+            "evidence": {
+                "kind": "check-output",
+                "message": "declared environment artifacts exist in no storage region: s3://fixture/requirements.lock",
+                "uri": None,
+            },
+        }
+    ]
+    assert snapshot_declaration_generation(document) == "qualified-v1-evidence"
+    normalized = normalize_snapshot_declaration(document)
+    claim = normalized["exclusion_claims"][0]
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.CHECK_OUTPUT.value
+    assert claim["evidence"]["uri"] == census_receipt
+    assert claim["evidence"]["message"].startswith("[pre-invariant evidence] ")
+    validated = QualifiedSourceDeclaration.model_validate(normalized)
+    assert validated.exclusion_claims[0].evidence.is_backed
+
+
+def test_pre_evidence_claim_without_a_census_names_the_measurement_artifact():
+    """A row with no grading census could not have run the check: the claim
+    converts to missing-artifact evidence naming the census artifact the
+    re-measurement lane writes, matching the current writer's fallback."""
+    document = _qualified_document("Marin:fixture", status="Excluded")
+    document["exclusion_claims"] = [
+        {
+            "reason": "grading-census-incomplete",
+            "evidence": {
+                "kind": "check-output",
+                "message": "grading census does not cover the complete retained population",
+                "uri": None,
+            },
+        }
+    ]
+    assert snapshot_declaration_generation(document) == "qualified-v1-evidence"
+    normalized = normalize_snapshot_declaration(document)
+    claim = normalized["exclusion_claims"][0]
+    assert claim["evidence"]["kind"] == ExclusionEvidenceKind.MISSING_ARTIFACT.value
+    assert claim["evidence"]["expected"] == "grading-census-receipt"
+    assert claim["evidence"]["uri"] is None
+    validated = QualifiedSourceDeclaration.model_validate(normalized)
+    assert validated.exclusion_claims[0].evidence.is_backed

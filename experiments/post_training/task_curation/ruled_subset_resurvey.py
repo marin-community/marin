@@ -12,7 +12,6 @@ from iris.cluster.types import ResourceSpec
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
@@ -188,7 +187,6 @@ def main() -> None:
             WorkerSubmission(
                 name=request.job_name.rsplit("/", 1)[-1],
                 resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-                timeout=Duration.from_hours(2),
                 secrets=(),
                 references={"subset-resurvey-ref.json": reference},
                 command=(

@@ -14,9 +14,9 @@ from finestore.rl.curation import (
     ContentEvidenceReference,
     OversightEvidence,
     OversightLevel,
+    QualifiedSourceDeclaration,
     QualityResultFinalization,
     SamplePanelCurrency,
-    SourceDeclaration,
     SourceQualityResult,
 )
 from finestore.schema import arrow_schema
@@ -144,8 +144,10 @@ def test_same_input_sample_cannot_replace_explicit_whole_source_finality(content
     assert repeated.info.oversight == content_source.info.oversight
     assert repeated.info.within_source_dedup == content_source.info.within_source_dedup
     assert repeated.info.grading_environment == content_source.info.grading_environment
-    table = pa.Table.from_pylist([repeated.declaration.model_dump(mode="json")], schema=arrow_schema(SourceDeclaration))
-    restored = SourceDeclaration.model_validate(table.to_pylist()[0])
+    table = pa.Table.from_pylist(
+        [repeated.declaration.model_dump(mode="json")], schema=arrow_schema(QualifiedSourceDeclaration)
+    )
+    restored = QualifiedSourceDeclaration.model_validate(table.to_pylist()[0])
     assert restored.quality_result_finalization is finalization
     completeness = review_completeness(restored, [], [])
     assert completeness == {

@@ -204,6 +204,7 @@ def test_shared_compilation_preserves_pinned_single_manifest_verifier_contract()
         "setup": "",
         "restore": [],
         "protected_paths_file": "trusted.txt",
+        "deliverable_roots": [],
         "python": f"{contract.protected_root}/pytest-python",
         "timeout": 600.0,
         "workspace": "/testbed",

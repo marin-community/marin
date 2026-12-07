@@ -532,7 +532,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             or not info.oversight.verification.strip()
         ):
             blockers.append("evidence-derived oversight with verification is missing")
-        if "agentic" not in info.tags:
+        if info.derived_contract is None or info.derived_contract.agentic_count == 0:
             return tuple(blockers)
         if info.task_format is None:
             blockers.append("accepted agentic task format is missing")
@@ -665,7 +665,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
                     ),
                 )
             )
-        if "agentic" not in info.tags:
+        if info.derived_contract is None or info.derived_contract.agentic_count == 0:
             return tuple(claims)
         if info.task_format is None:
             claims.append(

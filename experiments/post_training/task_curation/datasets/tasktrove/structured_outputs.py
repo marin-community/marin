@@ -124,7 +124,7 @@ def candidate_sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="instruction-following",
-                tags=("agentic", "multi-turn"),
+                tags=(),
                 count=53870,
                 notes=(
                     "All formats require both a format check and a source-grounding judge. "

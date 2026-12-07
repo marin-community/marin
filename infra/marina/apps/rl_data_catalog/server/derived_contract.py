@@ -36,7 +36,7 @@ def contract_records(connection: Connection) -> dict[str, list[dict]]:
 
 
 def contract_projection(declaration: dict[str, Any], receipts: list[dict]) -> dict[str, Any]:
-    """Keep stale or unmeasured populations pending instead of inheriting declared tags."""
+    """Keep stale or unmeasured populations pending instead of showing unmeasured shape."""
     binding = declaration.get("actor_census_input")
     matches = [
         row

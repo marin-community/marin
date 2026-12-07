@@ -94,6 +94,19 @@ def test_oci_roundtrip_preserves_files_and_source_runtime(tmp_path: Path):
     assert os.getxattr(restored / "work" / "executable", "user.fidelity") == b"retained image attribute"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="Rootless umoci metadata is added only for unprivileged unpacking")
+def test_rootless_unpack_does_not_hide_a_changed_source_annotation(tmp_path):
+    umoci, tar = shutil.which("umoci"), shutil.which("tar")
+    if umoci is None or tar is None:
+        pytest.skip("The offline OCI roundtrip requires umoci and GNU tar")
+    source = tmp_path / "source"
+    source.mkdir()
+    os.setxattr(source, "user.rootlesscontainers", b"source-owned annotation")
+    runtime = OciRuntime((), (), (), "/", "", {})
+    with pytest.raises(ValueError, match=r"changed.*filesystem entries"):
+        oci_from_filesystem(source, runtime, tmp_path / "converted", OciTools(Path(tar), Path(umoci)))
+
+
 def test_sif_environment_uses_image_prompt_and_excludes_host_exports(tmp_path: Path, monkeypatch):
     bubblewrap, busybox = shutil.which("bwrap"), shutil.which("busybox")
     if bubblewrap is None or busybox is None:

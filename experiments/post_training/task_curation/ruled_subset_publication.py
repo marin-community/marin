@@ -24,7 +24,6 @@ from marin.execution.artifact import ArtifactRecord, result_type_name, write_rec
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -438,7 +437,6 @@ def main() -> None:
                 WorkerSubmission(
                     name=request.deferral.publication_job.rsplit("/", 1)[-1],
                     resources=ResourceSpec(cpu=8, memory="32GiB", disk="200GiB"),
-                    timeout=Duration.from_hours(2),
                     secrets=(),
                     references={"subset-publication-ref.json": reference},
                     command=(

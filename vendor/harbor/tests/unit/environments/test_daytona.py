@@ -127,7 +127,10 @@ async def test_shellbox_environment_captures_terminus_scrollback_and_preserves_p
         'if [ "$1" = capture-pane ]; then\n'
         "  printf 'screen\\n'\n"
         '  case " $* " in\n'
-        '    *" -S - "*) exit "$TMUX_CAPTURE_EXIT_CODE" ;;\n'
+        '    *" -S - "*)\n'
+        '      printf "screen\\n0 0 40 0\\n"\n'
+        '      exit "$TMUX_CAPTURE_EXIT_CODE"\n'
+        "      ;;\n"
         "  esac\n"
         "fi\n"
     )

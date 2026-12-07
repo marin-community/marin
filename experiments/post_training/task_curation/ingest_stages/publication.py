@@ -94,6 +94,7 @@ from experiments.post_training.task_curation.remediation_binding import (
     PublicationReceipt,
     RetainedReleaseReceipt,
     StaticRetentionBinding,
+    stripped_shape_tags,
 )
 from experiments.post_training.task_curation.remediation_publish import (
     RawSourceArchive,
@@ -653,7 +654,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
         actor=actor,
         grading=grading,
         original_pipeline=original.pipeline_reference,
-        original_info=original.info,
+        original_info=stripped_shape_tags(original.info),
         retained_dedup=census["dedup"],
         static_retention=static_retention_binding(
             job.execution.policy,

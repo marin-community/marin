@@ -77,15 +77,18 @@ for source in all_sources().values():
 print(json.dumps(rows, sort_keys=True))
 """
 
-# Runs under the queue lock with one JSON payload argument: it refuses an ID the
+# Reads one JSON payload from stdin under the queue lock: it refuses an ID the
 # table already names, inserts the missing rows after the table's last row, and
 # replaces the file atomically.
 _APPEND_SCRIPT = """
+import fcntl
 import json
 import os
 import sys
 
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
+lock = open(sys.argv[1], "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+payload = json.load(sys.stdin)
 with open(payload["queue_path"], encoding="utf-8") as handle:
     lines = handle.read().splitlines(keepends=True)
 
@@ -270,35 +273,15 @@ def extract_main_sources(repo_root: Path, main_source_revision: str) -> list[dic
 
 
 def append_queue_rows(rows: list[dict[str, str]], queue_path: Path) -> tuple[list[str], list[str]]:
-    """Append unclaimed rows to the ingest queue under its lock; never duplicate.
-
-    The child runs under ``lockf`` on the queue's lock with the same wait the
-    ingest agents use, refuses an ID the table already names, inserts after the
-    table's last row and replaces the file atomically. The stage verifies each
-    appended ID landed before reporting it.
-    """
-    payload_path = queue_path.parent / ".main-sync-append-payload.json"
-    payload_path.write_text(json.dumps({"queue_path": str(queue_path), "rows": rows}), encoding="utf-8")
-    try:
-        child = subprocess.run(
-            [
-                "/usr/bin/lockf",
-                "-k",
-                "-t",
-                str(LOCK_WAIT_SECONDS),
-                str(queue_path.parent / CANDIDATES_LOCK_NAME),
-                sys.executable,
-                "-c",
-                _APPEND_SCRIPT,
-                str(payload_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=LOCK_WAIT_SECONDS * 2,
-            check=False,
-        )
-    finally:
-        payload_path.unlink(missing_ok=True)
+    """Append new source IDs under the queue lock and return appended and skipped IDs."""
+    child = subprocess.run(
+        [sys.executable, "-c", _APPEND_SCRIPT, str(queue_path.parent / CANDIDATES_LOCK_NAME)],
+        input=json.dumps({"queue_path": str(queue_path), "rows": rows}),
+        capture_output=True,
+        text=True,
+        timeout=LOCK_WAIT_SECONDS,
+        check=False,
+    )
     if child.returncode != 0:
         detail = (child.stderr or child.stdout)[-800:]
         raise ValueError(f"queue append failed under the lock: {detail}")

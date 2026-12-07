@@ -298,7 +298,7 @@ def test_home_restore_commands_chunk_round_trip_exact_modes_and_mtime(tmp_path):
     # A leftover staging file from an interrupted run must be truncated fresh.
     (home / ".capture.tar.gz").write_bytes(b"leftover")
     for command in commands:
-        result = subprocess.run(command.argv, cwd="/", capture_output=True, text=True, timeout=120)
+        result = subprocess.run(command.argv, cwd="/", capture_output=True, text=True, timeout=120, umask=0o077)
         assert result.returncode == 0, result.stderr[-2000:]
     restored = home / "fix-run.sh"
     assert restored.read_text() == "#!/bin/bash\necho ran\n"

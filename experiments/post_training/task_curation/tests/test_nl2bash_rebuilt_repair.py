@@ -70,6 +70,7 @@ def test_binding_declares_the_reviewed_defect_census():
     assert INGEST_CONVERTER.expected_rejections == {"source_defect:reviewed_defect": 4}
 
 
+@pytest.mark.data_integration
 def test_convert_retains_a_reviewed_defect_as_a_typed_rejection(defect_row):
     result = convert(defect_row, parent_context())
     assert isinstance(result, ImportRejection)
@@ -78,6 +79,7 @@ def test_convert_retains_a_reviewed_defect_as_a_typed_rejection(defect_row):
     assert "demo/dirB" in result.detail
 
 
+@pytest.mark.data_integration
 def test_convert_unwraps_the_envelope_and_rebinds_the_grader(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)
@@ -92,6 +94,7 @@ def test_convert_unwraps_the_envelope_and_rebinds_the_grader(first_row):
     assert fields == {"source", "grader.environment"}
 
 
+@pytest.mark.data_integration
 def test_oracle_population_runs_the_solve_script_golden_control(first_row):
     result = convert(first_row, parent_context())
     assert not isinstance(result, ImportRejection)

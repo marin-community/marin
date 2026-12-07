@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,7 +13,6 @@ from uuid import uuid4
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from rigging.secrets import resolve_secret_spec
 from taskcompendium.identity import canonical_sha256
 
 import experiments.post_training.task_curation.datasets.rst as rst_module
@@ -21,8 +21,6 @@ from experiments.post_training.task_curation.backend_census_manifest import seal
 from experiments.post_training.task_curation.ingest_stages.candidate_platform import (
     CandidatePlatformRefused,
     _manifest_platforms,
-    _pull_token,
-    registry_auth_from_docker_config,
     verify_candidate_platform,
 )
 from experiments.post_training.task_curation.ingest_stages.conversion import (
@@ -171,6 +169,21 @@ def test_assert_allowed_fields_per_class() -> None:
     with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*changes no TaskSpec fields"):
         assert_allowed_fields(ImprovementChange.RULED_ROW_EXCLUSION, ("labels.note",))
     assert assert_allowed_fields(ImprovementChange.RULED_ROW_EXCLUSION, ()) is None
+
+
+def test_environment_rebuild_covers_a_re_pinned_grader_package_lock() -> None:
+    """A grader environment whose package lock moves with its image digest is one
+    environment rebuild (the curriculum-easy 2026-12-04 ruling): the lock is the
+    environment's own pinned dependency surface, so ``grader.environment.packages_lock``
+    sits inside the class's allowed prefixes like the docker fields beside it."""
+    paths = (
+        "environment_requirements.docker_image",
+        "grader.environment.docker_image",
+        "grader.environment.packages_lock",
+    )
+    assert assert_allowed_fields(ImprovementChange.ENVIRONMENT_REBUILD, paths) is None
+    with pytest.raises(ValueError, match=r"CHANGE_CLASS_REFUSED.*may not change"):
+        assert_allowed_fields(ImprovementChange.ENVIRONMENT_REBUILD, ("grader.environment.package_spec",))
 
 
 def parquet_shard(root: Path, name: str, rows: dict[str, dict]) -> ArtifactRef:
@@ -648,6 +661,7 @@ def test_conversion_parity_reads_the_real_shard_schema(tmp_path) -> None:
     assert [row["row_locator"] for row in diff["rows"] if row["change"] == "improved"] == ["rst-validated-b"]
 
 
+@pytest.mark.data_integration
 def test_served_release_document_builds_from_the_real_served_pin() -> None:
     """The host's served-release staging against the real served RST pin: 623 rows keyed by
     the release's stable ids, with the positional locators the ruled document binds."""
@@ -696,22 +710,27 @@ def test_candidate_platform_gate_accepts_a_multi_arch_manifest(monkeypatch) -> N
     assert next(iter(platforms.values())) == ["linux/amd64", "linux/arm64"]
 
 
-def test_v5_merged_digests_probe_with_the_sha256_prefix() -> None:
-    """The GHCR digest-form quirk (measured 2026-11-30): ghcr.io's manifest GET resolves
-    the digest WITH its sha256: prefix and 404s on the bare hex — the v5 candidate's
-    merged digests verify through the colon-bearing form."""
-    with open("/Users/benfeuer/Documents/experiments/active/atlas-improve-design/v5-merged-digests.json") as stream:
-        merged = json.load(stream)
-    identity = sorted(merged)[0]
-    full_digest = merged[identity]["manifest_list_digest"]
-    docker_config = resolve_secret_spec(
-        "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest"
-    ).value.encode()
-    token = _pull_token(
-        "ghcr.io", "marin-community/rl-data-rst-rts-1k", registry_auth_from_docker_config(docker_config, "ghcr.io")
-    )
-    platforms = _manifest_platforms("ghcr.io", "marin-community/rl-data-rst-rts-1k", full_digest, token)
+def test_registry_manifest_probe_preserves_the_sha256_prefix(monkeypatch) -> None:
+    digest = "sha256:" + "a" * 64
+    requested = []
+
+    def urlopen(request, timeout):
+        requested.append(request.full_url)
+        return BytesIO(
+            json.dumps(
+                {
+                    "manifests": [
+                        {"platform": {"os": "linux", "architecture": "arm64"}},
+                        {"platform": {"os": "linux", "architecture": "amd64"}},
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    platforms = _manifest_platforms("registry.example", "team/image", digest, "fixture-token")
     assert platforms == ["linux/arm64", "linux/amd64"]
+    assert requested == [f"https://registry.example/v2/team/image/manifests/{digest}"]
 
 
 def test_candidate_platform_gate_reads_the_grader_environment_too(monkeypatch, tmp_path) -> None:

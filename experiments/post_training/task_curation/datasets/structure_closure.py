@@ -93,7 +93,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 build_path="SnowballV01",
                 origin=SourceOrigin.OPENATHENA,
                 family="structural",
-                tags=("rlvr", "single-turn", "structural-closure", "assistant-prefill"),
+                tags=("rlvr", "structural-closure", "assistant-prefill"),
                 task_format=TaskFormat.TASKSPEC,
                 count=rows,
                 policy_reward_measurements=SNOWBALL_POLICY_REWARD_MEASUREMENTS[split],
