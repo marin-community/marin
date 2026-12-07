@@ -151,18 +151,43 @@ def cans_inv_sqrt(s):
     return 0.5 * (w + _t(w))
 
 
-def cans_inv_sqrt_delta(s, delta: float):
-    """S^-1/2 of SPD ``s`` (batched) by the coupled iteration with the ``CANS_SCHEDULES[delta]`` schedule; the
-    release's precision layout (fp32 Y and Z, the identity part of each step in fp32, fp16 GEMM operands scaled to the
-    step's spectral bound, fp32 accumulation)."""
-    if delta not in CANS_SCHEDULES:
-        raise ValueError(f"cans delta must be one of {sorted(CANS_SCHEDULES)}, got {delta!r}")
+CANS_GEMMS = ("fp16", "tf32")
+
+
+def _tf32(a, b):
+    return jnp.matmul(a, b, precision=jax.lax.DotAlgorithmPreset.TF32_TF32_F32, preferred_element_type=jnp.float32)
+
+
+def cans_inv_sqrt_delta(s, delta: float, gemm: str = "fp16"):
+    """S^-1/2 of SPD ``s`` (batched) by the coupled iteration with the ``CANS_SCHEDULES[delta]`` schedule.
+
+    ``gemm="fp16"``: the release's precision layout (fp32 Y and Z, the identity part of each step in fp32, fp16 GEMM
+    operands scaled to the step's spectral bound, fp32 accumulation). ``"tf32"``: the same steps as plain fp32
+    matrices with TF32 tensor-core GEMMs (fp16's 10-bit mantissa, fp32's range): no fp16 copies, no scales, so no
+    convert passes (5.6 of the fp16 kernel's ~18 ms on GB200, r14190); a numpy emulation at 256 dims gives the fp16
+    path's accuracy (5e-4 to 5e-3 for kappa 1e2 to 1e5 at the matching delta)."""
+    if delta not in CANS_SCHEDULES or gemm not in CANS_GEMMS:
+        raise ValueError(f"cans delta must be one of {sorted(CANS_SCHEDULES)} and gemm one of {CANS_GEMMS}, "
+                         f"got {delta!r}, {gemm!r}")
     coeffs, bounds = CANS_SCHEDULES[delta], _BOUNDS[delta]
     s = s.astype(jnp.float32)
     lmax = jnp.maximum(_estimate_max_eigenvalue(s) * 1.01, 1e-30)
     y = s * (1.0 / lmax)[..., None, None]
     z = None  # identity
     last = len(coeffs) - 1
+    if gemm == "tf32":
+        for k, (a, b) in enumerate(coeffs):
+            if z is None:
+                z = _add_diag(b * y, a)
+                if k < last:
+                    y = a * y + b * _tf32(y, y)
+                continue
+            x = _tf32(z, y)
+            if k < last:
+                y = a * y + b * _tf32(y, x)
+            z = a * z + b * _tf32(x, z)
+        w = z * jax.lax.rsqrt(lmax)[..., None, None]
+        return 0.5 * (w + _t(w))
     for k, ((a, b), (y_max, z_max, x_max)) in enumerate(zip(coeffs, bounds, strict=True)):
         sy, sx = _M / y_max, _M / x_max
         yh = (y * sy).astype(jnp.float16)

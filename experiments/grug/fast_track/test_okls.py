@@ -310,3 +310,10 @@ def test_kernel_impl_matches_release(exact):
     with pytest.raises(ValueError):
         _optimizer(matrix_direction="okls", okls_impl="kernel", okls_post="sign")
     assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_post="ns").okls_post == "ns"
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_MM": "tf32", "OKLS_CANS_DELTA": "1e-4",
+                                     "OKLS_CANS_GEMM": "tf32"})
+    assert extra[-2:] == ("okls_cans_delta=0.0001", "okls_cans_gemm=tf32") and suffix.endswith("-cd0.0001-tf32")
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_impl="kernel", okls_cans_gemm="tf32")  # needs okls_cans_delta
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_mm="tf32", okls_cans_delta=1e-4,
+                      okls_cans_gemm="tf32").okls_cans_gemm == "tf32"

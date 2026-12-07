@@ -603,12 +603,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """okls kernel: ``release`` is the per-leaf port; ``kernel`` the same update batched by shape and spread over the
     devices (``okls_kernel``)."""
     okls_mm: str = "highest"
-    """okls kernel: precision of OKLS's fp32 GEMMs (``highest``, or ``bf16x3``; ``okls_impl=kernel`` only)."""
+    """okls kernel: precision of OKLS's fp32 GEMMs (``highest``, ``bf16x3``, or ``tf32``; ``okls_impl=kernel`` only)."""
     okls_refresh_every: int = 1
     """okls kernel: recompute the inverse roots on every k-th update only (k = 1: every update, the release; kernel
     only). Changes the algorithm."""
     okls_balance: bool = False
     okls_cans_delta: float | None = None
+    okls_cans_gemm: str = "fp16"
+    """okls kernel: ``tf32`` runs the ``okls_cans_delta`` root schedule with TF32 GEMMs instead of scaled fp16 copies."""
     okls_post: str = "none"
     """okls stage-1 variant B2: ``ns`` orthogonalizes each OKLS direction with Muon's Newton-Schulz (this config's
     ``coefficient_type`` table and ``backend_steps``; not ``aol``); kernel only."""
@@ -1064,7 +1066,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
-                    balance=self.okls_balance, cans_delta=self.okls_cans_delta, post=self.okls_post,
+                    balance=self.okls_balance, cans_delta=self.okls_cans_delta, cans_gemm=self.okls_cans_gemm,
+                    post=self.okls_post,
                     ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
                                if self.okls_post == "ns" else ()),
                 )
@@ -1420,7 +1423,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and self.okls_refresh_every >= 1
                     and (self.okls_impl == "kernel"
                          or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
-                             and self.okls_cans_delta is None and self.okls_post == "none"))
+                             and self.okls_cans_delta is None and self.okls_post == "none"
+                             and self.okls_cans_gemm == "fp16"))
+                    and self.okls_cans_gemm in ("fp16", "tf32")
+                    and (self.okls_cans_gemm == "fp16" or self.okls_cans_delta is not None)
                     and self.okls_post in ("none", "ns")
                     and not (self.okls_post == "ns" and self.coefficient_type == "aol")):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "

@@ -444,3 +444,51 @@ def test_post_ns_orthogonalizes_the_okls_direction():
         assert sv.max() < 1.3 and np.median(sv) > 0.6, (k, sv.min(), sv.max())
     with pytest.raises(ValueError):
         okls_directions(beta1=B1, beta2=B2, eps=EPS, post="ns")  # needs coefficients
+
+
+def _tf32_or_skip(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"TF32 dot algorithm unsupported on {jax.default_backend()}: {exc!r}"[:300])
+
+
+def test_cans_tf32_roots():
+    """``gemm="tf32"``: same schedule as plain fp32 matrices with TF32 GEMMs; root to the fp16 path's accuracy
+    (numpy TF32 emulation at 256 dims, 2026-12-06: 5e-4 to 5e-3). Where TF32 is unsupported (CPU) the numerics are
+    skipped and only the validation runs."""
+    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt_delta
+
+    with pytest.raises(ValueError):
+        cans_inv_sqrt_delta(jnp.eye(4)[None], 1e-4, gemm="fp8")
+    n = 48
+    q, _ = np.linalg.qr(np.random.default_rng(1).standard_normal((n, n)))
+    ev = np.logspace(0, -3, n)
+    s = jnp.asarray((q * ev) @ q.T, jnp.float32)[None]
+    exact = (q / np.sqrt(ev)) @ q.T
+    got = np.asarray(_tf32_or_skip(jax.jit(lambda x: cans_inv_sqrt_delta(x, 1e-4, gemm="tf32")), s)[0], np.float64)
+    assert np.linalg.norm(got - exact) / np.linalg.norm(exact) < 1e-2
+
+
+def test_tf32_modes_in_the_transform():
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_gemm="tf32")  # needs cans_delta
+    params = _tree(jax.random.key(0))
+    base = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact")
+    fast = okls_directions(beta1=B1, beta2=B2, eps=EPS, mm="tf32", cans_delta=1e-4, cans_gemm="tf32")
+    sb, sf = base.init(params), fast.init(params)
+
+    def run():
+        nonlocal sb, sf
+        for step in range(3):
+            grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(110 + step), p.shape), params)
+            a, sb = jax.jit(base.update)(grads, sb, params)
+            b, sf = jax.jit(fast.update)(grads, sf, params)
+        return a, b
+
+    a, b = _tf32_or_skip(run)
+    for k in params:
+        x, y = np.asarray(a[k], np.float64), np.asarray(b[k], np.float64)
+        assert np.linalg.norm(x - y) / np.linalg.norm(x) < CANS_TOL, k

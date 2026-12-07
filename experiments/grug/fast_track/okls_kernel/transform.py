@@ -39,7 +39,7 @@ from jax.sharding import PartitionSpec, reshard
 
 import functools as _ft
 
-from .cans import CANS_SCHEDULES, cans_inv_sqrt, cans_inv_sqrt_delta, exact_inv_sqrt
+from .cans import CANS_GEMMS, CANS_SCHEDULES, cans_inv_sqrt, cans_inv_sqrt_delta, exact_inv_sqrt
 from .core import MM_MODES, Factors, check_ablate, direction, factor_update, newton_schulz, roots, start_rows, warm_rows
 
 NORMS = ("sphere", "matrix")
@@ -125,22 +125,26 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
-    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, post: str = "none",
+    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, cans_gemm: str = "fp16",
+    post: str = "none",
     ns_coeffs: tuple = (), expert_axis: str | None = "expert", exclude_axes=("replica_dcn",), ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
     shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release).
     ``cans_delta``: CANS with the shorter schedule for eigenvalue ratios down to ``cans_delta``
-    (``cans.CANS_SCHEDULES``; None: the release's 10 steps). ``post="ns"``: Muon's Newton-Schulz on each OKLS
+    (``cans.CANS_SCHEDULES``; None: the release's 10 steps); ``cans_gemm="tf32"`` runs those steps with TF32 GEMMs
+    (needs ``cans_delta``). ``post="ns"``: Muon's Newton-Schulz on each OKLS
     direction with the per-step ``ns_coeffs`` ((a, b, c), ...) (variant B2; ``core.newton_schulz``)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
             and mm in MM_MODES and refresh_every >= 1
             and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))
+            and cans_gemm in CANS_GEMMS and (cans_gemm == "fp16" or cans_delta is not None)
             and post in POSTS and (post == "none" or len(ns_coeffs) > 0)):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
-                         f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r} post={post!r} "
+                         f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r} cans_gemm={cans_gemm!r} post={post!r} "
                          f"ns_coeffs={ns_coeffs!r}")
-    root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta)
+    root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta,
+                                                                            gemm=cans_gemm)
     check_ablate(tuple(ablate))
     ns = tuple(tuple(float(v) for v in c) for c in ns_coeffs) if post == "ns" else ()
 

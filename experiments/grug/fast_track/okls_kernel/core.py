@@ -37,7 +37,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-MM_MODES = ("highest", "bf16x3")
+MM_MODES = ("highest", "bf16x3", "tf32")
 
 
 class Factors(NamedTuple):
@@ -56,6 +56,8 @@ def matmul_fn(mode: str):
         precision = jax.lax.Precision.HIGHEST
     elif mode == "bf16x3":
         precision = jax.lax.DotAlgorithmPreset.BF16_BF16_F32_X3
+    elif mode == "tf32":
+        precision = jax.lax.DotAlgorithmPreset.TF32_TF32_F32
     else:
         raise ValueError(f"mm must be one of {MM_MODES}, got {mode!r}")
     return lambda a, b: jnp.matmul(a, b, precision=precision, preferred_element_type=jnp.float32)
