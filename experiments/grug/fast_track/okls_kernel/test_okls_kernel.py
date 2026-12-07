@@ -229,3 +229,24 @@ def test_sharded_matches_unsharded():
            "PYTHONPATH": root + os.pathsep + os.environ.get("PYTHONPATH", "")}
     proc = subprocess.run([sys.executable, "-c", SHARDED], env=env, capture_output=True, text=True, timeout=800)
     assert "SHARDED_OK" in proc.stdout, proc.stdout[-3000:] + proc.stderr[-6000:]
+
+
+def test_bench_modes_agree():
+    """bench.py's per-leaf (release structure) and bucketed modes compute the same directions; both run."""
+    from experiments.grug.fast_track.okls_kernel.bench import bench, parse_shapes, per_leaf
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+
+    shapes = parse_shapes("1x2x6x10,2@10x6,3x8x8")
+    assert shapes == [(1, 2, 6, 10), (10, 6), (10, 6), (3, 8, 8)] and len(parse_shapes("d512")) > 40
+    grads = [jax.random.normal(jax.random.key(i), s) for i, s in enumerate(shapes)]
+    kw = dict(beta1=B1, beta2=B2, eps=EPS)
+    a_tx, b_tx = per_leaf(**kw), okls_directions(**kw)
+    a_st, b_st = a_tx.init(grads), b_tx.init(grads)
+    for _ in range(3):
+        a, a_st = jax.jit(a_tx.update)(grads, a_st, grads)
+        b, b_st = jax.jit(b_tx.update)(grads, b_st, grads)
+    for x, y in zip(a, b, strict=True):
+        assert np.linalg.norm(np.asarray(x) - np.asarray(y)) / np.linalg.norm(np.asarray(x)) < CANS_TOL
+    for mode in ("per_leaf", "bucketed"):
+        r = bench(shapes, mode, 2, **kw, mm="highest", refresh_every=1)
+        assert r["finite"] and r["ms_median"] > 0 and r["matrices"] == 2 + 2 + 3
