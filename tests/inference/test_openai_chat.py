@@ -18,7 +18,9 @@ def chat_server(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers["x-priority"], body))
-            status = 503 if body["model"] == "unavailable" else 200
+            status = 403 if self.headers["User-Agent"].startswith("Python-urllib") else 200
+            if body["model"] == "unavailable":
+                status = 503
             payload = json.dumps({"choices": [{"message": {"content": None, "tool_calls": []}}]}).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(payload)))
@@ -49,3 +51,11 @@ def test_direct_chat_preserves_nullable_tool_response_and_sends_once(chat_server
     with pytest.raises(ConnectionError, match="HTTP 503"):
         client.complete({"model": "unavailable"})
     assert len(requests) == 2
+
+
+def test_direct_chat_succeeds_when_an_edge_rejects_the_default_urllib_agent(chat_server):
+    url, requests = chat_server
+    client = OpenAIChatClient(url, "fixture-token", timeout=2)
+    result = client.complete({"model": "fixture", "messages": [{"role": "user", "content": "review"}]})
+    assert result["choices"][0]["message"]["content"] is None
+    assert len(requests) == 1
