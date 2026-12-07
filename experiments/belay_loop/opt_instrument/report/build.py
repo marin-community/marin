@@ -66,7 +66,7 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
 # Control attempt switches (DECISIONS 17:02): arms restarted after an outage reopened their old W&B run, which refused
 # every step below its last one, so the control's W&B record changes attempt at these steps (same config and seed).
 # r14007's finishing attempt runs ~0.0066 above its first one, so every gap against it steps down there.
-CONTROL_SWITCHES = {"r14007": [2252], "r14006": [2377]}
+CONTROL_SWITCHES = {"r14007": [2252], "r14006": [2377, 5804]}  # r14006: fenced again 17:12 at 5803
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
 # Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
