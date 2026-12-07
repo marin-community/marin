@@ -994,10 +994,18 @@ def source_identity(info: dict[str, Any], *, matching: str | None = None) -> str
 
 def destination_identity(info: Mapping[str, Any]) -> str | None:
     """The identity a copy records for a destination object, from its listing or ``info`` metadata."""
+    # Prefer the content-derived digests a store-side copy such as a GCS rewrite
+    # preserves across its generation change; S3 listings carry neither, so S3
+    # keeps its ETag identity. Version ids are not content identities and S3
+    # HEAD can report a constant "null", so they stay behind the ETag.
+    for key in ("md5Hash", "crc32c"):
+        value = info.get(key)
+        if value is not None:
+            return f"{key}={value!s}"
     etag = object_etag(info)
     if etag is not None:
         return f"{ETAG_IDENTITY_PREFIX}{etag}"
-    for key in ("ChecksumSHA256", "checksum", "md5Hash", "crc32c", "version_id", "VersionId"):
+    for key in ("ChecksumSHA256", "checksum", "version_id", "VersionId"):
         value = info.get(key)
         if value is not None:
             return f"{key}={value!s}"
