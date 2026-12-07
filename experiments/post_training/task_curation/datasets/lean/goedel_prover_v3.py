@@ -124,8 +124,6 @@ def _is_initial_segment(data: dict[str, Any], _context: ConversionContext | None
 def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Convert one segment-0 Goedel-Prover-V3 trajectory row into a Lean proof TaskSpec."""
     data = row.data
-    if data.get("segment") != 0:
-        return unsupported("continuation_segment", "Only segment 0 contains the initial Main.lean inspection")
     messages = data.get("messages")
     if not isinstance(messages, list):
         return unsupported("missing_messages", "Trajectory messages are missing")
