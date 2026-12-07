@@ -6,14 +6,15 @@
 import hashlib
 import json
 
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import ServiceRequirement
+
 from taskcompendium.models import (
-    CommandSemantics,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     ResourceGroups,
     ScriptGrader,
-    ServiceRequirement,
     Source,
     TaskSpec,
 )

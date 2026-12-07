@@ -3,6 +3,7 @@
 
 """Convert AceCode's inferred-test-case problems with a shipped assert-case grader."""
 
+import ast
 from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -22,13 +23,27 @@ HERE = Path(__file__).parent
 REPO = "TIGER-Lab/AceCode-89K"
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
 SOURCE_ID = "Tiger-lab:AceCode-89K"
-VERSION = "acecode-assert-grader-v1"
+VERSION = "acecode-assert-grader-v3"
 GRADER_IMAGE = (
     "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 )
 GRADER_TIMEOUT = 330.0
 COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
 ACECODE_GRADE = grade_script(HERE / "acecode_grade.py")
+
+
+def checks_only_none(case: str) -> bool:
+    """Whether the case is ``assert <call> == None`` or ``assert <call> is None``."""
+    body = ast.parse(case).body
+    test = body[0].test if len(body) == 1 and isinstance(body[0], ast.Assert) else None
+    return (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq | ast.Is)
+        and isinstance(test.left, ast.Call)
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value is None
+    )
 
 
 def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -44,6 +59,8 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
             return source_defect("non_assert_test_case", "Every test case must be an assert statement")
     if not isinstance(native["id"], str) or not native["id"].strip():
         return source_defect("invalid_acecode_metadata", "The id must be a nonempty string")
+    if all(checks_only_none(case) for case in cases):
+        return source_defect("none_only_test_cases", "Every case accepts a no-op function returning None")
     config = {"test_cases": cases, "task_id": native["id"]}
     package = script_package(
         ACECODE_GRADE,

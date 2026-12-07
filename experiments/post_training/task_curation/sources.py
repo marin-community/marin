@@ -7,14 +7,20 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     acecode_89k,
     campaign_releases,
+    facet_terminal,
+    fweindel,
     nemo_tool_calls,
     structure_closure,
     thoughtcrime,
     unconverted,
+    workplace,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
+from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -22,8 +28,10 @@ from experiments.post_training.task_curation.datasets.skyrl import ifeval as sky
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.datasets.skyrl import mcq as skyrl_mcq
 from experiments.post_training.task_curation.datasets.skyrl import preference as skyrl_preference
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import sealed as swe_rebench_sealed
 from experiments.post_training.task_curation.datasets.tasktrove import calendar as tasktrove_calendar
 from experiments.post_training.task_curation.datasets.tasktrove import code as tasktrove_code
+from experiments.post_training.task_curation.datasets.tasktrove import identity_following as tasktrove_identity_following
 from experiments.post_training.task_curation.datasets.tasktrove import instruction_following as tasktrove_instructions
 from experiments.post_training.task_curation.datasets.tasktrove import judged as tasktrove_judged
 from experiments.post_training.task_curation.datasets.tasktrove import math as tasktrove_math
@@ -49,6 +57,7 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
+        acecode_89k.source(tuple(f"data/train-{index:05d}-of-00011.parquet" for index in range(11))),
         *skyrl_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
@@ -66,12 +75,19 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_instructions.sources(),
         *tasktrove_multichallenge.sources(),
         *tasktrove_puzzles.sources(),
+        *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
         *lean_numina.sources(),
+        *lean_goedel.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
-        acecode_89k.source(tuple(f"data/train-{index:05d}-of-00011.parquet" for index in range(11))),
+        *cascade.sources(),
+        *litmus.sources(),
+        *workplace.sources(),
+        *facet_terminal.sources(),
+        *fweindel.sources(),
+        *swe_rebench_sealed.sources(),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),

@@ -8,11 +8,10 @@ import asyncio
 import json
 import os
 from collections.abc import Mapping
-from enum import StrEnum
 from types import MappingProxyType
 from typing import TypedDict
 
-from shellbox.backends.daytona.connection import DAYTONA_TARGET, DaytonaConnection
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
 from shellbox.backends.daytona.usage import (
     DEFAULT_HEADROOM,
     AccountLimits,
@@ -23,13 +22,6 @@ from shellbox.backends.daytona.usage import (
     usage_report,
     validate_headroom,
 )
-
-
-class Account(StrEnum):
-    EVAL = "eval"
-    RL = "rl"
-    DATA = "data"
-
 
 # Single quota source of record. Owner-supplied organization limits (2026-11-19)
 # recorded for the accounts' production region, the one Daytona region Marin
@@ -53,13 +45,6 @@ ACCOUNT_LIMITS = MappingProxyType(
             regions=MappingProxyType({DAYTONA_TARGET: RegionLimits(2000, 4000, 10000)}),
             per_sandbox=PER_SANDBOX_MAXIMUM,
         ),
-    }
-)
-ACCOUNT_KEY_ENVS = MappingProxyType(
-    {
-        Account.EVAL: "DAYTONA_EVAL_API_KEY",
-        Account.RL: "DAYTONA_RL_API_KEY",
-        Account.DATA: "DAYTONA_DATA_API_KEY",
     }
 )
 

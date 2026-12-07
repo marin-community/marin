@@ -11,9 +11,10 @@ import tarfile
 import pytest
 from evalrecords.records import EvaluationSelection, PromptFormat
 from fray.local_backend import LocalClient
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import ImportRejection
 from zephyr.context import ZephyrContext
@@ -56,7 +57,7 @@ def putnam_task(name: str, text: str) -> TaskSpec | ImportRejection:
     return convert_row(lean.putnambench("greedy").config.recipe, {"name": name, "text": text})
 
 
-def published(name: str, protocol: str, staged: bytes, population: int, tmp_path) -> list:
+def published(name: str, protocol: str, staged: bytes, tmp_path) -> list:
     """Publish ``name``'s corpus from ``staged`` source bytes."""
     [source] = evaluation_benchmarks()[name].resolve(protocol)
     dataset = source.config
@@ -70,7 +71,7 @@ def published(name: str, protocol: str, staged: bytes, population: int, tmp_path
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
             publish_evaluation_corpus(
                 source_recipe(dataset.recipe, {}, FIXTURE_IMAGE),
-                dataset.protocol.model_copy(update={"expected_population": population}),
+                dataset.protocol,
                 dataset.item_builder,
                 context,
                 str(root),
@@ -173,7 +174,7 @@ def test_putnambench_publishes_every_problem_without_rejections(tmp_path):
         (f"{PUTNAM_DIRECTORY}/putnam_2000_a1.lean", putnam_file("putnam_2000_a1", "4")),
         (f"{PUTNAM_DIRECTORY}/putnam_2001_b1.lean", putnam_file("putnam_2001_b1")),
     ]
-    cases = published("putnambench", "greedy", archive(files), 2, tmp_path)
+    cases = published("putnambench", "greedy", archive(files), tmp_path)
     assert [case.item.groups for case in cases] == [{"setting": "answer given"}, {"setting": "proof only"}]
     [event] = cases[0].task.context.events
     assert "putnam_2000_a1_solution : Nat := 4" in event.content
@@ -216,7 +217,7 @@ def test_proofnet_leaves_out_its_repeated_and_answered_rows_and_never_shows_the_
     sentinel = "SENTINEL-INFORMAL-PROOF"
     rows = [proofnet_row(index=1, informal_proof=sentinel), proofnet_row(index=35), proofnet_row(index=351)]
     staged = "".join(json.dumps(row) + "\n" for row in rows).encode()
-    [case] = published("proofnet-verified", "avg8", staged, 1, tmp_path)
+    [case] = published("proofnet-verified", "avg8", staged, tmp_path)
     assert case.item.groups == {"textbook": "Artin"}
     [event] = case.task.context.events
     assert sentinel not in event.content and "Let $H$ be the subgroup" in event.content
@@ -236,6 +237,6 @@ def test_an_imo_bench_task_shows_the_problem_and_never_its_written_solution():
 
 def test_imo_bench_publishes_every_row_with_its_level_and_no_written_solution(tmp_path):
     rows = [imo_bench_row("PB-Basic-998", "PBBasic998"), imo_bench_row("PB-Basic-999", "PBBasic999", Level="IMO-hard")]
-    cases = published("imo-leanproofbench", "greedy", imo_bench_csv(rows), 2, tmp_path)
+    cases = published("imo-leanproofbench", "greedy", imo_bench_csv(rows), tmp_path)
     assert [case.item.groups for case in cases] == [{"level": "pre-IMO"}, {"level": "IMO-hard"}]
     assert all("SENTINEL" not in case.task.model_dump_json() for case in cases)
