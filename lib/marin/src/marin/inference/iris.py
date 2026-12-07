@@ -243,6 +243,7 @@ class IrisServiceConfig:
     # Covers both the Iris proxy and dashboard upstream client for long generations.
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
     port_name: str | None = "http"
+    dashboard_access_log: bool = True
 
     def __post_init__(self) -> None:
         RemoteInferenceConfig(
@@ -499,13 +500,10 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
-    quiet_access_logs = (
-        isinstance(service.engine, VllmEngineConfig) and service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY
-    )
     port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
     with (
         bind_serving_socket(job_info.advertise_host, port) as serving_socket,
-        serve_app_background(app, serving_socket, access_log=not quiet_access_logs),
+        serve_app_background(app, serving_socket, access_log=service.dashboard_access_log),
     ):
         address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(
@@ -714,7 +712,20 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                     ):
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
-                wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                silenced = False
+
+                def _check_follower_alive() -> None:
+                    nonlocal silenced
+                    environment.check_alive()
+                    if (
+                        not silenced
+                        and service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY
+                        and iris_ctx().client.list_endpoint_instances(service.endpoint_name)
+                    ):
+                        environment.stop_log_forwarding()
+                        silenced = True
+
+                wait_for_iris_vllm_shutdown(launch, _check_follower_alive)
                 environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)

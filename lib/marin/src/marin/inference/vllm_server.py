@@ -448,10 +448,12 @@ class _LogPump:
 
     One daemon reader thread per pipe drains the child and, per line, appends it to an
     on-disk log (which backs placement proof, the failure tail, and ``diagnostics()``) and re-emits it to the
-    parent's stdout/stderr by severity. Forwarding goes to the fds directly, not through the
-    logger, so it does not depend on ``rigging.configure_logging`` having run — several callers of
-    this module never call it. A reader must never stall while the child lives: a full pipe blocks
-    the child.
+    parent's stdout/stderr by severity. Calling :meth:`stop_forwarding` suppresses both parent-fd
+    forwarding and on-disk persistence for subsequent lines (so post-ready output cannot leak via
+    the parent stream or a later crash tail) while continuing to drain the child pipes. Forwarding
+    goes to the fds directly, not through the logger, so it does not depend on
+    ``rigging.configure_logging`` having run — several callers of this module never call it. A
+    reader must never stall while the child lives: a full pipe blocks the child.
     """
 
     def __init__(self, process: subprocess.Popen[str], stdout_path: str, stderr_path: str) -> None:
@@ -477,17 +479,14 @@ class _LogPump:
         for thread in self._threads:
             thread.start()
 
-    @property
-    def forwarding_enabled(self) -> bool:
-        return self._forward_enabled.is_set()
-
     def stop_forwarding(self) -> None:
-        """Stop emitting child output to parent fds and log files while continuing to drain pipes."""
+        """Drop subsequent child output from both parent fds and on-disk logs while draining pipes."""
         self._forward_enabled.clear()
 
     def _pump(self, stream, log_file) -> None:
-        # A stalled reader deadlocks the child, so a failed write must not break the drain loop:
-        # guard the disk and parent-fd writes independently.
+        # A stalled reader deadlocks the child, so the drain loop always consumes every line;
+        # once stop_forwarding() runs, lines are discarded before touching disk or parent fds,
+        # and while active the two sinks are guarded independently.
         try:
             for line in iter(stream.readline, ""):
                 if not self._forward_enabled.is_set():
@@ -974,6 +973,11 @@ class VllmEnvironment:
         self.model_id = None
         self._command = None
 
+    def stop_log_forwarding(self) -> None:
+        """Suppress further subprocess stdout/stderr forwarding for this environment."""
+        if self.vllm_server is not None and self.vllm_server.log_pump is not None:
+            self.vllm_server.log_pump.stop_forwarding()
+
     def wait_until_ready(
         self,
         *,
@@ -1026,8 +1030,8 @@ class VllmEnvironment:
                 "model_id": self.model_id,
             },
         )
-        if self.log_forwarding is VllmLogForwarding.STARTUP_ONLY and self.vllm_server.log_pump is not None:
-            self.vllm_server.log_pump.stop_forwarding()
+        if self.log_forwarding is VllmLogForwarding.STARTUP_ONLY:
+            self.stop_log_forwarding()
 
     def _start_process(self) -> None:
         self.vllm_server, self._command = _start_vllm_native_process(

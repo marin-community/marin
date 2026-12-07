@@ -547,7 +547,13 @@ def _wait_and_report_endpoint(
     type=click.Choice([mode.value for mode in VllmLogForwarding]),
     default=VllmLogForwarding.ALWAYS.value,
     show_default=True,
-    help="When to forward native vLLM subprocess logs to Iris stdout/stderr: 'always' or 'startup-only'.",
+    help="When to forward native vLLM subprocess stdout/stderr: 'always' or 'startup-only'.",
+)
+@click.option(
+    "--dashboard-access-log/--no-dashboard-access-log",
+    default=True,
+    show_default=True,
+    help="Emit per-request uvicorn HTTP access logs from the serving dashboard.",
 )
 @click.option(
     "--vllm-metrics-config",
@@ -639,6 +645,7 @@ def main(
     served_model_name: str | None,
     vllm_args: tuple[str, ...],
     vllm_log_forwarding: str,
+    dashboard_access_log: bool,
     vllm_metrics_config: Path | None,
     vllm_version: str,
     vllm_source: str,
@@ -802,6 +809,7 @@ def main(
         broker=broker_config,
         timeout_hours=server_timeout_hours,
         controller_proxy_timeout_seconds=proxy_timeout,
+        dashboard_access_log=dashboard_access_log,
     )
 
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}

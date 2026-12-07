@@ -603,15 +603,52 @@ def test_log_pump_stop_forwarding_silences_subsequent_output_without_blocking(tm
     assert "POST_READY_SECRET_ERR" not in stderr_log.read_text()
 
 
-def test_startup_only_log_forwarding_leaves_default_serve_args_unchanged(tmp_path):
-    argv_path = tmp_path / "argv-default.json"
-    with _environment(
-        FakeVllmLauncher("record-args", str(argv_path)),
-        log_forwarding=VllmLogForwarding.STARTUP_ONLY,
-    ) as environment:
+def test_vllm_environment_startup_only_suppresses_post_ready_output(tmp_path, capsys):
+    server_script = tmp_path / "stub_vllm.py"
+    server_script.write_text(
+        "import http.server, json, sys\n"
+        "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+        "print('STUB_STARTUP_BANNER', flush=True)\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *args): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.end_headers()\n"
+        "        if self.path == '/v1/models':\n"
+        "            self.wfile.write(json.dumps({'data': [{'id': 'fake-model'}]}).encode())\n"
+        "        else:\n"
+        "            self.wfile.write(b'ok')\n"
+        "    def do_POST(self):\n"
+        "        self.rfile.read(int(self.headers.get('Content-Length', 0)))\n"
+        "        print('POST_READY_SECRET_PAYLOAD', flush=True)\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Length', '2')\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(b'{}')\n"
+        "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+    )
+
+    class _StubLauncher:
+        def command(self) -> list[str]:
+            return [sys.executable, str(server_script)]
+
+        def env(self) -> dict[str, str]:
+            return {}
+
+        def cache_identity(self) -> str:
+            return "stub-vllm"
+
+    with _environment(_StubLauncher(), log_forwarding=VllmLogForwarding.STARTUP_ONLY) as environment:
         _wait_until_ready(environment)
-        assert environment.vllm_server is not None
-        assert environment.vllm_server.log_pump is not None
-        assert not environment.vllm_server.log_pump.forwarding_enabled
-    argv = json.loads(argv_path.read_text())
-    assert "--uvicorn-log-level" not in argv
+        log_dir = environment.vllm_server.log_dir if environment.vllm_server is not None else ""
+        response = vllm_server.requests.post(f"{environment.server_url}/chat/completions", json={}, timeout=5)
+        assert response.status_code == 200
+        stdout_snapshot = _native_logs(log_dir)
+
+    captured = capsys.readouterr()
+    assert "STUB_STARTUP_BANNER" in captured.out
+    assert "STUB_STARTUP_BANNER" in stdout_snapshot
+    assert "POST_READY_SECRET_PAYLOAD" not in captured.out
+    assert "POST_READY_SECRET_PAYLOAD" not in captured.err
+    assert "POST_READY_SECRET_PAYLOAD" not in stdout_snapshot
