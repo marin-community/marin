@@ -180,4 +180,5 @@ def test_scope_env_and_config():
     with pytest.raises(ValueError, match="needs muon_sparrow"):
         dataclasses.replace(_optimizer(), muon_sparrow_scope="up").build(10)
     with pytest.raises(ValueError, match="matrix_direction"):
-        dataclasses.replace(_optimizer(), muon_sparrow=True, matrix_direction="okls").build(10)
+        dataclasses.replace(_optimizer(), muon_sparrow=True, matrix_direction="kl_shampoo").build(10)
+    dataclasses.replace(_optimizer(), muon_sparrow=True, matrix_direction="okls").build(10)  # okls_sparrow_post

@@ -656,11 +656,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     kda_beta_group: str = "kda_beta"
     muon_pre_norm: str = "none"
     """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq). With
-    ``muon_sparrow`` it applies to the Muon (non-Sparrow) matrices only."""
+    ``muon_sparrow`` it applies to the Muon (non-Sparrow) matrices only. With ``matrix_direction=okls`` every
+    gradient matrix is normalized before OKLS (``okls.okls_pre_norm``)."""
     muon_sparrow: bool = False
     """Operator node sparrow (2026-12-06): the Sparrow direction (arXiv 2611.31513) on the MuonH and learned-radius
     MuonH groups: ReLU^2 first-layer matrices (expert / shared w_up) take RowClip(Spectral(Row(G))), the KDA output gate
-    Row(G), every other matrix Muon's. The hyperball step is unchanged (direction-normalized SparrowH). Off: Muon."""
+    Row(G), every other matrix Muon's. The hyperball step is unchanged (direction-normalized SparrowH). Off: Muon.
+    With ``matrix_direction=okls``: Sparrow's map of the OKLS direction on those matrices, OKLS elsewhere
+    (``okls.okls_sparrow_post``)."""
     muon_sparrow_scope: str = "up_g"
     """Node sparrow: which matrices take the Sparrow direction (``grugmuon_stacked.SPARROW_SCOPES``): ``up`` (w_up only),
     ``up_g`` (w_up and the KDA output gate), ``up_g_attn`` (also attention w_q/w_k/w_v)."""
@@ -717,7 +720,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
     muon_normuon_beta2: float = 0.0
     """Operator-optimizer directions: NorMuon (arXiv 2510.05491) on the MuonH groups, the second-moment decay of its
-    per-output-unit normalization after Newton-Schulz (paper: 0.95). 0: off."""
+    per-output-unit normalization after Newton-Schulz (paper: 0.95). 0: off. With ``matrix_direction=okls`` it
+    normalizes the OKLS direction (``okls.scale_by_normuon``)."""
     orca_gamma: float = 0.0
     """Operator-optimizer directions: ORCA (arXiv 2610.06116) shaping strength on the MuonH groups, scale-matched to
     the sphere (``orca_shaping``; paper: 1). 0: off."""
@@ -1171,7 +1175,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         def sphere_step(lr):
             """The MuonH sphere step at ``lr``: Newton-Schulz direction, or KL-Shampoo's (node kls)."""
             if self.matrix_direction == "okls":
-                from experiments.grug.fast_track.okls import scale_with_okls_h
+                from experiments.grug.fast_track.okls import okls_pre_norm, okls_sparrow_post, scale_with_okls_h
 
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
@@ -1182,11 +1186,18 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
                                if self.okls_post == "ns" else ()),
                     # B3: Sparrow's map (RowClip(Spectral(Row(.))) on its matrices, Row on the gates, Muon's
-                    # Newton-Schulz elsewhere) applied to the OKLS direction; momentum 0 makes it a pure map
+                    # Newton-Schulz elsewhere) applied to the OKLS direction; momentum 0 makes it a pure map.
+                    # muon_sparrow: Sparrow's map on its own matrices only, OKLS's direction on the rest.
                     post_tx=(_grug_scale_with_muon(momentum=0.0, nesterov=False, steps=self.backend_steps,
                                                    muon_eps=self.muon_epsilon, coefficient_type=self.coefficient_type,
                                                    sparrow=True, sparrow_scope=self.muon_sparrow_scope)
-                             if self.okls_post == "sparrow" else None),
+                             if self.okls_post == "sparrow"
+                             else okls_sparrow_post(self.muon_sparrow_scope, steps=self.backend_steps,
+                                                    muon_eps=self.muon_epsilon, coefficient_type=self.coefficient_type)
+                             if self.muon_sparrow else None),
+                    # MuonEq pre-normalization of the gradients OKLS sees; NorMuon after the direction
+                    pre_tx=okls_pre_norm(self.muon_pre_norm) if self.muon_pre_norm != "none" else None,
+                    normuon_beta2=self.muon_normuon_beta2,
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1536,8 +1547,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             from experiments.grug.fast_track.okls import OKLS_IMPLS, OKLS_NORMS
             from experiments.grug.fast_track.okls_kernel import MM_MODES
 
-            if self.muonw or self.muon_pre_norm != "none":
-                raise ValueError("matrix_direction=okls replaces MuonH's direction: no muonw or muon_pre_norm")
+            if self.muonw:
+                raise ValueError("matrix_direction=okls replaces MuonH's direction: no muonw")
+            if self.muon_sparrow and self.okls_post != "none":
+                raise ValueError(f"muon_sparrow on OKLS maps Sparrow's matrices only; okls_post={self.okls_post!r} "
+                                 "maps the direction already (B3 is okls_post=sparrow)")
             if not (0.0 <= self.okls_beta1 < 1.0 and 0.0 <= self.okls_beta2 < 1.0 and self.okls_eps >= 0.0
                     and self.okls_norm in OKLS_NORMS and self.okls_impl in OKLS_IMPLS and self.okls_mm in MM_MODES
                     and self.okls_refresh_every >= 1
@@ -1599,7 +1613,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"radial_pin_rho bounds a pinned group: it needs radial_pin and rho > 1, got {self.radial_pin_rho}")
         if self.muon_sparrow_scope != "up_g" and not (self.muon_sparrow or self.okls_post == "sparrow"):
             raise ValueError(f"muon_sparrow_scope={self.muon_sparrow_scope!r} needs muon_sparrow")
-        if self.muon_sparrow and self.matrix_direction != "muon":
+        if self.muon_sparrow and self.matrix_direction not in ("muon", "okls"):
             raise ValueError(f"muon_sparrow replaces the Newton-Schulz direction; matrix_direction={self.matrix_direction!r}")
         if not 0.0 <= self.muon_normuon_beta2 < 1.0:
             raise ValueError(f"muon_normuon_beta2 must be in [0, 1), got {self.muon_normuon_beta2}")
@@ -1607,6 +1621,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError(f"orca_gamma must be >= 0 and orca_fraction in (0, 1], got {self.orca_gamma}, {self.orca_fraction}")
         directions = {"muon_pre_norm": self.muon_pre_norm != "none", "coefficient_type": self.coefficient_type != "quintic",
                       "muon_normuon_beta2": bool(self.muon_normuon_beta2), "orca_gamma": bool(self.orca_gamma)}
+        if self.matrix_direction == "okls":
+            # OKLS has its own paths for these (okls_pre_norm / scale_by_normuon in scale_with_okls_h); the Polar
+            # Express quintics and ORCA act on Newton-Schulz / the MuonH step, which OKLS replaces
+            directions["muon_pre_norm"] = directions["muon_normuon_beta2"] = False
         if self.matrix_direction != "muon" and any(directions.values()):
             on = [k for k, v in directions.items() if v]
             raise ValueError(f"{on} act on the Newton-Schulz direction / MuonH step; matrix_direction={self.matrix_direction!r}")

@@ -322,10 +322,13 @@ def test_config_fields_reach_the_muonh_groups():
     cfg.build(100)  # validation passes (sparrow + pre_norm no longer refused)
     with pytest.raises(ValueError, match="orca"):
         dataclasses.replace(base, orca_gamma=1.0, orca_fraction=0.0).build(100)
-    for knob in ({"muon_normuon_beta2": 0.95}, {"orca_gamma": 1.0}, {"muon_pre_norm": "out"},
-                 {"coefficient_type": "polar_express"}):  # fmt: skip
+    for knob in ({"orca_gamma": 1.0}, {"coefficient_type": "polar_express"}):
         with pytest.raises(ValueError, match="matrix_direction"):  # OKLS has its own direction and step
             dataclasses.replace(base, matrix_direction="okls", **knob)
+    for knob in ({"muon_normuon_beta2": 0.95}, {"muon_pre_norm": "out"}):  # OKLS paths (okls stack, 2026-12-07)
+        dataclasses.replace(base, matrix_direction="okls", **knob).build(100)
+        with pytest.raises(ValueError, match="matrix_direction"):
+            dataclasses.replace(base, matrix_direction="kl_shampoo", **knob)
 
 
 # --- sharded check on a 2-device CPU mesh ---------------------------------------------------------------------------

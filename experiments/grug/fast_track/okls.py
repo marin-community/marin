@@ -188,25 +188,134 @@ def scale_with_okls(
     return optax.GradientTransformation(init, update)
 
 
-def scale_with_okls_h(*, learning_rate, post_tx: optax.GradientTransformation | None = None,
+def okls_pre_norm(mode: str) -> optax.GradientTransformation:
+    """MuonEq's pre-normalization (``muon_pre_norm``) on the OKLS path, stateless: every gradient matrix gets unit
+    output-unit columns (``"out"``) or input-unit rows (``"in"``) before OKLS sees it (its momentum and its factors),
+    as MuonH normalizes its momentum before Newton-Schulz. A zero gradient (an expert without tokens) stays zero."""
+    from experiments.grug.fast_track.grugmuon_stacked import _is_matrix_stack, _pre_normalize, _target_named_sharding
+
+    if mode not in ("in", "out"):
+        raise ValueError(f"okls pre_norm must be in or out, got {mode!r}")
+
+    def update(updates, state, params=None):
+        def one(g, p):
+            if g is None or not _is_matrix_stack(g):
+                return g
+            t = _target_named_sharding(p)  # the norm reduces over a possibly sharded axis: pin first (#8073)
+            return _pre_normalize(reshard(g, t) if t is not None else g, mode)
+
+        return jax.tree.map(one, updates, params, is_leaf=lambda x: x is None), state
+
+    return optax.GradientTransformation(lambda params: optax.EmptyState(), update)
+
+
+def okls_sparrow_post(scope: str, *, steps: int, muon_eps: float, coefficient_type: str) -> optax.GradientTransformation:
+    """Sparrow on the OKLS path (``muon_sparrow`` with ``matrix_direction=okls``), stateless: Sparrow's map on
+    Sparrow's own matrices only (``sparrow_mode``: ``rowspec`` RowClip(Spectral(Row(D))), ``row`` Row(D)), every other
+    matrix keeping its OKLS direction D, as MuonH+Sparrow keeps Muon's direction there. B3 (``okls_post="sparrow"``)
+    differs: it also runs Newton-Schulz on the other matrices."""
+    from experiments.grug.fast_track.grugmuon_stacked import (
+        _grug_scale_with_muon,
+        _is_matrix_stack,
+        _leaf_name,
+        sparrow_mode,
+    )
+
+    tx = _grug_scale_with_muon(momentum=0.0, nesterov=False, steps=steps, muon_eps=muon_eps,
+                               coefficient_type=coefficient_type, sparrow=True, sparrow_scope=scope)
+    sparrow_mode("", (1, 1), scope)  # validates the scope
+
+    def update(updates, state, params=None):
+        flat, treedef = jax.tree_util.tree_flatten_with_path(updates, is_leaf=lambda x: x is None)
+        mine = [x is not None and _is_matrix_stack(x) and sparrow_mode(_leaf_name(p), x.shape, scope) != "spectral"
+                for p, x in flat]
+        if not any(mine):
+            return updates, state
+        # the other leaves go through as None: no Newton-Schulz is computed for them
+        masked = treedef.unflatten([x if m else None for (_, x), m in zip(flat, mine)])
+        mapped, _ = tx.update(masked, tx.init(params), params)
+        outs = jax.tree_util.tree_flatten(mapped, is_leaf=lambda x: x is None)[0]
+        return treedef.unflatten([o if m else x for o, (_, x), m in zip(outs, flat, mine, strict=True)]), state
+
+    return optax.GradientTransformation(lambda params: optax.EmptyState(), update)
+
+
+def scale_by_normuon(beta2: float, eps: float = 1e-8) -> optax.GradientTransformation:
+    """NorMuon's per-output-unit normalization (arXiv 2510.05491; ``muon_normuon_beta2``) of any matrix direction, as
+    ``_grug_scale_with_muon(normuon_beta2=...)`` applies it after Newton-Schulz: every output unit (column) of a matrix
+    is divided by sqrt(nu) + eps, nu an EMA (decay ``beta2``, no bias correction) of that column's mean squared entry.
+    The state is nu alone ([..., 1, fan_out] per matrix leaf)."""
+    from experiments.grug.fast_track.grugmuon_stacked import _is_matrix_stack, _normuon_nu_init, _target_named_sharding
+
+    if not 0.0 < beta2 < 1.0:
+        raise ValueError(f"normuon beta2 must be in (0, 1), got {beta2}")
+
+    def pinned(o, p):
+        t = _target_named_sharding(p)  # the column mean reduces over a possibly sharded axis (#8073)
+        return reshard(o, t) if t is not None else o
+
+    def update(updates, nu, params=None):
+        def new_nu(o, v, p):
+            if o is None or not _is_matrix_stack(o):
+                return v
+            return beta2 * v + (1.0 - beta2) * jnp.mean(jnp.square(pinned(o, p).astype(jnp.float32)), axis=-2,
+                                                         keepdims=True)
+
+        nu = jax.tree.map(new_nu, updates, nu, params, is_leaf=lambda x: x is None)
+
+        def normalize(o, v, p):
+            if o is None or not _is_matrix_stack(o):
+                return o
+            o = pinned(o, p)
+            return (o.astype(jnp.float32) / (jnp.sqrt(v) + eps)).astype(o.dtype)
+
+        return jax.tree.map(normalize, updates, nu, params, is_leaf=lambda x: x is None), nu
+
+    return optax.GradientTransformation(lambda params: jax.tree.map(_normuon_nu_init, params), update)
+
+
+class OKLSNorMuonState(NamedTuple):
+    """OKLS's state plus NorMuon's second moment (``scale_with_okls_h(normuon_beta2=...)``)."""
+
+    okls: object
+    nu: object
+
+
+def scale_with_okls_h(*, learning_rate, pre_tx: optax.GradientTransformation | None = None,
+                      post_tx: optax.GradientTransformation | None = None, normuon_beta2: float = 0.0,
                       **kw) -> optax.GradientTransformation:
     """OKLS direction + the MuonH Frobenius-sphere step (``_scale_invariant_hyperball_updates``).
 
-    ``post_tx`` (stateless use: a fresh ``init`` each step, so it keeps no state) maps the OKLS directions before the
-    sphere step: the stage-1 variant B3 passes Sparrow's transform with momentum 0 (``okls_post="sparrow"``)."""
+    ``pre_tx`` maps the gradients before OKLS (MuonEq's pre-normalization, ``okls_pre_norm``); ``post_tx`` maps the
+    OKLS directions before the sphere step (B3: Sparrow's transform at momentum 0, ``okls_post="sparrow"``; Sparrow
+    on its own matrices, ``okls_sparrow_post``). Both are used stateless (a fresh ``init`` each step). With
+    ``normuon_beta2`` > 0 NorMuon (``scale_by_normuon``) follows them, and the state is ``OKLSNorMuonState``;
+    otherwise it is OKLS's state exactly."""
     from experiments.grug.fast_track.optimizer import _scale_invariant_hyperball_updates
 
     inner = scale_with_okls(**kw)
+    normuon = scale_by_normuon(normuon_beta2) if normuon_beta2 else None
+
+    def init(params):
+        state = inner.init(params)
+        return state if normuon is None else OKLSNorMuonState(state, normuon.init(params))
 
     def update(updates, state, params=None):
         if params is None:
             raise ValueError("scale_with_okls_h requires params for norm-preserving updates")
-        directions, state = inner.update(updates, state, params)
+        if pre_tx is not None:
+            updates, _ = pre_tx.update(updates, pre_tx.init(params), params)
+        okls_state = state if normuon is None else state.okls
+        directions, okls_state = inner.update(updates, okls_state, params)
         if post_tx is not None:
             directions, _ = post_tx.update(directions, post_tx.init(params), params)
-        return _scale_invariant_hyperball_updates(params, directions, learning_rate), state
+        if normuon is not None:
+            directions, nu = normuon.update(directions, state.nu, params)
+            okls_state = OKLSNorMuonState(okls_state, nu)
+        return _scale_invariant_hyperball_updates(params, directions, learning_rate), okls_state
 
-    return optax.GradientTransformation(inner.init, update)
+    return optax.GradientTransformation(init, update)
 
 
-__all__ = ["OKLS_IMPLS", "OKLS_NORMS", "OKLSFactors", "OKLSState", "scale_with_okls", "scale_with_okls_h", "scaled_cans_coupled_ns"]
+__all__ = ["OKLS_IMPLS", "OKLS_NORMS", "OKLSFactors", "OKLSNorMuonState", "OKLSState", "okls_pre_norm", "okls_sparrow_post",
+           "scale_by_normuon", "scale_with_okls", "scale_with_okls_h", "scaled_cans_coupled_ns"]

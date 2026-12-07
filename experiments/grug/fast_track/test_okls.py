@@ -185,6 +185,13 @@ def check_sharded_and_optimizer() -> None:
             "okls": dataclasses.replace(_optimizer(matrix_direction="okls", **norm_ctl), **sched),
             "okls_kernel": dataclasses.replace(_optimizer(matrix_direction="okls", okls_impl="kernel", **norm_ctl),
                                                **sched)}
+    # the speedrun bundle's parts on the OKLS path, each alone and stacked: each must change the sphere updates
+    bundle = {"okls_sparrow": dict(muon_sparrow=True), "okls_pre_norm": dict(muon_pre_norm="out"),
+              "okls_normuon": dict(muon_normuon_beta2=0.95),
+              "okls_stack": dict(muon_sparrow=True, muon_pre_norm="out", muon_normuon_beta2=0.95)}
+    for n, b in bundle.items():
+        cfgs[n] = dataclasses.replace(_optimizer(matrix_direction="okls", okls_impl="kernel", **norm_ctl, **b), **sched)
+    bundle_diff = dict.fromkeys(bundle, 0.0)
 
     def leaves(t):
         return {jax.tree_util.keystr(p): x for p, x in jax.tree_util.tree_flatten_with_path(t)[0]}
@@ -211,6 +218,9 @@ def check_sharded_and_optimizer() -> None:
                     assert np.linalg.norm(a - b) <= CANS_TOL * max(np.linalg.norm(a), 1e-30), (step, k)  # same OKLS
                     new = np.asarray(flat[k], np.float64) + np.asarray(out["okls"][k], np.float64)
                     assert np.all(np.isfinite(new)), k
+                    for n in bundle:
+                        assert np.all(np.isfinite(np.asarray(out[n][k]))), (n, k)
+                        bundle_diff[n] = max(bundle_diff[n], float(np.abs(np.asarray(out[n][k], np.float64) - b).max()))
                     if labels[k] in ("muonh", "kda_beta"):  # fixed-radius spheres keep their norm
                         ax = (0, 1) if new.ndim == 2 else tuple(range(1, new.ndim))
                         np.testing.assert_allclose(np.sqrt((new ** 2).sum(ax)),
@@ -219,9 +229,12 @@ def check_sharded_and_optimizer() -> None:
                 else:
                     np.testing.assert_array_equal(out["okls"][k], out["muon"][k], err_msg=f"step {step} {k}")
                     np.testing.assert_array_equal(out["okls_kernel"][k], out["muon"][k], err_msg=f"step {step} {k}")
+                    for n in bundle:
+                        np.testing.assert_array_equal(out[n][k], out["muon"][k], err_msg=f"step {step} {n} {k}")
             diff = max(diff, max(float(np.abs(np.asarray(out["okls"][k]) - np.asarray(out["muon"][k])).max())
                                  for k in sphere))
         assert diff > 0  # step 0 is at warmup LR 0; later steps differ
+        assert all(v > 1e-6 for v in bundle_diff.values()), bundle_diff  # no bundle part is silently ignored
     print(f"okls: sharded parity ok; optimizer {len(sphere)} sphere leaves changed, {len(labels) - len(sphere)} "
           "other leaves bitwise")
 
@@ -378,3 +391,124 @@ def test_post_sparrow_config_and_env():
         _optimizer(matrix_direction="okls", okls_post="sparrow", coefficient_type="aol").build(10)
     with pytest.raises(ValueError):
         _optimizer(matrix_direction="okls", okls_post="sparrow", muon_sparrow=True).build(10)
+
+
+# --- the speedrun bundle's parts on the OKLS path (okls stack, 2026-12-07) ------------------------------------------
+
+
+def _bundle_inputs():
+    from experiments.grug.fast_track.test_sparrow import _tree as sparrow_tree
+
+    params = sparrow_tree()
+    leaves, treedef = jax.tree.flatten(params)
+    grads = treedef.unflatten([1e-2 * jax.random.normal(jax.random.key(i), x.shape) for i, x in enumerate(leaves)])
+    return params, grads, dict(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere", exact_root=True)
+
+
+def _run(tx, grads, params, steps=2):
+    state = tx.init(params)
+    for _ in range(steps):
+        out, state = tx.update(grads, state, params)
+    return out, state
+
+
+def test_okls_sparrow_post_maps_sparrow_matrices_only():
+    """``muon_sparrow`` on OKLS: Sparrow's map of the OKLS direction on Sparrow's matrices (the tall expert w_up:
+    RowClip(Spectral(Row(D))); the KDA gate: Row(D)), every other matrix keeping D exactly (B3 would orthogonalize
+    those too)."""
+    from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon
+    from experiments.grug.fast_track.okls import okls_sparrow_post, scale_with_okls
+
+    params, grads, kw = _bundle_inputs()
+    d, _ = _run(scale_with_okls(**kw), grads, params)
+    post = okls_sparrow_post("up_g", steps=5, muon_eps=1e-8, coefficient_type="quintic")
+    got, _ = post.update(d, post.init(params), params)
+    b3 = _grug_scale_with_muon(momentum=0.0, nesterov=False, steps=5, sparrow=True)
+    full, _ = b3.update(d, b3.init(params), params)
+    ga, fa, da = (jax.tree_util.tree_flatten_with_path(t)[0] for t in (got, full, d))
+    mapped = {"stacked_blocks.stacked.mlp.expert_mlp.w_up", "kda_blocks.stacked.attn.w_g"}
+    seen = set()
+    for (p, g), (_, f), (_, x) in zip(ga, fa, da, strict=True):
+        name = ".".join(str(getattr(k, "key", getattr(k, "idx", k))) for k in p)
+        if name in mapped:
+            seen.add(name)
+            np.testing.assert_allclose(np.asarray(g), np.asarray(f), rtol=1e-5, atol=1e-6, err_msg=name)
+            assert not np.allclose(np.asarray(g), np.asarray(x), atol=1e-4), name
+        else:
+            np.testing.assert_array_equal(np.asarray(g), np.asarray(x), err_msg=name)
+            assert not np.allclose(np.asarray(f), np.asarray(x), atol=1e-4), name  # B3 does change these
+    assert seen == mapped
+
+
+def test_okls_pre_norm_is_okls_of_the_normalized_gradient():
+    """``muon_pre_norm`` on OKLS: the OKLS update of the column-normalized gradients (MuonEq ``out``)."""
+    from experiments.grug.fast_track.grugmuon_stacked import _pre_normalize
+    from experiments.grug.fast_track.okls import okls_pre_norm, scale_with_okls_h
+
+    params, grads, kw = _bundle_inputs()
+    got, _ = _run(scale_with_okls_h(learning_rate=0.1, pre_tx=okls_pre_norm("out"), **kw), grads, params)
+    normed = jax.tree.map(lambda g: _pre_normalize(g, "out"), grads)
+    want, _ = _run(scale_with_okls_h(learning_rate=0.1, **kw), normed, params)
+    plain, _ = _run(scale_with_okls_h(learning_rate=0.1, **kw), grads, params)
+    for a, b, c in zip(jax.tree.leaves(got), jax.tree.leaves(want), jax.tree.leaves(plain), strict=True):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-7)
+    assert any(not np.allclose(np.asarray(a), np.asarray(c), atol=1e-5)
+               for a, c in zip(jax.tree.leaves(got), jax.tree.leaves(plain)))
+    with pytest.raises(ValueError):
+        okls_pre_norm("none")
+
+
+def test_scale_by_normuon_is_muons_normuon():
+    """``scale_by_normuon`` after Muon's direction is exactly ``_grug_scale_with_muon(normuon_beta2=...)``."""
+    from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon
+    from experiments.grug.fast_track.okls import scale_by_normuon
+
+    import optax
+
+    params, grads, _ = _bundle_inputs()
+    leaves, treedef = jax.tree.flatten(grads)
+    a_tx = _grug_scale_with_muon(steps=5, normuon_beta2=0.95)
+    b_tx = optax.chain(_grug_scale_with_muon(steps=5), scale_by_normuon(0.95))
+    sa, sb = a_tx.init(params), b_tx.init(params)
+    for i in range(3):
+        g = treedef.unflatten([(1.0 + 0.3 * i) * x for x in leaves])
+        a, sa = a_tx.update(g, sa, params)
+        b, sb = b_tx.update(g, sb, params)
+        for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
+            np.testing.assert_allclose(np.asarray(x), np.asarray(y), rtol=1e-6, atol=1e-7)
+    with pytest.raises(ValueError):
+        scale_by_normuon(0.0)
+
+
+def test_okls_normuon_changes_the_update_and_keeps_its_state():
+    from experiments.grug.fast_track.okls import OKLSNorMuonState, scale_with_okls_h
+
+    params, grads, kw = _bundle_inputs()
+    got, state = _run(scale_with_okls_h(learning_rate=0.1, normuon_beta2=0.95, **kw), grads, params, steps=3)
+    plain, plain_state = _run(scale_with_okls_h(learning_rate=0.1, **kw), grads, params, steps=3)
+    assert isinstance(state, OKLSNorMuonState) and not isinstance(plain_state, OKLSNorMuonState)
+    nu = state.nu["stacked_blocks"]["stacked"]["attn"]["w_o"]
+    assert nu.shape == (2, 1, 32) and float(jnp.min(nu)) > 0
+    assert any(not np.allclose(np.asarray(a), np.asarray(c), atol=1e-5)
+               for a, c in zip(jax.tree.leaves(got), jax.tree.leaves(plain)))
+    for a, b in zip(jax.tree.leaves(state.okls), jax.tree.leaves(plain_state), strict=True):  # OKLS itself unchanged
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-6, atol=1e-9)
+
+
+def test_bundle_on_okls_config_and_env():
+    """The bundle's knobs reach the OKLS groups (each changes the built update) or refuse: Sparrow, pre-norm and
+    NorMuon have OKLS paths; the Polar Express quintics and ORCA act on Newton-Schulz / the MuonH step only."""
+    from experiments.belay_loop.speedrun_arm import direction_extras, okls_extras
+
+    extra, _ = okls_extras((), {"OKLS": "1"})
+    extra, label, _ = direction_extras(extra, {"MUON_PRE_NORM": "out", "MUON_NORMUON": "0.95"})
+    assert extra == ("matrix_direction=okls", "muon_pre_norm=out", "muon_normuon_beta2=0.95") and label == "-pnout-nm0.95"
+    stack = dict(matrix_direction="okls", okls_impl="kernel", muon_sparrow=True, muon_pre_norm="out",
+                 muon_normuon_beta2=0.95)
+    _optimizer(**stack).build(10)
+    _optimizer(matrix_direction="okls", muon_sparrow=True, muon_sparrow_scope="up").build(10)
+    for knob in ({"coefficient_type": "polar_express"}, {"orca_gamma": 1.0}):
+        with pytest.raises(ValueError, match="matrix_direction"):
+            _optimizer(matrix_direction="okls", **knob)
+    with pytest.raises(ValueError, match="okls_post"):
+        _optimizer(matrix_direction="okls", muon_sparrow=True, okls_post="ns").build(10)
